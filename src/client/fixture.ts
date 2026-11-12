@@ -150,7 +150,7 @@ const snapshots: Readonly<Record<number, ConversationSnapshot>> = {
         "One item needs you: #41 has a question about the retry limit.\n\n#38 is running and #35 is ready for review.",
       ),
       entry(1, 3, "scheduled", "Check the checks of #35."),
-      entry(1, 4, "user", "[kim]\nStart work on issue #47."),
+      entry(1, 4, "user", "[ana]\nStart work on issue #47."),
     ],
     live: { active: true, text: "" },
     queued: [{ submissionId: 1, mode: "followUp", text: "[kim]\nAnd tell me when #38 is ready." }],

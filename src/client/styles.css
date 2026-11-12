@@ -957,7 +957,7 @@ textarea:focus-visible {
   font-weight: 700;
 }
 
-.transcript-message-title span,
+.transcript-message-title span:not(.person-mark),
 .transcript-message-title time {
   color: var(--ink-2);
 }
