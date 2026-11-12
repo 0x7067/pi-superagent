@@ -29,6 +29,12 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   and diff, `repository_file` reads a file at any branch, and `work_item_result` gives the worker's own account. It
   is told once when a request ends (ready for review, needs an answer, failed) and passes that on in one sentence.
   It changes nothing in the repository; workers do.
+- **Work from the chat.** Anyone who can open the chat can ask the main agent for work. `work_item_start` works on
+  an existing issue, or on a request of the person's own, which becomes a branch and a pull request without an
+  issue and is named `c1`, `c2`, and so on. `work_item_message` passes an instruction or an answer to a worker, and
+  `work_item_drop` stops an item and closes its pull request with the reason. Requests made in the chat are
+  answered in the chat: nothing is written on an issue. The agent asks a person's GitHub login once, to name them on
+  the pull request.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
   ports. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
   [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet

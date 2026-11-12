@@ -1,10 +1,11 @@
+import type { Closed } from "../workitems.ts";
 import type { Trigger } from "./decide.ts";
 
 /** What a GitHub delivery asks of the agent. */
 export type GitHubEvent =
   | { readonly kind: "comment"; readonly repo: string; readonly trigger: Trigger }
   /** The issue or its pull request was closed: its work item is over. */
-  | { readonly kind: "closed"; readonly repo: string; readonly issue: number }
+  | { readonly kind: "closed"; readonly repo: string; readonly closed: Closed }
   | { readonly kind: "ignored"; readonly reason: string };
 
 const encoder = new TextEncoder();
@@ -87,15 +88,16 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
       },
     };
   }
-  if ((name === "issues" || name === "pull_request") && action === "closed") {
-    const issue = field(payload, name === "issues" ? "issue" : "pull_request", "number");
-    // A work item's pull request is linked to its issue by the branch name.
+  if (name === "issues" && action === "closed") {
+    const issue = field(payload, "issue", "number");
+    if (typeof issue !== "number") return { kind: "ignored", reason: "malformed issues" };
+    return { kind: "closed", repo, closed: { issue } };
+  }
+  if (name === "pull_request" && action === "closed") {
+    // A work item's pull request is known by the branch it came from.
     const branch = field(payload, "pull_request", "head", "ref");
-    const fromBranch =
-      typeof branch === "string" ? /^superagent\/(\d+)$/.exec(branch)?.[1] : undefined;
-    const number = fromBranch === undefined ? issue : Number(fromBranch);
-    if (typeof number !== "number") return { kind: "ignored", reason: `malformed ${name}` };
-    return { kind: "closed", repo, issue: number };
+    if (typeof branch !== "string") return { kind: "ignored", reason: "malformed pull_request" };
+    return { kind: "closed", repo, closed: { branch } };
   }
   return { kind: "ignored", reason: `event ${name ?? "unknown"}.${String(action)}` };
 }

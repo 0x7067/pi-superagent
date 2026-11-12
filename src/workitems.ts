@@ -15,10 +15,11 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
-import type { GitHubPort } from "./github/client.ts";
+import { AUTOMATED_NOTICE, type GitHubPort } from "./github/client.ts";
 import type { WorkItemSummary, WorkStatus } from "./protocol.ts";
 import type { SuperagentConfig } from "./github/config.ts";
 import { stripMention, type Trigger } from "./github/decide.ts";
+import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import { guardExtension } from "./guard.ts";
 import type { SandboxKind, SandboxPort, SandboxProvider } from "./sandbox/port.ts";
 import {
@@ -36,12 +37,28 @@ import {
 
 export type { WorkStatus };
 
-/** One request for the worker: the comment that asked, and what it asked. */
-export type Job = { commentId: number; request: string; author: string };
+/** One request for the worker: who asked, where, and what. */
+export type Job = {
+  /** The GitHub comment that asked; a request from the chat has none. */
+  commentId?: number;
+  /** Set on a request from the chat, which has no comment to be known by. */
+  id?: string;
+  request: string;
+  /** A GitHub login for a comment, the person's display name for the chat. */
+  author: string;
+  /** GitHub login of a person who asked in the chat, to mention on the pull request. */
+  login?: string;
+};
 
-/** The agent's work on one issue: one conversation, one sandbox, one branch, at most one pull request. */
+/** What a request is known by across reruns. */
+export const jobKey = (job: Job): string => job.id ?? String(job.commentId);
+
+/** A piece of the agent's work: one conversation, one sandbox, one branch, at most one pull request. */
 export type WorkItem = {
-  issue: number;
+  /** What the item is stored under; absent on items opened for an issue, whose key is the issue number. */
+  id?: string;
+  /** The issue the work is for; work asked for in the chat has none. */
+  issue?: number;
   title: string;
   repo: string;
   baseBranch: string;
@@ -61,13 +78,29 @@ export type WorkItem = {
   error?: string;
   /** What the worker said last: its summary of the change, or its question. */
   summary?: string;
+  /** The worker has its first prompt, with the rules; later requests are follow-ups. */
+  briefed?: boolean;
   /** Comments already taken, so a redelivered webhook opens nothing twice. */
   handled: number[];
   /** Requests waiting for the worker, oldest first. */
   pending: Job[];
 };
 
-export type WorkItemsState = { maxConcurrent: number; items: Record<string, WorkItem> };
+export type WorkItemsState = {
+  maxConcurrent: number;
+  items: Record<string, WorkItem>;
+  /** Numbers the chat's work items and requests. */
+  chatSequence?: number;
+  /** GitHub login by lowercase display name, for people who ask in the chat. */
+  logins?: Record<string, string>;
+};
+
+/** The key an item is stored under, and what the main agent calls it. */
+export const itemKey = (item: WorkItem): string => item.id ?? String(item.issue);
+
+/** How an item reads in a sentence: `#7`, or `c2` for work asked for in the chat. */
+export const itemName = (item: WorkItem): string =>
+  item.issue === undefined ? itemKey(item) : `#${item.issue}`;
 
 export const WORK_ITEMS_KIND = "app.work-items";
 
@@ -83,14 +116,19 @@ export const WorkItems = defineDoc<WorkItemsState>({
 export const workItemSummaries = (items: Readonly<Record<string, WorkItem>>): WorkItemSummary[] =>
   Object.values(items)
     .map((item) => ({
+      id: itemKey(item),
       conversationId: item.conversationId,
-      issue: item.issue,
+      ...(item.issue === undefined ? {} : { issue: item.issue }),
       title: item.title,
       repo: item.repo,
       status: item.status,
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
     }))
-    .sort((left, right) => left.issue - right.issue);
+    .sort(
+      (left, right) =>
+        (left.issue ?? Number.MAX_SAFE_INTEGER) - (right.issue ?? Number.MAX_SAFE_INTEGER) ||
+        left.conversationId - right.conversationId,
+    );
 
 export type WorkItemDeps = {
   readonly github: GitHubPort;
@@ -120,13 +158,19 @@ async function commentOnce(
 ): Promise<void> {
   const existing = await github.commentBodies(issue);
   if (existing.some((comment) => comment.includes(mark))) return;
-  await github.comment(issue, `${body}\n\n${mark}`);
+  await github.comment(issue, `${AUTOMATED_NOTICE}\n\n${body}\n\n${mark}`);
 }
+
+/** Who asked, as the worker and the pull request name them. */
+const asker = (job: Job): string =>
+  job.commentId === undefined ? `${job.author} (in the chat)` : `@${job.author}`;
 
 export function workerPrompt(item: WorkItem, job: Job): string {
   return [
     `You are pi-superagent, working unattended on GitHub repository ${item.repo}.`,
-    `Work item from issue #${item.issue} ("${item.title}"), requested by @${job.author}:`,
+    item.issue === undefined
+      ? `Work item "${item.title}", requested by ${job.author} in the chat:`
+      : `Work item from issue #${item.issue} ("${item.title}"), requested by ${asker(job)}:`,
     "",
     job.request,
     "",
@@ -140,15 +184,26 @@ export function workerPrompt(item: WorkItem, job: Job): string {
     "- Run the project's tests/typecheck if they exist. Commit your work with clear messages (git add + git commit). Do NOT push; the harness pushes and opens the PR.",
     "- Never touch credentials, never use sudo.",
     "- If the request is unclear or needs a human decision, make no commits and reply with one short question.",
-    "- End with a 2-5 line summary of what you changed and how you verified it. That summary is posted to the PR.",
+    "- End with a 2-5 line summary of what you changed and how you verified it. That summary is posted to the PR, which the harness opens after you finish: leave pushing and the PR out of it.",
   ].join("\n");
 }
 
 const REPORT_MAX_CHARS = 500;
 
+/** First line of a pull request: who asked for the work, and where. */
+const requestLine = (item: WorkItem, job: Job): string =>
+  item.issue !== undefined && job.commentId !== undefined
+    ? `Requested by @${job.author} in #${item.issue}.`
+    : `Requested by ${job.login === undefined ? job.author : `@${job.login}`} in the chat` +
+      `${item.issue === undefined ? "" : ` for #${item.issue}`}:\n\n` +
+      job.request
+        .split("\n")
+        .map((line) => `> ${line}`)
+        .join("\n");
+
 /** One line for the main agent on how a request ended. */
 export function outcomeReport(item: WorkItem): string {
-  const heading = `[work item #${item.issue} "${item.title}"]`;
+  const heading = `[work item ${itemName(item)} "${item.title}"]`;
   switch (item.status) {
     case "done":
       return `${heading} ready for review: ${item.prUrl ?? "no pull request"}`;
@@ -163,7 +218,7 @@ export function outcomeReport(item: WorkItem): string {
 
 export const followUpPrompt = (item: WorkItem, job: Job): string =>
   [
-    `Follow-up from @${job.author} on issue #${item.issue}:`,
+    `Follow-up from ${asker(job)} on ${item.issue === undefined ? `"${item.title}"` : `issue #${item.issue}`}:`,
     "",
     job.request,
     "",
@@ -184,7 +239,11 @@ type RunState =
       error?: string;
       summary?: string;
     }
-  | { phase: "report"; commentId: number; report: string };
+  | { phase: "report"; commentId?: number; key?: string; report: string };
+
+/** What a run task works on: `id`, or `issue` on tasks started before items had ids. */
+type RunInput = { issue?: number; id?: string };
+const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
 
 type WorkItemState = { maxConcurrent: number; items: Record<string, WorkItem> };
 
@@ -247,7 +306,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * and open or update the pull request, reply. Every phase ends in a checkpoint and every outside effect is looked up
    * before it is made, so a rerun after a restart converges on one comment, one branch and one pull request.
    */
-  const WorkItemRun = defineTask<{ issue: number }, RunState, null>({
+  const WorkItemRun = defineTask<RunInput, RunState, null>({
     name: "app.work-item-run",
     version: 1,
     initial: () => ({ phase: "take" }),
@@ -255,7 +314,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
       take: (task, runtime, context) =>
         runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
-          const item = state.items[task.input.issue];
+          const item = state.items[keyOf(task.input)];
           const job = item?.status === "running" ? item.pending.shift() : undefined;
           if (item === undefined || job === undefined) {
             await promote(tx, state);
@@ -268,7 +327,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const { job } = task.state.checkpoint as Extract<RunState, { phase: "ack" }>;
         try {
           // A reaction on the comment that asked: seen, without adding to the thread.
-          await need().github.react(job.commentId, "eyes");
+          if (job.commentId !== undefined) await need().github.react(job.commentId, "eyes");
         } catch (error) {
           await runtime.commit(() => failed(job, error), context);
           return;
@@ -281,7 +340,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
       prepare: async (task, runtime, context) => {
         const { job } = task.state.checkpoint as Extract<RunState, { phase: "prepare" }>;
-        const item = (await runtime.snapshot(WorkItems, context))?.items[task.input.issue];
+        const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
         let baseSha = item.baseSha;
         if (!item.prepared) {
@@ -320,7 +379,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           }
         }
         await runtime.commit(async (tx) => {
-          const current = (await tx.doc(WorkItems)).items[task.input.issue];
+          const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
             current.prepared = true;
             if (baseSha !== undefined) current.baseSha = baseSha;
@@ -331,11 +390,15 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
       run: async (task, runtime, context) => {
         const { job } = task.state.checkpoint as Extract<RunState, { phase: "run" }>;
-        const item = (await runtime.snapshot(WorkItems, context))?.items[task.input.issue];
+        const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         const worker =
           item === undefined ? undefined : await runtime.conversation(item.conversationId, context);
         if (item === undefined || worker === undefined) return runtime.commit(() => done, context);
-        const first = item.pushedSha === undefined && item.handled[0] === job.commentId;
+        // Items opened before `briefed` existed are briefed by the comment that opened them.
+        const first =
+          item.briefed !== true &&
+          item.pushedSha === undefined &&
+          (item.handled.length === 0 || item.handled[0] === job.commentId);
         const settled = await (
           await worker.submit(
             {
@@ -343,7 +406,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               content: first ? workerPrompt(item, job) : followUpPrompt(item, job),
               whenBusy: "followUp",
               // One submission per comment, however often this phase reruns.
-              requestId: `work-item:${job.commentId}`,
+              requestId: `work-item:${jobKey(job)}`,
             },
             context,
           )
@@ -352,6 +415,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (settled.status !== "done" || settled.type !== "input") {
             return failed(job, `the worker did not answer (${settled.status})`);
           }
+          const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+          if (current !== undefined) current.briefed = true;
           const answer = await tx.entry(AssistantEntry, settled.answer);
           const summary = tail(textOf(answer?.model?.[0] as AssistantMessage | undefined).trim());
           return { status: "running", checkpoint: { phase: "publish", job, summary } };
@@ -360,7 +425,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
       publish: async (task, runtime, context) => {
         const { job, summary } = task.state.checkpoint as Extract<RunState, { phase: "publish" }>;
-        const item = (await runtime.snapshot(WorkItems, context))?.items[task.input.issue];
+        const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
         let head: string;
         let prUrl: string | undefined;
@@ -399,7 +464,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               base: item.baseBranch,
               title: `[superagent] ${item.title}`.slice(0, 120),
               body:
-                `Requested by @${job.author} in #${item.issue}.\n\n${summary}\n\n---\n` +
+                `${AUTOMATED_NOTICE}\n\n${requestLine(item, job)}\n\n${summary}\n\n---\n` +
                 "_Opened by pi-superagent._",
             }));
         } catch (error) {
@@ -408,7 +473,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         }
         const updated = item.prUrl !== undefined;
         await runtime.commit(async (tx) => {
-          const current = (await tx.doc(WorkItems)).items[task.input.issue];
+          const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
             current.pushedSha = head;
             current.prUrl = prUrl;
@@ -428,13 +493,20 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
       reply: async (task, runtime, context) => {
         const reply = task.state.checkpoint as Extract<RunState, { phase: "reply" }>;
-        const item = (await runtime.snapshot(WorkItems, context))?.items[task.input.issue];
-        if (item !== undefined && item.status !== "closed") {
+        const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
+        // The answer goes where the request was made: a request from the chat gets none on GitHub.
+        const commentId = reply.job.commentId;
+        if (
+          item !== undefined &&
+          item.status !== "closed" &&
+          item.issue !== undefined &&
+          commentId !== undefined
+        ) {
           try {
             await commentOnce(
               need().github,
-              task.input.issue,
-              marker("result", reply.job.commentId),
+              item.issue,
+              marker("result", commentId),
               reply.message,
             );
           } catch (error) {
@@ -444,7 +516,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         }
         await runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
-          const current = state.items[task.input.issue];
+          const current = state.items[keyOf(task.input)];
           if (current === undefined || current.status === "closed") {
             await promote(tx, state);
             return done;
@@ -461,7 +533,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             status: "running",
             checkpoint: {
               phase: "report",
-              commentId: reply.job.commentId,
+              key: jobKey(reply.job),
               report: outcomeReport(current),
             },
           };
@@ -470,11 +542,17 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
       // The main conversation hears of an outcome once: a person can use the result or must act.
       report: async (task, runtime, context) => {
-        const { commentId, report } = task.state.checkpoint as Extract<
+        const { commentId, key, report } = task.state.checkpoint as Extract<
           RunState,
           { phase: "report" }
         >;
-        await wake(runtime, ROOT_CONVERSATION_ID, report, `work-item-report:${commentId}`, context);
+        await wake(
+          runtime,
+          ROOT_CONVERSATION_ID,
+          report,
+          `work-item-report:${key ?? commentId}`,
+          context,
+        );
         await runtime.commit(() => done, context);
       },
     },
@@ -492,7 +570,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
       running++;
       await tx.createTask(
         WorkItemRun,
-        { issue: item.issue },
+        { id: itemKey(item) },
         { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
       );
     }
@@ -502,6 +580,75 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 }
 
 export type DispatchResult = "opened" | "continued" | "duplicate" | "dry-run";
+
+/** Where and how a new work item runs: the part of `.pi/superagent.yml` an item keeps. */
+type Placement = Pick<SuperagentConfig, "repo" | "baseBranch" | "sandbox" | "maxConcurrent">;
+
+/**
+ * The open work item under `key`, made now when there is none: a worker conversation with its own sandbox. A closed
+ * item is replaced, and keeps the comments it took.
+ */
+async function openItem(
+  tx: Tx,
+  state: WorkItemsState,
+  deps: Pick<WorkItemDeps, "workerModel" | "sessionKey">,
+  placement: Placement,
+  spec: { key: string; issue?: number; title: string; branch: string },
+): Promise<{ item: WorkItem; opened: boolean }> {
+  state.maxConcurrent = placement.maxConcurrent;
+  const existing = state.items[spec.key];
+  if (existing !== undefined && existing.status !== "closed") {
+    return { item: existing, opened: false };
+  }
+  const anchor = await tx.createTask(Anchor, null, {
+    ...BACKGROUND,
+    conversationId: ROOT_CONVERSATION_ID,
+  });
+  const worker = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
+  await configure(tx, worker.id, {
+    model: deps.workerModel,
+    extensions: [codingExtension, guardExtension],
+    tools: codingTools,
+    instructions: null,
+  });
+  const sandboxId = `${deps.sessionKey}-${worker.id}`;
+  const assignment = await tx.doc(SandboxAssignment, worker.id);
+  assignment.id = sandboxId;
+  assignment.kind = placement.sandbox;
+  state.items[spec.key] = {
+    ...(spec.issue === undefined ? { id: spec.key } : { issue: spec.issue }),
+    title: spec.title,
+    repo: placement.repo,
+    baseBranch: placement.baseBranch,
+    branch: spec.branch,
+    conversationId: worker.id,
+    sandboxId,
+    sandbox: placement.sandbox,
+    status: "queued",
+    prepared: false,
+    // A reopened issue keeps the comments its closed work item took.
+    handled: [...(existing?.handled ?? [])],
+    pending: [],
+  };
+  // Later changes must go through the document's draft, not the object just stored in it.
+  return { item: state.items[spec.key]!, opened: true };
+}
+
+/** Adds a request to an item's queue and starts the item unless it is already running. */
+async function enqueue(
+  tx: Tx,
+  state: WorkItemsState,
+  promote: WorkItemExtension["promote"],
+  item: WorkItem,
+  job: Job,
+): Promise<void> {
+  item.pending.push(job);
+  // A running item takes the new request when its current one is answered.
+  if (item.status !== "running") {
+    item.status = "queued";
+    await promote(tx, state);
+  }
+}
 
 /**
  * Records a triggering comment and starts work on it. One work item per issue while it is open: a later comment
@@ -521,84 +668,65 @@ export async function dispatchWorkItem(
   harness.resume();
   return harness.commit(async (tx) => {
     const state = await tx.doc(WorkItems);
-    state.maxConcurrent = config.maxConcurrent;
-    let item = state.items[trigger.issue];
-    if (item?.handled.includes(trigger.commentId) === true) return "duplicate";
-
-    const opened = item === undefined || item.status === "closed";
-    if (item === undefined || item.status === "closed") {
-      const anchor = await tx.createTask(Anchor, null, {
-        ...BACKGROUND,
-        conversationId: ROOT_CONVERSATION_ID,
-      });
-      const worker = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
-      await configure(tx, worker.id, {
-        model: deps.workerModel,
-        extensions: [codingExtension, guardExtension],
-        tools: codingTools,
-        instructions: null,
-      });
-      const sandboxId = `${deps.sessionKey}-${worker.id}`;
-      const assignment = await tx.doc(SandboxAssignment, worker.id);
-      assignment.id = sandboxId;
-      assignment.kind = config.sandbox;
-      item = {
-        issue: trigger.issue,
-        title: trigger.title,
-        repo: config.repo,
-        baseBranch: config.baseBranch,
-        branch: `superagent/${trigger.issue}`,
-        conversationId: worker.id,
-        sandboxId,
-        sandbox: config.sandbox,
-        status: "queued",
-        prepared: false,
-        // A reopened issue keeps the comments its closed work item took.
-        handled: [...(item?.handled ?? [])],
-        pending: [],
-      };
-      state.items[trigger.issue] = item;
-      // Later changes must go through the document's draft, not the object just stored in it.
-      item = state.items[trigger.issue]!;
+    if (state.items[trigger.issue]?.handled.includes(trigger.commentId) === true) {
+      return "duplicate";
     }
+    const { item, opened } = await openItem(tx, state, deps, config, {
+      key: String(trigger.issue),
+      issue: trigger.issue,
+      title: trigger.title,
+      branch: `superagent/${trigger.issue}`,
+    });
     item.handled.push(trigger.commentId);
-    item.pending.push({
+    const job: Job = {
       commentId: trigger.commentId,
       request: stripMention(trigger.body, config.mention) || trigger.title,
       author: trigger.author,
-    });
-    if (config.dryRun) return "dry-run";
-    // A running item takes the new request when its current one is answered.
-    if (item.status !== "running") {
-      item.status = "queued";
-      await workItems.promote(tx, state);
+    };
+    if (config.dryRun) {
+      item.pending.push(job);
+      return "dry-run";
     }
+    await enqueue(tx, state, workItems.promote, item, job);
     return opened ? "opened" : "continued";
   }, context);
 }
 
-/** Ends an issue's work item: stops its worker and releases its sandbox. Safe to repeat. */
+/** Which work item a GitHub close ends: the one of an issue, or the one whose pull request came from a branch. */
+export type Closed = { readonly issue: number } | { readonly branch: string };
+
+/** Marks a work item closed and empties its queue; the caller then stops its worker and releases its sandbox. */
+async function markClosed(
+  tx: Tx,
+  closed: Closed | { readonly key: string },
+): Promise<WorkItem | undefined> {
+  const items = (await tx.doc(WorkItems)).items;
+  const current =
+    "key" in closed
+      ? items[closed.key]
+      : "issue" in closed
+        ? items[closed.issue]
+        : Object.values(items).find(
+            (candidate) => candidate.branch === closed.branch && candidate.status !== "closed",
+          );
+  if (current === undefined) return undefined;
+  current.status = "closed";
+  current.pending = [];
+  return { ...current };
+}
+
+/** Ends a work item: stops its worker and releases its sandbox. Safe to repeat. */
 export async function closeWorkItem(
   harness: Harness,
   sandboxes: SandboxProvider | undefined,
-  issue: number,
+  closed: Closed,
   context: Context,
-): Promise<boolean> {
-  const item = await harness.commit(async (tx) => {
-    const current = (await tx.doc(WorkItems)).items[issue];
-    if (current === undefined) return undefined;
-    current.status = "closed";
-    current.pending = [];
-    return {
-      conversationId: current.conversationId,
-      sandboxId: current.sandboxId,
-      sandbox: current.sandbox,
-    };
-  }, context);
-  if (item === undefined) return false;
+): Promise<WorkItem | undefined> {
+  const item = await harness.commit((tx) => markClosed(tx, closed), context);
+  if (item === undefined) return undefined;
   await (await harness.conversation(item.conversationId, context))?.abort(context);
-  await sandboxes?.(item.sandboxId, item.sandbox).destroy(`issue #${issue} closed`);
-  return true;
+  await sandboxes?.(item.sandboxId, item.sandbox).destroy(`work item ${itemName(item)} closed`);
+  return item;
 }
 
 const LOG_DEFAULT_CHARS = 4000;
@@ -611,34 +739,53 @@ type CallContext = Parameters<ToolRegistration["execute"]>[2];
 
 const describeItem = (item: WorkItem): string =>
   [
-    `#${item.issue} "${item.title}": ${item.status}`,
+    `${itemName(item)} "${item.title}": ${item.status}`,
     `branch ${item.branch}`,
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [`${item.pending.length} request(s) waiting`]),
     ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
   ].join(" · ");
 
+const ITEM_ID = str({
+  description: "The work item, as work_items names it: 7 or #7 for an issue, c2 for chat work",
+});
+
 /**
- * What the main agent of the repository's session has for its work: tools to read the work items, and its role.
- * It routes and relays; the worker of each item reads the sources, decides and verifies.
+ * What the main agent of the repository's session has for its work: tools to read the work items, look at the work,
+ * and pass on what a person asks. It routes and relays; the worker of each item decides, implements and verifies.
  */
-export function createRepositoryExtension(github: GitHubPort | undefined): {
+export function createRepositoryExtension(options: {
+  readonly github: GitHubPort | undefined;
+  readonly deps: WorkItemDeps | undefined;
+  readonly promote: WorkItemExtension["promote"];
+}): {
   readonly extension: Extension;
   readonly tools: readonly ToolRegistration[];
 } {
   const hub = (): GitHubPort => {
-    if (github === undefined) throw new Error("GitHub is not configured for this session");
-    return github;
+    if (options.github === undefined) throw new Error("GitHub is not configured for this session");
+    return options.github;
   };
-  const itemOf = async (api: ToolApi, issue: number, context: CallContext): Promise<WorkItem> => {
-    const item = (await api.snapshot(WorkItems, context))?.items[issue];
-    if (item === undefined) throw new Error(`no work item for issue #${issue}`);
+  const need = (): WorkItemDeps => {
+    if (options.deps === undefined)
+      throw new Error("Work items are not configured for this session");
+    return options.deps;
+  };
+  const keyFrom = (id: string): string => id.trim().replace(/^#/, "");
+  const itemOf = async (api: ToolApi, id: string, context: CallContext): Promise<WorkItem> => {
+    const item = (await api.snapshot(WorkItems, context))?.items[keyFrom(id)];
+    if (item === undefined) throw new Error(`no work item ${id}`);
     return item;
   };
+  const pullNumber = (item: WorkItem): number | undefined => {
+    const number = Number(/\/pull\/(\d+)$/.exec(item.prUrl ?? "")?.[1]);
+    return Number.isInteger(number) ? number : undefined;
+  };
+
   const listTool: ToolRegistration = {
     name: "work_items",
     description:
-      "List this repository's work items: issue, title, status, pull request and waiting requests.",
+      "List this repository's work items: name, title, status, branch, pull request and waiting requests.",
     parameters: obj({}),
     replay: "safe",
     execute: async (_args, api, context) => {
@@ -653,7 +800,7 @@ export function createRepositoryExtension(github: GitHubPort | undefined): {
       "Read what one work item's worker last reported (its summary or its question), or (log=true) the tail of its " +
       "transcript. Output is truncated; only request logs when the summary does not answer the question.",
     parameters: obj({
-      issue: int({ description: "The issue number of the work item", minimum: 1 }),
+      id: ITEM_ID,
       log: opt(bool()),
       maxChars: opt(
         int({ description: `default ${LOG_DEFAULT_CHARS}, max ${LOG_MAX_CHARS}`, minimum: 1 }),
@@ -661,8 +808,8 @@ export function createRepositoryExtension(github: GitHubPort | undefined): {
     }),
     replay: "safe",
     execute: async (args, api, context) => {
-      const { issue, log, maxChars } = args as { issue: number; log?: boolean; maxChars?: number };
-      const item = await itemOf(api, issue, context);
+      const { id, log, maxChars } = args as { id: string; log?: boolean; maxChars?: number };
+      const item = await itemOf(api, id, context);
       const max = Math.min(LOG_MAX_CHARS, maxChars ?? LOG_DEFAULT_CHARS);
       if (log === true) return text(await transcriptTail(api, item.conversationId, max, context));
       return text(
@@ -680,18 +827,17 @@ export function createRepositoryExtension(github: GitHubPort | undefined): {
       "Look at the work itself: a work item's pull request as it stands on GitHub now (state, description, size, " +
       "check results) and its diff. The diff is truncated to maxChars; read single files with repository_file.",
     parameters: obj({
-      issue: int({ description: "The issue number of the work item", minimum: 1 }),
+      id: ITEM_ID,
       maxChars: opt(
         int({ description: `default ${LOG_DEFAULT_CHARS}, max ${LOG_MAX_CHARS}`, minimum: 1 }),
       ),
     }),
     replay: "safe",
     execute: async (args, api, context) => {
-      const { issue, maxChars } = args as { issue: number; maxChars?: number };
-      const item = await itemOf(api, issue, context);
-      const number = Number(/\/pull\/(\d+)$/.exec(item.prUrl ?? "")?.[1]);
-      if (!Number.isInteger(number))
-        return text(`${describeItem(item)}\n\nIt has no pull request.`);
+      const { id, maxChars } = args as { id: string; maxChars?: number };
+      const item = await itemOf(api, id, context);
+      const number = pullNumber(item);
+      if (number === undefined) return text(`${describeItem(item)}\n\nIt has no pull request.`);
       const pull = await hub().pullRequest(number);
       if (pull === null) return text(`${describeItem(item)}\n\nIts pull request no longer exists.`);
       const max = Math.min(LOG_MAX_CHARS, maxChars ?? LOG_DEFAULT_CHARS);
@@ -733,7 +879,165 @@ export function createRepositoryExtension(github: GitHubPort | undefined): {
     },
   };
 
-  const tools = [listTool, resultTool, changesTool, fileTool];
+  /** A request from the chat, numbered so a rerun of the call that made it is recognized. */
+  const chatJob = (
+    state: WorkItemsState,
+    request: string,
+    person: string,
+    taskId: unknown,
+  ): Job => {
+    const login = state.logins?.[person.toLowerCase()];
+    return {
+      id: `chat-${String(taskId)}`,
+      request,
+      author: person,
+      ...(login === undefined || login === "" ? {} : { login }),
+    };
+  };
+
+  const startTool: ToolRegistration = {
+    name: "work_item_start",
+    description:
+      "Start work a person asked for in this chat: on an existing issue (give its number), or on a request of " +
+      "their own (give a short title), which becomes a branch and a pull request without an issue. The first " +
+      "time a person starts work, ask for their GitHub login once and pass it as githubLogin; it is remembered. " +
+      "Returns at once; the outcome arrives later as a [work item …] message.",
+    parameters: obj({
+      request: str({
+        description:
+          "What to do, in the person's words, complete enough for a worker who sees nothing else",
+      }),
+      requestedBy: str({ description: "Display name of the person who asked" }),
+      issue: opt(int({ description: "Issue number, to work on an existing issue", minimum: 1 })),
+      title: opt(str({ description: "Short title, for work without an issue" })),
+      githubLogin: opt(
+        str({
+          description: "The person's GitHub login, when not yet known; 'none' if they have none",
+        }),
+      ),
+    }),
+    // A rerun finds the request the first run queued, by the id of the task that called.
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const { request, requestedBy, issue, title, githubLogin } = args as {
+        request: string;
+        requestedBy: string;
+        issue?: number;
+        title?: string;
+        githubLogin?: string;
+      };
+      const deps = need();
+      const file = await hub().readFile(CONFIG_PATH);
+      if (file === null) throw new Error(`the repository has no ${CONFIG_PATH}`);
+      const config = parseConfig(file);
+      const issueTitle = issue === undefined ? undefined : await hub().issueTitle(issue);
+      if (issue !== undefined && issueTitle === null) throw new Error(`no issue #${issue}`);
+      const heading = issueTitle ?? title?.trim();
+      if (heading === undefined || heading === "") {
+        throw new Error("give an issue number, or a title for work without an issue");
+      }
+      return text(
+        await api.commit(async (tx) => {
+          const state = await tx.doc(WorkItems);
+          const person = requestedBy.trim().toLowerCase();
+          if (githubLogin !== undefined && githubLogin.trim() !== "") {
+            const login = githubLogin.trim().replace(/^@/, "");
+            // Assign the map before writing into it: the document's draft tracks what is read back from it.
+            if (state.logins === undefined) state.logins = {};
+            state.logins[person] = login.toLowerCase() === "none" ? "" : login;
+          }
+          if (state.logins?.[person] === undefined) {
+            return `Not started. Ask ${requestedBy} for their GitHub login once, then call again with githubLogin.`;
+          }
+          const job = chatJob(state, request, requestedBy.trim(), api.taskId);
+          const key = issue === undefined ? undefined : String(issue);
+          const known = Object.values(state.items).find((item) =>
+            item.pending.some((pending) => pending.id === job.id),
+          );
+          if (known !== undefined) return `Started ${itemName(known)} "${known.title}".`;
+          let spec: Parameters<typeof openItem>[4];
+          if (key === undefined) {
+            const number = (state.chatSequence ?? 0) + 1;
+            state.chatSequence = number;
+            spec = { key: `c${number}`, title: heading, branch: `superagent/chat-${number}` };
+          } else {
+            spec = { key, issue: issue!, title: heading, branch: `superagent/${key}` };
+          }
+          const { item, opened } = await openItem(tx, state, deps, config, spec);
+          if (config.dryRun) {
+            item.pending.push(job);
+            return `Recorded ${itemName(item)} only: ${CONFIG_PATH} has dryRun on, so no worker runs.`;
+          }
+          await enqueue(tx, state, options.promote, item, job);
+          return `${opened ? "Started" : "Added the request to"} ${itemName(item)} "${item.title}".`;
+        }, context),
+      );
+    },
+  };
+
+  const messageTool: ToolRegistration = {
+    name: "work_item_message",
+    description:
+      "Pass an instruction or an answer from a person in this chat to a work item's worker. It continues on the " +
+      "same branch and pull request. Returns at once; the outcome arrives later as a [work item …] message.",
+    parameters: obj({
+      id: ITEM_ID,
+      message: str({ description: "What the person said, unchanged" }),
+      requestedBy: str({ description: "Display name of the person who said it" }),
+    }),
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const { id, message, requestedBy } = args as {
+        id: string;
+        message: string;
+        requestedBy: string;
+      };
+      return text(
+        await api.commit(async (tx) => {
+          const state = await tx.doc(WorkItems);
+          const item = state.items[keyFrom(id)];
+          if (item === undefined) throw new Error(`no work item ${id}`);
+          if (item.status === "closed") {
+            return `${itemName(item)} is closed. Start new work with work_item_start.`;
+          }
+          const job = chatJob(state, message, requestedBy.trim(), api.taskId);
+          if (!item.pending.some((pending) => pending.id === job.id)) {
+            await enqueue(tx, state, options.promote, item, job);
+          }
+          return `Passed on to the worker of ${itemName(item)}.`;
+        }, context),
+      );
+    },
+  };
+
+  const dropTool: ToolRegistration = {
+    name: "work_item_drop",
+    description:
+      "Stop a work item because a person in this chat asked: its worker stops, its sandbox is released and its " +
+      "pull request is closed with the reason. An issue stays open.",
+    parameters: obj({
+      id: ITEM_ID,
+      reason: str({ description: "One sentence, shown on the pull request" }),
+    }),
+    // Closing a closed item or pull request changes nothing.
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const { id, reason } = args as { id: string; reason: string };
+      const item = await api.commit((tx) => markClosed(tx, { key: keyFrom(id) }), context);
+      if (item === undefined) throw new Error(`no work item ${id}`);
+      await (await api.conversation(item.conversationId, context))?.abort(context);
+      await options.deps
+        ?.sandboxes(item.sandboxId, item.sandbox)
+        .destroy(`work item ${itemName(item)} dropped`);
+      const number = pullNumber(item);
+      if (number !== undefined) await hub().closePullRequest(number, reason);
+      return text(
+        `Dropped ${itemName(item)}${number === undefined ? "" : ` and closed pull request #${number}`}.`,
+      );
+    },
+  };
+
+  const tools = [listTool, resultTool, changesTool, fileTool, startTool, messageTool, dropTool];
   const extension = defineExtension({
     name: "repository",
     tools,
@@ -744,13 +1048,17 @@ export function createRepositoryExtension(github: GitHubPort | undefined): {
           "This session serves one GitHub repository. Its work items run in their own conversations, each with a " +
           "worker that reads the sources, decides, implements and verifies. You route and relay, and you can look " +
           "at the work yourself; you change nothing in the repository.\n" +
-          "- A message starting with [work item #N …] is a report that a request ended. Tell the person in one " +
+          "- A message starting with [work item …] is a report that a request ended. Tell the person in one " +
           "sentence, with the pull request link when there is one. Pass a worker's question on unchanged. Say " +
           "plainly when work failed.\n" +
           "- Answer questions about the work by looking at it. work_items lists the items; work_item_changes shows a " +
           "pull request with its checks and diff; repository_file reads a file at any branch; work_item_result " +
           "gives the worker's own account, and its transcript with log=true. Find the answer before saying you " +
           "cannot tell. Do not poll: reports arrive on their own.\n" +
+          "- When a person asks for work, start it with work_item_start and confirm once, in one sentence that " +
+          "names what will be made. When they answer a worker's question or want running work changed, pass " +
+          "their words on with work_item_message. When they want work stopped, use work_item_drop. Act only on " +
+          "what a person in this chat asked; never start or stop work on your own.\n" +
           "- Speak only when a person must act or can use a result.",
         { tag: false },
       ),
