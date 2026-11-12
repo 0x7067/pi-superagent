@@ -88,6 +88,24 @@ describe("sandbox execution environment", () => {
     ]);
   });
 
+  it("gives every command its secret variables and masks them in the output", async () => {
+    const sandboxes = new MemorySandboxes();
+    sandboxes.run = () => ({ exitCode: 0, stdout: "token ghp_abc123\n", stderr: "ghp_abc123!\n" });
+    const env = new SandboxExecutionEnv(sandboxes.provider("box"), undefined, {
+      GH_TOKEN: "ghp_abc123",
+    });
+    const output: string[] = [];
+
+    await env.exec(
+      "gh pr view",
+      { env: { CI: "true" }, onOutput: (text) => output.push(text) },
+      context,
+    );
+
+    expect(sandboxes.calls[0]?.env).toEqual({ GH_TOKEN: "ghp_abc123", CI: "true" });
+    expect(output).toEqual(["token ***\n", "***!\n"]);
+  });
+
   it("reports a command the sandbox stopped at its deadline as a timeout", async () => {
     const sandboxes = new MemorySandboxes();
     sandboxes.run = () => ({ exitCode: 124, stdout: "", stderr: "command timed out after 1000ms" });

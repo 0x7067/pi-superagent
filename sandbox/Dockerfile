@@ -13,6 +13,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       unzip xz-utils zstd jq ripgrep procps less \
     && rm -rf /var/lib/apt/lists/*
 
+# What a worker proves its change with: a browser for screenshots, ffmpeg for video, and gh to attach both to the
+# pull request. gh comes from GitHub's own repository: `--attach` needs a recent one.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+         -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+         > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+         gh chromium ffmpeg fonts-liberation \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 
 RUN mkdir -p /root/.config/mise && cat > /root/.config/mise/config.toml <<'TOML'

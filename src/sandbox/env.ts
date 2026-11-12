@@ -48,9 +48,12 @@ export class SandboxExecutionEnv implements ExecutionEnv {
   readonly id: string;
   cwd: string;
   readonly #port: SandboxPort;
+  /** Variables every command gets. Their values are secrets: output that repeats one has it masked. */
+  readonly #env: Readonly<Record<string, string>>;
 
-  constructor(port: SandboxPort, cwd?: string) {
+  constructor(port: SandboxPort, cwd?: string, env: Readonly<Record<string, string>> = {}) {
     this.#port = port;
+    this.#env = env;
     this.id = port.id;
     this.cwd = cwd === undefined ? port.root : resolvePosixPath(port.root, cwd);
   }
@@ -207,7 +210,9 @@ export class SandboxExecutionEnv implements ExecutionEnv {
       const result = await Promise.race([
         this.#port.exec(line, {
           cwd: options?.cwd === undefined ? this.cwd : resolvePosixPath(this.cwd, options.cwd),
-          ...(options?.env === undefined ? {} : { env: options.env }),
+          ...(options?.env === undefined && Object.keys(this.#env).length === 0
+            ? {}
+            : { env: { ...this.#env, ...options?.env } }),
           // pi-durable counts the timeout in seconds.
           ...(options?.timeout === undefined ? {} : { timeoutMs: options.timeout * 1000 }),
         }),
@@ -215,8 +220,17 @@ export class SandboxExecutionEnv implements ExecutionEnv {
       ]);
       if (result === "aborted") return err(new ExecutionError("aborted", "Aborted"));
       // The sandbox returns whole output, so it reaches the tool once per stream instead of as it is written.
-      if (result.stdout !== "") options?.onOutput?.(result.stdout, context, { stream: "stdout" });
-      if (result.stderr !== "") options?.onOutput?.(result.stderr, context, { stream: "stderr" });
+      const mask = (output: string): string =>
+        Object.values(this.#env).reduce(
+          (text, secret) => (secret === "" ? text : text.replaceAll(secret, "***")),
+          output,
+        );
+      if (result.stdout !== "") {
+        options?.onOutput?.(mask(result.stdout), context, { stream: "stdout" });
+      }
+      if (result.stderr !== "") {
+        options?.onOutput?.(mask(result.stderr), context, { stream: "stderr" });
+      }
       if (options?.timeout !== undefined && result.exitCode === TIMEOUT_EXIT_CODE) {
         return err(
           new ExecutionError("timeout", `Command timed out after ${options.timeout} seconds`),
