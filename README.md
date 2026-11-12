@@ -90,7 +90,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 | `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. Only the clone and push the harness runs receive it. |
 | `GITHUB_WEBHOOK_SECRET`            | secret | Verifies GitHub's deliveries to `/api/github/webhook`.                                                         |
 | `GITHUB_REPO`, `GITHUB_BOT_LOGIN`  | var    | The one repository this deployment serves (`owner/name`) and the bot's login.                                  |
-| `MAIN_MODEL`, `WORKER_MODEL`       | var    | OpenRouter model ids of the main agent and of subagents.                                                       |
+| `MAIN_MODEL`, `WORKER_MODEL`       | var    | OpenRouter model ids of the main agent and of subagents and workers. Both think at level `high`.               |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                            |
 
 The chat API refuses every request that carries neither a valid Cloudflare Access token nor the admin token.

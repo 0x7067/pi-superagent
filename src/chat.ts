@@ -18,6 +18,7 @@ import {
   createSubagentExtensions,
   type ModelRef,
   SandboxAssignment,
+  THINKING_LEVEL,
 } from "./subagents.ts";
 import { scheduleTool } from "./tools.ts";
 import {
@@ -66,6 +67,8 @@ export type Agent = {
   readonly workItemDeps: WorkItemDeps | undefined;
   /** Names of the tools a new main conversation of this session gets. */
   readonly mainTools: readonly string[];
+  /** The thinking level a new main conversation of this session gets. */
+  readonly mainThinking: string;
   /** Gives the main conversation the agent this session's new conversations start with. */
   configureMain(tx: Tx): Promise<void>;
 };
@@ -129,7 +132,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const forRepository = config.repository === true;
   const defaultAgent = {
     model: config.mainModel ?? openrouterModel(undefined),
-    thinkingLevel: "off" as const,
+    thinkingLevel: THINKING_LEVEL,
     extensions: [chatExtension, subagents.parent, ...(forRepository ? [repository.extension] : [])],
     tools: [
       scheduleTool,
@@ -170,6 +173,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     workItems,
     workItemDeps,
     mainTools: defaultAgent.tools.map((tool) => tool.name),
+    mainThinking: defaultAgent.thinkingLevel,
     configureMain: (tx) => configure(tx, ROOT_CONVERSATION_ID, defaultAgent),
   };
 }
