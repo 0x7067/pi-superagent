@@ -75,6 +75,9 @@ class FakeGitHub implements GitHubPort {
     this.comments.set(issue, [...(this.comments.get(issue) ?? []), body]);
   };
   findPullRequest = async (branch: string) => this.pulls.get(branch)?.url ?? null;
+  /** Branches that exist on the remote, besides the base. */
+  readonly branches = new Set<string>();
+  branchExists = async (branch: string) => this.branches.has(branch);
   /** Numbers of the pull requests still in draft. */
   readonly drafts = new Set<number>();
   createPullRequest: GitHubPort["createPullRequest"] = async ({
@@ -146,6 +149,12 @@ class FakeGit {
     if (repo === undefined) return { exitCode: 128, stdout: "", stderr: "not a git repository" };
     if (call.command === "git rev-parse --abbrev-ref HEAD") return out(`${repo.branch}\n`);
     if (call.command === "git rev-parse HEAD") return out(`${repo.head}\n`);
+    const continued = /^git checkout -B (\S+) FETCH_HEAD$/.exec(call.command)?.[1];
+    if (continued !== undefined) {
+      repo.branch = continued;
+      repo.head = "remote00";
+      return out("");
+    }
     const branch = /^git checkout -b (\S+)$/.exec(call.command)?.[1];
     if (branch !== undefined) {
       repo.branch = branch;
@@ -316,6 +325,63 @@ describe("GitHub work items", () => {
         { GH_TOKEN: TOKEN },
       ]);
       expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("continues a work branch that already exists on the remote instead of restarting it from the base", async () => {
+    const w = world();
+    w.github.branches.add("superagent/7");
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+
+      const commands = w.sandboxes.calls.map((entry) => entry.command);
+      expect(commands).toContain("git fetch origin superagent/7");
+      expect(commands).toContain("git checkout -B superagent/7 FETCH_HEAD");
+      expect(commands).not.toContain("git checkout -b superagent/7");
+      expect(commands.filter((command) => command.startsWith("git push"))).toEqual([
+        "git push origin superagent/7",
+      ]);
+      // The work starts from the remote branch's tip, so what is pushed descends from it.
+      expect((await item(harness))!.baseSha).toBe("remote00");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("branches from the base when the work branch is not on the remote", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+
+      const commands = w.sandboxes.calls.map((entry) => entry.command);
+      expect(commands).toContain("git checkout -b superagent/7");
+      expect(commands.some((command) => command.includes("FETCH_HEAD"))).toBe(false);
+      expect((await item(harness))!.baseSha).toBe("base000");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("clones the work branch itself on Linux when it already exists on the remote", async () => {
+    const w = world();
+    w.github.branches.add("superagent/7");
+    w.sandboxes.onGit = (operation, sandboxId) => {
+      if (operation === "clone")
+        w.git.repos.set(sandboxId, { branch: "superagent/7", head: "remote00", commits: 0 });
+    };
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger(), config("sandbox: linux"));
+      await settle(harness);
+
+      expect(w.sandboxes.gitCalls[0]).toBe("clone acme/widgets superagent/7 -> /workspace/repo");
+      expect((await item(harness))!.baseSha).toBe("remote00");
     } finally {
       await harness.close(context);
     }
