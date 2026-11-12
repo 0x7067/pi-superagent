@@ -23,6 +23,8 @@ import { usePiSession } from "./usePiSession.ts";
 interface ChatSessionProps {
   readonly sessionId: string;
   readonly username: string;
+  /** Where the session's state comes from; the fixture page passes fixed data. */
+  readonly useSession?: typeof usePiSession;
 }
 
 const workStatusLabel: Record<WorkStatus, string> = {
@@ -72,9 +74,9 @@ const conversationIdFromLocation = (): number | undefined => {
   return Number.isSafeInteger(id) && id > 0 ? id : undefined;
 };
 
-export function ChatSession({ sessionId, username }: ChatSessionProps) {
+export function ChatSession({ sessionId, username, useSession = usePiSession }: ChatSessionProps) {
   const [initialConversationId] = useState(conversationIdFromLocation);
-  const session = usePiSession(sessionId, username, initialConversationId);
+  const session = useSession(sessionId, username, initialConversationId);
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);

@@ -105,6 +105,10 @@ cp .dev.vars.example .dev.vars   # fill in the secrets
 pnpm dev
 ```
 
+In development, `/fixture` shows the session workspace over fixed data, with every state a real session only
+reaches now and then (a work item that needs you, a failed run, proposals, running tools); `/fixture?state=offline`
+shows a lost connection. The production build leaves the page out.
+
 ## Deploy
 
 Both Workers need the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers).
