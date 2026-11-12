@@ -53,6 +53,13 @@ const conversationLabel = (
   return `Conversation (id: ${id})`;
 };
 
+// What waits for a person leads the list, after the main conversation; the rest keeps the session's order.
+const attentionRank = (id: number, status: WorkStatus | undefined): number => {
+  if (id === ROOT_CONVERSATION_ID) return 0;
+  if (status === "needs-human") return 1;
+  return status === "failed" ? 2 : 3;
+};
+
 const statusLabel = {
   connecting: "Connecting",
   connected: "Connected",
@@ -111,6 +118,13 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
     }
     await session.submitPrompt(ROOT_CONVERSATION_ID, `Start work on issue #${issue}.`);
   };
+  const listedConversations = session.conversations
+    .map((conversation) => ({
+      conversation,
+      rank: attentionRank(conversation.id, workItems.get(conversation.id)?.status),
+    }))
+    .sort((left, right) => left.rank - right.rank)
+    .map(({ conversation }) => conversation);
   const activeWorkItem =
     activeConversationId === undefined ? undefined : workItems.get(activeConversationId);
   const activityCount = Object.keys(session.activity?.tasks ?? {}).length;
@@ -302,7 +316,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
           <p className="participant-name">
             Joining as <strong>{username}</strong>
           </p>
-          <p className="connection-status" role="status">
+          <p className={`connection-status connection-status--${session.status}`} role="status">
             {statusLabel[session.status]}
           </p>
         </header>
@@ -316,7 +330,12 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
         <nav className="conversation-navigation" aria-labelledby="conversations-heading">
           <div className="conversation-navigation-header">
             <h2 id="conversations-heading">Conversations</h2>
-            <button type="button" onClick={session.createConversation} disabled={!isConnected}>
+            <button
+              className="btn"
+              type="button"
+              onClick={session.createConversation}
+              disabled={!isConnected}
+            >
               New conversation
             </button>
           </div>
@@ -325,7 +344,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
               <p className="conversation-list-empty">No conversations yet.</p>
             ) : (
               <ul>
-                {session.conversations.map((conversation) => (
+                {listedConversations.map((conversation) => (
                   <li key={conversation.id}>
                     <a
                       href={`?conversation=${conversation.id}`}
@@ -356,6 +375,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
                   </strong>
                   <p>{proposal.plan}</p>
                   <button
+                    className="btn"
                     type="button"
                     disabled={!isConnected || proposal.issue === undefined}
                     onClick={() =>
@@ -373,7 +393,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
 
       <main className="conversation-view">
         <header className="conversation-header">
-          <div className="conversation-titlebar">
+          <div className="conversation-title-row">
             <h2 ref={conversationHeadingRef} id="transcript-heading" tabIndex={-1}>
               {activeSummary === undefined
                 ? "Conversation"
@@ -381,7 +401,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
             </h2>
             <button
               ref={activityToggleRef}
-              className="activity-toggle"
+              className="btn activity-toggle"
               type="button"
               aria-controls="activity-panel"
               aria-expanded={activityOpen}
@@ -394,20 +414,14 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
             <p className="work-item-links">
               <WorkItemStatus workItem={activeWorkItem} />
               {activeWorkItem.issue === undefined ? null : (
-                <>
-                  {" "}
-                  <a
-                    href={`https://github.com/${activeWorkItem.repo}/issues/${activeWorkItem.issue}`}
-                  >
-                    Issue #{activeWorkItem.issue}
-                  </a>
-                </>
+                <a
+                  href={`https://github.com/${activeWorkItem.repo}/issues/${activeWorkItem.issue}`}
+                >
+                  Issue #{activeWorkItem.issue}
+                </a>
               )}
               {activeWorkItem.prUrl === undefined ? null : (
-                <>
-                  {" · "}
-                  <a href={activeWorkItem.prUrl}>Pull request</a>
-                </>
+                <a href={activeWorkItem.prUrl}>Pull request</a>
               )}
             </p>
           )}
@@ -538,7 +552,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
             aria-keyshortcuts="Meta+Enter Control+Enter"
             disabled={!isConnected || activeConversationId === undefined}
           />
-          <button type="submit" disabled={!canSubmit}>
+          <button className="btn btn--ink" type="submit" disabled={!canSubmit}>
             {submitting ? "Sending…" : "Send"}
           </button>
           <p className="typing-indicator" aria-live="polite">

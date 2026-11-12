@@ -34,7 +34,7 @@ export function App() {
   }
 
   return (
-    <main>
+    <main className="page page--single">
       <h1>Page not found</h1>
       <p>
         <a href="/">Return to the landing page</a>
@@ -120,39 +120,17 @@ function LandingPage() {
   };
 
   return (
-    <main>
-      <header>
+    <main className="page">
+      <header className="page-header">
         <h1>pi-superagent</h1>
         <p>Chat with the agent, and watch the work it does on your repository.</p>
       </header>
-      <section aria-labelledby="create-session-heading">
-        <h2 id="create-session-heading">Start a session</h2>
-        <p>Create an isolated durable session, send messages, and fork its transcript.</p>
-        <form onSubmit={createSession}>
-          <p>
-            <label htmlFor="username">Display name</label>{" "}
-            <input
-              id="username"
-              name="username"
-              value={username}
-              maxLength={MAX_USERNAME_CHARACTERS}
-              autoComplete="nickname"
-              required
-              onChange={(event) => setUsername(event.currentTarget.value)}
-            />
-          </p>
-          <button type="submit" disabled={creating}>
-            {creating ? "Creating session…" : "Create session"}
-          </button>
-        </form>
-        {error === undefined ? null : <p role="alert">{error}</p>}
-      </section>
-      <section aria-labelledby="sessions-heading">
+      <section className="page-sessions" aria-labelledby="sessions-heading">
         <h2 id="sessions-heading">Sessions</h2>
         {sessions === undefined ? (
-          <p>Loading sessions…</p>
+          <p className="page-note">Loading sessions…</p>
         ) : sessions.length === 0 ? (
-          <p>No sessions yet.</p>
+          <p className="page-note">No sessions yet.</p>
         ) : (
           <ul className="session-list">
             {sessions.map((session) => (
@@ -162,6 +140,30 @@ function LandingPage() {
               </li>
             ))}
           </ul>
+        )}
+      </section>
+      <section className="page-start" aria-labelledby="create-session-heading">
+        <h2 id="create-session-heading">Start a session</h2>
+        <p>Create an isolated durable session, send messages, and fork its transcript.</p>
+        <form className="name-form" onSubmit={createSession}>
+          <label htmlFor="username">Display name</label>
+          <input
+            id="username"
+            name="username"
+            value={username}
+            maxLength={MAX_USERNAME_CHARACTERS}
+            autoComplete="nickname"
+            required
+            onChange={(event) => setUsername(event.currentTarget.value)}
+          />
+          <button className="btn btn--ink" type="submit" disabled={creating}>
+            {creating ? "Creating session…" : "Create session"}
+          </button>
+        </form>
+        {error === undefined ? null : (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
         )}
       </section>
     </main>
@@ -191,8 +193,10 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
   if (username !== undefined) return <ChatSession sessionId={sessionId} username={username} />;
   if (identifying) {
     return (
-      <main>
-        <p role="status">Opening session…</p>
+      <main className="page page--single">
+        <p className="page-note" role="status">
+          Opening session…
+        </p>
       </main>
     );
   }
@@ -208,30 +212,34 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
   };
 
   return (
-    <main>
-      <header>
+    <main className="page page--single">
+      <header className="page-header">
         <h1>pi-superagent</h1>
         <p>Choose the name others in this session see you as.</p>
       </header>
-      <section aria-labelledby="join-session-heading">
+      <section className="page-start" aria-labelledby="join-session-heading">
         <h2 id="join-session-heading">Join session</h2>
-        <form onSubmit={join}>
-          <p>
-            <label htmlFor="join-username">Display name</label>{" "}
-            <input
-              id="join-username"
-              name="username"
-              value={draft}
-              maxLength={MAX_USERNAME_CHARACTERS}
-              autoComplete="nickname"
-              autoFocus
-              required
-              onChange={(event) => setDraft(event.currentTarget.value)}
-            />
-          </p>
-          <button type="submit">Join</button>
+        <form className="name-form" onSubmit={join}>
+          <label htmlFor="join-username">Display name</label>
+          <input
+            id="join-username"
+            name="username"
+            value={draft}
+            maxLength={MAX_USERNAME_CHARACTERS}
+            autoComplete="nickname"
+            autoFocus
+            required
+            onChange={(event) => setDraft(event.currentTarget.value)}
+          />
+          <button className="btn btn--ink" type="submit">
+            Join
+          </button>
         </form>
-        {error === undefined ? null : <p role="alert">{error}</p>}
+        {error === undefined ? null : (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
       </section>
     </main>
   );
