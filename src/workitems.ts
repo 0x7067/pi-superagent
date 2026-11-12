@@ -89,6 +89,11 @@ export type WorkItem = {
   briefed?: boolean;
   /** Automatic feedback rounds since a person last asked; at `MAX_AUTO_ROUNDS` the item waits for a person. */
   autoRounds?: number;
+  /**
+   * The worker or the harness gave up (blocked or failed). Automatic feedback is recorded but not delivered until a
+   * person writes again; stored on the item, so a restart keeps it.
+   */
+  held?: boolean;
   /** A person was told of the pull request; later answers say it was updated. */
   announced?: boolean;
   /** Reviews already taken, so a redelivered webhook opens nothing twice. */
@@ -184,11 +189,16 @@ export type WorkItemDeps = {
   readonly workerModel: ModelRef;
   /** Prefix of every sandbox id, unique to this session. */
   readonly sessionKey: string;
-  /** Credentials for `git clone` and `git push`. Only commands the harness runs itself receive them. */
+  /**
+   * The agent's GitHub account, for `git clone` and `git push` run by the harness and, in the worker's environment, for
+   * the worker's own `git` and `gh`, as in dsh-superagent. A default, not a security boundary.
+   */
   readonly git: { readonly username: string; readonly token: string };
 };
 
 const REPO_DIR = "repo";
+/** The worker's way out when it cannot go on: one line the harness turns into the single message people read. */
+const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
 const SUMMARY_MAX_CHARS = 3000;
 
 const tail = (text: string, max = SUMMARY_MAX_CHARS): string =>
@@ -236,6 +246,19 @@ export function unverified(answer: string): string | undefined {
   return match === null ? undefined : match[1]!.trim() || "the worker gave no reason";
 }
 
+/** How a worker ended a turn when it gave up: `BLOCKED: <why>` or `FAILED: <why>` as its last line. */
+export function giveUpOf(
+  answer: string,
+): { readonly kind: "blocked" | "failed"; readonly reason: string } | undefined {
+  const last = answer.trim().split("\n").at(-1)?.trim() ?? "";
+  const match = /^\W*(BLOCKED|FAILED)\b\W*(.*)$/i.exec(last);
+  if (match === null) return undefined;
+  return {
+    kind: match[1]!.toLowerCase() === "blocked" ? "blocked" : "failed",
+    reason: match[2]!.trim() || "the worker gave no reason",
+  };
+}
+
 /** What a container's worker is asked once its pull request exists: attach the proof to it. */
 export const evidencePrompt = (item: WorkItem, number: number): string =>
   [
@@ -279,7 +302,7 @@ export const autoPrompt = (item: WorkItem, job: Job): string =>
     "",
     job.request,
     "",
-    `Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short summary and your verdict line (\`${VERIFIED}\` or \`${UNVERIFIED}: <what is missing>\`).`,
+    `Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short summary and your verdict line (\`${VERIFIED}\` or \`${UNVERIFIED}: <what is missing>\`). ${GIVE_UP_RULE}`,
   ].join("\n");
 
 export function workerPrompt(item: WorkItem, job: Job): string {
@@ -305,11 +328,12 @@ export function workerPrompt(item: WorkItem, job: Job): string {
           `- Keep evidence outside the repository, in ${EVIDENCE_DIR}: command output in files, and screenshots from \`chromium --headless --no-sandbox --disable-gpu --window-size=1280,800 --screenshot=<file>.png <url>\`. You attach it to the pull request in a later turn.`,
         ]
       : []),
-    "- Commit your work with clear messages (git add + git commit). Do NOT push; the harness pushes and opens the PR.",
+    "- Commit your work with clear messages (git add + git commit), then push the branch yourself: `git push origin <branch>`. You work as the agent's GitHub account, so git and gh are signed in. Never force-push. If a push is rejected or anything else fails, work out why and fix it (fetch, rebase or merge what is on origin, resolve conflicts keeping both changes' intent, push again) and keep going until it works. The harness opens the pull request as a draft once your branch is pushed.",
     "- Never touch credentials, never use sudo.",
     "- If the request is unclear or needs a human decision, make no commits and reply with one short question.",
-    "- End with a 2-5 line summary of what you changed and how you verified it. That summary is posted to the PR, which the harness opens after you finish: leave pushing and the PR out of it.",
+    "- End with a 2-5 line summary of what you changed and how you verified it. That summary is posted to the PR, which the harness opens after you finish: leave the PR out of it.",
     `- The last line of your answer is your verdict: \`${VERIFIED}\` when the evidence proves the change, or \`${UNVERIFIED}: <what is missing>\` when it does not. Never claim more than you ran.`,
+    `- ${GIVE_UP_RULE}`,
   ].join("\n");
 }
 
@@ -353,7 +377,7 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     "",
     job.request,
     "",
-    `Same rules as before: work in the same branch, commit your work, do not push, and end with a short summary and your verdict line (\`${VERIFIED}\` or \`${UNVERIFIED}: <what is missing>\`).`,
+    `Same rules as before: work in the same branch, commit your work, push it yourself with \`git push origin <branch>\` (fix a rejected push yourself), and end with a short summary and your verdict line (\`${VERIFIED}\` or \`${UNVERIFIED}: <what is missing>\`). ${GIVE_UP_RULE}`,
   ].join("\n");
 
 type RunState =
@@ -379,6 +403,8 @@ type RunState =
       message: string;
       error?: string;
       summary?: string;
+      /** The worker or the harness gave up: the item holds automatic feedback. */
+      held?: boolean;
     }
   | { phase: "report"; commentId?: number; key?: string; report: string };
 
@@ -437,6 +463,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         job,
         status: "failed",
         error: message,
+        held: true,
         message: `⚠️ Work item failed:\n\n\`\`\`\n${tail(message, 1500)}\n\`\`\``,
       },
     };
@@ -458,13 +485,18 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const item = state.items[keyOf(task.input)];
-          const job = item?.status === "running" ? item.pending.shift() : undefined;
+          let job = item?.status === "running" ? item.pending.shift() : undefined;
+          // Automatic feedback that queued before the item gave up is recorded, not delivered.
+          while (item?.held === true && job?.auto === true) job = item.pending.shift();
           if (item === undefined || job === undefined) {
             await promote(tx, state);
             return done;
           }
           // A person asked: the automatic rounds start over.
-          if (job.auto !== true) item.autoRounds = 0;
+          if (job.auto !== true) {
+            item.autoRounds = 0;
+            delete item.held;
+          }
           // A worker made before workers thought at this level thinks at it from its next request on.
           await configure(tx, item.conversationId, { thinkingLevel: THINKING_LEVEL });
           return { status: "running", checkpoint: { phase: "ack", job } };
@@ -579,6 +611,24 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (current !== undefined) current.briefed = true;
           const answer = await tx.entry(AssistantEntry, settled.answer);
           const summary = tail(textOf(answer?.model?.[0] as AssistantMessage | undefined).trim());
+          const gaveUp = giveUpOf(summary);
+          if (gaveUp !== undefined) {
+            return {
+              status: "running",
+              checkpoint: {
+                phase: "reply",
+                job,
+                status: gaveUp.kind === "blocked" ? "needs-human" : "failed",
+                held: true,
+                summary: gaveUp.reason,
+                ...(gaveUp.kind === "failed" ? { error: gaveUp.reason } : {}),
+                message:
+                  gaveUp.kind === "blocked"
+                    ? `⏸️ I am blocked: ${gaveUp.reason}`
+                    : `⚠️ I could not finish: ${gaveUp.reason}`,
+              },
+            };
+          }
           return { status: "running", checkpoint: { phase: "publish", job, summary } };
         }, context);
       },
@@ -846,6 +896,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             await promote(tx, state);
             return done;
           }
+          if (reply.held === true) current.held = true;
+          else delete current.held;
           if (reply.error === undefined) delete current.error;
           else current.error = reply.error;
           if (reply.summary !== undefined) current.summary = reply.summary;
@@ -1021,8 +1073,8 @@ async function openItem(
   const assignment = await tx.doc(SandboxAssignment, worker.id);
   assignment.id = sandboxId;
   assignment.kind = placement.sandbox;
-  // Only a container can run gh; its worker attaches its own evidence.
-  if (placement.sandbox === "linux") assignment.github = true;
+  // The worker works as the agent's GitHub account: its commands get the token, for gh and git.
+  assignment.github = true;
   state.items[spec.key] = {
     ...(spec.issue === undefined ? { id: spec.key } : { issue: spec.issue }),
     title: spec.title,
@@ -1127,7 +1179,7 @@ export type Feedback = {
   readonly bot: boolean;
 };
 
-export type FeedbackResult = "continued" | "duplicate" | "no work item" | "round limit";
+export type FeedbackResult = "continued" | "duplicate" | "no work item" | "round limit" | "held";
 
 /**
  * Gives feedback on a work item's pull request to its worker. A person's words always get through; an automated
@@ -1149,6 +1201,8 @@ export async function dispatchFeedback(
     if (item.handledIds?.includes(feedback.id) === true) return "duplicate";
     if (item.handledIds === undefined) item.handledIds = [];
     item.handledIds.push(feedback.id);
+    // A worker that gave up takes no automatic input: the feedback is recorded above, and a person's words end the hold.
+    if (feedback.bot && item.held === true) return "held";
     if (feedback.bot) {
       const rounds = item.autoRounds ?? 0;
       if (rounds >= MAX_AUTO_ROUNDS) return "round limit";

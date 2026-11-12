@@ -195,7 +195,7 @@ describe("background subagents", () => {
       if (role === "toolResult" && text.startsWith("Spawned")) return say("ok");
       if (text.startsWith("[subagent")) return say("noted");
       if (text.includes("Publish the branch"))
-        return call("bash", { command: "git push origin main" });
+        return call("bash", { command: "git push --force origin main" });
       if (role === "toolResult") {
         results.push(text);
         return say("I could not push.");
@@ -206,9 +206,7 @@ describe("background subagents", () => {
       await ask(main, "go");
       await settle(harness, main, ["sa1"]);
       expect(results).toHaveLength(1);
-      expect(results[0]).toContain(
-        "Tool call blocked: superagent guard: git push (the harness pushes your commits)",
-      );
+      expect(results[0]).toContain("Tool call blocked: superagent guard: force or delete push");
       expect(sandboxes.calls).toEqual([]);
     } finally {
       await harness.close(context);

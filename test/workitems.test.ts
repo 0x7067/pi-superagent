@@ -135,6 +135,10 @@ class FakeGitHub implements GitHubPort {
 class FakeGit {
   readonly repos = new Map<string, { branch: string; head: string; commits: number }>();
   readonly pushed: Array<{ branch: string; head: string; token: string | undefined }> = [];
+  /** Pushes the remote refuses before it accepts one, as a branch someone else moved would. */
+  rejectPushes = 0;
+  /** Replaces every push with this failure. */
+  pushFailure: string | undefined;
   readonly sandboxes: MemorySandboxes;
   constructor(sandboxes: MemorySandboxes) {
     this.sandboxes = sandboxes;
@@ -161,7 +165,17 @@ class FakeGit {
       repo.branch = branch;
       return out("");
     }
-    if (call.command.startsWith("git push ")) {
+    if (call.command.includes("git push ")) {
+      if (this.pushFailure !== undefined)
+        return { exitCode: 1, stdout: "", stderr: this.pushFailure };
+      if (this.rejectPushes > 0) {
+        this.rejectPushes--;
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: " ! [rejected]        superagent/7 -> superagent/7 (fetch first)",
+        };
+      }
       this.pushed.push({ branch: repo.branch, head: repo.head, token: call.env?.GIT_TOKEN });
       return out("");
     }
@@ -247,6 +261,207 @@ const fixer: Route = ({ role, text }) => {
   return say("unexpected");
 };
 
+describe("a worker that pushes for itself and gives up on its own", () => {
+  /** Plays a worker's turn as a list of steps, one per model call; anything else is answered as a report. */
+  const script = (steps: Array<ReturnType<typeof call> | ReturnType<typeof say>>): Route => {
+    let index = 0;
+    return ({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      return steps[index++] ?? say("Done.");
+    };
+  };
+  const commit = call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
+  const bash = (command: string) => call("bash", { command });
+
+  it("pushes for itself, fixing a rejected push with its own fetch and rebase, and posts one result", async () => {
+    const w = world();
+    w.git.rejectPushes = 1;
+    const rejections: string[] = [];
+    const route = script([
+      commit,
+      bash("cd repo && git push origin superagent/7"),
+      bash("cd repo && git fetch origin superagent/7"),
+      bash("cd repo && git rebase origin/superagent/7"),
+      bash("cd repo && git push origin superagent/7"),
+      say("Fixed the typo and rebased onto what was pushed.\nVERIFIED"),
+    ]);
+    const { harness, dispatch } = await open((last) => {
+      if (last.role !== "user" && last.text.includes("rejected")) rejections.push(last.text);
+      return route(last);
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect((await item(harness))!.status).toBe("done");
+      expect(rejections[0]).toContain("(fetch first)");
+      // The worker's own pushes carry the agent's token in the environment, never in the command.
+      const workerPushes = w.sandboxes.calls.filter((entry) =>
+        entry.command.startsWith("cd repo && git push"),
+      );
+      expect(workerPushes).toHaveLength(2);
+      expect(workerPushes.every((entry) => entry.env?.GIT_TOKEN === TOKEN)).toBe(true);
+      expect(JSON.stringify(w.sandboxes.calls.map((entry) => entry.command))).not.toContain(TOKEN);
+      expect(w.git.pushed[0]).toMatchObject({ branch: "superagent/7", token: TOKEN });
+      expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives the worker the agent's GitHub token in its environment, in both kinds of sandbox", async () => {
+    for (const rules of [config(), config("sandbox: linux")]) {
+      const w = world();
+      w.sandboxes.onGit = (operation, sandboxId) => {
+        if (operation === "clone")
+          w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
+      };
+      const { harness, dispatch } = await open(script([commit, say("Fixed.\nVERIFIED")]), w);
+      try {
+        await dispatch(trigger(), rules);
+        await settle(harness);
+        const worker = w.sandboxes.calls.find((entry) => entry.command.includes("git commit"))!;
+        expect(worker.env).toMatchObject({ GH_TOKEN: TOKEN, GIT_TOKEN: TOKEN });
+      } finally {
+        await harness.close(context);
+      }
+    }
+  });
+
+  const review = (id: string): Feedback => ({
+    pull: 1,
+    id,
+    author: "lint[bot]",
+    body: "Rename the helper.",
+    bot: true,
+  });
+
+  it("holds after BLOCKED: one short message, automatic feedback recorded but not delivered, a person ends the hold", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    let blocked = false;
+    const { harness, dispatch, feedback } = await open((last) => {
+      if (last.role === "user" && isReport(last.text)) return say("Noted.");
+      if (last.role === "user") {
+        prompts.push(last.text);
+        return blocked
+          ? say("I need credentials.\nBLOCKED: no API key for the staging service")
+          : fixer(last);
+      }
+      return fixer(last);
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "done" });
+
+      blocked = true;
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot use the staging service" }));
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "needs-human", held: true });
+      expect(w.github.visible(7).at(-1)).toBe(
+        "⏸️ I am blocked: no API key for the staging service",
+      );
+      expect(w.github.visible(7)).toHaveLength(2);
+
+      // The bot's review of the pull request is recorded, not delivered.
+      expect(await feedback(review("bot-1"))).toBe("held");
+      await settle(harness);
+      expect(prompts).toHaveLength(2);
+
+      // A person writing again is delivered and ends the hold.
+      blocked = false;
+      expect(
+        await dispatch(trigger({ commentId: 102, body: "@widget-bot the key is in vault" })),
+      ).toBe("continued");
+      await settle(harness);
+      expect(prompts).toHaveLength(3);
+      expect(await item(harness)).toMatchObject({ status: "done" });
+      expect((await item(harness))!.held).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("records failed, with one message and no retry, when the harness hits an error that is not transient", async () => {
+    const w = world();
+    const { harness, dispatch, feedback } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      w.git.pushFailure = "fatal: Authentication failed";
+      const pushes = w.sandboxes.calls.filter((entry) => entry.command.startsWith("git push"));
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot also the footer" }));
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "failed", held: true });
+      expect(w.github.visible(7)).toHaveLength(2);
+      expect(w.github.visible(7)[1]).toContain("Authentication failed");
+      expect(
+        w.sandboxes.calls.filter((entry) => entry.command.startsWith("git push")).length -
+          pushes.length,
+      ).toBe(1);
+      expect(await feedback(review("bot-1"))).toBe("held");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("retries a transient model failure on its own, without a word on GitHub", async () => {
+    const w = world();
+    let failures = 1;
+    const { harness, dispatch } = await open((last) => {
+      if (last.role === "user" && isReport(last.text)) return say("Noted.");
+      if (last.role === "user" && failures-- > 0)
+        return fauxAssistantMessage([], {
+          stopReason: "error",
+          errorMessage: "503 Service Unavailable",
+        });
+      return fixer(last);
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "done" });
+      expect(failures).toBeLessThan(0);
+      expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
+    } finally {
+      await harness.close(context);
+    }
+  }, 20_000);
+
+  it("keeps the hold when the process restarts", async () => {
+    const w = world();
+    let giveUp = false;
+    const route: Route = (last) => {
+      if (last.role === "user" && isReport(last.text)) return say("Noted.");
+      return giveUp ? say("Cannot go on.\nFAILED: the repository forbids bots") : fixer(last);
+    };
+    await runInDurableObject(
+      env.SESSIONS.getByName(uniqueName("work-item-hold")),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const first = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
+        await first.dispatch(trigger());
+        await settle(first.harness);
+        giveUp = true;
+        await first.dispatch(trigger({ commentId: 101, body: "@widget-bot more" }));
+        await settle(first.harness);
+        expect(w.github.visible(7).at(-1)).toBe(
+          "⚠️ I could not finish: the repository forbids bots",
+        );
+        await first.harness.close(context);
+
+        const second = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
+        try {
+          expect(await second.feedback(review("bot-1"))).toBe("held");
+          expect(await item(second.harness)).toMatchObject({ status: "failed", held: true });
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
+  });
+});
+
 describe("GitHub work items", () => {
   it("reacts to a mention, runs a worker on its own branch, opens a pull request and replies with the link", async () => {
     const w = world();
@@ -306,9 +521,8 @@ describe("GitHub work items", () => {
         "clone acme/widgets main -> /workspace/repo",
         "push superagent/7 from /workspace/repo",
       ]);
-      // Nothing that ran in the sandbox was given credentials or asked to clone or push.
-      expect(w.sandboxes.calls.filter((entry) => entry.env?.GIT_TOKEN !== undefined)).toEqual([]);
-      expect(w.sandboxes.calls.filter((entry) => /git (clone|push)/.test(entry.command))).toEqual(
+      // The harness asked for no clone or push command in the sandbox; the transport did both.
+      expect(w.sandboxes.calls.filter((entry) => /^git (clone|push)/.test(entry.command))).toEqual(
         [],
       );
       expect(w.sandboxes.calls.every((entry) => entry.cwd?.startsWith("/workspace"))).toBe(true);
@@ -322,8 +536,8 @@ describe("GitHub work items", () => {
       expect(prompts[1]).toContain("gh pr comment 1 --body-file");
       const workerCalls = w.sandboxes.calls.filter((entry) => entry.command.includes("git commit"));
       expect(workerCalls.map((entry) => entry.env)).toEqual([
-        { GH_TOKEN: TOKEN },
-        { GH_TOKEN: TOKEN },
+        { GH_TOKEN: TOKEN, GIT_USERNAME: "widget-bot", GIT_TOKEN: TOKEN },
+        { GH_TOKEN: TOKEN, GIT_USERNAME: "widget-bot", GIT_TOKEN: TOKEN },
       ]);
       expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
     } finally {
@@ -388,7 +602,7 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("gives the token only to the clone and push the harness runs, never to the worker's commands", async () => {
+  it("gives the harness's clone and push, and the worker's own commands, the token in the environment, never in a command line", async () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);
     try {
@@ -398,11 +612,12 @@ describe("GitHub work items", () => {
       const withToken = w.sandboxes.calls.filter((entry) => entry.env?.GIT_TOKEN !== undefined);
       expect(withToken.map((entry) => entry.command)).toEqual([
         "git clone https://github.com/acme/widgets.git repo",
+        "cd repo && git add -A && git commit -m 'fix: typo'",
         "git push origin superagent/7",
       ]);
       const workerCall = w.sandboxes.calls.find((entry) => entry.command.includes("git commit"));
       expect(workerCall).toBeDefined();
-      expect(Object.keys(workerCall?.env ?? {})).toEqual([]);
+      expect(workerCall?.env).toMatchObject({ GH_TOKEN: TOKEN, GIT_TOKEN: TOKEN });
       expect(JSON.stringify(w.sandboxes.calls.map((entry) => entry.command))).not.toContain(TOKEN);
     } finally {
       await harness.close(context);
@@ -514,7 +729,7 @@ describe("GitHub work items", () => {
           "- test: failure",
           "  1 test failed: greet says Helo",
           "",
-          "Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short summary and your verdict line (`VERIFIED` or `UNVERIFIED: <what is missing>`).",
+          "Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short summary and your verdict line (`VERIFIED` or `UNVERIFIED: <what is missing>`). If you cannot continue, end your answer with `BLOCKED: <why>` when only a person's decision or access can unblock you, or `FAILED: <why>` when you cannot do it. Commit nothing more; nothing else is posted for you.",
         ].join("\n"),
       );
       expect(w.git.pushed).toHaveLength(2);
@@ -858,7 +1073,7 @@ describe("GitHub work items", () => {
         prUrl: "https://github.com/acme/widgets/pull/1",
       });
       expect(prompts[1]).toBe(
-        "Follow-up from @alice on issue #7:\n\nuse color\n\nSame rules as before: work in the same branch, commit your work, do not push, and end with a short summary and your verdict line (`VERIFIED` or `UNVERIFIED: <what is missing>`).",
+        "Follow-up from @alice on issue #7:\n\nuse color\n\nSame rules as before: work in the same branch, commit your work, push it yourself with `git push origin <branch>` (fix a rejected push yourself), and end with a short summary and your verdict line (`VERIFIED` or `UNVERIFIED: <what is missing>`). If you cannot continue, end your answer with `BLOCKED: <why>` when only a person's decision or access can unblock you, or `FAILED: <why>` when you cannot do it. Commit nothing more; nothing else is posted for you.",
       );
       expect(
         w.sandboxes.calls.filter((entry) => entry.command.startsWith("git clone")),

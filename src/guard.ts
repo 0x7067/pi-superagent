@@ -4,8 +4,7 @@ import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 const DENY: ReadonlyArray<readonly [RegExp, string]> = [
   [/\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+(\/|~|\$HOME)(\s|$)/i, "recursive delete of / or home"],
   [/\bsudo\b/, "sudo"],
-  // The harness pushes the branch itself, with a token no model-written command receives.
-  [/\bgit\s+push\b/, "git push (the harness pushes your commits)"],
+  [/\bgit\s+push\b[^\n;|&]*(--force|--delete|\s-[a-z]*[fd]\b|\s\+|\s:)/i, "force or delete push"],
   [/\b(curl|wget)\b[^\n|]*\|\s*(ba|z)?sh\b/, "pipe remote script to shell"],
   [/\bmkfs\b|\bdd\s+if=/, "disk write"],
   [/(~|\$HOME)\/\.(ssh|aws|config\/gh)\b|\bid_rsa\b/, "credential access"],
