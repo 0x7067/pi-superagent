@@ -62,6 +62,8 @@ export type Agent = {
   readonly workItems: WorkItemExtension;
   /** What work items need besides GitHub; `undefined` while GitHub or the sandbox is not configured. */
   readonly workItemDeps: WorkItemDeps | undefined;
+  /** Names of the tools a new main conversation of this session gets. */
+  readonly mainTools: readonly string[];
   /** Gives the main conversation the agent this session's new conversations start with. */
   configureMain(tx: Tx): Promise<void>;
 };
@@ -116,7 +118,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(subagents.worker);
   registry.install(subagents.guard);
   registry.install(workItems.extension);
-  const repository = createRepositoryExtension();
+  const repository = createRepositoryExtension(config.workItems?.github);
   registry.install(repository.extension);
   const forRepository = config.repository === true;
   const defaultAgent = {
@@ -152,6 +154,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     options,
     workItems,
     workItemDeps,
+    mainTools: defaultAgent.tools.map((tool) => tool.name),
     configureMain: (tx) => configure(tx, ROOT_CONVERSATION_ID, defaultAgent),
   };
 }

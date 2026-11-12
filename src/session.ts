@@ -27,7 +27,6 @@ import {
   closeWorkItem,
   dispatchWorkItem,
   WORK_ITEMS_KIND,
-  WORK_ITEMS_TOOL,
   WorkItems,
   workItemSummaries,
   type WorkItemsState,
@@ -245,11 +244,11 @@ export class Session extends DurableObject<Env> {
     );
 
     if (repository) {
-      // A main conversation made before its agent followed work items gets the tools and the role now.
+      // A main conversation made before its agent had today's tools and role gets them now.
       await harness.commit(async (tx) => {
         if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
         const tools = (await tx.doc(AgentDoc, ROOT_CONVERSATION_ID)).tools;
-        if (Array.isArray(tools) && tools.includes(WORK_ITEMS_TOOL)) return;
+        if (Array.isArray(tools) && agent.mainTools.every((name) => tools.includes(name))) return;
         await agent.configureMain(tx);
       }, BACKGROUND_CONTEXT);
     }

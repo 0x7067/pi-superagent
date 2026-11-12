@@ -5,7 +5,8 @@ possible, and give as much value as possible_, decides every design question her
 
 - The agent acts only when asked or when a written rule allows it, and speaks only when a person must act or can use
   a result.
-- The main conversation routes and relays. A work item's worker reads the sources, decides, implements and verifies.
+- The main conversation routes, relays and can look at the work; it changes nothing. A work item's worker reads the
+  sources, decides, implements and verifies.
 - Prefer a default to a setting, and an attribute of an existing concept to a new concept.
 - The web UI shows first what waits for a person. A healthy state takes no space.
 

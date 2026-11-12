@@ -24,9 +24,11 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   request and replies with the link, or with one question when the worker commits nothing. One work item per issue:
   a later mention reaches the same worker, sandbox and branch and updates the same pull request. Closing the issue or
   the pull request ends the work item and releases its sandbox.
-- **The repository's main conversation.** In the served repository's session the main agent follows the work items:
-  `work_items` and `work_item_result` answer questions about them, and it is told once when a request ends (ready
-  for review, needs an answer, failed), which it passes on in one sentence. It routes and relays; workers decide.
+- **The repository's main conversation.** In the served repository's session the main agent follows the work items
+  and can look at the work itself: `work_items` lists them, `work_item_changes` shows a pull request with its checks
+  and diff, `repository_file` reads a file at any branch, and `work_item_result` gives the worker's own account. It
+  is told once when a request ends (ready for review, needs an answer, failed) and passes that on in one sentence.
+  It changes nothing in the repository; workers do.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
   ports. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
   [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet

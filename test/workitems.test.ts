@@ -51,7 +51,8 @@ class FakeGitHub implements GitHubPort {
     this.reactions.add(commentId);
   };
   failNextComment = false;
-  readFile = async () => null;
+  readFile = async (path: string, ref?: string) =>
+    this.files.get(`${ref ?? "main"}:${path}`) ?? null;
   commentBodies = async (issue: number) => [...(this.comments.get(issue) ?? [])];
   comment = async (issue: number, body: string) => {
     if (this.failNextComment) {
@@ -66,6 +67,24 @@ class FakeGitHub implements GitHubPort {
     this.pulls.set(branch, { url, title, base, body });
     return url;
   };
+  pullRequest: GitHubPort["pullRequest"] = async (number) => {
+    const found = [...this.pulls].find(([, pull]) => pull.url.endsWith(`/pull/${number}`));
+    if (found === undefined) return null;
+    const [branch, pull] = found;
+    return {
+      title: pull.title,
+      body: pull.body,
+      state: "open",
+      branch,
+      additions: 1,
+      deletions: 1,
+      files: 1,
+      checks: [{ name: "test", result: "success" }],
+    };
+  };
+  pullRequestDiff = async () => "--- a/README.md\n+++ b/README.md\n-colour\n+color\n";
+  /** Files of the repository by `ref:path`. */
+  readonly files = new Map<string, string>();
   /** Comment text without the hidden marker. */
   visible(issue: number): string[] {
     return (this.comments.get(issue) ?? []).map((body) => body.replace(/\n\n<!--.*-->$/s, ""));
@@ -287,8 +306,12 @@ describe("GitHub work items", () => {
         if (role === "user" && text === "What is open?") return call("work_items", {});
         if (role === "user" && text === "What happened on 7?")
           return call("work_item_result", { issue: 7 });
+        if (role === "user" && text === "Show me the change on 7.")
+          return call("work_item_changes", { issue: 7 });
+        if (role === "user" && text === "Show me the README on that branch.")
+          return call("repository_file", { path: "README.md", ref: "superagent/7" });
         if (role === "user") return say("Unexpected prompt.");
-        if (text.includes("#7")) toolResults.push(text);
+        if (text.includes("#7") || text.includes("color")) toolResults.push(text);
         return say("Switched to color everywhere.");
       },
       w,
@@ -314,9 +337,27 @@ describe("GitHub work items", () => {
         await (await main.submit({ type: "input", content, requestId }, context)).wait(context);
       }
       expect(toolResults).toEqual([
-        '#7 "Typo in README": done · PR https://github.com/acme/widgets/pull/1',
-        '#7 "Typo in README": done · PR https://github.com/acme/widgets/pull/1\n\nSwitched to color everywhere.',
+        '#7 "Typo in README": done · branch superagent/7 · PR https://github.com/acme/widgets/pull/1',
+        '#7 "Typo in README": done · branch superagent/7 · PR https://github.com/acme/widgets/pull/1\n\nSwitched to color everywhere.',
       ]);
+
+      // It looks at the work itself: the pull request with its checks and diff, and a file on the branch.
+      w.github.files.set("superagent/7:README.md", "We use color.\n");
+      for (const [requestId, content] of [
+        ["see-change", "Show me the change on 7."],
+        ["see-file", "Show me the README on that branch."],
+      ]) {
+        await (await main.submit({ type: "input", content, requestId }, context)).wait(context);
+      }
+      expect(toolResults.at(-2)).toBe(
+        [
+          'Pull request #1 "[superagent] Typo in README" is open, from branch superagent/7: 1 file(s), +1 -1.',
+          "Checks: test: success.",
+          `Description:\n${w.github.pulls.get("superagent/7")!.body}`,
+          "Diff:\n--- a/README.md\n+++ b/README.md\n-colour\n+color\n",
+        ].join("\n\n"),
+      );
+      expect(toolResults.at(-1)).toBe("We use color.\n");
     } finally {
       await harness.close(context);
     }
