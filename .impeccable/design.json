@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-12T21:50:32Z",
+  "generatedAt": "2026-11-12T21:51:21Z",
   "title": "Design System: pi-superagent",
   "extensions": {
     "colorMeta": {
@@ -564,6 +564,16 @@
         "name": "The Square Tessera Rule",
         "body": "Marks are square tiles with corners of 1 to 2px. Status, person and product marks are squares, never circles or pills.",
         "section": "shapes"
+      },
+      {
+        "name": "The Tabular Facts Rule",
+        "body": "Counts, times and identifiers are tabular. A number never changes the width of the line it sits in.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-At-Rest Rule",
+        "body": "Surfaces are flat at rest. A shadow appears only for an overlay that sits above the page.",
+        "section": "elevation"
       },
       {
         "name": "The Lapis Shell Rule",
