@@ -54,16 +54,23 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
   starts the rounds over. Feedback after the work item ended with its closed issue gets one reply naming the issue to
   mention. People merge: the agent never merges under its own account.
+- **Pushing, and giving up.** A work item's worker pushes its own branch with `git` and uses `gh`, signed in as the
+  agent's account, as in dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request
+  once the branch is on GitHub. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent
+  then posts that one message and holds: failing checks and bot reviews are recorded but not delivered until a person
+  writes again. Transient model failures are retried by the harness (three times, growing backoff) without a word
+  on GitHub.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
   ports. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
   [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet
   access, Node, Python, Go, pnpm, bun and uv preinstalled, and `mise` for everything else. The repository's files live
   in the sandbox object's storage and survive the container, which stops after ten idle minutes; dependency folders
   such as `node_modules` stay on the container's disk and are reinstalled after a stop. Clone and push run in the
-  Worker. A work item's worker gets the bot's token as `GH_TOKEN`, for `gh` only: the guard refuses commands that
-  name the token, and output that repeats it is masked.
+  Worker. A work item's worker gets the bot's token in its environment (`GH_TOKEN` for `gh`, and git asks `gh` for it
+  through a credential helper); the guard refuses commands that name the token, and output that repeats it is
+  masked. That is a default, not a security boundary: the worker acts as the agent's account. Nimbus has no `gh`.
 - **Guard.** Subagents run without approval prompts, so a denylist blocks dangerous `bash` calls (sudo, `rm -rf /`,
-  `git push`, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary.
+  force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its SQLite
   storage and continues; request IDs keep each task and each report delivered once.
 

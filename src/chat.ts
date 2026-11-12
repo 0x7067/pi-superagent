@@ -158,6 +158,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
             assignment.github === true && config.workItems !== undefined
               ? {
                   GH_TOKEN: config.workItems.git.token,
+                  // Nimbus's git reads these; the container's git asks gh, through the credential helper.
+                  GIT_USERNAME: config.workItems.git.username,
+                  GIT_TOKEN: config.workItems.git.token,
                   ...(config.repo === undefined ? {} : { GH_REPO: config.repo }),
                 }
               : {},

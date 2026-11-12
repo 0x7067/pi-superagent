@@ -25,6 +25,9 @@ RUN mkdir -p -m 755 /etc/apt/keyrings \
          gh chromium ffmpeg fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
+# git asks gh for credentials, and gh reads GH_TOKEN: the worker's `git push` works without the token in any remote URL.
+RUN git config --system credential.https://github.com.helper '!gh auth git-credential'
+
 COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 
 RUN mkdir -p /root/.config/mise && cat > /root/.config/mise/config.toml <<'TOML'
