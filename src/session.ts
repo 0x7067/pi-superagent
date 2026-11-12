@@ -20,6 +20,7 @@ import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, openrouterModel } from "./chat.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
+import type { Grant } from "./grant.ts";
 import { decide, mentions } from "./github/decide.ts";
 import { REPO_SESSION_ID, REPO_SESSION_PREFIX, type GitHubEvent } from "./github/webhook.ts";
 import { sessionIndex, sessionTitle } from "./session-index.ts";
@@ -383,9 +384,9 @@ export class Session extends DurableObject<Env> {
     let writeAccess: Promise<boolean> | undefined;
     const hasWriteAccess = (author: string): Promise<boolean> =>
       (writeAccess ??= github.canWrite(author));
-    const allowed = async (author: string): Promise<boolean> => {
-      if (config.allow.includes(author.toLowerCase())) return true;
-      return config.allowWriters && (await hasWriteAccess(author));
+    const admittedBy = async (author: string): Promise<"allow" | "writer" | undefined> => {
+      if (config.allow.includes(author.toLowerCase())) return "allow";
+      return config.allowWriters && (await hasWriteAccess(author)) ? "writer" : undefined;
     };
     // An explanation is a courtesy: a failure is logged and never changes what the delivery answers.
     const explain = async (send: () => Promise<void>): Promise<void> => {
@@ -431,11 +432,20 @@ export class Session extends DurableObject<Env> {
           : undefined;
     if (feedback !== undefined) {
       if (own(feedback.author)) return { result: "ignored: own comment" };
-      if (feedback.bot || (await allowed(feedback.author))) {
+      const admitted = feedback.bot ? "bot" : await admittedBy(feedback.author);
+      if (admitted !== undefined) {
         const result = await dispatchFeedback(
           this.#harness,
           this.#agent.workItems,
-          feedback,
+          {
+            ...feedback,
+            grant: {
+              source: "github",
+              by: feedback.author,
+              strength: "explicit",
+              allowedBy: admitted,
+            },
+          },
           BACKGROUND_CONTEXT,
         );
         if (
@@ -495,12 +505,20 @@ export class Session extends DurableObject<Env> {
       );
     }
     if (!decision.act) return { result: `skipped: ${decision.reason}` };
+    const grant: Grant = {
+      source: "github",
+      by: event.trigger.author,
+      strength: "explicit",
+      allowedBy: decision.allowedBy,
+      ...(decision.label === undefined ? {} : { label: decision.label }),
+    };
     const result = await dispatchWorkItem(
       this.#harness,
       this.#agent.workItems,
       deps,
       config,
       event.trigger,
+      grant,
       BACKGROUND_CONTEXT,
     );
     return { result: `${result}: ${decision.reason}` };

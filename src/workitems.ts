@@ -20,6 +20,7 @@ import type { WorkItemSummary, WorkStatus } from "./protocol.ts";
 import type { SuperagentConfig } from "./github/config.ts";
 import { stripMention, type Trigger } from "./github/decide.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
+import type { Grant } from "./grant.ts";
 import { guardExtension } from "./guard.ts";
 import type { SandboxKind, SandboxPort, SandboxProvider } from "./sandbox/port.ts";
 import {
@@ -55,6 +56,8 @@ export type Job = {
   replyTo?: number;
   /** The pull request a review asked on: an answer goes there, and a fix needs no answer. */
   replyOn?: number;
+  /** Why the request was accepted. Absent on Jobs stored before grants existed. */
+  readonly grant?: Grant;
 };
 
 /** What a request is known by across reruns. */
@@ -1126,6 +1129,7 @@ export async function dispatchWorkItem(
   deps: Pick<WorkItemDeps, "workerModel" | "sessionKey">,
   config: SuperagentConfig,
   trigger: Trigger,
+  grant: Grant,
   context: Context,
 ): Promise<DispatchResult> {
   // Work item tasks belong to the root conversation; make sure it exists.
@@ -1148,6 +1152,7 @@ export async function dispatchWorkItem(
       commentId: trigger.commentId,
       request: stripMention(trigger.body, config.mention) || trigger.title,
       author: trigger.author,
+      grant,
     };
     if (config.dryRun) {
       item.pending.push(job);
@@ -1183,6 +1188,8 @@ export type Feedback = {
   readonly body: string;
   /** Written by an automated reviewer: counted in rounds, as a failing check is. */
   readonly bot: boolean;
+  /** Why the feedback was admitted; copied onto the Job it creates. */
+  readonly grant?: Grant;
 };
 
 export type FeedbackResult = "continued" | "duplicate" | "no work item" | "round limit" | "held";
@@ -1221,6 +1228,7 @@ export async function dispatchFeedback(
       replyOn: feedback.pull,
       ...(feedback.commentId === undefined ? {} : { replyTo: feedback.commentId }),
       ...(feedback.bot ? { auto: true } : {}),
+      ...(feedback.grant === undefined ? {} : { grant: feedback.grant }),
     });
     return "continued";
   }, context);

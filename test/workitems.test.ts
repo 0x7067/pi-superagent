@@ -33,6 +33,7 @@ import {
   workItemSummaries,
   WorkItems,
 } from "../src/workitems.ts";
+import type { Grant } from "../src/grant.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
 import { uniqueName } from "./names.ts";
@@ -40,6 +41,7 @@ import { uniqueName } from "./names.ts";
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
 const TOKEN = "ghp_secret_token";
+const GRANT: Grant = { source: "github", by: "alice", strength: "explicit", allowedBy: "allow" };
 
 const config = (extra = ""): SuperagentConfig =>
   parseConfig(`repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n${extra}`);
@@ -232,8 +234,8 @@ async function open(
     context,
   );
   const feedback = (input: Feedback) => dispatchFeedback(harness, agent.workItems, input, context);
-  const dispatch = (input: Trigger, rules = config()) =>
-    dispatchWorkItem(harness, agent.workItems, agent.workItemDeps!, rules, input, context);
+  const dispatch = (input: Trigger, rules = config(), by: Grant = GRANT) =>
+    dispatchWorkItem(harness, agent.workItems, agent.workItemDeps!, rules, input, by, context);
   const propose = (issue: NewIssue) => proposeWorkItem(harness, agent.workItems, issue, context);
   return { harness, dispatch, feedback, propose };
 }
@@ -1377,5 +1379,97 @@ describe("GitHub work items", () => {
         }
       },
     );
+  });
+});
+
+describe("the grant a job carries", () => {
+  const writer: Grant = { source: "github", by: "bob", strength: "explicit", allowedBy: "writer" };
+  const review: Feedback = {
+    pull: 1,
+    id: "bot-1",
+    author: "lint[bot]",
+    body: "Rename the helper.",
+    bot: true,
+  };
+
+  it("gives a dispatched request's job the grant it was dispatched with", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      expect(await dispatch(trigger(), config(), writer)).toBe("opened");
+      expect(await item(harness)).toMatchObject({ pending: [{ commentId: 100, grant: writer }] });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps the grant on a pending job in dry-run mode", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      expect(await dispatch(trigger(), config("dryRun: true"), writer)).toBe("dry-run");
+      await harness.waitForIdle(context);
+      expect(await item(harness)).toMatchObject({ pending: [{ commentId: 100, grant: writer }] });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives a feedback job the grant it was admitted with", async () => {
+    const w = world();
+    const { harness, dispatch, feedback } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const admitted: Grant = {
+        source: "github",
+        by: "lint[bot]",
+        strength: "explicit",
+        allowedBy: "bot",
+      };
+      expect(await feedback({ ...review, grant: admitted })).toBe("continued");
+      expect(await item(harness)).toMatchObject({ pending: [{ id: "bot-1", grant: admitted }] });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("runs a job stored without a grant to completion", async () => {
+    const w = world();
+    const { harness, dispatch, feedback } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(await feedback(review)).toBe("continued");
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "done", pending: [] });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps each queued job's grant when a later dispatch for the item has another grant", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      expect(await dispatch(trigger(), config(), GRANT)).toBe("opened");
+      expect(
+        await dispatch(
+          trigger({ commentId: 101, body: "@widget-bot also the footer" }),
+          config(),
+          writer,
+        ),
+      ).toBe("continued");
+      expect(await item(harness)).toMatchObject({
+        pending: [
+          { commentId: 100, grant: GRANT },
+          { commentId: 101, grant: writer },
+        ],
+      });
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "done", pending: [] });
+    } finally {
+      await harness.close(context);
+    }
   });
 });

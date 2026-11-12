@@ -16,8 +16,14 @@ export type Trigger = {
   readonly writer?: boolean;
 };
 
+/** An accepted request says what let its author in, and the work rule that started it when no mention did. */
 export type Decision =
-  | { readonly act: true; readonly reason: string }
+  | {
+      readonly act: true;
+      readonly reason: string;
+      readonly allowedBy: "allow" | "writer";
+      readonly label?: string;
+    }
   | { readonly act: false; readonly reason: string };
 
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -39,13 +45,20 @@ export function decide(trigger: Trigger, config: SuperagentConfig): Decision {
   const has = (action: "work" | "ignore") =>
     config.rules.find((rule) => rule.action === action && trigger.labels.includes(rule.label));
   if (has("ignore") !== undefined) return { act: false, reason: "ignored by rule" };
-  if (!config.allow.includes(author) && !(config.allowWriters && trigger.writer === true)) {
+  const allowedBy = config.allow.includes(author)
+    ? "allow"
+    : config.allowWriters && trigger.writer === true
+      ? "writer"
+      : undefined;
+  if (allowedBy === undefined) {
     return { act: false, reason: `author ${trigger.author} not in allow list` };
   }
   if (mentions(trigger.body, config.mention)) {
-    return { act: true, reason: "mentioned by allowed user" };
+    return { act: true, reason: "mentioned by allowed user", allowedBy };
   }
   const work = has("work");
-  if (work !== undefined) return { act: true, reason: `rule: label ${work.label}` };
+  if (work !== undefined) {
+    return { act: true, reason: `rule: label ${work.label}`, allowedBy, label: work.label };
+  }
   return { act: false, reason: "no mention" };
 }
