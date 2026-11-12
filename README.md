@@ -120,6 +120,9 @@ CLOUDFLARE_ACCOUNT_ID=<id> NIMBUS_JWT_SECRET=<hex> nimbus/deploy.sh   # sandbox 
 pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Worker
 ```
 
+Every push to `main` deploys the agent Worker through `.github/workflows/deploy.yml`, with the repository secret
+`CLOUDFLARE_API_TOKEN`. Secrets and the Nimbus Worker still go up by hand.
+
 `nimbus/deploy.sh` prints `NIMBUS_RUNTIME_CATALOG_SHA256`; set it in `nimbus/wrangler.jsonc` and deploy that Worker
 again.
 
