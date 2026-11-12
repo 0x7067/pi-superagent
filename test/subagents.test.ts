@@ -19,8 +19,10 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createChatHarnessOptions } from "../src/chat.ts";
-import { Subagents } from "../src/subagents.ts";
+import { PROGRESS_THROTTLE_MS, Subagents } from "../src/subagents.ts";
+import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
+import { uniqueName } from "./names.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -49,7 +51,8 @@ async function open(
     maxSubagents?: number;
     storage?: Storage;
     sandboxes?: MemorySandboxes;
-    progressThrottleMs?: number;
+    /** The harness clock; the wall clock when absent. */
+    now?: () => number;
     existing?: boolean;
   } = {},
 ) {
@@ -71,11 +74,9 @@ async function open(
         sessionKey: "test",
         sandboxes: sandboxes.provider,
         ...(options.maxSubagents === undefined ? {} : { maxSubagents: options.maxSubagents }),
-        ...(options.progressThrottleMs === undefined
-          ? {}
-          : { progressThrottleMs: options.progressThrottleMs }),
       }),
       models,
+      ...(options.now === undefined ? {} : { now: options.now }),
     },
     context,
   );
@@ -97,14 +98,6 @@ async function ask(conversation: Conversation, content: string): Promise<void> {
   expect(settled.status).toBe("done");
 }
 
-async function until(check: () => Promise<boolean>, what: string): Promise<void> {
-  for (let tries = 0; tries < 500; tries++) {
-    if (await check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error(`Timed out waiting for ${what}`);
-}
-
 const agents = async (harness: Harness, main: Conversation) =>
   (await harness.snapshot(Subagents, main.id, context))?.agents ?? {};
 
@@ -120,15 +113,13 @@ async function mainTranscript(harness: Harness, main: Conversation): Promise<str
     .map((message) => `${message.role}: ${textOf(message)}`);
 }
 
+/** Waits for everything the harness can run, then checks that these subagents ended. */
 const settle = async (harness: Harness, main: Conversation, ids: readonly string[]) => {
-  await until(
-    async () => {
-      const records = await agents(harness, main);
-      return ids.every((id) => !["queued", "running"].includes(records[id]?.state ?? "queued"));
-    },
-    `subagents ${ids.join(", ")} to finish`,
-  );
-  await harness.waitForIdle(context);
+  await drain(harness);
+  const records = await agents(harness, main);
+  expect(
+    ids.filter((id) => ["queued", "running"].includes(records[id]?.state ?? "queued")),
+  ).toEqual([]);
 };
 
 describe("background subagents", () => {
@@ -365,11 +356,8 @@ describe("background subagents", () => {
       await ask(main, "Start a long job");
       await started.promise;
       await ask(main, "Cancel it");
-      await until(
-        async () => sandboxes.destroyed.length === 1,
-        "the stopped subagent's sandbox to be destroyed",
-      );
-      await harness.waitForIdle(context);
+      await drain(harness);
+      expect(sandboxes.destroyed).toHaveLength(1);
 
       expect((await agents(harness, main)).sa1!.state).toBe("stopped");
       const transcript = (await mainTranscript(harness, main)).join("\n");
@@ -422,6 +410,7 @@ describe("background subagents", () => {
       return { exitCode: 0, stdout: "ok\n", stderr: "" };
     };
     let reports = 0;
+    let clock = Date.parse("2026-01-01T00:00:00.000Z");
     const { harness, main } = await open(
       ({ role, text }) => {
         if (text.includes("Index the repo"))
@@ -436,18 +425,19 @@ describe("background subagents", () => {
           return call("bash", { command: "npm run index" });
         return say("Indexed.");
       },
-      { sandboxes, progressThrottleMs: 40 },
+      { sandboxes, now: () => clock },
     );
     try {
       await ask(main, "Index the repo");
       await holding.promise;
-      await until(async () => {
-        // Sleeps are woken by the host: here, as an alarm would.
-        harness.resume();
-        return (await mainTranscript(harness, main)).some((line) =>
-          line.includes("progress: step 3"),
-        );
-      }, "the held progress report");
+      // Steps 2 and 3 arrived inside the window, so a flush sleeps until it ends. Move the clock there and wake
+      // the sleep as the host's alarm would.
+      const flush = (
+        await harness.commit((tx) => tx.scanTasks({ status: "sleeping" }, 10), context)
+      ).items[0]!;
+      clock += PROGRESS_THROTTLE_MS;
+      harness.resume();
+      await harness.waitForTask(flush.id, context);
 
       const transcript = (await mainTranscript(harness, main)).join("\n");
       expect(transcript).toContain("[subagent sa1 · indexer] progress: step 1");
@@ -480,7 +470,7 @@ describe("background subagents", () => {
     };
     // A Durable Object's SQLite outlives the harness that wrote it, as it outlives an evicted instance.
     await runInDurableObject(
-      env.SESSIONS.getByName("subagent-restart"),
+      env.SESSIONS.getByName(uniqueName("subagent-restart")),
       async (_instance, state) => {
         // Let the Session finish opening its own harness before writing beside it.
         await state.blockConcurrencyWhile(async () => {});

@@ -19,6 +19,8 @@ import { parseConfig, type SuperagentConfig } from "../src/github/config.ts";
 import type { Trigger } from "../src/github/decide.ts";
 import { closeWorkItem, dispatchWorkItem, WorkItems } from "../src/workitems.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
+import { drain } from "./drain.ts";
+import { uniqueName } from "./names.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -150,16 +152,10 @@ const world = (): World => {
 const item = async (harness: Harness, issue = 7) =>
   (await harness.snapshot(WorkItems, context))?.items[issue];
 
+/** Waits for everything the harness can run, then checks that the work item is no longer in progress. */
 async function settle(harness: Harness, issue = 7): Promise<void> {
-  for (let tries = 0; tries < 500; tries++) {
-    const status = (await item(harness, issue))?.status;
-    if (status !== "queued" && status !== "running") {
-      await harness.waitForIdle(context);
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error(`Timed out waiting for work item #${issue}`);
+  await drain(harness);
+  expect(["queued", "running"]).not.toContain((await item(harness, issue))?.status);
 }
 
 /** A worker that commits a fix, then summarizes. */
@@ -473,7 +469,7 @@ describe("GitHub work items", () => {
       return call("bash", { command: "cd repo && git commit -am 'fix: typo'" });
     };
     await runInDurableObject(
-      env.SESSIONS.getByName("work-item-restart"),
+      env.SESSIONS.getByName(uniqueName("work-item-restart")),
       async (_instance, state) => {
         await state.blockConcurrencyWhile(async () => {});
         const first = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
