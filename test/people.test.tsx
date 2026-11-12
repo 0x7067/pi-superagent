@@ -187,3 +187,26 @@ describe("grouping work by who it waits on", () => {
     expect(groupWork([], [])).toEqual([]);
   });
 });
+
+describe("settled rows on the board", () => {
+  it("keep who has a closed conversation open, and drop only its status", async () => {
+    const { WorkBoard } = await import("../src/client/WorkBoard.tsx");
+    const markup = renderToStaticMarkup(
+      createElement(WorkBoard, {
+        id: "work-board",
+        conversations: [conversation(7)],
+        workItems: [work(7, "closed")],
+        people: [{ username: "rui", conversationId: 7 }],
+        viewer: "kim",
+        activeConversationId: 1,
+        connected: true,
+        onFollow: () => undefined,
+        onCreate: () => undefined,
+        onStartProposal: () => undefined,
+        onClose: () => undefined,
+      }),
+    );
+    expect(markup).toContain("board-row--settled");
+    expect(markup).toContain("Open by rui");
+  });
+});

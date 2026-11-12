@@ -268,11 +268,25 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
     boardToggleRef.current?.focus();
   };
 
-  const closeBoardOnEscape = (event: KeyboardEvent<HTMLElement>): void => {
-    if (event.key !== "Escape" || !boardOpen) return;
+  // After an action in the sheet, close it and put focus on the conversation, as choosing a link does.
+  const leaveBoard = (): void => {
+    setBoardOpen(false);
+    if (compactBoardLayout()) requestAnimationFrame(() => conversationHeadingRef.current?.focus());
+  };
+
+  const closeBoardOnEscape = useEffectEvent((event: globalThis.KeyboardEvent): void => {
+    if (event.key !== "Escape") return;
     setBoardOpen(false);
     boardToggleRef.current?.focus();
-  };
+  });
+
+  // While the sheet is open, Escape closes it wherever focus is.
+  useEffect(() => {
+    if (!boardOpen) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => closeBoardOnEscape(event);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [boardOpen]);
 
   const compactActivityLayout = (): boolean => window.matchMedia("(width < 75rem)").matches;
 
@@ -339,7 +353,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
         )}
       </div>
 
-      <div className="session-board" onKeyDown={closeBoardOnEscape}>
+      <div className="session-board">
         <WorkBoard
           id="work-board"
           conversations={session.conversations}
@@ -351,9 +365,12 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
           onFollow={followConversationLink}
           onCreate={() => {
             session.createConversation();
-            setBoardOpen(false);
+            leaveBoard();
           }}
-          onStartProposal={(issue) => void startProposal(issue)}
+          onStartProposal={(issue) => {
+            void startProposal(issue);
+            leaveBoard();
+          }}
           onClose={closeBoard}
           closeRef={boardCloseRef}
         />

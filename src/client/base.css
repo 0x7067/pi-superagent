@@ -90,15 +90,7 @@ select,
 textarea {
   font: inherit;
 }
-.container {
-  width: 100%;
-  max-width: var(--container);
-  margin-inline: auto;
-  padding-inline: var(--gutter);
-  box-sizing: border-box;
-}
 .num,
-.figure,
 td.num {
   font-variant-numeric: tabular-nums;
 }
@@ -109,26 +101,6 @@ td.num {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-[data-slot] {
-  position: relative;
-  overflow: hidden;
-  background: linear-gradient(
-    160deg,
-    var(--color-paper-2, var(--color-paper)),
-    var(--color-paper-3, var(--color-paper))
-  );
-}
-[data-slot] > img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  z-index: 1;
-}
-[data-slot]:has(> img) > :not(img):not([data-keep]) {
-  display: none !important;
 }
 @media (max-width: 60rem) {
   :root {
@@ -148,16 +120,12 @@ td.num {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  *:not(.keep-motion),
-  *:not(.keep-motion)::before,
-  *:not(.keep-motion)::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-}
-/* photographs: natural sat=-12 con=10 */
-[data-slot] > img {
-  filter: saturate(0.88) contrast(1.1);
 }
