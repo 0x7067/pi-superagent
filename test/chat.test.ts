@@ -15,7 +15,8 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createChatHarnessOptions } from "../src/chat.ts";
-import { expectAlarm } from "./alarm.ts";
+import { alarmOnceSettled } from "./alarm.ts";
+import { uniqueName } from "./names.ts";
 import worker from "../src/index.ts";
 import { MAX_CLIENT_FRAME_CHARACTERS, queuedInputs } from "../src/protocol.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
@@ -169,7 +170,7 @@ const seedUserEntry = (sessionId: string, content: string): Promise<number> => {
 
 describe("chat application", () => {
   it("shares attributed prompts between clients in one session", async () => {
-    const sessionId = "multiplayer-prompts";
+    const sessionId = uniqueName("multiplayer-prompts");
     await configureOfflineModel(sessionId);
     const aliceResponse = await exports.default.fetch(
       sessionSocketUrl(sessionId, "Alice", "alice-client"),
@@ -241,7 +242,7 @@ describe("chat application", () => {
     bobSocket.close(1000, "test complete");
   });
   it("clears the heartbeat alarm once a submitted turn settles", async () => {
-    const sessionId = "heartbeat-cleared";
+    const sessionId = uniqueName("heartbeat-cleared");
     await configureOfflineModel(sessionId);
     const stub = env.SESSIONS.getByName(sessionId);
     const response = await exports.default.fetch(
@@ -266,12 +267,12 @@ describe("chat application", () => {
     );
 
     // Whatever the submit path armed, `onWake` deletes the alarm once nothing can run.
-    await expectAlarm(stub, null);
+    expect(await alarmOnceSettled(stub, null)).toBeNull();
     socket.close(1000, "test complete");
   });
 
   it("deduplicates a retried prompt by request ID", async () => {
-    const sessionId = "retried-prompt";
+    const sessionId = uniqueName("retried-prompt");
     await configureOfflineModel(sessionId);
     const response = await exports.default.fetch(
       sessionSocketUrl(sessionId, "Alice", "retry-client"),
@@ -325,7 +326,7 @@ describe("chat application", () => {
     reopenedSocket.close(1000, "test complete");
   });
   it("acknowledges and deduplicates retried conversation creation", async () => {
-    const sessionId = "retried-conversation-create";
+    const sessionId = uniqueName("retried-conversation-create");
     const command = JSON.stringify({
       type: "conversation.create",
       requestId: "stable-create-request",
@@ -472,7 +473,7 @@ describe("chat application", () => {
   });
 
   it("restores participant and conversation state after Durable Object eviction", async () => {
-    const sessionId = "websocket-eviction";
+    const sessionId = uniqueName("websocket-eviction");
     const response = await exports.default.fetch(
       sessionSocketUrl(sessionId, "Alice", "eviction-client"),
       { headers: { Upgrade: "websocket" } },
@@ -519,7 +520,7 @@ describe("chat application", () => {
   });
 
   it("restores typing presence after Durable Object eviction", async () => {
-    const sessionId = "typing-presence-eviction";
+    const sessionId = uniqueName("typing-presence-eviction");
     const aliceResponse = await exports.default.fetch(
       sessionSocketUrl(sessionId, "Alice", "typing-alice"),
       { headers: { Upgrade: "websocket" } },
@@ -644,7 +645,7 @@ describe("chat application", () => {
   });
 
   it("creates a durable fork at a committed transcript entry", async () => {
-    const sessionId = "fork-over-websocket";
+    const sessionId = uniqueName("fork-over-websocket");
     const entryId = await seedUserEntry(sessionId, "Fork this");
 
     const response = await exports.default.fetch(`https://example.com/api/sessions/${sessionId}`, {
@@ -731,7 +732,7 @@ describe("chat application", () => {
   });
 
   it("pages transcript entries outside the view's window", async () => {
-    const sessionId = "entries-paging";
+    const sessionId = uniqueName("entries-paging");
     const input = await seedUserEntry(sessionId, "Page me");
     const response = await exports.default.fetch(`https://example.com/api/sessions/${sessionId}`, {
       headers: { Upgrade: "websocket" },
@@ -782,7 +783,7 @@ describe("chat application", () => {
   });
 
   it("lists subagent conversations with their owner", async () => {
-    const sessionId = "owned-conversations-listed";
+    const sessionId = uniqueName("owned-conversations-listed");
     // A task-owned conversation, as history search creates for its subagent.
     const childId = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
       const root = await harness.root(BACKGROUND_CONTEXT);
@@ -793,7 +794,7 @@ describe("chat application", () => {
             id: "schedule:owner",
             conversationId: root.id,
             instruction: "Owner only",
-            runAt: Date.now() + 3_600_000,
+            runAt: Date.parse("2100-01-01T00:00:00.000Z"),
           },
           { ownership: { kind: "conversation" }, background: true },
         );

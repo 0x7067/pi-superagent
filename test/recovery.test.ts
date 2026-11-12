@@ -14,7 +14,8 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
-import { expectAlarm } from "./alarm.ts";
+import { alarmOnceSettled } from "./alarm.ts";
+import { uniqueName } from "./names.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -72,7 +73,7 @@ describe("session recovery", () => {
       });
     };
 
-    const sessionId = "in-flight-recovery";
+    const sessionId = uniqueName("in-flight-recovery");
     const stub = env.SESSIONS.getByName(sessionId);
     await runInDurableObject(stub, async (_instance, state) => {
       const storage = await openStorage(state);
@@ -122,7 +123,7 @@ describe("session recovery", () => {
   });
 
   it("re-arms a persisted scheduled instruction after eviction and submits it from the alarm", async () => {
-    const stub = env.SESSIONS.getByName("scheduled-instruction-recovery");
+    const stub = env.SESSIONS.getByName(uniqueName("scheduled-instruction-recovery"));
     // Start the Session first: loading the Worker takes seconds on a cold runner, and the deadline must still be
     // ahead when the alarm is read.
     await runInDurableObject(stub, async (_instance, state) => {
@@ -151,7 +152,7 @@ describe("session recovery", () => {
     );
 
     // The reopened Session resumes the delivery, which sleeps; `onWake` moves the alarm to its deadline.
-    await expectAlarm(stub, runAt);
+    expect(await alarmOnceSettled(stub, runAt)).toBe(runAt);
     // The live instance keeps no timer for the sleep: only its alarm handler can make the delivery runnable.
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, runAt - Date.now()) + 20));
     // The alarm may already have fired by itself; running it again is harmless (alarms are at-least-once).
@@ -175,15 +176,15 @@ describe("session recovery", () => {
   });
 
   it("clears an early alarm that finds an idle Session", async () => {
-    const stub = env.SESSIONS.getByName("early-platform-alarm");
+    const stub = env.SESSIONS.getByName(uniqueName("early-platform-alarm"));
     // A live, idle Session: `onWake` reports nothing to do, and does not report it again unchanged.
-    await expectAlarm(stub, null);
+    expect(await alarmOnceSettled(stub, null)).toBeNull();
     await runInDurableObject(stub, (_instance, state) =>
       state.storage.setAlarm(Date.now() + 30_000),
     );
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     // The handler arms a heartbeat before resuming, then re-arms from the Harness, which has no work.
-    await expectAlarm(stub, null);
+    expect(await alarmOnceSettled(stub, null)).toBeNull();
   });
 });
