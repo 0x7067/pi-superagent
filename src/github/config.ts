@@ -45,7 +45,7 @@ const slackConfig = (value: unknown): { readonly users: Readonly<Record<string, 
   return {
     users: Object.fromEntries(
       Object.entries(users).flatMap(([id, login]) =>
-        typeof login === "string" && login !== "" ? [[id, login.toLowerCase()]] : [],
+        typeof login === "string" && login.trim() !== "" ? [[id, login.trim().toLowerCase()]] : [],
       ),
     ),
   };

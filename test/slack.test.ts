@@ -66,6 +66,12 @@ describe("Slack request signatures", () => {
     );
   });
 
+  it("rejects a timestamp with trailing whitespace", async () => {
+    expect(await verify({ timestamp: "12 ", signature: await sign(SECRET, "12 ", BODY) })).toBe(
+      false,
+    );
+  });
+
   it("rejects timestamps 301 seconds old or ahead and accepts exactly 300 seconds old", async () => {
     expect(await verify({ at: NOW + 301 })).toBe(false);
     expect(await verify({ at: NOW - 301 })).toBe(false);
@@ -183,6 +189,18 @@ describe("slackClient", () => {
     ).rejects.toThrow(/500/);
   });
 
+  it("cuts a long error body to its first 200 characters", async () => {
+    const client = slackClient({
+      token: "xoxb-1",
+      fetch: async () => reply("x".repeat(1000), 500),
+    });
+    const error = await client
+      .postMessage({ channel: "C1", threadTs: "10.5", text: "done" })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message.length).toBeLessThan(300);
+  });
+
   it("uses a custom apiUrl", async () => {
     const urls: string[] = [];
     const client = slackClient({
@@ -213,6 +231,18 @@ describe("slack.users in superagent.yml", () => {
     const config = parseConfig(`${base}slack:\n  users:\n    U1: [a, b]\n    U2: ok\n    U3: ""\n`);
     expect(config.slack).toEqual({ users: { U2: "ok" } });
     expect(parseConfig(`${base}slack:\n  users: [U1]\n`).slack).toEqual({ users: {} });
+  });
+
+  it("drops a whitespace-only login and trims the others", () => {
+    const config = parseConfig(`${base}slack:\n  users:\n    U1: "  "\n    U2: " Octo "\n`);
+    expect(config.slack).toEqual({ users: { U2: "octo" } });
+  });
+
+  it("keeps a __proto__ key as an own entry without polluting", () => {
+    const config = parseConfig(`${base}slack:\n  users:\n    __proto__: evil\n`);
+    expect(Object.hasOwn({}, "evil")).toBe(false);
+    expect(slackLogin(config, "__proto__")).toBe("evil");
+    expect(slackLogin(parseConfig(`${base}slack:\n  users: {}\n`), "__proto__")).toBeUndefined();
   });
 
   it("leaves slack undefined without the key", () => {

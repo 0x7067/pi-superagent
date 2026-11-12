@@ -1,3 +1,5 @@
+import { sameText } from "../github/webhook.ts";
+
 const encoder = new TextEncoder();
 
 /** Slack accepts a signed request only when its timestamp is this close to the present. */
@@ -8,15 +10,6 @@ const hex = (bytes: ArrayBuffer): string =>
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** Whether two strings are equal; hashing both sides keeps the comparison's time independent of where they differ. */
-async function sameText(expected: string, received: string): Promise<boolean> {
-  const left = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(expected)));
-  const right = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(received)));
-  let difference = 0;
-  for (let index = 0; index < left.length; index++) difference |= left[index]! ^ right[index]!;
-  return difference === 0;
-}
 
 /** True when the body was signed by Slack with this secret and the timestamp is within 5 minutes of `nowSeconds`. */
 export async function verifySlackSignature(args: {
