@@ -134,6 +134,11 @@ slack:
 A mention from someone unmapped or not allowed gets one explanation in its thread. Only mentions, and replies in a
 thread a work item owns, count; other channel messages and direct messages are ignored.
 
+With `triage: true` in `.pi/superagent.yml`, a top-level channel message from an allowed, mapped person that mentions
+nobody and sits in no working thread is assessed like a new issue: a yes appears under Proposed in the web UI, with
+Start, and nothing is posted to Slack. Starting it opens a work item that owns that thread, and the thread gets the
+one reply when the result is ready.
+
 Set the app's Events request URL to `https://<worker>/api/slack/events` (Cloudflare Access must let that path
 through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, `message.channels` and
 `message.groups`, and give the bot the scopes `app_mentions:read`, `channels:history`, `groups:history` and
