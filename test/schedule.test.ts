@@ -12,16 +12,18 @@ import {
   Harness,
   MemoryStorage,
 } from "@earendil-works/pi-durable";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { formatScheduledInstruction } from "../src/protocol.ts";
 import { DeliverScheduledInstruction, ScheduleDeliveries } from "../src/schedule.ts";
 import { scheduleTool } from "../src/tools.ts";
 
 const context = BACKGROUND_CONTEXT;
+/** The instant the harness clock reads unless a test names another. */
+const NOW = Date.parse("2026-01-01T00:00:00.000Z");
 
 describe("scheduled instructions", () => {
   it("delivers a due instruction without recursively scheduling it", async () => {
-    const now = Date.now();
+    const now = NOW;
     const faux = fauxProvider();
     faux.setResponses([
       fauxAssistantMessage(
@@ -41,7 +43,11 @@ describe("scheduled instructions", () => {
       }),
     );
 
-    const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models, registry, now: () => NOW },
+      context,
+    );
     try {
       const root = await harness.root(context);
       await root.configure(
@@ -84,7 +90,7 @@ describe("scheduled instructions", () => {
   });
 
   it("stores recurrence policy and atomically creates one successor", async () => {
-    const now = Date.now();
+    const now = NOW;
     const faux = fauxProvider();
     faux.setResponses([
       fauxAssistantMessage(
@@ -121,7 +127,11 @@ describe("scheduled instructions", () => {
       }),
     );
 
-    const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models, registry, now: () => NOW },
+      context,
+    );
     try {
       const root = await harness.root(context);
       await root.configure(
@@ -162,8 +172,8 @@ describe("scheduled instructions", () => {
         runAt: expect.any(Number),
         recurrence,
       });
-      expect(next.runAt).toBeGreaterThanOrEqual(now + 59_000);
-      expect(next.runAt).toBeLessThanOrEqual(Date.now() + 60_000);
+      // One minute after the deadline it follows, not after the moment it ran.
+      expect(next.runAt).toBe(now - 1 + 60_000);
       expect(await harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
       const messages = (await root.context(context)).messages;
       const toolResults = messages.filter(
@@ -239,7 +249,6 @@ describe("scheduled instructions", () => {
 
     for (const testCase of cases) {
       const now = Date.parse(testCase.now);
-      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(now);
       const faux = fauxProvider();
       faux.setResponses([
         fauxAssistantMessage(
@@ -263,7 +272,11 @@ describe("scheduled instructions", () => {
           tools: [scheduleTool],
         }),
       );
-      const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+      const harness = await Harness.open(
+        new MemoryStorage(),
+        { models, registry, now: () => now },
+        context,
+      );
       try {
         const root = await harness.root(context);
         await root.configure(
@@ -300,7 +313,6 @@ describe("scheduled instructions", () => {
         }).toEqual({ name: testCase.name, runAt: Date.parse(testCase.expected) });
       } finally {
         await harness.close(context);
-        nowSpy.mockRestore();
       }
     }
   });
@@ -310,7 +322,7 @@ describe("scheduled instructions", () => {
     registry.install(defineExtension({ name: "schedule", tasks: [DeliverScheduledInstruction] }));
     const harness = await Harness.open(
       new MemoryStorage(),
-      { models: createModels(), registry },
+      { models: createModels(), registry, now: () => NOW },
       context,
     );
     try {
@@ -331,7 +343,7 @@ describe("scheduled instructions", () => {
               id: "schedule:collision",
               conversationId: root.id,
               instruction: "Cannot be submitted",
-              runAt: Date.now() - 1,
+              runAt: NOW - 1,
             },
             { ownership: { kind: "conversation" }, background: true },
           ),

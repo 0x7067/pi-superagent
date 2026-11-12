@@ -128,68 +128,10 @@
       }
     },
     {
-      "files": ["test/alarm.ts"],
-      "plugins": ["vitest"],
-      "rules": {
-        "no-restricted-globals": "off"
-      }
-    },
-    {
-      "files": ["test/auth.test.ts"],
-      "plugins": ["vitest"],
-      "rules": {
-        "no-restricted-globals": "off"
-      }
-    },
-    {
-      "files": ["test/chat.test.ts"],
-      "plugins": ["vitest"],
-      "rules": {
-        "no-restricted-properties": "off",
-        "vitest/expect-expect": "off"
-      }
-    },
-    {
-      "files": ["test/recovery.test.ts"],
-      "plugins": ["vitest"],
+      "files": ["test/recovery.test.ts", "test/alarm.ts"],
       "rules": {
         "no-restricted-globals": "off",
         "no-restricted-properties": "off"
-      }
-    },
-    {
-      "files": ["test/sandbox-env.test.ts"],
-      "plugins": ["vitest"],
-      "rules": {
-        "vitest/no-conditional-expect": "off"
-      }
-    },
-    {
-      "files": ["test/schedule.test.ts"],
-      "plugins": ["vitest"],
-      "rules": {
-        "no-restricted-properties": "off"
-      }
-    },
-    {
-      "files": ["test/subagents.test.ts"],
-      "plugins": ["vitest"],
-      "rules": {
-        "no-restricted-globals": "off"
-      }
-    },
-    {
-      "files": ["test/tools.test.ts"],
-      "plugins": ["vitest"],
-      "rules": {
-        "no-restricted-properties": "off"
-      }
-    },
-    {
-      "files": ["test/workitems.test.ts"],
-      "plugins": ["vitest"],
-      "rules": {
-        "no-restricted-globals": "off"
       }
     }
   ]
