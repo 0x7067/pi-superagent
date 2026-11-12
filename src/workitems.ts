@@ -80,7 +80,7 @@ const SUMMARY_MAX_CHARS = 3000;
 const tail = (text: string, max = SUMMARY_MAX_CHARS): string =>
   text.length > max ? `…${text.slice(-max)}` : text;
 
-const marker = (kind: "ack" | "result", commentId: number): string =>
+const marker = (kind: "result", commentId: number): string =>
   `<!-- superagent:${kind}:${commentId} -->`;
 
 /** Posts a comment unless one with the same marker is already there, so a rerun after a crash posts once. */
@@ -185,7 +185,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   const done = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 
   /**
-   * Works through an issue's pending requests, one at a time: acknowledge, prepare the sandbox, run the worker, push
+   * Works through an issue's pending requests, one at a time: react to the comment, prepare the sandbox, run the worker, push
    * and open or update the pull request, reply. Every phase ends in a checkpoint and every outside effect is looked up
    * before it is made, so a rerun after a restart converges on one comment, one branch and one pull request.
    */
@@ -209,12 +209,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
       ack: async (task, runtime, context) => {
         const { job } = task.state.checkpoint as Extract<RunState, { phase: "ack" }>;
         try {
-          await commentOnce(
-            need().github,
-            task.input.issue,
-            marker("ack", job.commentId),
-            `👀 On it — work item \`#${task.input.issue}\`. I'll reply here with a PR or a question.`,
-          );
+          // A reaction on the comment that asked: seen, without adding to the thread.
+          await need().github.react(job.commentId, "eyes");
         } catch (error) {
           await runtime.commit(() => failed(job, error), context);
           return;

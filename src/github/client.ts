@@ -5,6 +5,8 @@ export interface GitHubPort {
   /** Bodies of an issue's comments, oldest first. */
   commentBodies(issue: number): Promise<string[]>;
   comment(issue: number, body: string): Promise<void>;
+  /** Reacts to a comment as the bot. GitHub keeps one reaction of a kind per account, so repeating it changes nothing. */
+  react(commentId: number, reaction: "eyes"): Promise<void>;
   /** URL of the open pull request from `branch`; `null` when there is none. */
   findPullRequest(branch: string): Promise<string | null>;
   createPullRequest(options: {
@@ -79,6 +81,15 @@ export function githubClient(options: {
       await ok(
         await call(`/issues/${issue}/comments`, { method: "POST", body: JSON.stringify({ body }) }),
         `comment on #${issue}`,
+      );
+    },
+    react: async (commentId, reaction) => {
+      await ok(
+        await call(`/issues/comments/${commentId}/reactions`, {
+          method: "POST",
+          body: JSON.stringify({ content: reaction }),
+        }),
+        `react to comment ${commentId}`,
       );
     },
     findPullRequest: async (branch) => {

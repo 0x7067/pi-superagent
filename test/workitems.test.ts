@@ -41,6 +41,13 @@ const trigger = (overrides: Partial<Trigger> = {}): Trigger => ({
 class FakeGitHub implements GitHubPort {
   readonly comments = new Map<number, string[]>();
   readonly pulls = new Map<string, { url: string; title: string; base: string; body: string }>();
+  /** Comment ids the bot reacted to with 👀; a set, as GitHub keeps one reaction of a kind per account. */
+  readonly reactions = new Set<number>();
+  reactionRequests = 0;
+  react = async (commentId: number) => {
+    this.reactionRequests++;
+    this.reactions.add(commentId);
+  };
   failNextComment = false;
   readFile = async () => null;
   commentBodies = async (issue: number) => [...(this.comments.get(issue) ?? [])];
@@ -164,17 +171,16 @@ const fixer: Route = ({ role, text }) => {
 };
 
 describe("GitHub work items", () => {
-  it("acknowledges a mention, runs a worker on its own branch, opens a pull request and replies with the link", async () => {
+  it("reacts to a mention, runs a worker on its own branch, opens a pull request and replies with the link", async () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);
     try {
       expect(await dispatch(trigger())).toBe("opened");
       await settle(harness);
 
-      expect(w.github.visible(7)).toEqual([
-        "👀 On it — work item `#7`. I'll reply here with a PR or a question.",
-        "✅ PR: https://github.com/acme/widgets/pull/1",
-      ]);
+      // Seen: a reaction on the asking comment. Said: only the result.
+      expect([...w.github.reactions]).toEqual([100]);
+      expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
       expect(w.github.pulls.get("superagent/7")).toEqual({
         url: "https://github.com/acme/widgets/pull/1",
         title: "[superagent] Typo in README",
@@ -291,7 +297,8 @@ describe("GitHub work items", () => {
       expect(await dispatch(trigger())).toBe("duplicate");
       await settle(harness);
 
-      expect(w.github.visible(7)).toHaveLength(2);
+      expect(w.github.visible(7)).toHaveLength(1);
+      expect(w.github.reactionRequests).toBe(1);
       expect(w.github.pulls.size).toBe(1);
       expect(w.git.pushed).toHaveLength(1);
     } finally {
@@ -311,6 +318,7 @@ describe("GitHub work items", () => {
         pending: [{ commentId: 100 }],
       });
       expect(w.github.comments.size).toBe(0);
+      expect(w.github.reactions.size).toBe(0);
       expect(w.sandboxes.calls).toEqual([]);
     } finally {
       await harness.close(context);
@@ -363,8 +371,8 @@ describe("GitHub work items", () => {
         "running",
         "queued",
       ]);
-      // The queued issue is not acknowledged before its worker starts.
-      expect(w.github.comments.get(8)).toBeUndefined();
+      // The queued issue's comment gets its reaction when its worker starts.
+      expect([...w.github.reactions]).toEqual([100]);
 
       release.resolve();
       await settle(harness, 7);
@@ -402,7 +410,7 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("finishes with one acknowledgement and one pull request after the process restarts mid-run", async () => {
+  it("finishes with one reply and one pull request after the process restarts mid-run", async () => {
     const w = world();
     const holding = Promise.withResolvers<void>();
     w.sandboxes.run = async (entry) => {
@@ -437,10 +445,8 @@ describe("GitHub work items", () => {
           expect(await second.dispatch(trigger())).toBe("duplicate");
           await settle(second.harness);
 
-          expect(w.github.visible(7)).toEqual([
-            "👀 On it — work item `#7`. I'll reply here with a PR or a question.",
-            "✅ PR: https://github.com/acme/widgets/pull/1",
-          ]);
+          expect([...w.github.reactions]).toEqual([100]);
+          expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
           expect(w.github.pulls.size).toBe(1);
           expect(
             w.sandboxes.calls.filter((entry) => entry.command.startsWith("git clone")),
