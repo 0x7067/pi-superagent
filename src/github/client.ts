@@ -15,7 +15,23 @@ export interface GitHubPort {
     readonly title: string;
     readonly body: string;
   }): Promise<string>;
+  /** A pull request as it stands now, with the checks of its head commit; `null` when it does not exist. */
+  pullRequest(number: number): Promise<PullRequest | null>;
+  /** The pull request's changes as a unified diff. */
+  pullRequestDiff(number: number): Promise<string>;
 }
+
+export type PullRequest = {
+  readonly title: string;
+  readonly body: string;
+  readonly state: "open" | "draft" | "merged" | "closed";
+  readonly branch: string;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly files: number;
+  /** Each check run of the head commit: its name and how it ended, or its status while it runs. */
+  readonly checks: ReadonlyArray<{ readonly name: string; readonly result: string }>;
+};
 
 export class GitHubError extends Error {
   readonly status: number;
@@ -110,5 +126,55 @@ export function githubClient(options: {
       );
       return ((await response.json()) as { html_url: string }).html_url;
     },
+    pullRequest: async (number) => {
+      const found = await call(`/pulls/${number}`);
+      if (found.status === 404) return null;
+      const pull = (await (await ok(found, `read pull request #${number}`)).json()) as {
+        title: string;
+        body: string | null;
+        state: "open" | "closed";
+        draft?: boolean;
+        merged?: boolean;
+        additions: number;
+        deletions: number;
+        changed_files: number;
+        head: { ref: string; sha: string };
+      };
+      const runs = (await (
+        await ok(
+          await call(`/commits/${pull.head.sha}/check-runs?per_page=100`),
+          `read checks of pull request #${number}`,
+        )
+      ).json()) as {
+        check_runs: Array<{ name: string; status: string; conclusion: string | null }>;
+      };
+      return {
+        title: pull.title,
+        body: pull.body ?? "",
+        state:
+          pull.merged === true
+            ? "merged"
+            : pull.state === "closed"
+              ? "closed"
+              : pull.draft === true
+                ? "draft"
+                : "open",
+        branch: pull.head.ref,
+        additions: pull.additions,
+        deletions: pull.deletions,
+        files: pull.changed_files,
+        checks: runs.check_runs.map((run) => ({
+          name: run.name,
+          result: run.conclusion ?? run.status,
+        })),
+      };
+    },
+    pullRequestDiff: async (number) =>
+      (
+        await ok(
+          await call(`/pulls/${number}`, undefined, "application/vnd.github.diff"),
+          `read the diff of pull request #${number}`,
+        )
+      ).text(),
   };
 }

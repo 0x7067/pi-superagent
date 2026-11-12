@@ -14,7 +14,7 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { bool, int, obj, opt } from "@earendil-works/pi-schema";
+import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { GitHubPort } from "./github/client.ts";
 import type { WorkItemSummary, WorkStatus } from "./protocol.ts";
 import type { SuperagentConfig } from "./github/config.ts";
@@ -70,9 +70,6 @@ export type WorkItem = {
 export type WorkItemsState = { maxConcurrent: number; items: Record<string, WorkItem> };
 
 export const WORK_ITEMS_KIND = "app.work-items";
-
-/** Name of the tool that lists work items; a main conversation that has it follows them. */
-export const WORK_ITEMS_TOOL = "work_items";
 
 export const WorkItems = defineDoc<WorkItemsState>({
   kind: WORK_ITEMS_KIND,
@@ -609,9 +606,13 @@ const LOG_MAX_CHARS = 20_000;
 
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
 
+type ToolApi = Parameters<ToolRegistration["execute"]>[1];
+type CallContext = Parameters<ToolRegistration["execute"]>[2];
+
 const describeItem = (item: WorkItem): string =>
   [
     `#${item.issue} "${item.title}": ${item.status}`,
+    `branch ${item.branch}`,
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [`${item.pending.length} request(s) waiting`]),
     ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
@@ -621,12 +622,21 @@ const describeItem = (item: WorkItem): string =>
  * What the main agent of the repository's session has for its work: tools to read the work items, and its role.
  * It routes and relays; the worker of each item reads the sources, decides and verifies.
  */
-export function createRepositoryExtension(): {
+export function createRepositoryExtension(github: GitHubPort | undefined): {
   readonly extension: Extension;
   readonly tools: readonly ToolRegistration[];
 } {
+  const hub = (): GitHubPort => {
+    if (github === undefined) throw new Error("GitHub is not configured for this session");
+    return github;
+  };
+  const itemOf = async (api: ToolApi, issue: number, context: CallContext): Promise<WorkItem> => {
+    const item = (await api.snapshot(WorkItems, context))?.items[issue];
+    if (item === undefined) throw new Error(`no work item for issue #${issue}`);
+    return item;
+  };
   const listTool: ToolRegistration = {
-    name: WORK_ITEMS_TOOL,
+    name: "work_items",
     description:
       "List this repository's work items: issue, title, status, pull request and waiting requests.",
     parameters: obj({}),
@@ -652,8 +662,7 @@ export function createRepositoryExtension(): {
     replay: "safe",
     execute: async (args, api, context) => {
       const { issue, log, maxChars } = args as { issue: number; log?: boolean; maxChars?: number };
-      const item = (await api.snapshot(WorkItems, context))?.items[issue];
-      if (item === undefined) throw new Error(`no work item for issue #${issue}`);
+      const item = await itemOf(api, issue, context);
       const max = Math.min(LOG_MAX_CHARS, maxChars ?? LOG_DEFAULT_CHARS);
       if (log === true) return text(await transcriptTail(api, item.conversationId, max, context));
       return text(
@@ -665,7 +674,66 @@ export function createRepositoryExtension(): {
     },
   };
 
-  const tools = [listTool, resultTool];
+  const changesTool: ToolRegistration = {
+    name: "work_item_changes",
+    description:
+      "Look at the work itself: a work item's pull request as it stands on GitHub now (state, description, size, " +
+      "check results) and its diff. The diff is truncated to maxChars; read single files with repository_file.",
+    parameters: obj({
+      issue: int({ description: "The issue number of the work item", minimum: 1 }),
+      maxChars: opt(
+        int({ description: `default ${LOG_DEFAULT_CHARS}, max ${LOG_MAX_CHARS}`, minimum: 1 }),
+      ),
+    }),
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const { issue, maxChars } = args as { issue: number; maxChars?: number };
+      const item = await itemOf(api, issue, context);
+      const number = Number(/\/pull\/(\d+)$/.exec(item.prUrl ?? "")?.[1]);
+      if (!Number.isInteger(number))
+        return text(`${describeItem(item)}\n\nIt has no pull request.`);
+      const pull = await hub().pullRequest(number);
+      if (pull === null) return text(`${describeItem(item)}\n\nIts pull request no longer exists.`);
+      const max = Math.min(LOG_MAX_CHARS, maxChars ?? LOG_DEFAULT_CHARS);
+      const diff = await hub().pullRequestDiff(number);
+      const checks =
+        pull.checks.length === 0
+          ? "none"
+          : pull.checks.map((check) => `${check.name}: ${check.result}`).join(", ");
+      return text(
+        [
+          `Pull request #${number} "${pull.title}" is ${pull.state}, from branch ${pull.branch}: ` +
+            `${pull.files} file(s), +${pull.additions} -${pull.deletions}.`,
+          `Checks: ${checks}.`,
+          `Description:\n${truncate(pull.body, 1500)}`,
+          `Diff:\n${diff.length > max ? `${diff.slice(0, max)}\n…[${diff.length - max} more chars]` : diff}`,
+        ].join("\n\n"),
+      );
+    },
+  };
+
+  const fileTool: ToolRegistration = {
+    name: "repository_file",
+    description:
+      "Read a file of the repository from GitHub, at a branch, tag or commit (default: the base branch). Use a " +
+      "work item's branch to see a file as its worker left it.",
+    parameters: obj({
+      path: str({ description: "Path from the repository root, such as src/index.ts" }),
+      ref: opt(str({ description: "Branch, tag or commit" })),
+      maxChars: opt(
+        int({ description: `default ${LOG_DEFAULT_CHARS}, max ${LOG_MAX_CHARS}`, minimum: 1 }),
+      ),
+    }),
+    replay: "safe",
+    execute: async (args) => {
+      const { path, ref, maxChars } = args as { path: string; ref?: string; maxChars?: number };
+      const content = await hub().readFile(path.replace(/^\/+/, ""), ref);
+      if (content === null) return text(`No file ${path}${ref === undefined ? "" : ` at ${ref}`}.`);
+      return text(truncate(content, Math.min(LOG_MAX_CHARS, maxChars ?? LOG_DEFAULT_CHARS)));
+    },
+  };
+
+  const tools = [listTool, resultTool, changesTool, fileTool];
   const extension = defineExtension({
     name: "repository",
     tools,
@@ -674,13 +742,15 @@ export function createRepositoryExtension(): {
         "repository",
         () =>
           "This session serves one GitHub repository. Its work items run in their own conversations, each with a " +
-          "worker that reads the sources, decides, implements and verifies; you route and relay, and make no " +
-          "technical decisions about their work.\n" +
+          "worker that reads the sources, decides, implements and verifies. You route and relay, and you can look " +
+          "at the work yourself; you change nothing in the repository.\n" +
           "- A message starting with [work item #N …] is a report that a request ended. Tell the person in one " +
           "sentence, with the pull request link when there is one. Pass a worker's question on unchanged. Say " +
           "plainly when work failed.\n" +
-          "- Answer questions about the work with work_items and work_item_result. Do not poll them: reports " +
-          "arrive on their own.\n" +
+          "- Answer questions about the work by looking at it. work_items lists the items; work_item_changes shows a " +
+          "pull request with its checks and diff; repository_file reads a file at any branch; work_item_result " +
+          "gives the worker's own account, and its transcript with log=true. Find the answer before saying you " +
+          "cannot tell. Do not poll: reports arrive on their own.\n" +
           "- Speak only when a person must act or can use a result.",
         { tag: false },
       ),
