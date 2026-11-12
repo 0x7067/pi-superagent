@@ -1,5 +1,6 @@
 import { authorize } from "./auth.ts";
 import { parseEvent, repoSessionName, verifySignature } from "./github/webhook.ts";
+import { normalizeUsername } from "./identity.ts";
 
 export { Session } from "./session.ts";
 export { LinuxSandbox } from "./sandbox/linux.ts";
@@ -58,6 +59,16 @@ export default {
       }
       const sessionId = crypto.randomUUID();
       return json({ sessionId, url: `/sessions/${sessionId}` }, 201);
+    }
+
+    // Lets the chat name a signed-in person without asking: the part of their Access email before the @.
+    if (url.pathname === "/api/identity") {
+      if (request.method !== "GET") {
+        return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
+      }
+      const username = normalizeUsername(authorization.email?.split("@")[0] ?? "");
+      if (username === "") return json({ error: "No signed-in identity" }, 404);
+      return json({ username }, 200);
     }
 
     // Lets the chat offer the repository's session, where its GitHub work items run.

@@ -1,6 +1,6 @@
 import { type SubmitEvent, useEffect, useState } from "react";
 import { ChatSession } from "./ChatSession.tsx";
-import { loadUsername, MAX_USERNAME_CHARACTERS, saveUsername } from "./identity.ts";
+import { fetchIdentity, loadUsername, MAX_USERNAME_CHARACTERS, saveUsername } from "./identity.ts";
 
 const sessionRoute = /^\/sessions\/([^/]+)\/?$/;
 
@@ -41,6 +41,10 @@ function LandingPage() {
     };
     // The link is an extra: the page works without it.
     load().catch(() => undefined);
+    // Suggest the signed-in name; what the person typed meanwhile stays.
+    void fetchIdentity().then((identity) => {
+      if (!disposed && identity !== undefined) setUsername((current) => current || identity);
+    });
     return () => {
       disposed = true;
     };
@@ -67,8 +71,8 @@ function LandingPage() {
   return (
     <main>
       <header>
-        <h1>pi-durable</h1>
-        <p>A minimal chat interface for durable conversations and forks.</p>
+        <h1>pi-superagent</h1>
+        <p>Chat with the agent, and watch the work it does on your repository.</p>
       </header>
       <section aria-labelledby="create-session-heading">
         <h2 id="create-session-heading">Start a session</h2>
@@ -110,10 +114,32 @@ function LandingPage() {
 
 function ExistingSession({ sessionId }: { readonly sessionId: string }) {
   const [username, setUsername] = useState(loadUsername);
+  // A signed-in person joins under their own name; the form is for everyone else.
+  const [identifying, setIdentifying] = useState(username === undefined);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string>();
 
+  useEffect(() => {
+    if (!identifying) return;
+    let disposed = false;
+    void fetchIdentity().then((identity) => {
+      if (disposed) return;
+      if (identity !== undefined) setUsername(saveUsername(identity));
+      setIdentifying(false);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [identifying]);
+
   if (username !== undefined) return <ChatSession sessionId={sessionId} username={username} />;
+  if (identifying) {
+    return (
+      <main>
+        <p role="status">Opening session…</p>
+      </main>
+    );
+  }
 
   const join = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -128,8 +154,8 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
   return (
     <main>
       <header>
-        <h1>pi-durable</h1>
-        <p>You have been invited to a shared session.</p>
+        <h1>pi-superagent</h1>
+        <p>Choose the name others in this session see you as.</p>
       </header>
       <section aria-labelledby="join-session-heading">
         <h2 id="join-session-heading">Join session</h2>

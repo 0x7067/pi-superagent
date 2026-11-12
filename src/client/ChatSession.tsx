@@ -275,7 +275,7 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
       <aside className="session-sidebar">
         <header className="session-header">
           <a className="product-link" href="/">
-            pi-durable
+            pi-superagent
           </a>
           <h1>Session</h1>
           <p className="participant-name">

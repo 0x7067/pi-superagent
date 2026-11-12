@@ -23,3 +23,17 @@ export function saveUsername(value: string): string {
   }
   return username;
 }
+
+/** The display name of the person Cloudflare Access signed in, when there is one. */
+export async function fetchIdentity(): Promise<string | undefined> {
+  try {
+    const response = await fetch("/api/identity");
+    if (!response.ok) return undefined;
+    const result = (await response.json()) as { readonly username?: unknown };
+    return typeof result.username === "string"
+      ? normalizeUsername(result.username) || undefined
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}

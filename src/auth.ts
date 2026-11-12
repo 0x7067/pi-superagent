@@ -14,7 +14,12 @@ export type AuthEnv = {
 export type Fetch = typeof fetch;
 
 export type Authorization =
-  | { readonly ok: true; readonly via: "off" | "token" | "access" }
+  | {
+      readonly ok: true;
+      readonly via: "off" | "token" | "access";
+      /** Who Cloudflare Access signed in; a service token has none. */
+      readonly email?: string;
+    }
   | { readonly ok: false; readonly reason: string };
 
 type Jwk = JsonWebKey & { readonly kid?: string };
@@ -101,9 +106,10 @@ export async function verifyAccessJwt(
     signature,
     encoder.encode(`${parts[0]}.${parts[1]}`),
   );
-  return valid
-    ? { ok: true, via: "access" }
-    : { ok: false, reason: "Access token signature invalid" };
+  if (!valid) return { ok: false, reason: "Access token signature invalid" };
+  return typeof claims.email === "string" && claims.email !== ""
+    ? { ok: true, via: "access", email: claims.email }
+    : { ok: true, via: "access" };
 }
 
 /**
