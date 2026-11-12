@@ -7,6 +7,7 @@ import {
   dispatchSlack,
   explainSlack,
   ownsSlackThread,
+  proposeSlackMessage,
   type WorkItemDeps,
   type WorkItemExtension,
 } from "../workitems.ts";
@@ -43,8 +44,14 @@ export async function handleSlack(
 ): Promise<string> {
   const { harness, workItems, deps, config, github, slack, event } = input;
   const mention = event.kind === "mention";
-  if (!mention && !(await ownsSlackThread(harness, event.channel, event.threadTs, context))) {
-    return "ignored: thread has no work item";
+  const owned = mention || (await ownsSlackThread(harness, event.channel, event.threadTs, context));
+  // What nobody addressed to the agent and no item owns is offered to triage, when the team turned it on.
+  const unowned = !owned;
+  if (unowned) {
+    if (!config.triage) return "ignored: thread has no work item";
+    if (event.threadTs !== event.ts) return "ignored: reply in a thread without a work item";
+    // A message that names someone is addressed, perhaps to the bot: its mention event decides.
+    if (/<@[A-Z0-9]+/.test(event.text)) return "ignored: addressed message";
   }
   const login = slackLogin(config, event.user);
   let allowedBy: Grant["allowedBy"] | undefined;
@@ -76,6 +83,11 @@ export async function handleSlack(
       );
     }
     return login === undefined ? "refused: user not mapped" : "refused: user not allowed";
+  }
+  if (unowned) {
+    const note = { channel: event.channel, ts: event.ts, text: event.text.trim() };
+    if (note.text === "") return "ignored: no request";
+    return `triage: ${await proposeSlackMessage(harness, workItems, note, context)}`;
   }
   const text = withoutMentions(event.text);
   if (text === "") return "ignored: no request";
