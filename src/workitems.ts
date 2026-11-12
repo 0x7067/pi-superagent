@@ -10,8 +10,11 @@ import {
   type Extension,
   type Harness,
   ROOT_CONVERSATION_ID,
+  section,
+  type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { bool, int, obj, opt } from "@earendil-works/pi-schema";
 import type { GitHubPort } from "./github/client.ts";
 import type { WorkItemSummary, WorkStatus } from "./protocol.ts";
 import type { SuperagentConfig } from "./github/config.ts";
@@ -26,6 +29,9 @@ import {
   type ModelRef,
   SandboxAssignment,
   textOf,
+  transcriptTail,
+  truncate,
+  wake,
 } from "./subagents.ts";
 
 export type { WorkStatus };
@@ -53,6 +59,8 @@ export type WorkItem = {
   pushedSha?: string;
   prUrl?: string;
   error?: string;
+  /** What the worker said last: its summary of the change, or its question. */
+  summary?: string;
   /** Comments already taken, so a redelivered webhook opens nothing twice. */
   handled: number[];
   /** Requests waiting for the worker, oldest first. */
@@ -62,6 +70,9 @@ export type WorkItem = {
 export type WorkItemsState = { maxConcurrent: number; items: Record<string, WorkItem> };
 
 export const WORK_ITEMS_KIND = "app.work-items";
+
+/** Name of the tool that lists work items; a main conversation that has it follows them. */
+export const WORK_ITEMS_TOOL = "work_items";
 
 export const WorkItems = defineDoc<WorkItemsState>({
   kind: WORK_ITEMS_KIND,
@@ -136,6 +147,23 @@ export function workerPrompt(item: WorkItem, job: Job): string {
   ].join("\n");
 }
 
+const REPORT_MAX_CHARS = 500;
+
+/** One line for the main agent on how a request ended. */
+export function outcomeReport(item: WorkItem): string {
+  const heading = `[work item #${item.issue} "${item.title}"]`;
+  switch (item.status) {
+    case "done":
+      return `${heading} ready for review: ${item.prUrl ?? "no pull request"}`;
+    case "needs-human":
+      return `${heading} needs an answer: ${truncate(item.summary ?? "", REPORT_MAX_CHARS)}`;
+    case "failed":
+      return `${heading} failed: ${truncate(item.error ?? "unknown error", REPORT_MAX_CHARS)}`;
+    default:
+      return `${heading} is ${item.status}.`;
+  }
+}
+
 export const followUpPrompt = (item: WorkItem, job: Job): string =>
   [
     `Follow-up from @${job.author} on issue #${item.issue}:`,
@@ -151,7 +179,15 @@ type RunState =
   | { phase: "prepare"; job: Job }
   | { phase: "run"; job: Job }
   | { phase: "publish"; job: Job; summary: string }
-  | { phase: "reply"; job: Job; status: WorkStatus; message: string; error?: string };
+  | {
+      phase: "reply";
+      job: Job;
+      status: WorkStatus;
+      message: string;
+      error?: string;
+      summary?: string;
+    }
+  | { phase: "report"; commentId: number; report: string };
 
 type WorkItemState = { maxConcurrent: number; items: Record<string, WorkItem> };
 
@@ -346,6 +382,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   job,
                   status: item.prUrl === undefined ? "needs-human" : "done",
                   message: `❓ I need your input:\n\n${summary}`,
+                  summary,
                 },
               }),
               context,
@@ -386,6 +423,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               job,
               status: "done",
               message: updated ? `✅ Updated the PR: ${prUrl}\n\n${summary}` : `✅ PR: ${prUrl}`,
+              summary,
             },
           };
         }, context);
@@ -416,13 +454,31 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           }
           if (reply.error === undefined) delete current.error;
           else current.error = reply.error;
+          if (reply.summary !== undefined) current.summary = reply.summary;
           // A request that arrived meanwhile keeps the item running; the next one starts from `take`.
           if (current.pending.length > 0)
             return { status: "running", checkpoint: { phase: "take" } };
           current.status = reply.status;
           await promote(tx, state);
-          return done;
+          return {
+            status: "running",
+            checkpoint: {
+              phase: "report",
+              commentId: reply.job.commentId,
+              report: outcomeReport(current),
+            },
+          };
         }, context);
+      },
+
+      // The main conversation hears of an outcome once: a person can use the result or must act.
+      report: async (task, runtime, context) => {
+        const { commentId, report } = task.state.checkpoint as Extract<
+          RunState,
+          { phase: "report" }
+        >;
+        await wake(runtime, ROOT_CONVERSATION_ID, report, `work-item-report:${commentId}`, context);
+        await runtime.commit(() => done, context);
       },
     },
     abort: (_task, runtime, context) =>
@@ -546,4 +602,89 @@ export async function closeWorkItem(
   await (await harness.conversation(item.conversationId, context))?.abort(context);
   await sandboxes?.(item.sandboxId, item.sandbox).destroy(`issue #${issue} closed`);
   return true;
+}
+
+const LOG_DEFAULT_CHARS = 4000;
+const LOG_MAX_CHARS = 20_000;
+
+const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
+
+const describeItem = (item: WorkItem): string =>
+  [
+    `#${item.issue} "${item.title}": ${item.status}`,
+    ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
+    ...(item.pending.length === 0 ? [] : [`${item.pending.length} request(s) waiting`]),
+    ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
+  ].join(" · ");
+
+/**
+ * What the main agent of the repository's session has for its work: tools to read the work items, and its role.
+ * It routes and relays; the worker of each item reads the sources, decides and verifies.
+ */
+export function createRepositoryExtension(): {
+  readonly extension: Extension;
+  readonly tools: readonly ToolRegistration[];
+} {
+  const listTool: ToolRegistration = {
+    name: WORK_ITEMS_TOOL,
+    description:
+      "List this repository's work items: issue, title, status, pull request and waiting requests.",
+    parameters: obj({}),
+    replay: "safe",
+    execute: async (_args, api, context) => {
+      const items = Object.values((await api.snapshot(WorkItems, context))?.items ?? {});
+      return text(items.length === 0 ? "No work items." : items.map(describeItem).join("\n"));
+    },
+  };
+
+  const resultTool: ToolRegistration = {
+    name: "work_item_result",
+    description:
+      "Read what one work item's worker last reported (its summary or its question), or (log=true) the tail of its " +
+      "transcript. Output is truncated; only request logs when the summary does not answer the question.",
+    parameters: obj({
+      issue: int({ description: "The issue number of the work item", minimum: 1 }),
+      log: opt(bool()),
+      maxChars: opt(
+        int({ description: `default ${LOG_DEFAULT_CHARS}, max ${LOG_MAX_CHARS}`, minimum: 1 }),
+      ),
+    }),
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const { issue, log, maxChars } = args as { issue: number; log?: boolean; maxChars?: number };
+      const item = (await api.snapshot(WorkItems, context))?.items[issue];
+      if (item === undefined) throw new Error(`no work item for issue #${issue}`);
+      const max = Math.min(LOG_MAX_CHARS, maxChars ?? LOG_DEFAULT_CHARS);
+      if (log === true) return text(await transcriptTail(api, item.conversationId, max, context));
+      return text(
+        [
+          describeItem(item),
+          truncate(item.summary ?? "(the worker has reported nothing yet)", max),
+        ].join("\n\n"),
+      );
+    },
+  };
+
+  const tools = [listTool, resultTool];
+  const extension = defineExtension({
+    name: "repository",
+    tools,
+    sections: [
+      section(
+        "repository",
+        () =>
+          "This session serves one GitHub repository. Its work items run in their own conversations, each with a " +
+          "worker that reads the sources, decides, implements and verifies; you route and relay, and make no " +
+          "technical decisions about their work.\n" +
+          "- A message starting with [work item #N …] is a report that a request ended. Tell the person in one " +
+          "sentence, with the pull request link when there is one. Pass a worker's question on unchanged. Say " +
+          "plainly when work failed.\n" +
+          "- Answer questions about the work with work_items and work_item_result. Do not poll them: reports " +
+          "arrive on their own.\n" +
+          "- Speak only when a person must act or can use a result.",
+        { tag: false },
+      ),
+    ],
+  });
+  return { extension, tools };
 }

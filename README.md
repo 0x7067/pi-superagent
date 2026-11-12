@@ -5,6 +5,8 @@ running in a Cloudflare Durable Object, with tools that execute in [Nimbus](http
 Modeled on [pi-superagent](https://github.com/aicodewith-team/pi-superagent), a port of DeepSeek's
 `dsh-superagent-prototype`: take as little human attention as possible, give as much value as possible.
 
+Its guiding document is [PHILOSOPHY.md](PHILOSOPHY.md): DeepSeek's philosophy, by which every change here is judged.
+
 Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durable-cloudflare) sample (MIT).
 
 ## How it works
@@ -22,6 +24,9 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   request and replies with the link, or with one question when the worker commits nothing. One work item per issue:
   a later mention reaches the same worker, sandbox and branch and updates the same pull request. Closing the issue or
   the pull request ends the work item and releases its sandbox.
+- **The repository's main conversation.** In the served repository's session the main agent follows the work items:
+  `work_items` and `work_item_result` answer questions about them, and it is told once when a request ends (ready
+  for review, needs an answer, failed), which it passes on in one sentence. It routes and relays; workers decide.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
   ports. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
   [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet

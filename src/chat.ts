@@ -4,8 +4,10 @@ import {
   configure,
   createRegistry,
   defineExtension,
+  ROOT_CONVERSATION_ID,
   section,
   type HarnessOptions,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
@@ -18,7 +20,12 @@ import {
   SandboxAssignment,
 } from "./subagents.ts";
 import { scheduleTool } from "./tools.ts";
-import { createWorkItemExtension, type WorkItemDeps, type WorkItemExtension } from "./workitems.ts";
+import {
+  createRepositoryExtension,
+  createWorkItemExtension,
+  type WorkItemDeps,
+  type WorkItemExtension,
+} from "./workitems.ts";
 
 const models = createModels();
 models.setProvider(openrouterProvider());
@@ -46,6 +53,8 @@ export type AgentConfig = {
   readonly progressThrottleMs?: number;
   /** The GitHub side of work items; without it the session opens none. */
   readonly workItems?: Pick<WorkItemDeps, "github" | "git">;
+  /** This is the session of the served repository: its main agent follows the work items. */
+  readonly repository?: boolean;
 };
 
 export type Agent = {
@@ -53,6 +62,8 @@ export type Agent = {
   readonly workItems: WorkItemExtension;
   /** What work items need besides GitHub; `undefined` while GitHub or the sandbox is not configured. */
   readonly workItemDeps: WorkItemDeps | undefined;
+  /** Gives the main conversation the agent this session's new conversations start with. */
+  configureMain(tx: Tx): Promise<void>;
 };
 
 export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): HarnessOptions {
@@ -105,11 +116,19 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(subagents.worker);
   registry.install(subagents.guard);
   registry.install(workItems.extension);
+  const repository = createRepositoryExtension();
+  registry.install(repository.extension);
+  const forRepository = config.repository === true;
   const defaultAgent = {
     model: config.mainModel ?? openrouterModel(undefined),
     thinkingLevel: "off" as const,
-    extensions: [chatExtension, subagents.parent],
-    tools: [scheduleTool, searchHistoryTool, ...subagents.parentTools],
+    extensions: [chatExtension, subagents.parent, ...(forRepository ? [repository.extension] : [])],
+    tools: [
+      scheduleTool,
+      searchHistoryTool,
+      ...subagents.parentTools,
+      ...(forRepository ? repository.tools : []),
+    ],
   };
 
   const options: HarnessOptions = {
@@ -129,5 +148,10 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         ? configure(tx, conversation.id, defaultAgent)
         : undefined,
   };
-  return { options, workItems, workItemDeps };
+  return {
+    options,
+    workItems,
+    workItemDeps,
+    configureMain: (tx) => configure(tx, ROOT_CONVERSATION_ID, defaultAgent),
+  };
 }

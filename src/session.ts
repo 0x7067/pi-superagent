@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
+  AgentDoc,
+  ROOT_CONVERSATION_ID,
   type Conversation,
   type ConversationId,
   type ConversationRecord,
@@ -25,6 +27,7 @@ import {
   closeWorkItem,
   dispatchWorkItem,
   WORK_ITEMS_KIND,
+  WORK_ITEMS_TOOL,
   WorkItems,
   workItemSummaries,
   type WorkItemsState,
@@ -204,7 +207,11 @@ export class Session extends DurableObject<Env> {
     const linux = linuxSandboxes(this.env.LINUX_SANDBOX);
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
     const github = this.#github();
+    // Only the served repository's session has work items for its main agent to follow.
+    const repository =
+      github !== undefined && this.ctx.id.name?.startsWith(REPO_SESSION_PREFIX) === true;
     const agent = createAgent({
+      repository,
       mainModel: openrouterModel(this.env.MAIN_MODEL),
       workerModel: openrouterModel(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
@@ -236,6 +243,16 @@ export class Session extends DurableObject<Env> {
       },
       BACKGROUND_CONTEXT,
     );
+
+    if (repository) {
+      // A main conversation made before its agent followed work items gets the tools and the role now.
+      await harness.commit(async (tx) => {
+        if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
+        const tools = (await tx.doc(AgentDoc, ROOT_CONVERSATION_ID)).tools;
+        if (Array.isArray(tools) && tools.includes(WORK_ITEMS_TOOL)) return;
+        await agent.configureMain(tx);
+      }, BACKGROUND_CONTEXT);
+    }
 
     // A storage error closes the harness. Reset the object so the next event reopens it.
     void harness.closed.then((end) => {
