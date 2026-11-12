@@ -359,10 +359,10 @@ export class Session extends DurableObject<Env> {
       const closed = await closeWorkItem(
         this.#harness,
         this.#sandboxes,
-        event.issue,
+        event.closed,
         BACKGROUND_CONTEXT,
       );
-      return { result: closed ? "closed" : "ignored: no work item" };
+      return { result: closed === undefined ? "ignored: no work item" : "closed" };
     }
 
     const text = await github.readFile(CONFIG_PATH);

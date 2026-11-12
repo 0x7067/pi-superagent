@@ -106,8 +106,11 @@ export type WorkStatus = (typeof WORK_STATUSES)[number];
 
 /** What the chat shows of a GitHub work item: the issue behind one conversation. */
 export interface WorkItemSummary {
+  /** What the main agent calls the item: the issue number, or `c2` for work asked for in the chat. */
+  readonly id: string;
   readonly conversationId: number;
-  readonly issue: number;
+  /** Absent for work asked for in the chat. */
+  readonly issue?: number;
   readonly title: string;
   readonly repo: string;
   readonly status: WorkStatus;
@@ -404,6 +407,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
   return value.map((item: unknown) => {
     if (
       !isRecord(item) ||
+      typeof item.id !== "string" ||
       typeof item.title !== "string" ||
       typeof item.repo !== "string" ||
       !isWorkStatus(item.status) ||
@@ -412,8 +416,9 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       throw new Error("Work item is invalid");
     }
     return {
+      id: item.id,
       conversationId: requireId(item.conversationId, "workItem.conversationId"),
-      issue: requireId(item.issue, "workItem.issue"),
+      ...(item.issue === undefined ? {} : { issue: requireId(item.issue, "workItem.issue") }),
       title: item.title,
       repo: item.repo,
       status: item.status,

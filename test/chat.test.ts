@@ -729,6 +729,7 @@ describe("chat application", () => {
     const snapshot = await messages.next<{ session: { workItems?: unknown } }>();
     expect(snapshot.session.workItems).toEqual([
       {
+        id: "7",
         conversationId: 1,
         issue: 7,
         title: "Typo in README",

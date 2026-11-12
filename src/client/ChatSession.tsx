@@ -39,7 +39,9 @@ const conversationLabel = (
   workItem?: WorkItemSummary,
   inRepository = false,
 ): string => {
-  if (workItem !== undefined) return `#${workItem.issue} ${workItem.title}`;
+  if (workItem !== undefined) {
+    return workItem.issue === undefined ? workItem.title : `#${workItem.issue} ${workItem.title}`;
+  }
   // In the repository's session the main conversation is where a person talks to the agent about the work.
   if (id === ROOT_CONVERSATION_ID && inRepository) return "Chat";
   if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
@@ -350,10 +352,17 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
           </div>
           {activeWorkItem === undefined ? null : (
             <p className="work-item-links">
-              <WorkItemStatus workItem={activeWorkItem} />{" "}
-              <a href={`https://github.com/${activeWorkItem.repo}/issues/${activeWorkItem.issue}`}>
-                Issue #{activeWorkItem.issue}
-              </a>
+              <WorkItemStatus workItem={activeWorkItem} />
+              {activeWorkItem.issue === undefined ? null : (
+                <>
+                  {" "}
+                  <a
+                    href={`https://github.com/${activeWorkItem.repo}/issues/${activeWorkItem.issue}`}
+                  >
+                    Issue #{activeWorkItem.issue}
+                  </a>
+                </>
+              )}
               {activeWorkItem.prUrl === undefined ? null : (
                 <>
                   {" · "}

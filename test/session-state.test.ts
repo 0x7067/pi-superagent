@@ -571,6 +571,7 @@ describe("session state", () => {
 
   it("keeps the session's work items current", () => {
     const item = {
+      id: "3",
       conversationId: 7,
       issue: 3,
       title: "Sum() subtracts",

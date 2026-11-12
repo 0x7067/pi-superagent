@@ -118,7 +118,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(subagents.worker);
   registry.install(subagents.guard);
   registry.install(workItems.extension);
-  const repository = createRepositoryExtension(config.workItems?.github);
+  const repository = createRepositoryExtension({
+    github: config.workItems?.github,
+    deps: workItemDeps,
+    promote: workItems.promote,
+  });
   registry.install(repository.extension);
   const forRepository = config.repository === true;
   const defaultAgent = {

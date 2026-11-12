@@ -14,7 +14,7 @@ import { Harness, MemoryStorage, type Storage } from "@earendil-works/pi-durable
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import type { GitHubPort } from "../src/github/client.ts";
+import { AUTOMATED_NOTICE, type GitHubPort } from "../src/github/client.ts";
 import { parseConfig, type SuperagentConfig } from "../src/github/config.ts";
 import type { Trigger } from "../src/github/decide.ts";
 import { closeWorkItem, dispatchWorkItem, WorkItems } from "../src/workitems.ts";
@@ -82,12 +82,20 @@ class FakeGitHub implements GitHubPort {
       checks: [{ name: "test", result: "success" }],
     };
   };
+  readonly issues = new Map<number, string>();
+  issueTitle = async (number: number) => this.issues.get(number) ?? null;
+  readonly closed: Array<{ number: number; reason: string }> = [];
+  closePullRequest = async (number: number, reason: string) => {
+    this.closed.push({ number, reason });
+  };
   pullRequestDiff = async () => "--- a/README.md\n+++ b/README.md\n-colour\n+color\n";
   /** Files of the repository by `ref:path`. */
   readonly files = new Map<string, string>();
   /** Comment text without the hidden marker. */
   visible(issue: number): string[] {
-    return (this.comments.get(issue) ?? []).map((body) => body.replace(/\n\n<!--.*-->$/s, ""));
+    return (this.comments.get(issue) ?? []).map((body) =>
+      body.replace(/\n\n<!--.*-->$/s, "").replace(`${AUTOMATED_NOTICE}\n\n`, ""),
+    );
   }
 }
 
@@ -139,7 +147,7 @@ const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
 type Route = (last: { role: string; text: string }) => ReturnType<typeof say>;
 
 /** A report of a finished request, as the main conversation receives it. */
-const isReport = (text: string): boolean => text.startsWith("[work item #");
+const isReport = (text: string): boolean => text.startsWith("[work item ");
 
 async function open(
   route: Route,
@@ -177,8 +185,8 @@ const world = (): World => {
   return { sandboxes, github: new FakeGitHub(), git };
 };
 
-const item = async (harness: Harness, issue = 7) =>
-  (await harness.snapshot(WorkItems, context))?.items[issue];
+const item = async (harness: Harness, key: number | string = 7) =>
+  (await harness.snapshot(WorkItems, context))?.items[key];
 
 /** Waits for everything the harness can run, then checks that the work item is no longer in progress. */
 async function settle(harness: Harness, issue = 7): Promise<void> {
@@ -209,7 +217,7 @@ describe("GitHub work items", () => {
         url: "https://github.com/acme/widgets/pull/1",
         title: "[superagent] Typo in README",
         base: "main",
-        body: "Requested by @alice in #7.\n\nFixed the typo in README.md; no tests exist.\n\n---\n_Opened by pi-superagent._",
+        body: "_This is by an automated agent, not a human._\n\nRequested by @alice in #7.\n\nFixed the typo in README.md; no tests exist.\n\n---\n_Opened by pi-superagent._",
       });
       expect(w.git.pushed).toEqual([{ branch: "superagent/7", head: "commit1", token: TOKEN }]);
       expect(await item(harness)).toMatchObject({
@@ -305,9 +313,9 @@ describe("GitHub work items", () => {
           return call("bash", { command: "cd repo && git commit -am 'fix: use color'" });
         if (role === "user" && text === "What is open?") return call("work_items", {});
         if (role === "user" && text === "What happened on 7?")
-          return call("work_item_result", { issue: 7 });
+          return call("work_item_result", { id: "7" });
         if (role === "user" && text === "Show me the change on 7.")
-          return call("work_item_changes", { issue: 7 });
+          return call("work_item_changes", { id: "#7" });
         if (role === "user" && text === "Show me the README on that branch.")
           return call("repository_file", { path: "README.md", ref: "superagent/7" });
         if (role === "user") return say("Unexpected prompt.");
@@ -358,6 +366,109 @@ describe("GitHub work items", () => {
         ].join("\n\n"),
       );
       expect(toolResults.at(-1)).toBe("We use color.\n");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("starts work asked for in the chat without an issue, steers it and drops it", async () => {
+    const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+    );
+    const reports: string[] = [];
+    const workerPrompts: string[] = [];
+    const toolResults: string[] = [];
+    const ask = (words: string) => `[Pedro]\n${words}`;
+    const { harness } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) {
+          reports.push(text);
+          return say("Noted.");
+        }
+        if (role === "user" && text === ask("Add a --json flag."))
+          return call("work_item_start", {
+            title: "Add a --json flag",
+            request: "Add a --json flag.",
+            requestedBy: "Pedro",
+          });
+        if (role === "user" && text === ask("My login is pedro-gh."))
+          return call("work_item_start", {
+            title: "Add a --json flag",
+            request: "Add a --json flag.",
+            requestedBy: "Pedro",
+            githubLogin: "@pedro-gh",
+          });
+        if (role === "user" && text === ask("Also document it."))
+          return call("work_item_message", {
+            id: "c1",
+            message: "Also document it.",
+            requestedBy: "Pedro",
+          });
+        if (role === "user" && text === ask("Drop it."))
+          return call("work_item_drop", { id: "c1", reason: "No longer needed." });
+        if (role === "user") {
+          workerPrompts.push(text);
+          return call("bash", { command: "cd repo && git commit -am 'feat: change'" });
+        }
+        if (/^(Not started|Started|Passed on|Dropped)/.test(text)) toolResults.push(text);
+        return say("Done and verified.");
+      },
+      w,
+      new MemoryStorage(),
+      true,
+    );
+    try {
+      const main = await harness.root(context);
+      const tell = async (requestId: string, words: string) => {
+        await (
+          await main.submit({ type: "input", content: ask(words), requestId }, context)
+        ).wait(context);
+        await drain(harness);
+      };
+
+      // The first request waits for the person's GitHub login, asked once.
+      await tell("start", "Add a --json flag.");
+      expect(toolResults).toEqual([
+        "Not started. Ask Pedro for their GitHub login once, then call again with githubLogin.",
+      ]);
+      await tell("login", "My login is pedro-gh.");
+      expect(toolResults.at(-1)).toBe('Started c1 "Add a --json flag".');
+      expect(await item(harness, "c1")).toMatchObject({
+        id: "c1",
+        status: "done",
+        branch: "superagent/chat-1",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+      });
+      expect((await item(harness, "c1"))?.issue).toBeUndefined();
+      expect(workerPrompts[0]).toContain(
+        'Work item "Add a --json flag", requested by Pedro in the chat:',
+      );
+      // The pull request names the person and quotes the request; nothing is written on an issue.
+      expect(w.github.pulls.get("superagent/chat-1")?.body).toContain(
+        "Requested by @pedro-gh in the chat:\n\n> Add a --json flag.",
+      );
+      expect(w.github.comments.size).toBe(0);
+      expect(w.github.reactionRequests).toBe(0);
+
+      await tell("steer", "Also document it.");
+      expect(toolResults.at(-1)).toBe("Passed on to the worker of c1.");
+      expect(workerPrompts[1]).toContain(
+        'Follow-up from Pedro (in the chat) on "Add a --json flag":',
+      );
+      expect(w.git.pushed).toHaveLength(2);
+      expect(reports).toEqual([
+        '[work item c1 "Add a --json flag"] ready for review: https://github.com/acme/widgets/pull/1',
+        '[work item c1 "Add a --json flag"] ready for review: https://github.com/acme/widgets/pull/1',
+      ]);
+
+      const sandboxId = (await item(harness, "c1"))!.sandboxId;
+      await tell("drop", "Drop it.");
+      expect(toolResults.at(-1)).toBe("Dropped c1 and closed pull request #1.");
+      expect(await item(harness, "c1")).toMatchObject({ status: "closed" });
+      expect(w.sandboxes.destroyed).toEqual([sandboxId]);
+      expect(w.github.closed).toEqual([{ number: 1, reason: "No longer needed." }]);
     } finally {
       await harness.close(context);
     }
@@ -541,10 +652,14 @@ describe("GitHub work items", () => {
       await settle(harness);
       const sandboxId = (await item(harness))!.sandboxId;
 
-      expect(await closeWorkItem(harness, w.sandboxes.provider, 7, context)).toBe(true);
+      expect(
+        await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context),
+      ).toMatchObject({ issue: 7 });
       expect(await item(harness)).toMatchObject({ status: "closed" });
       expect(w.sandboxes.destroyed).toEqual([sandboxId]);
-      expect(await closeWorkItem(harness, w.sandboxes.provider, 99, context)).toBe(false);
+      expect(
+        await closeWorkItem(harness, w.sandboxes.provider, { issue: 99 }, context),
+      ).toBeUndefined();
 
       // A new mention on the reopened issue starts a fresh work item.
       expect(await dispatch(trigger({ commentId: 300 }))).toBe("opened");

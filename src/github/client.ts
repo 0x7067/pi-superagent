@@ -15,6 +15,10 @@ export interface GitHubPort {
     readonly title: string;
     readonly body: string;
   }): Promise<string>;
+  /** Title of an issue or pull request; `null` when it does not exist. */
+  issueTitle(number: number): Promise<string | null>;
+  /** Closes a pull request, leaving the reason as a comment. Closing a closed one changes nothing. */
+  closePullRequest(number: number, reason: string): Promise<void>;
   /** A pull request as it stands now, with the checks of its head commit; `null` when it does not exist. */
   pullRequest(number: number): Promise<PullRequest | null>;
   /** The pull request's changes as a unified diff. */
@@ -32,6 +36,9 @@ export type PullRequest = {
   /** Each check run of the head commit: its name and how it ended, or its status while it runs. */
   readonly checks: ReadonlyArray<{ readonly name: string; readonly result: string }>;
 };
+
+/** The line that begins what the agent writes on GitHub. */
+export const AUTOMATED_NOTICE = "_This is by an automated agent, not a human._";
 
 export class GitHubError extends Error {
   readonly status: number;
@@ -125,6 +132,29 @@ export function githubClient(options: {
         `open pull request of ${branch}`,
       );
       return ((await response.json()) as { html_url: string }).html_url;
+    },
+    issueTitle: async (number) => {
+      const response = await call(`/issues/${number}`);
+      if (response.status === 404) return null;
+      return ((await (await ok(response, `read #${number}`)).json()) as { title: string }).title;
+    },
+    closePullRequest: async (number, reason) => {
+      const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
+      if (((await found.json()) as { state: string }).state !== "open") return;
+      await ok(
+        await call(`/issues/${number}/comments`, {
+          method: "POST",
+          body: JSON.stringify({ body: `${AUTOMATED_NOTICE}\n\nClosed: ${reason}` }),
+        }),
+        `comment on #${number}`,
+      );
+      await ok(
+        await call(`/pulls/${number}`, {
+          method: "PATCH",
+          body: JSON.stringify({ state: "closed" }),
+        }),
+        `close pull request #${number}`,
+      );
     },
     pullRequest: async (number) => {
       const found = await call(`/pulls/${number}`);

@@ -163,7 +163,7 @@ describe("GitHub deliveries", () => {
     expect(parseEvent("issues", { action: "closed", repository, issue: { number: 7 } })).toEqual({
       kind: "closed",
       repo: "acme/widgets",
-      issue: 7,
+      closed: { issue: 7 },
     });
     expect(
       parseEvent("pull_request", {
@@ -171,7 +171,7 @@ describe("GitHub deliveries", () => {
         repository,
         pull_request: { number: 12, head: { ref: "superagent/7" } },
       }),
-    ).toEqual({ kind: "closed", repo: "acme/widgets", issue: 7 });
+    ).toEqual({ kind: "closed", repo: "acme/widgets", closed: { branch: "superagent/7" } });
   });
 
   it("ignores edits, other events and malformed payloads", () => {
