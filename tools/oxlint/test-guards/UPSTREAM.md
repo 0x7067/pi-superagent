@@ -7,12 +7,10 @@
 - Test file patterns: the five bundled patterns (`**/*.test.*`, `**/*.spec.*`, `**/test/**`, `**/tests/**`, `**/__tests__/**`); tests live in `test/`
 - Vitest settings: the `test` key of `vitest.config.ts`
 - Repeat run: `pnpm test:repeat` (`vitest run --repeats 20`), nightly and on demand in `.github/workflows/repeat.yml`
-- Baseline: nine per-file overrides after the guards override in `.oxlintrc.json`:
-  - `no-restricted-globals` (real timer or `fetch`): `test/alarm.ts`, `test/auth.test.ts`, `test/recovery.test.ts`, `test/subagents.test.ts`, `test/workitems.test.ts`
-  - `no-restricted-properties` (`Date.now`): `test/chat.test.ts`, `test/recovery.test.ts`, `test/schedule.test.ts`, `test/tools.test.ts`
-  - `vitest/expect-expect`: `test/chat.test.ts`
-  - `vitest/no-conditional-expect`: `test/sandbox-env.test.ts`
-- Deviations: none in the plugin or the block. `.prettierignore` keeps the formatter off this directory so the hashes below stay valid.
+- Baseline: none. The 22 findings of the install were fixed, except the five listed under Deviations.
+- Deviations:
+  - `test/recovery.test.ts` and `test/alarm.ts` have `no-restricted-globals` and `no-restricted-properties` switched off by an override after the guards override. They drive the real `Session` Durable Object through eviction and its platform alarm: the alarm is armed against the wall clock and fires in real time, and the Session offers no clock to inject. Every other guard still applies to them.
+  - `.prettierignore` keeps the formatter off this directory so the hashes below stay valid.
 
 ## Files as installed
 
