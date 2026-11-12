@@ -1,0 +1,223 @@
+import { describe, expect, it } from "vitest";
+import { parseConfig, slackLogin } from "../src/github/config.ts";
+import { parseSlackEvent, verifySlackSignature } from "../src/slack/events.ts";
+import { slackClient } from "../src/slack/client.ts";
+
+const NOW = 1_800_000_000;
+const SECRET = "signing-secret";
+const BODY = '{"type":"event_callback"}';
+
+async function sign(secret: string, timestamp: string, body: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`v0:${timestamp}:${body}`),
+  );
+  const hex = [...new Uint8Array(mac)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `v0=${hex}`;
+}
+
+async function verify(overrides: {
+  body?: string;
+  secret?: string;
+  timestamp?: string | null;
+  signature?: string | null;
+  at?: number;
+}): Promise<boolean> {
+  const timestamp = overrides.timestamp === undefined ? String(NOW) : overrides.timestamp;
+  return verifySlackSignature({
+    secret: overrides.secret ?? SECRET,
+    body: overrides.body ?? BODY,
+    timestamp,
+    signature:
+      overrides.signature === undefined
+        ? timestamp === null
+          ? null
+          : await sign(SECRET, timestamp, BODY)
+        : overrides.signature,
+    nowSeconds: overrides.at ?? NOW,
+  });
+}
+
+describe("Slack request signatures", () => {
+  it("accepts a correctly signed body", async () => {
+    expect(await verify({})).toBe(true);
+  });
+
+  it("rejects a changed body, a wrong or empty secret, and missing headers", async () => {
+    const signature = await sign(SECRET, String(NOW), BODY);
+    expect(await verify({ body: `${BODY} ` })).toBe(false);
+    expect(await verify({ secret: "other" })).toBe(false);
+    expect(await verify({ secret: "" })).toBe(false);
+    expect(await verify({ timestamp: null, signature })).toBe(false);
+    expect(await verify({ signature: null })).toBe(false);
+  });
+
+  it("rejects a non-numeric timestamp", async () => {
+    expect(await verify({ timestamp: "12a", signature: await sign(SECRET, "12a", BODY) })).toBe(
+      false,
+    );
+  });
+
+  it("rejects timestamps 301 seconds old or ahead and accepts exactly 300 seconds old", async () => {
+    expect(await verify({ at: NOW + 301 })).toBe(false);
+    expect(await verify({ at: NOW - 301 })).toBe(false);
+    expect(await verify({ at: NOW + 300 })).toBe(true);
+    expect(await verify({ at: NOW - 300 })).toBe(true);
+  });
+});
+
+describe("parseSlackEvent", () => {
+  const event = (fields: Record<string, unknown>) => ({
+    type: "event_callback",
+    team_id: "T1",
+    event_id: "Ev1",
+    event: { channel: "C1", user: "U1", text: "<@B1> fix it", ts: "10.5", ...fields },
+  });
+
+  it("returns the challenge of a URL verification", () => {
+    expect(parseSlackEvent({ type: "url_verification", challenge: "abc" })).toEqual({
+      kind: "challenge",
+      challenge: "abc",
+    });
+  });
+
+  it("reads a mention at the top level, where the thread is the message itself", () => {
+    expect(parseSlackEvent(event({ type: "app_mention" }))).toEqual({
+      kind: "mention",
+      eventId: "Ev1",
+      team: "T1",
+      channel: "C1",
+      user: "U1",
+      text: "<@B1> fix it",
+      ts: "10.5",
+      threadTs: "10.5",
+    });
+  });
+
+  it("reads a mention inside a thread under the thread's ts", () => {
+    expect(parseSlackEvent(event({ type: "app_mention", thread_ts: "9.1" }))).toMatchObject({
+      kind: "mention",
+      threadTs: "9.1",
+    });
+  });
+
+  it("reads a channel message", () => {
+    expect(parseSlackEvent(event({ type: "message", channel_type: "channel" }))).toMatchObject({
+      kind: "message",
+      channel: "C1",
+      threadTs: "10.5",
+    });
+  });
+
+  it("ignores bot messages, edits and direct messages", () => {
+    expect(
+      parseSlackEvent(event({ type: "message", channel_type: "channel", bot_id: "B1" })).kind,
+    ).toBe("ignored");
+    expect(
+      parseSlackEvent(
+        event({ type: "message", channel_type: "channel", subtype: "message_changed" }),
+      ).kind,
+    ).toBe("ignored");
+    expect(parseSlackEvent(event({ type: "message", channel_type: "im" })).kind).toBe("ignored");
+  });
+
+  it("ignores a payload missing event_id and a payload that is not an object", () => {
+    const { event_id: _eventId, ...withoutId } = event({ type: "app_mention" });
+    expect(parseSlackEvent(withoutId).kind).toBe("ignored");
+    expect(parseSlackEvent("not an object").kind).toBe("ignored");
+    expect(parseSlackEvent(null).kind).toBe("ignored");
+  });
+});
+
+describe("slackClient", () => {
+  const reply = (body: unknown, status = 200) =>
+    new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+
+  it("posts the reply with the bearer token and returns its ts", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const client = slackClient({
+      token: "xoxb-1",
+      fetch: async (url, init) => {
+        calls.push({ url: String(url), init: init ?? {} });
+        return reply({ ok: true, ts: "11.2" });
+      },
+    });
+    const ts = await client.postMessage({ channel: "C1", threadTs: "10.5", text: "done" });
+    expect(ts).toBe("11.2");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("https://slack.com/api/chat.postMessage");
+    expect(calls[0]!.init.method).toBe("POST");
+    expect((calls[0]!.init.headers as Record<string, string>).Authorization).toBe("Bearer xoxb-1");
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      channel: "C1",
+      thread_ts: "10.5",
+      text: "done",
+    });
+  });
+
+  it("throws the Slack error when the answer is ok false", async () => {
+    const client = slackClient({
+      token: "xoxb-1",
+      fetch: async () => reply({ ok: false, error: "channel_not_found" }),
+    });
+    await expect(
+      client.postMessage({ channel: "C1", threadTs: "10.5", text: "done" }),
+    ).rejects.toThrow(/channel_not_found/);
+  });
+
+  it("throws on an HTTP error status", async () => {
+    const client = slackClient({
+      token: "xoxb-1",
+      fetch: async () => reply("server broke", 500),
+    });
+    await expect(
+      client.postMessage({ channel: "C1", threadTs: "10.5", text: "done" }),
+    ).rejects.toThrow(/500/);
+  });
+
+  it("uses a custom apiUrl", async () => {
+    const urls: string[] = [];
+    const client = slackClient({
+      token: "xoxb-1",
+      apiUrl: "https://slack.example/api",
+      fetch: async (url) => {
+        urls.push(String(url));
+        return reply({ ok: true, ts: "1.1" });
+      },
+    });
+    await client.postMessage({ channel: "C1", threadTs: "1.1", text: "x" });
+    expect(urls).toEqual(["https://slack.example/api/chat.postMessage"]);
+  });
+});
+
+describe("slack.users in superagent.yml", () => {
+  const base = 'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n';
+
+  it("maps Slack user ids to lowercase logins", () => {
+    const config = parseConfig(`${base}slack:\n  users:\n    U012ABCDEF: OctoCat\n`);
+    expect(config.slack).toEqual({ users: { U012ABCDEF: "octocat" } });
+    expect(slackLogin(config, "U012ABCDEF")).toBe("octocat");
+    expect(slackLogin(config, "U999")).toBeUndefined();
+    expect(slackLogin(config, "constructor")).toBeUndefined();
+  });
+
+  it("drops malformed entries and a users value that is not a map", () => {
+    const config = parseConfig(`${base}slack:\n  users:\n    U1: [a, b]\n    U2: ok\n    U3: ""\n`);
+    expect(config.slack).toEqual({ users: { U2: "ok" } });
+    expect(parseConfig(`${base}slack:\n  users: [U1]\n`).slack).toEqual({ users: {} });
+  });
+
+  it("leaves slack undefined without the key", () => {
+    const config = parseConfig(base);
+    expect(config.slack).toBeUndefined();
+    expect(slackLogin(config, "U1")).toBeUndefined();
+  });
+});
