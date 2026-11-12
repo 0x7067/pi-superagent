@@ -26,6 +26,8 @@ export type SuperagentConfig = {
   readonly dryRun: boolean;
   /** Where work items run: `nimbus` (default), or `linux` for any runtime and test runner. */
   readonly sandbox: SandboxKind;
+  /** Assess each new issue and record, without acting or writing anywhere, whether the agent could take it. */
+  readonly triage: boolean;
 };
 
 export class ConfigError extends Error {}
@@ -71,6 +73,7 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     rules: parsedRules,
     dryRun: config.dryRun === true || config.dryRun === "true",
     sandbox,
+    triage: config.triage === true || config.triage === "true",
   };
 }
 

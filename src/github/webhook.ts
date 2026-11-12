@@ -1,4 +1,4 @@
-import type { Closed, Feedback } from "../workitems.ts";
+import type { Closed, Feedback, NewIssue } from "../workitems.ts";
 import type { Trigger } from "./decide.ts";
 
 /** What a GitHub delivery asks of the agent. */
@@ -6,6 +6,8 @@ export type GitHubEvent =
   | { readonly kind: "comment"; readonly repo: string; readonly trigger: Trigger }
   /** The issue or its pull request was closed: its work item is over. */
   | { readonly kind: "closed"; readonly repo: string; readonly closed: Closed }
+  /** A new issue, which the agent may assess. */
+  | { readonly kind: "opened"; readonly repo: string; readonly issue: NewIssue }
   /** A review, or a comment on a line, of a pull request. */
   | { readonly kind: "feedback"; readonly repo: string; readonly feedback: Feedback }
   | { readonly kind: "ignored"; readonly reason: string };
@@ -121,6 +123,30 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
           (state === "changes_requested" ? "Changes requested. " : "") +
           words,
         bot: field(payload, source, "user", "type") === "Bot" || author.endsWith("[bot]"),
+      },
+    };
+  }
+  if (name === "issues" && action === "opened") {
+    const number = field(payload, "issue", "number");
+    const title = field(payload, "issue", "title");
+    const author = field(payload, "issue", "user", "login");
+    const body = field(payload, "issue", "body");
+    const labels = field(payload, "issue", "labels");
+    if (typeof number !== "number" || typeof title !== "string" || typeof author !== "string") {
+      return { kind: "ignored", reason: "malformed issues" };
+    }
+    return {
+      kind: "opened",
+      repo,
+      issue: {
+        issue: number,
+        title,
+        author,
+        body: typeof body === "string" ? body : "",
+        labels: (Array.isArray(labels) ? labels : []).flatMap((label) => {
+          const labelName = typeof label === "string" ? label : field(label, "name");
+          return typeof labelName === "string" ? [labelName] : [];
+        }),
       },
     };
   }

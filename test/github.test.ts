@@ -40,7 +40,9 @@ describe("superagent.yml", () => {
       ],
       dryRun: false,
       sandbox: "nimbus",
+      triage: false,
     });
+    expect(parseConfig('repo: a/b\nmention: "@bot"\nallow: [a]\ntriage: true\n').triage).toBe(true);
   });
 
   it("lets a repository choose the Linux sandbox and refuses an unknown one", () => {
@@ -154,6 +156,32 @@ describe("GitHub deliveries", () => {
         body: "@widget-bot please fix the typo",
         title: "Typo in README",
         labels: ["agent-ok", "bug"],
+      },
+    });
+  });
+
+  it("reads a new issue for triage", () => {
+    expect(
+      parseEvent("issues", {
+        action: "opened",
+        repository: { full_name: "acme/widgets" },
+        issue: {
+          number: 9,
+          title: "greet() misspells Hello",
+          body: "It says Helo.",
+          user: { login: "carol" },
+          labels: [{ name: "bug" }],
+        },
+      }),
+    ).toEqual({
+      kind: "opened",
+      repo: "acme/widgets",
+      issue: {
+        issue: 9,
+        title: "greet() misspells Hello",
+        body: "It says Helo.",
+        author: "carol",
+        labels: ["bug"],
       },
     });
   });
