@@ -1301,3 +1301,13 @@ textarea:focus-visible {
     display: block;
   }
 }
+
+/* Forced colors: fills that carry meaning keep their own colors. */
+@media (forced-colors: active) {
+  .bottom-line,
+  .work-status,
+  .work-status::before,
+  .person-mark {
+    forced-color-adjust: none;
+  }
+}

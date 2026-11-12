@@ -498,7 +498,10 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
                 {chats.length === 0 ? null : <ul>{chats.map(conversationRow)}</ul>}
               </section>
               {settled.length === 0 ? null : (
-                <details className="conversation-group conversation-group--settled">
+                <details
+                  className="conversation-group conversation-group--settled"
+                  open={settled.some(({ id }) => id === activeConversationId) ? true : undefined}
+                >
                   <summary>
                     <h2 id="settled-heading">Settled</h2>
                     <span className="mono">{settled.length}</span>
