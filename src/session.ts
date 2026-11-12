@@ -20,7 +20,14 @@ import { githubClient, type GitHubPort } from "./github/client.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import { decide } from "./github/decide.ts";
 import type { GitHubEvent } from "./github/webhook.ts";
-import { closeWorkItem, dispatchWorkItem } from "./workitems.ts";
+import {
+  closeWorkItem,
+  dispatchWorkItem,
+  WORK_ITEMS_KIND,
+  WorkItems,
+  workItemSummaries,
+  type WorkItemsState,
+} from "./workitems.ts";
 import { linuxSandboxes } from "./sandbox/linux.ts";
 import { nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
@@ -248,6 +255,17 @@ export class Session extends DurableObject<Env> {
       harness.observeCommits({
         advance: (publication) => {
           for (const change of publication.changes) {
+            // A work item opened, moved to another status or got its pull request.
+            if (change.type === "document") {
+              if (change.kind !== "change" || change.record.kind !== WORK_ITEMS_KIND) continue;
+              // The value of this kind is the document `WorkItems` defines.
+              const { items } = change.value as unknown as WorkItemsState;
+              this.#broadcast({
+                type: "session.work-items",
+                workItems: workItemSummaries(items),
+              });
+              continue;
+            }
             if (change.type !== "conversation" || change.value.owner === undefined) continue;
             this.#broadcast({
               type: "conversation.created",
@@ -606,17 +624,25 @@ export class Session extends DurableObject<Env> {
   }
 
   async #sendSessionSnapshot(socket: WebSocket): Promise<void> {
-    this.#send(socket, {
-      type: "session.snapshot",
-      session: { conversations: await this.#sessionSnapshot(), activity: this.#activity.value },
-    });
+    this.#send(socket, await this.#sessionSnapshotEvent());
   }
 
   async #broadcastSessionSnapshot(): Promise<void> {
-    this.#broadcast({
+    this.#broadcast(await this.#sessionSnapshotEvent());
+  }
+
+  async #sessionSnapshotEvent(): Promise<ServerEvent> {
+    const conversations = await this.#sessionSnapshot();
+    const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
+    const workItems = workItemSummaries(state?.items ?? {});
+    return {
       type: "session.snapshot",
-      session: { conversations: await this.#sessionSnapshot(), activity: this.#activity.value },
-    });
+      session: {
+        conversations,
+        activity: this.#activity.value,
+        ...(workItems.length === 0 ? {} : { workItems }),
+      },
+    };
   }
 
   #sessionSnapshot(): Promise<readonly ConversationSummary[]> {

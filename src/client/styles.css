@@ -491,3 +491,12 @@ body:has(.session-workspace) {
   align-self: center;
   margin-block: 0.5rem;
 }
+
+.work-status {
+  font-size: 0.8em;
+  opacity: 0.75;
+}
+
+.work-item-links {
+  margin: 0 0 0.5rem;
+}

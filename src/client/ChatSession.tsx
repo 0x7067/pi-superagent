@@ -12,6 +12,8 @@ import {
   MAX_PROMPT_CHARACTERS,
   type ConversationSummary,
   ROOT_CONVERSATION_ID,
+  type WorkItemSummary,
+  type WorkStatus,
 } from "../protocol.ts";
 import type { ConversationSnapshot } from "./session-state.ts";
 import { ActivityPanel } from "./ActivityPanel.tsx";
@@ -23,7 +25,20 @@ interface ChatSessionProps {
   readonly username: string;
 }
 
-const conversationLabel = ({ id, parent, owner }: ConversationSummary): string => {
+const workStatusLabel: Record<WorkStatus, string> = {
+  queued: "Queued",
+  running: "Running",
+  done: "Done",
+  "needs-human": "Needs you",
+  failed: "Failed",
+  closed: "Closed",
+};
+
+const conversationLabel = (
+  { id, parent, owner }: ConversationSummary,
+  workItem?: WorkItemSummary,
+): string => {
+  if (workItem !== undefined) return `#${workItem.issue} ${workItem.title}`;
   if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
   if (owner !== undefined) return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
   if (parent !== undefined) return `Fork (id: ${id}, from: ${parent.at})`;
@@ -74,6 +89,9 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
   const activeConversationId = session.activeConversationId;
   const activeConversation = session.activeConversation;
   const activeSummary = session.conversations.find(({ id }) => id === activeConversationId);
+  const workItems = new Map(session.workItems.map((item) => [item.conversationId, item]));
+  const activeWorkItem =
+    activeConversationId === undefined ? undefined : workItems.get(activeConversationId);
   const activityCount = Object.keys(session.activity?.tasks ?? {}).length;
   const isConnected = session.status === "connected";
   const canSubmit =
@@ -293,8 +311,9 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
                       aria-current={conversation.id === activeConversationId ? "page" : undefined}
                       onClick={(event) => followConversationLink(event, conversation.id)}
                     >
-                      {conversationLabel(conversation)}
+                      {conversationLabel(conversation, workItems.get(conversation.id))}
                     </a>
+                    <WorkItemStatus workItem={workItems.get(conversation.id)} />
                   </li>
                 ))}
               </ul>
@@ -307,7 +326,9 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
         <header className="conversation-header">
           <div className="conversation-titlebar">
             <h2 ref={conversationHeadingRef} id="transcript-heading" tabIndex={-1}>
-              {activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)}
+              {activeSummary === undefined
+                ? "Conversation"
+                : conversationLabel(activeSummary, activeWorkItem)}
             </h2>
             <button
               ref={activityToggleRef}
@@ -320,6 +341,20 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
               Activity <span aria-hidden="true">{activityCount}</span>
             </button>
           </div>
+          {activeWorkItem === undefined ? null : (
+            <p className="work-item-links">
+              <WorkItemStatus workItem={activeWorkItem} />{" "}
+              <a href={`https://github.com/${activeWorkItem.repo}/issues/${activeWorkItem.issue}`}>
+                Issue #{activeWorkItem.issue}
+              </a>
+              {activeWorkItem.prUrl === undefined ? null : (
+                <>
+                  {" · "}
+                  <a href={activeWorkItem.prUrl}>Pull request</a>
+                </>
+              )}
+            </p>
+          )}
           {activeConversation === undefined ? null : (
             <ConversationDetails conversation={activeConversation} />
           )}
@@ -473,6 +508,15 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
         }}
       />
     </div>
+  );
+}
+
+function WorkItemStatus({ workItem }: { readonly workItem: WorkItemSummary | undefined }) {
+  if (workItem === undefined) return null;
+  return (
+    <span className={`work-status work-status--${workItem.status}`}>
+      {workStatusLabel[workItem.status]}
+    </span>
   );
 }
 

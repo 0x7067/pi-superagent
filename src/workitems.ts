@@ -13,6 +13,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import type { GitHubPort } from "./github/client.ts";
+import type { WorkItemSummary, WorkStatus } from "./protocol.ts";
 import type { SuperagentConfig } from "./github/config.ts";
 import { stripMention, type Trigger } from "./github/decide.ts";
 import { guardExtension } from "./guard.ts";
@@ -27,7 +28,7 @@ import {
   textOf,
 } from "./subagents.ts";
 
-export type WorkStatus = "queued" | "running" | "done" | "needs-human" | "failed" | "closed";
+export type { WorkStatus };
 
 /** One request for the worker: the comment that asked, and what it asked. */
 export type Job = { commentId: number; request: string; author: string };
@@ -58,13 +59,30 @@ export type WorkItem = {
   pending: Job[];
 };
 
-export const WorkItems = defineDoc<{ maxConcurrent: number; items: Record<string, WorkItem> }>({
-  kind: "app.work-items",
+export type WorkItemsState = { maxConcurrent: number; items: Record<string, WorkItem> };
+
+export const WORK_ITEMS_KIND = "app.work-items";
+
+export const WorkItems = defineDoc<WorkItemsState>({
+  kind: WORK_ITEMS_KIND,
   version: 1,
   scope: "session",
   initial: () => ({ maxConcurrent: 1, items: {} }),
   checkpointWhen: () => false,
 });
+
+/** The work items as the chat lists them, by issue number. */
+export const workItemSummaries = (items: Readonly<Record<string, WorkItem>>): WorkItemSummary[] =>
+  Object.values(items)
+    .map((item) => ({
+      conversationId: item.conversationId,
+      issue: item.issue,
+      title: item.title,
+      repo: item.repo,
+      status: item.status,
+      ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
+    }))
+    .sort((left, right) => left.issue - right.issue);
 
 export type WorkItemDeps = {
   readonly github: GitHubPort;

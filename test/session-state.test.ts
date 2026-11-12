@@ -569,6 +569,35 @@ describe("session state", () => {
     expect(state.conversations).toEqual([{ id: 1 }, { id: 7, owner: { conversationId: 1 } }]);
   });
 
+  it("keeps the session's work items current", () => {
+    const item = {
+      conversationId: 7,
+      issue: 3,
+      title: "Sum() subtracts",
+      repo: "acme/widgets",
+      status: "running",
+    };
+    const initial = sessionReducer(initialSessionState, {
+      type: "event",
+      event: event({
+        type: "session.snapshot",
+        session: { conversations: [{ id: 1 }], workItems: [item] },
+      }),
+    });
+    expect(initial.workItems).toEqual([item]);
+
+    const done = { ...item, status: "done", prUrl: "https://github.com/acme/widgets/pull/4" };
+    const state = sessionReducer(initial, {
+      type: "event",
+      event: event({ type: "session.work-items", workItems: [done] }),
+    });
+    expect(state.workItems).toEqual([done]);
+
+    expect(() =>
+      event({ type: "session.work-items", workItems: [{ ...item, status: "paused" }] }),
+    ).toThrow("Work item is invalid");
+  });
+
   it("rejects command results without a valid command discriminator", () => {
     expect(() =>
       event({
