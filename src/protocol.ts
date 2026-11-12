@@ -182,6 +182,12 @@ export type CommandResult =
       };
     };
 
+/** A person in the session, and the conversation they have open, if any. */
+export type Participant = {
+  readonly username: string;
+  readonly conversationId?: number;
+};
+
 export type ServerEvent =
   | {
       readonly type: "session.snapshot";
@@ -221,6 +227,11 @@ export type ServerEvent =
       readonly type: "presence.typing";
       readonly conversationId: number;
       readonly usernames: readonly string[];
+    }
+  | {
+      /** Everyone in the session, sent whenever someone joins, changes conversation or leaves. */
+      readonly type: "presence.people";
+      readonly people: readonly Participant[];
     }
   | CommandResult
   | {
@@ -515,6 +526,23 @@ export function parseClientCommand(message: string): ClientCommand {
   }
 }
 
+/** A roster entry; a malformed one fails the whole roster. */
+const parseParticipant = (value: unknown): Participant => {
+  if (!isRecord(value) || typeof value.username !== "string") {
+    throw new Error("People presence payload is invalid");
+  }
+  let conversationId: number | undefined;
+  try {
+    conversationId = optionalId(value.conversationId, "conversationId");
+  } catch (error) {
+    throw new Error("People presence payload is invalid", { cause: error });
+  }
+  return {
+    username: value.username,
+    ...(conversationId === undefined ? {} : { conversationId }),
+  };
+};
+
 /** Validate the application envelope. View payloads remain owned by pi-durable's typed protocol. */
 export function parseServerEventEnvelope(message: string): ServerEvent {
   const value: unknown = JSON.parse(message);
@@ -578,6 +606,10 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         throw new Error("Typing presence payload is invalid");
       }
       return { type: value.type, conversationId, usernames: value.usernames };
+    }
+    case "presence.people": {
+      if (!Array.isArray(value.people)) throw new Error("People presence payload is invalid");
+      return { type: value.type, people: value.people.map(parseParticipant) };
     }
     case "command.result": {
       const requestId = requireRequestId(value.requestId);

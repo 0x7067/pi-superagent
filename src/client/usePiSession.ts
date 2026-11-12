@@ -18,6 +18,7 @@ import {
   type ClientCommand,
   type ConnectionStatus,
   type ConversationSummary,
+  type Participant,
   type WorkItemSummary,
 } from "../protocol.ts";
 import { CommandOutbox, type RetriableCommand } from "./command-outbox.ts";
@@ -45,6 +46,7 @@ export interface PiSession {
   readonly activeConversation: ConversationSnapshot | undefined;
   readonly activity: TaskGraph | undefined;
   readonly workItems: readonly WorkItemSummary[];
+  readonly people: readonly Participant[];
   readonly error: string | undefined;
   openConversation(conversationId: number): void;
   createConversation(): void;
@@ -378,6 +380,7 @@ export function usePiSession(
     activeConversation,
     activity: state.activity,
     workItems: state.workItems,
+    people: state.people,
     error: state.error,
     openConversation,
     createConversation,

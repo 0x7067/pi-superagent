@@ -115,6 +115,15 @@ describe("session state", () => {
     });
   });
 
+  it("rejects a malformed people presence payload", () => {
+    expect(() => event({ type: "presence.people", people: [{ username: 3 }] })).toThrow(
+      "People presence payload is invalid",
+    );
+    expect(() =>
+      event({ type: "presence.people", people: [{ username: "Bob", conversationId: 0 }] }),
+    ).toThrow("People presence payload is invalid");
+  });
+
   it("rejects malformed view operations", () => {
     expect(() =>
       event({ type: "conversation.ops", conversationId: 1, ops: [["s", [], 1]] }),
@@ -403,6 +412,20 @@ describe("session state", () => {
     state = show(state, viewOf([user(20, "Twenty")], {}, 15), client);
     expect(state.snapshots[1]?.entries.map(({ id }) => id)).toEqual([11, 12, 20]);
     expect(state.snapshots[1]?.gaps).toEqual([{ kind: "gap", after: 12, upTo: 20 }]);
+  });
+
+  it("keeps who is in the session", () => {
+    const people = [{ username: "Alice", conversationId: 1 }, { username: "Bob" }];
+    let state = sessionReducer(initialSessionState, {
+      type: "event",
+      event: event({ type: "presence.people", people }),
+    });
+    expect(state.people).toEqual(people);
+    state = sessionReducer(state, {
+      type: "event",
+      event: event({ type: "presence.typing", conversationId: 1, usernames: ["Alice"] }),
+    });
+    expect(state.people).toEqual(people);
   });
 
   it("keeps typing presence when the view changes", () => {

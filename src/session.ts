@@ -47,6 +47,7 @@ import {
   parseClientCommand,
   type ClientCommand,
   type ConversationSummary,
+  type Participant,
   type ServerEvent,
 } from "./protocol.ts";
 import { KeyedSerialQueue } from "./serial.ts";
@@ -583,6 +584,7 @@ export class Session extends DurableObject<Env> {
       await this.#connectionOperations.run(socket, async () => {
         this.#setTyping(socket, false);
         await this.#stopView(socket);
+        this.#broadcastPeople(socket);
       });
     } catch (error) {
       reportError("Session WebSocket close failed", error);
@@ -597,6 +599,7 @@ export class Session extends DurableObject<Env> {
         reportError("Session WebSocket failed", error);
         this.#setTyping(socket, false);
         await this.#stopView(socket);
+        this.#broadcastPeople(socket);
       });
     } catch (handlerError) {
       reportError("Session WebSocket error cleanup failed", handlerError);
@@ -843,6 +846,7 @@ export class Session extends DurableObject<Env> {
       if (this.#views.get(socket) === view) this.#views.delete(socket);
     });
     this.#broadcastTyping(conversationId);
+    this.#broadcastPeople();
   }
 
   async #stopView(socket: WebSocket): Promise<void> {
@@ -923,6 +927,34 @@ export class Session extends DurableObject<Env> {
         ),
       ].sort((left, right) => left.localeCompare(right));
       this.#send(receiver, { type: "presence.typing", conversationId, usernames });
+    }
+  }
+
+  /**
+   * Sends the roster to every open socket except `leaving`, which is closing and must not be listed. Two
+   * entries are the same person only when both username and conversation match.
+   */
+  #broadcastPeople(leaving?: WebSocket): void {
+    const pairs = new Map<string, Participant>();
+    for (const socket of this.#connections()) {
+      if (socket === leaving) continue;
+      const state = connectionState(socket);
+      if (state === null) continue;
+      const person: Participant =
+        state.conversationId === undefined
+          ? { username: state.username }
+          : { username: state.username, conversationId: state.conversationId };
+      pairs.set(JSON.stringify([person.username, person.conversationId ?? null]), person);
+    }
+    // Without a conversation sorts first: conversation IDs start at 1, so a missing one maps to 0.
+    const people = [...pairs.values()].sort(
+      (left, right) =>
+        left.username.localeCompare(right.username) ||
+        (left.conversationId ?? 0) - (right.conversationId ?? 0),
+    );
+    const message = JSON.stringify({ type: "presence.people", people } satisfies ServerEvent);
+    for (const socket of this.#connections()) {
+      if (socket !== leaving) this.#sendMessage(socket, message);
     }
   }
 

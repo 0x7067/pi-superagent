@@ -2,7 +2,7 @@
 // a model or GitHub. `pnpm dev` serves it at /fixture; `?state=offline` shows the connection and error states.
 import { useState } from "react";
 import type { TaskGraph } from "@earendil-works/pi-durable";
-import type { ConversationSummary, WorkItemSummary } from "../protocol.ts";
+import type { ConversationSummary, Participant, WorkItemSummary } from "../protocol.ts";
 import type { ConversationSnapshot, TranscriptEntry } from "./session-state.ts";
 import type { PiSession } from "./usePiSession.ts";
 
@@ -307,6 +307,14 @@ const activity = {
   },
 } as unknown as TaskGraph;
 
+/** Who is in the session and which conversation each person has open. */
+const people: readonly Participant[] = [
+  { username: "ana", conversationId: 1 },
+  { username: "kim", conversationId: 2 },
+  { username: "rui", conversationId: 2 },
+  { username: "tomás", conversationId: 3 },
+];
+
 /** The shape of `usePiSession`, over the fixed data above. Its actions only switch the open conversation. */
 export function useFixtureSession(
   _sessionId: string,
@@ -322,6 +330,7 @@ export function useFixtureSession(
     activeConversation: snapshots[active],
     activity: offline ? undefined : activity,
     workItems,
+    people: offline ? [] : people,
     error: offline ? "The connection closed (1006). Reload to try again." : undefined,
     openConversation: setActive,
     createConversation: () => undefined,

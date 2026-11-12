@@ -22,6 +22,7 @@ import {
   type ConversationSummary,
   type WorkItemSummary,
   type QueuedInput,
+  type Participant,
   type ServerEvent,
 } from "../protocol.ts";
 
@@ -119,6 +120,8 @@ export interface SessionState {
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
   readonly activity?: TaskGraph;
   readonly workItems: readonly WorkItemSummary[];
+  /** Everyone in the session, with the conversation each has open. */
+  readonly people: readonly Participant[];
   readonly error?: string;
 }
 
@@ -136,6 +139,7 @@ export const initialSessionState: SessionState = {
   conversations: [],
   snapshots: {},
   workItems: [],
+  people: [],
 };
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
@@ -181,6 +185,8 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
     }
     case "session.work-items":
       return { ...state, workItems: event.workItems };
+    case "presence.people":
+      return { ...state, people: event.people };
     case "conversation.created": {
       const conversations = [
         ...state.conversations.filter(({ id }) => id !== event.conversation.id),

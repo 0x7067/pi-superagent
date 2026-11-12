@@ -28,6 +28,7 @@ type ProtocolMessage = {
   readonly type?: string;
   readonly conversationId?: number;
   readonly usernames?: readonly string[];
+  readonly people?: readonly { readonly username: string; readonly conversationId?: number }[];
 };
 
 const userEntryText = (entry: EntryRecord): string | undefined => {
@@ -104,9 +105,9 @@ const jsonMessages = (socket: WebSocket) => {
         await next();
       }
     },
-    /** Session snapshot, root conversation view, and typing presence. */
+    /** Session snapshot, root conversation view, typing presence, and the roster. */
     skipConnectFrames: async (): Promise<void> => {
-      for (let index = 0; index < 3; index++) await next();
+      for (let index = 0; index < 4; index++) await next();
     },
   };
 };
@@ -609,8 +610,57 @@ describe("chat application", () => {
       ),
     ).resolves.toMatchObject({ usernames: ["Alice"] });
 
+    await expect(
+      bobMessages.nextMatching<ProtocolMessage>(
+        (message) => message.type === "presence.people" && message.people?.length === 2,
+      ),
+    ).resolves.toMatchObject({
+      people: [
+        { username: "Alice", conversationId: 1 },
+        { username: "Bob", conversationId: 1 },
+      ],
+    });
+
     aliceSocket.close(1000, "test complete");
     bobSocket.close(1000, "test complete");
+  });
+
+  it("tells each client who is in the session and which conversation they have open", async () => {
+    const sessionId = uniqueName("presence-roster");
+    const aliceResponse = await exports.default.fetch(
+      sessionSocketUrl(sessionId, "Alice", "roster-alice"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const aliceSocket = aliceResponse.webSocket!;
+    const aliceMessages = jsonMessages(aliceSocket);
+    aliceSocket.accept();
+    const alone = await aliceMessages.nextMatching<ProtocolMessage>(
+      (message) => message.type === "presence.people",
+    );
+    expect(alone.people).toEqual([{ username: "Alice", conversationId: 1 }]);
+
+    const bobResponse = await exports.default.fetch(
+      sessionSocketUrl(sessionId, "Bob", "roster-bob"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const bobSocket = bobResponse.webSocket!;
+    const bobMessages = jsonMessages(bobSocket);
+    bobSocket.accept();
+    const both = (message: ProtocolMessage): boolean =>
+      message.type === "presence.people" && message.people?.length === 2;
+    const expected = [
+      { username: "Alice", conversationId: 1 },
+      { username: "Bob", conversationId: 1 },
+    ];
+    expect((await bobMessages.nextMatching<ProtocolMessage>(both)).people).toEqual(expected);
+    expect((await aliceMessages.nextMatching<ProtocolMessage>(both)).people).toEqual(expected);
+
+    bobSocket.close(1000, "test complete");
+    const remaining = await aliceMessages.nextMatching<ProtocolMessage>(
+      (message) => message.type === "presence.people" && message.people?.length === 1,
+    );
+    expect(remaining.people).toEqual([{ username: "Alice", conversationId: 1 }]);
+    aliceSocket.close(1000, "test complete");
   });
 
   it("closes the WebSocket after a malformed command frame", async () => {
