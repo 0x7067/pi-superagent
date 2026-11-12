@@ -13,7 +13,22 @@ export interface SandboxPort {
   stat(path: string): Promise<SandboxStat | null>;
   /** Releases the sandbox and its disk. Safe to call again. */
   destroy(reason: string): Promise<void>;
+  /**
+   * Git transport run outside the sandbox, with credentials the sandbox never sees. A sandbox without it is cloned
+   * into and pushed from with commands that receive the credentials in their environment.
+   */
+  readonly git?: SandboxGit;
 }
+
+export interface SandboxGit {
+  /** Clones `owner/name` at `branch` into `dir`. A directory that already holds the clone is left as it is. */
+  clone(options: { repo: string; branch: string; dir: string }): Promise<void>;
+  /** Pushes `branch` of the clone in `dir` to its origin. Pushing a pushed branch changes nothing. */
+  push(options: { dir: string; branch: string }): Promise<void>;
+}
+
+/** `nimbus`: WebAssembly on Workers, cheap and limited. `linux`: a container, any runtime. */
+export type SandboxKind = "nimbus" | "linux";
 
 export interface SandboxExecOptions {
   readonly cwd?: string;
@@ -33,5 +48,5 @@ export interface SandboxStat {
   readonly mtimeMs: number;
 }
 
-/** Opens the sandbox with this id, creating it on first use. */
-export type SandboxProvider = (id: string) => SandboxPort;
+/** Opens the sandbox with this id, creating it on first use. `kind` defaults to `nimbus`. */
+export type SandboxProvider = (id: string, kind?: SandboxKind) => SandboxPort;

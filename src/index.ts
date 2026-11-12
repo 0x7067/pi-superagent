@@ -2,6 +2,9 @@ import { authorize } from "./auth.ts";
 import { parseEvent, verifySignature } from "./github/webhook.ts";
 
 export { Session } from "./session.ts";
+export { LinuxSandbox } from "./sandbox/linux.ts";
+// The container of a Linux sandbox reaches its workspace through this entrypoint.
+export { WorkspaceProxy } from "@cloudflare/computer";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
