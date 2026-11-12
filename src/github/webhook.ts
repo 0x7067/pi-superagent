@@ -1,0 +1,101 @@
+import type { Trigger } from "./decide.ts";
+
+/** What a GitHub delivery asks of the agent. */
+export type GitHubEvent =
+  | { readonly kind: "comment"; readonly repo: string; readonly trigger: Trigger }
+  /** The issue or its pull request was closed: its work item is over. */
+  | { readonly kind: "closed"; readonly repo: string; readonly issue: number }
+  | { readonly kind: "ignored"; readonly reason: string };
+
+const encoder = new TextEncoder();
+
+const hex = (bytes: ArrayBuffer): string =>
+  [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/** Checks `X-Hub-Signature-256` against the delivery's raw body. */
+export async function verifySignature(
+  body: string,
+  signature: string | null,
+  secret: string,
+): Promise<boolean> {
+  if (signature === null || secret === "") return false;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const expected = `sha256=${hex(await crypto.subtle.sign("HMAC", key, encoder.encode(body)))}`;
+  // Hash both sides so the comparison's time does not depend on where they differ.
+  const [left, right] = await Promise.all(
+    [expected, signature].map((value) => crypto.subtle.digest("SHA-256", encoder.encode(value))),
+  );
+  const a = new Uint8Array(left!);
+  const b = new Uint8Array(right!);
+  let difference = 0;
+  for (let index = 0; index < a.length; index++) difference |= a[index]! ^ b[index]!;
+  return difference === 0;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const field = (value: unknown, ...path: string[]): unknown => {
+  let current = value;
+  for (const key of path) {
+    if (!isRecord(current)) return undefined;
+    current = current[key];
+  }
+  return current;
+};
+
+/** Reads the fields the agent acts on from a verified delivery; anything else is ignored with a reason. */
+export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
+  const repo = field(payload, "repository", "full_name");
+  const action = field(payload, "action");
+  if (typeof repo !== "string") return { kind: "ignored", reason: "no repository" };
+
+  if (name === "issue_comment" && action === "created") {
+    const issue = field(payload, "issue", "number");
+    const commentId = field(payload, "comment", "id");
+    const author = field(payload, "comment", "user", "login");
+    const body = field(payload, "comment", "body");
+    const title = field(payload, "issue", "title");
+    const labels = field(payload, "issue", "labels");
+    if (
+      typeof issue !== "number" ||
+      typeof commentId !== "number" ||
+      typeof author !== "string" ||
+      typeof title !== "string"
+    ) {
+      return { kind: "ignored", reason: "malformed issue_comment" };
+    }
+    return {
+      kind: "comment",
+      repo,
+      trigger: {
+        issue,
+        commentId,
+        author,
+        body: typeof body === "string" ? body : "",
+        title,
+        labels: (Array.isArray(labels) ? labels : []).flatMap((label) => {
+          const labelName = typeof label === "string" ? label : field(label, "name");
+          return typeof labelName === "string" ? [labelName] : [];
+        }),
+      },
+    };
+  }
+  if ((name === "issues" || name === "pull_request") && action === "closed") {
+    const issue = field(payload, name === "issues" ? "issue" : "pull_request", "number");
+    // A work item's pull request is linked to its issue by the branch name.
+    const branch = field(payload, "pull_request", "head", "ref");
+    const fromBranch =
+      typeof branch === "string" ? /^superagent\/(\d+)$/.exec(branch)?.[1] : undefined;
+    const number = fromBranch === undefined ? issue : Number(fromBranch);
+    if (typeof number !== "number") return { kind: "ignored", reason: `malformed ${name}` };
+    return { kind: "closed", repo, issue: number };
+  }
+  return { kind: "ignored", reason: `event ${name ?? "unknown"}.${String(action)}` };
+}

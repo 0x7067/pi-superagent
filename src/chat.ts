@@ -11,8 +11,14 @@ import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { DeliverScheduledInstruction } from "./schedule.ts";
 import { conversationSearchExtension, searchHistoryTool } from "./search.ts";
-import { createSubagentExtensions, type ModelRef, SandboxAssignment } from "./subagents.ts";
+import {
+  codingExtension,
+  createSubagentExtensions,
+  type ModelRef,
+  SandboxAssignment,
+} from "./subagents.ts";
 import { scheduleTool } from "./tools.ts";
+import { createWorkItemExtension, type WorkItemDeps, type WorkItemExtension } from "./workitems.ts";
 
 const models = createModels();
 models.setProvider(openrouterProvider());
@@ -38,15 +44,35 @@ export type AgentConfig = {
   readonly sandboxes: SandboxProvider | undefined;
   /** Minimum time between progress reports delivered per subagent. */
   readonly progressThrottleMs?: number;
+  /** The GitHub side of work items; without it the session opens none. */
+  readonly workItems?: Pick<WorkItemDeps, "github" | "git">;
 };
 
-/** Application-owned, platform-independent agent composition. */
+export type Agent = {
+  readonly options: HarnessOptions;
+  readonly workItems: WorkItemExtension;
+  /** What work items need besides GitHub; `undefined` while GitHub or the sandbox is not configured. */
+  readonly workItemDeps: WorkItemDeps | undefined;
+};
+
 export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): HarnessOptions {
+  return createAgent(config).options;
+}
+
+/** Application-owned, platform-independent agent composition. */
+export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sandboxes = config.sandboxes;
+  const workerModel = config.workerModel ?? openrouterModel(undefined);
+  const sessionKey = config.sessionKey ?? "session";
+  const workItemDeps: WorkItemDeps | undefined =
+    config.workItems === undefined || sandboxes === undefined
+      ? undefined
+      : { ...config.workItems, sandboxes, workerModel, sessionKey };
+  const workItems = createWorkItemExtension(workItemDeps);
   const subagents = createSubagentExtensions({
-    workerModel: config.workerModel ?? openrouterModel(undefined),
+    workerModel,
     maxConcurrent: config.maxSubagents ?? DEFAULT_MAX_SUBAGENTS,
-    sessionKey: config.sessionKey ?? "session",
+    sessionKey,
     sandboxes,
     ...(config.progressThrottleMs === undefined
       ? {}
@@ -75,8 +101,10 @@ export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): Har
   registry.install(chatExtension);
   registry.install(conversationSearchExtension);
   registry.install(subagents.parent);
+  registry.install(codingExtension);
   registry.install(subagents.worker);
   registry.install(subagents.guard);
+  registry.install(workItems.extension);
   const defaultAgent = {
     model: config.mainModel ?? openrouterModel(undefined),
     thinkingLevel: "off" as const,
@@ -84,7 +112,7 @@ export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): Har
     tools: [scheduleTool, searchHistoryTool, ...subagents.parentTools],
   };
 
-  return {
+  const options: HarnessOptions = {
     models,
     registry,
     settings: { extensions: [chatExtension] },
@@ -101,4 +129,5 @@ export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): Har
         ? configure(tx, conversation.id, defaultAgent)
         : undefined,
   };
+  return { options, workItems, workItemDeps };
 }

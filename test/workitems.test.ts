@@ -1,0 +1,460 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Message } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  type FauxResponseStep,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
+import { Harness, MemoryStorage, type Storage } from "@earendil-works/pi-durable";
+import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { describe, expect, it } from "vitest";
+import { createAgent } from "../src/chat.ts";
+import type { GitHubPort } from "../src/github/client.ts";
+import { parseConfig, type SuperagentConfig } from "../src/github/config.ts";
+import type { Trigger } from "../src/github/decide.ts";
+import { closeWorkItem, dispatchWorkItem, WorkItems } from "../src/workitems.ts";
+import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
+
+const context = BACKGROUND_CONTEXT;
+const model = { provider: "faux", modelId: "faux-1" };
+const TOKEN = "ghp_secret_token";
+
+const config = (extra = ""): SuperagentConfig =>
+  parseConfig(`repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n${extra}`);
+
+const trigger = (overrides: Partial<Trigger> = {}): Trigger => ({
+  issue: 7,
+  commentId: 100,
+  author: "alice",
+  body: "@widget-bot fix the typo in the README",
+  title: "Typo in README",
+  labels: [],
+  ...overrides,
+});
+
+/** GitHub as the bot sees it: comments per issue and open pull requests per branch. */
+class FakeGitHub implements GitHubPort {
+  readonly comments = new Map<number, string[]>();
+  readonly pulls = new Map<string, { url: string; title: string; base: string; body: string }>();
+  /** Comment ids the bot reacted to with 👀; a set, as GitHub keeps one reaction of a kind per account. */
+  readonly reactions = new Set<number>();
+  reactionRequests = 0;
+  react = async (commentId: number) => {
+    this.reactionRequests++;
+    this.reactions.add(commentId);
+  };
+  failNextComment = false;
+  readFile = async () => null;
+  commentBodies = async (issue: number) => [...(this.comments.get(issue) ?? [])];
+  comment = async (issue: number, body: string) => {
+    if (this.failNextComment) {
+      this.failNextComment = false;
+      throw new Error("GitHub is down");
+    }
+    this.comments.set(issue, [...(this.comments.get(issue) ?? []), body]);
+  };
+  findPullRequest = async (branch: string) => this.pulls.get(branch)?.url ?? null;
+  createPullRequest: GitHubPort["createPullRequest"] = async ({ branch, base, title, body }) => {
+    const url = `https://github.com/acme/widgets/pull/${this.pulls.size + 1}`;
+    this.pulls.set(branch, { url, title, base, body });
+    return url;
+  };
+  /** Comment text without the hidden marker. */
+  visible(issue: number): string[] {
+    return (this.comments.get(issue) ?? []).map((body) => body.replace(/\n\n<!--.*-->$/s, ""));
+  }
+}
+
+/** A git checkout per sandbox, as far as the harness's commands can tell. */
+class FakeGit {
+  readonly repos = new Map<string, { branch: string; head: string; commits: number }>();
+  readonly pushed: Array<{ branch: string; head: string; token: string | undefined }> = [];
+  readonly sandboxes: MemorySandboxes;
+  constructor(sandboxes: MemorySandboxes) {
+    this.sandboxes = sandboxes;
+  }
+  readonly run = async (call: ExecCall) => {
+    const out = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
+    const repo = this.repos.get(call.sandboxId);
+    if (call.command.startsWith("git clone ")) {
+      this.repos.set(call.sandboxId, { branch: "main", head: "base000", commits: 0 });
+      await this.sandboxes.provider(call.sandboxId).write("/home/user/repo/.git/HEAD", "ref");
+      return out("cloned\n");
+    }
+    if (repo === undefined) return { exitCode: 128, stdout: "", stderr: "not a git repository" };
+    if (call.command === "git rev-parse --abbrev-ref HEAD") return out(`${repo.branch}\n`);
+    if (call.command === "git rev-parse HEAD") return out(`${repo.head}\n`);
+    const branch = /^git checkout -b (\S+)$/.exec(call.command)?.[1];
+    if (branch !== undefined) {
+      repo.branch = branch;
+      return out("");
+    }
+    if (call.command.startsWith("git push ")) {
+      this.pushed.push({ branch: repo.branch, head: repo.head, token: call.env?.GIT_TOKEN });
+      return out("");
+    }
+    if (call.command.includes("git commit")) {
+      repo.head = `commit${++repo.commits}`;
+      return out(`[${repo.branch} ${repo.head}] change\n`);
+    }
+    return out("ok\n");
+  };
+}
+
+const textOf = (message: Message | undefined): string => {
+  if (message === undefined) return "";
+  if (typeof message.content === "string") return message.content;
+  return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+};
+const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+  fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
+
+type Route = (last: { role: string; text: string }) => ReturnType<typeof say>;
+
+async function open(route: Route, world: World, storage: Storage = new MemoryStorage()) {
+  const faux = fauxProvider();
+  const step: FauxResponseStep = (request) => {
+    const last = request.messages.findLast((message) => (message.role as string) !== "system")!;
+    return route({ role: last.role, text: textOf(last) });
+  };
+  faux.setResponses(Array.from({ length: 60 }, () => step));
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const agent = createAgent({
+    mainModel: model,
+    workerModel: model,
+    sessionKey: "test",
+    sandboxes: world.sandboxes.provider,
+    workItems: { github: world.github, git: { username: "widget-bot", token: TOKEN } },
+  });
+  const harness = await Harness.open(storage, { ...agent.options, models }, context);
+  const dispatch = (input: Trigger, rules = config()) =>
+    dispatchWorkItem(harness, agent.workItems, agent.workItemDeps!, rules, input, context);
+  return { harness, dispatch };
+}
+
+type World = { sandboxes: MemorySandboxes; github: FakeGitHub; git: FakeGit };
+const world = (): World => {
+  const sandboxes = new MemorySandboxes();
+  const git = new FakeGit(sandboxes);
+  sandboxes.run = git.run;
+  return { sandboxes, github: new FakeGitHub(), git };
+};
+
+const item = async (harness: Harness, issue = 7) =>
+  (await harness.snapshot(WorkItems, context))?.items[issue];
+
+async function settle(harness: Harness, issue = 7): Promise<void> {
+  for (let tries = 0; tries < 500; tries++) {
+    const status = (await item(harness, issue))?.status;
+    if (status !== "queued" && status !== "running") {
+      await harness.waitForIdle(context);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`Timed out waiting for work item #${issue}`);
+}
+
+/** A worker that commits a fix, then summarizes. */
+const fixer: Route = ({ role, text }) => {
+  if (role === "user")
+    return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
+  if (text.includes("change")) return say("Fixed the typo in README.md; no tests exist.");
+  return say("unexpected");
+};
+
+describe("GitHub work items", () => {
+  it("reacts to a mention, runs a worker on its own branch, opens a pull request and replies with the link", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await settle(harness);
+
+      // Seen: a reaction on the asking comment. Said: only the result.
+      expect([...w.github.reactions]).toEqual([100]);
+      expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
+      expect(w.github.pulls.get("superagent/7")).toEqual({
+        url: "https://github.com/acme/widgets/pull/1",
+        title: "[superagent] Typo in README",
+        base: "main",
+        body: "Requested by @alice in #7.\n\nFixed the typo in README.md; no tests exist.\n\n---\n_Opened by pi-superagent._",
+      });
+      expect(w.git.pushed).toEqual([{ branch: "superagent/7", head: "commit1", token: TOKEN }]);
+      expect(await item(harness)).toMatchObject({
+        status: "done",
+        branch: "superagent/7",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+        pushedSha: "commit1",
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives the token only to the clone and push the harness runs, never to the worker's commands", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+
+      const withToken = w.sandboxes.calls.filter((entry) => entry.env?.GIT_TOKEN !== undefined);
+      expect(withToken.map((entry) => entry.command)).toEqual([
+        "git clone https://github.com/acme/widgets.git repo",
+        "git push origin superagent/7",
+      ]);
+      const workerCall = w.sandboxes.calls.find((entry) => entry.command.includes("git commit"));
+      expect(workerCall).toBeDefined();
+      expect(Object.keys(workerCall?.env ?? {})).toEqual([]);
+      expect(JSON.stringify(w.sandboxes.calls.map((entry) => entry.command))).not.toContain(TOKEN);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("replies with the worker's question when it commits nothing, then continues the same work item on a follow-up", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user") prompts.push(text);
+      if (role === "user" && text.includes("requested by"))
+        return say("Which spelling do you want: colour or color?");
+      if (role === "user")
+        return call("bash", { command: "cd repo && git commit -am 'fix: use color'" });
+      return say("Switched to color everywhere.");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(w.github.visible(7).at(-1)).toBe(
+        "❓ I need your input:\n\nWhich spelling do you want: colour or color?",
+      );
+      expect(await item(harness)).toMatchObject({ status: "needs-human" });
+      expect(w.github.pulls.size).toBe(0);
+      const first = await item(harness);
+
+      expect(await dispatch(trigger({ commentId: 101, body: "@widget-bot use color" }))).toBe(
+        "continued",
+      );
+      await settle(harness);
+
+      // The same worker, sandbox and branch took the answer: it was not briefed again.
+      expect(await item(harness)).toMatchObject({
+        status: "done",
+        conversationId: first!.conversationId,
+        sandboxId: first!.sandboxId,
+        prUrl: "https://github.com/acme/widgets/pull/1",
+      });
+      expect(prompts[1]).toBe(
+        "Follow-up from @alice on issue #7:\n\nuse color\n\nSame rules as before: work in the same branch, commit your work, do not push, and end with a short summary.",
+      );
+      expect(
+        w.sandboxes.calls.filter((entry) => entry.command.startsWith("git clone")),
+      ).toHaveLength(1);
+      expect(w.github.visible(7).at(-1)).toBe("✅ PR: https://github.com/acme/widgets/pull/1");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("updates the open pull request when a follow-up adds commits", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'change'" });
+      return say(text.includes("commit2") ? "Also fixed the heading." : "Fixed the typo.");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot also fix the heading" }));
+      await settle(harness);
+
+      expect(w.github.pulls.size).toBe(1);
+      expect(w.git.pushed.map((push) => push.head)).toEqual(["commit1", "commit2"]);
+      expect(w.github.visible(7).at(-1)).toBe(
+        "✅ Updated the PR: https://github.com/acme/widgets/pull/1\n\nAlso fixed the heading.",
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("opens nothing twice when GitHub redelivers a comment", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      expect(await dispatch(trigger())).toBe("duplicate");
+      await settle(harness);
+      expect(await dispatch(trigger())).toBe("duplicate");
+      await settle(harness);
+
+      expect(w.github.visible(7)).toHaveLength(1);
+      expect(w.github.reactionRequests).toBe(1);
+      expect(w.github.pulls.size).toBe(1);
+      expect(w.git.pushed).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("records the work item without acting on it in dry-run mode", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      expect(await dispatch(trigger(), config("dryRun: true"))).toBe("dry-run");
+      await harness.waitForIdle(context);
+
+      expect(await item(harness)).toMatchObject({
+        status: "queued",
+        pending: [{ commentId: 100 }],
+      });
+      expect(w.github.comments.size).toBe(0);
+      expect(w.github.reactions.size).toBe(0);
+      expect(w.sandboxes.calls).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("reports a failed clone in the thread without leaking the token", async () => {
+    const w = world();
+    w.sandboxes.run = async (entry) =>
+      entry.command.startsWith("git clone")
+        ? {
+            exitCode: 128,
+            stdout: "",
+            stderr: `fatal: could not read from https://x:${TOKEN}@github.com`,
+          }
+        : w.git.run(entry);
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+
+      expect(await item(harness)).toMatchObject({ status: "failed" });
+      const reply = w.github.visible(7).at(-1)!;
+      expect(reply).toContain("⚠️ Work item failed:");
+      expect(reply).toContain("git clone https://github.com/acme/widgets.git repo failed");
+      expect(reply).toContain("https://x:***@github.com");
+      expect(reply).not.toContain(TOKEN);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("runs one work item at a time and starts the next issue when the first is answered", async () => {
+    const w = world();
+    const release = Promise.withResolvers<void>();
+    const committing = Promise.withResolvers<void>();
+    w.sandboxes.run = async (entry) => {
+      if (entry.command.includes("git commit") && w.git.repos.size === 1) {
+        committing.resolve();
+        await release.promise;
+      }
+      return w.git.run(entry);
+    };
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await committing.promise;
+      await dispatch(trigger({ issue: 8, commentId: 200, title: "Second issue" }));
+      expect([(await item(harness, 7))?.status, (await item(harness, 8))?.status]).toEqual([
+        "running",
+        "queued",
+      ]);
+      // The queued issue's comment gets its reaction when its worker starts.
+      expect([...w.github.reactions]).toEqual([100]);
+
+      release.resolve();
+      await settle(harness, 7);
+      await settle(harness, 8);
+      expect([(await item(harness, 7))?.status, (await item(harness, 8))?.status]).toEqual([
+        "done",
+        "done",
+      ]);
+      expect([...w.github.pulls.keys()]).toEqual(["superagent/7", "superagent/8"]);
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("closes a work item: stops its worker and releases its sandbox", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const sandboxId = (await item(harness))!.sandboxId;
+
+      expect(await closeWorkItem(harness, w.sandboxes.provider, 7, context)).toBe(true);
+      expect(await item(harness)).toMatchObject({ status: "closed" });
+      expect(w.sandboxes.destroyed).toEqual([sandboxId]);
+      expect(await closeWorkItem(harness, w.sandboxes.provider, 99, context)).toBe(false);
+
+      // A new mention on the reopened issue starts a fresh work item.
+      expect(await dispatch(trigger({ commentId: 300 }))).toBe("opened");
+      await settle(harness);
+      expect((await item(harness))!.sandboxId).not.toBe(sandboxId);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("finishes with one reply and one pull request after the process restarts mid-run", async () => {
+    const w = world();
+    const holding = Promise.withResolvers<void>();
+    w.sandboxes.run = async (entry) => {
+      if (entry.command.includes("git commit")) {
+        holding.resolve();
+        return new Promise(() => {});
+      }
+      return w.git.run(entry);
+    };
+    const route: Route = ({ role, text }) => {
+      if (role === "user")
+        return call("bash", { command: "cd repo && git commit -am 'fix: typo'" });
+      // After the restart the worker learns its command was interrupted and commits again.
+      if (text.includes("change")) return say("Fixed the typo after an interrupted run.");
+      return call("bash", { command: "cd repo && git commit -am 'fix: typo'" });
+    };
+    await runInDurableObject(
+      env.SESSIONS.getByName("work-item-restart"),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const first = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
+        await first.dispatch(trigger());
+        await holding.promise;
+        // The process dies while the worker's command runs.
+        await first.harness.close(context);
+
+        w.sandboxes.run = w.git.run;
+        const second = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
+        try {
+          second.harness.resume();
+          // GitHub redelivers the comment to the new process.
+          expect(await second.dispatch(trigger())).toBe("duplicate");
+          await settle(second.harness);
+
+          expect([...w.github.reactions]).toEqual([100]);
+          expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
+          expect(w.github.pulls.size).toBe(1);
+          expect(
+            w.sandboxes.calls.filter((entry) => entry.command.startsWith("git clone")),
+          ).toHaveLength(1);
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
+  });
+});

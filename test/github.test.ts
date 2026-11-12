@@ -1,0 +1,202 @@
+import { exports } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { ConfigError, parseConfig } from "../src/github/config.ts";
+import { decide, mentions, stripMention, type Trigger } from "../src/github/decide.ts";
+import { parseEvent, verifySignature } from "../src/github/webhook.ts";
+
+const config = parseConfig(`
+repo: acme/widgets
+mention: "@widget-bot"
+allow: [Alice, bob]
+maxConcurrent: 2
+rules:
+  - label: agent-ok
+    action: work
+  - label: no-agent
+    action: ignore
+`);
+
+const trigger = (overrides: Partial<Trigger> = {}): Trigger => ({
+  issue: 7,
+  commentId: 100,
+  author: "alice",
+  body: "@widget-bot please fix the typo",
+  title: "Typo in README",
+  labels: [],
+  ...overrides,
+});
+
+describe("superagent.yml", () => {
+  it("normalizes the allow list and fills defaults", () => {
+    expect(config).toEqual({
+      repo: "acme/widgets",
+      mention: "@widget-bot",
+      allow: ["alice", "bob"],
+      baseBranch: "main",
+      maxConcurrent: 2,
+      rules: [
+        { label: "agent-ok", action: "work" },
+        { label: "no-agent", action: "ignore" },
+      ],
+      dryRun: false,
+    });
+  });
+
+  it("keeps logins that YAML would read as numbers, booleans or null", () => {
+    const parsed = parseConfig(
+      'repo: 0x7067/playground\nmention: "@0x7067-bot"\nallow: [0x7067, 123, true, NULL]\ndryRun: true\nmaxConcurrent: 3\n',
+    );
+    expect(parsed.allow).toEqual(["0x7067", "123", "true", "null"]);
+    expect(parsed.dryRun).toBe(true);
+    expect(parsed.maxConcurrent).toBe(3);
+    expect(decide(trigger({ author: "0x7067", body: "@0x7067-bot go" }), parsed)).toEqual({
+      act: true,
+      reason: "mentioned by allowed user",
+    });
+  });
+
+  it.each([
+    ["mention: '@bot'\nallow: [a]", "`repo` must be owner/name"],
+    ["repo: a/b\nmention: bot\nallow: [a]", "`mention` must be a GitHub login starting with @"],
+    ["repo: a/b\nmention: '@bot'", "`allow` must list at least one GitHub login"],
+    [
+      "repo: a/b\nmention: '@bot'\nallow: [a]\nrules: [{label: x, action: nuke}]",
+      "each rule needs label + action",
+    ],
+    ["repo: [unclosed", "superagent.yml:"],
+  ])("rejects an invalid file: %s", (text, message) => {
+    expect(() => parseConfig(text)).toThrow(ConfigError);
+    expect(() => parseConfig(text)).toThrow(message);
+  });
+});
+
+describe("who may dispatch work", () => {
+  it.each([
+    [trigger(), { act: true, reason: "mentioned by allowed user" }],
+    [trigger({ author: "Alice" }), { act: true, reason: "mentioned by allowed user" }],
+    [trigger({ author: "mallory" }), { act: false, reason: "author mallory not in allow list" }],
+    [trigger({ author: "widget-bot" }), { act: false, reason: "own comment" }],
+    [trigger({ body: "looks good to me" }), { act: false, reason: "no mention" }],
+    [
+      trigger({ body: "looks good", labels: ["agent-ok"] }),
+      { act: true, reason: "rule: label agent-ok" },
+    ],
+    [
+      trigger({ author: "mallory", body: "do it", labels: ["agent-ok"] }),
+      { act: false, reason: "author mallory not in allow list" },
+    ],
+    [trigger({ labels: ["no-agent", "agent-ok"] }), { act: false, reason: "ignored by rule" }],
+  ])("decides %#", (input, decision) => {
+    expect(decide(input, config)).toEqual(decision);
+  });
+
+  it("matches the mention as a whole login and strips it from the request", () => {
+    expect(mentions("hey @widget-bot, fix it", "@widget-bot")).toBe(true);
+    expect(mentions("@Widget-Bot fix it", "@widget-bot")).toBe(true);
+    expect(mentions("ping @widget-bot-2", "@widget-bot")).toBe(false);
+    expect(mentions("mail me at x@widget-bot", "@widget-bot")).toBe(false);
+    expect(stripMention("@widget-bot  fix the typo ", "@widget-bot")).toBe("fix the typo");
+  });
+});
+
+const sign = async (body: string, secret: string): Promise<string> => {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const bytes = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)),
+  );
+  return `sha256=${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+};
+
+const commentPayload = {
+  action: "created",
+  repository: { full_name: "acme/widgets" },
+  issue: { number: 7, title: "Typo in README", labels: [{ name: "agent-ok" }, "bug"] },
+  comment: { id: 100, body: "@widget-bot please fix the typo", user: { login: "alice" } },
+};
+
+describe("GitHub deliveries", () => {
+  it("accepts only a body signed with the webhook secret", async () => {
+    const body = JSON.stringify(commentPayload);
+    expect(await verifySignature(body, await sign(body, "hook-secret"), "hook-secret")).toBe(true);
+    expect(await verifySignature(`${body} `, await sign(body, "hook-secret"), "hook-secret")).toBe(
+      false,
+    );
+    expect(await verifySignature(body, await sign(body, "other"), "hook-secret")).toBe(false);
+    expect(await verifySignature(body, null, "hook-secret")).toBe(false);
+    // An unset secret verifies nothing, whatever the signature.
+    expect(await verifySignature(body, await sign(body, "hook-secret"), "")).toBe(false);
+  });
+
+  it("reads a new comment into a trigger", () => {
+    expect(parseEvent("issue_comment", commentPayload)).toEqual({
+      kind: "comment",
+      repo: "acme/widgets",
+      trigger: {
+        issue: 7,
+        commentId: 100,
+        author: "alice",
+        body: "@widget-bot please fix the typo",
+        title: "Typo in README",
+        labels: ["agent-ok", "bug"],
+      },
+    });
+  });
+
+  it("reads a closed issue and a closed work item pull request as the end of the work item", () => {
+    const repository = { full_name: "acme/widgets" };
+    expect(parseEvent("issues", { action: "closed", repository, issue: { number: 7 } })).toEqual({
+      kind: "closed",
+      repo: "acme/widgets",
+      issue: 7,
+    });
+    expect(
+      parseEvent("pull_request", {
+        action: "closed",
+        repository,
+        pull_request: { number: 12, head: { ref: "superagent/7" } },
+      }),
+    ).toEqual({ kind: "closed", repo: "acme/widgets", issue: 7 });
+  });
+
+  it("ignores edits, other events and malformed payloads", () => {
+    expect(parseEvent("issue_comment", { ...commentPayload, action: "edited" })).toEqual({
+      kind: "ignored",
+      reason: "event issue_comment.edited",
+    });
+    expect(parseEvent("push", { repository: { full_name: "acme/widgets" } })).toEqual({
+      kind: "ignored",
+      reason: "event push.undefined",
+    });
+    expect(parseEvent("issue_comment", { ...commentPayload, comment: {} })).toEqual({
+      kind: "ignored",
+      reason: "malformed issue_comment",
+    });
+    expect(parseEvent("issue_comment", "nope")).toEqual({
+      kind: "ignored",
+      reason: "no repository",
+    });
+  });
+
+  it("refuses an unsigned delivery at the webhook route and accepts a signed one", async () => {
+    const body = JSON.stringify(commentPayload);
+    const post = (headers: Record<string, string>) =>
+      exports.default.fetch("https://agent.example/api/github/webhook", {
+        method: "POST",
+        body,
+        headers: { "X-GitHub-Event": "issue_comment", ...headers },
+      });
+
+    expect((await post({})).status).toBe(401);
+    expect((await post({ "X-Hub-Signature-256": await sign(body, "wrong") })).status).toBe(401);
+    const accepted = await post({ "X-Hub-Signature-256": await sign(body, "test-webhook-secret") });
+    expect(accepted.status).toBe(200);
+    // This test deployment serves no repository, so the session takes no work.
+    expect(await accepted.json()).toEqual({ result: "github not configured" });
+  });
+});

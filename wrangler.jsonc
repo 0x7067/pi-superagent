@@ -23,6 +23,9 @@
     // audience tag. Empty until Access is set up; the admin token is then the only way in.
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": "",
+    // The one repository this deployment serves (owner/name) and the bot account that acts on it.
+    "GITHUB_REPO": "",
+    "GITHUB_BOT_LOGIN": "",
   },
   "exports": {
     "Session": {

@@ -104,13 +104,13 @@ export const CHILD_GUIDE = `You are a background subagent working for a main age
 - You work in your own sandbox; relative paths resolve against its home directory.
 - Finish with a concise final answer (what you did, key findings, file paths). That final message is the result the main agent receives.`;
 
+export const textOf = (message: AssistantMessage | undefined): string =>
+  (message?.content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+
 export function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
   return `${text.slice(0, max)}\n…[truncated ${text.length - max} chars]`;
 }
-
-const textOf = (message: AssistantMessage | undefined): string =>
-  (message?.content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
 
@@ -125,13 +125,22 @@ const describe = (record: SubagentRecord): string => {
   );
 };
 
-const BACKGROUND = { ownership: { kind: "conversation" }, background: true } as const;
+export const BACKGROUND = { ownership: { kind: "conversation" }, background: true } as const;
+
+/** The tools an unattended worker runs in its sandbox. */
+export const codingTools: readonly ToolRegistration[] = [
+  createReadTool(),
+  createWriteTool(),
+  createEditTool(),
+  createBashTool(),
+];
+export const codingExtension = defineExtension({ name: "coding", tools: [...codingTools] });
 
 /**
  * Owns a subagent's conversation and finishes at once. A background task is a boundary: the main agent's abort and
  * idle waits stop there, so the subagent outlives the turn that spawned it.
  */
-const Anchor = defineTask<null, { phase: "done" }, null>({
+export const Anchor = defineTask<null, { phase: "done" }, null>({
   name: "app.subagent-anchor",
   version: 1,
   initial: () => ({ phase: "done" }),
@@ -247,7 +256,7 @@ export type SubagentExtensions = {
   /** For the main agent: the `subagent_*` tools. */
   readonly parent: Extension;
   readonly parentTools: readonly ToolRegistration[];
-  /** For subagents: coding tools, `report_to_parent`, and the guard. */
+  /** For subagents: `report_to_parent` and its rules. */
   readonly worker: Extension;
   readonly guard: Extension;
 };
@@ -439,16 +448,10 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
     },
   };
 
-  const workerTools: readonly ToolRegistration[] = [
-    createReadTool(),
-    createWriteTool(),
-    createEditTool(),
-    createBashTool(),
-    reportTool,
-  ];
+  const workerTools: readonly ToolRegistration[] = [...codingTools, reportTool];
   const worker = defineExtension({
     name: "subagent-worker",
-    tools: [...workerTools],
+    tools: [reportTool],
     sections: [section("subagent", () => CHILD_GUIDE, { tag: false })],
   });
 
@@ -493,7 +496,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
             model === undefined
               ? options.workerModel
               : { provider: options.workerModel.provider, modelId: model },
-          extensions: [worker, guardExtension],
+          extensions: [codingExtension, worker, guardExtension],
           tools: workerTools,
           instructions: null,
         });

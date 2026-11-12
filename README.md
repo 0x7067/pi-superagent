@@ -16,6 +16,12 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   task it wrote, short milestone reports sent with `report_to_parent` (`progress` at most once a minute per subagent,
   `blocked` with one question, `ready`, `failed`, `dropped`), and the final result, cut to 2,000 characters. A
   `blocked` report and the final result wake the main agent. `subagent_result` reads the full transcript on demand.
+- **GitHub work items.** A signed `issue_comment` webhook reaches the session of the served repository. The repo's
+  own `.pi/superagent.yml` (allow list, label rules) decides whether the comment opens work. The agent reacts 👀 to
+  the comment, clones the repo into a sandbox, runs a worker on branch `superagent/<issue>`, pushes, opens a pull
+  request and replies with the link, or with one question when the worker commits nothing. One work item per issue:
+  a later mention reaches the same worker, sandbox and branch and updates the same pull request. Closing the issue or
+  the pull request ends the work item and releases its sandbox.
 - **Guard.** Subagents run without approval prompts, so a denylist blocks dangerous `bash` calls (sudo, `rm -rf /`,
   `git push`, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its SQLite
@@ -26,6 +32,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - [`src/chat.ts`](src/chat.ts): models, extensions and the default agent.
 - [`src/subagents.ts`](src/subagents.ts): subagent records, the run and report tasks, and the `subagent_*` tools.
 - [`src/sandbox/`](src/sandbox): the sandbox port, the pi-durable execution environment over it, and the Nimbus client.
+- [`src/workitems.ts`](src/workitems.ts): GitHub work items: dispatch, the durable run task, close.
+- [`src/github/`](src/github): the config file, dispatch rules, webhook verification and the REST client.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
@@ -33,13 +41,16 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 
 ## Configuration
 
-| Name                               | Kind   | Purpose                                                                   |
-| ---------------------------------- | ------ | ------------------------------------------------------------------------- |
-| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter.                                          |
-| `NIMBUS_JWT_SECRET`                | secret | Signs sandbox tokens; the same value is the Nimbus Worker's `JWT_SECRET`. |
-| `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.               |
-| `MAIN_MODEL`, `WORKER_MODEL`       | var    | OpenRouter model ids of the main agent and of subagents.                  |
-| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                       |
+| Name                               | Kind   | Purpose                                                                                                        |
+| ---------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
+| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter.                                                                               |
+| `NIMBUS_JWT_SECRET`                | secret | Signs sandbox tokens; the same value is the Nimbus Worker's `JWT_SECRET`.                                      |
+| `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                    |
+| `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. Only the clone and push the harness runs receive it. |
+| `GITHUB_WEBHOOK_SECRET`            | secret | Verifies GitHub's deliveries to `/api/github/webhook`.                                                         |
+| `GITHUB_REPO`, `GITHUB_BOT_LOGIN`  | var    | The one repository this deployment serves (`owner/name`) and the bot's login.                                  |
+| `MAIN_MODEL`, `WORKER_MODEL`       | var    | OpenRouter model ids of the main agent and of subagents.                                                       |
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                            |
 
 The chat API refuses every request that carries neither a valid Cloudflare Access token nor the admin token.
 
@@ -63,7 +74,38 @@ pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Wo
 ```
 
 `nimbus/deploy.sh` prints `NIMBUS_RUNTIME_CATALOG_SHA256`; set it in `nimbus/wrangler.jsonc` and deploy that Worker
-again. Then put Cloudflare Access in front of the agent Worker and set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`.
+again.
+
+Then put Cloudflare Access in front of the agent Worker:
+
+1. A self-hosted application for the Worker's hostname, with an allow policy for the people who may chat and, for
+   scripts, a service-auth policy for a service token.
+2. A second self-hosted application for `<hostname>/api/github/webhook` with a bypass policy for everyone: GitHub
+   cannot sign in, and the Worker verifies its signature.
+3. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
+   audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
+
+## Serve a repository
+
+1. Invite the bot account to the repository with write access.
+2. Add `.pi/superagent.yml` to the base branch:
+
+   ```yaml
+   repo: your-org/your-repo
+   mention: "@your-agent-bot"
+   allow: [your-github-login] # who may dispatch work
+   baseBranch: main
+   maxConcurrent: 1
+   dryRun: true # record work items only; set false when you trust it
+   rules:
+     - { label: agent-ok, action: work } # allowed users' comments trigger work without a mention
+     - { label: no-agent, action: ignore } # never act on these
+   ```
+
+3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
+   webhook secret, and the events Issue comments, Issues and Pull requests.
+4. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
+   let `/api/github/webhook` through; the signature is its authentication.
 
 ## Verify
 

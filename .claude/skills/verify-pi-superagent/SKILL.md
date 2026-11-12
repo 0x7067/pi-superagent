@@ -15,12 +15,15 @@ command that drives it and what a pass looks like.
 2. Deploy the sandbox Worker once: `CLOUDFLARE_ACCOUNT_ID=… NIMBUS_JWT_SECRET=… nimbus/deploy.sh`. Copy the
    `NIMBUS_RUNTIME_CATALOG_SHA256` it prints into `nimbus/wrangler.jsonc` and run `npx wrangler deploy` there again.
 3. Deploy the agent Worker: `pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars`.
-4. Export `AGENT_URL` (the agent Worker's URL) and `ADMIN_TOKEN` for the scripts below.
+4. Export `AGENT_URL` (the agent Worker's URL) and credentials for the scripts below: `CF_ACCESS_CLIENT_ID` and
+   `CF_ACCESS_CLIENT_SECRET` (an Access service token allowed by the application's policy) when Cloudflare Access is
+   in front of the Worker, otherwise `ADMIN_TOKEN`. Access stops a request that carries only the admin token.
 
 ## Features
 
 - [features/sandbox.md](features/sandbox.md): the Nimbus sandbox runs commands, files and git.
 - [features/subagents.md](features/subagents.md): the main agent spawns a background subagent and wakes on its result.
+- [features/github-flow.md](features/github-flow.md): an allowed mention on an issue becomes a pull request.
 - [features/auth.md](features/auth.md): the chat API refuses callers without Cloudflare Access or the admin token.
 
 Keep the evidence: the scripts print full transcripts; save the output with the PR.

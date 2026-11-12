@@ -3,7 +3,8 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   // Workerd cannot read Vitest 5's host-filesystem module cache.
-  test: { fsModuleCache: false },
+  // The first request of a file loads the whole Worker module graph, which takes several seconds untransformed.
+  test: { fsModuleCache: false, testTimeout: 30_000 },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
@@ -11,6 +12,7 @@ export default defineConfig({
         bindings: {
           OPENROUTER_API_KEY: "test-openrouter-key",
           NIMBUS_JWT_SECRET: "test-secret",
+          GITHUB_WEBHOOK_SECRET: "test-webhook-secret",
           // The session suites exercise the chat protocol; test/auth.test.ts covers who gets in.
           AUTH: "off",
         },

@@ -1,5 +1,20 @@
 # Chat API authorization
 
+With Cloudflare Access in front of the Worker:
+
+```sh
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST "$AGENT_URL/api/sessions"
+curl -s -o /dev/null -w '%{http_code}\n' -X POST \
+  -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+  "$AGENT_URL/api/sessions"
+curl -s -w ' %{http_code}\n' -X POST -d '{}' "$AGENT_URL/api/github/webhook"
+```
+
+Pass: `302` to the team's `cloudflareaccess.com` login; `201`; `{"error":"invalid signature"} 401` (the webhook path
+bypasses Access and the Worker checks GitHub's signature).
+
+Without Access:
+
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' -X POST "$AGENT_URL/api/sessions"
 curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $ADMIN_TOKEN" "$AGENT_URL/api/sessions"
