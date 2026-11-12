@@ -1,0 +1,45 @@
+import type { SuperagentConfig } from "./config.ts";
+
+/** A comment that may ask the agent to work. */
+export type Trigger = {
+  readonly issue: number;
+  readonly commentId: number;
+  readonly author: string;
+  readonly body: string;
+  readonly title: string;
+  readonly labels: readonly string[];
+};
+
+export type Decision =
+  | { readonly act: true; readonly reason: string }
+  | { readonly act: false; readonly reason: string };
+
+const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export function mentions(body: string, mention: string): boolean {
+  return new RegExp(`(^|[^\\w@])${escape(mention)}(?![\\w-])`, "i").test(body);
+}
+
+export function stripMention(body: string, mention: string): string {
+  return body.replace(new RegExp(escape(mention), "gi"), "").trim();
+}
+
+/** Act only when an allowed person asks, or when a team-written rule allows it. */
+export function decide(trigger: Trigger, config: SuperagentConfig): Decision {
+  const author = trigger.author.toLowerCase();
+  if (author === config.mention.slice(1).toLowerCase()) {
+    return { act: false, reason: "own comment" };
+  }
+  const has = (action: "work" | "ignore") =>
+    config.rules.find((rule) => rule.action === action && trigger.labels.includes(rule.label));
+  if (has("ignore") !== undefined) return { act: false, reason: "ignored by rule" };
+  if (!config.allow.includes(author)) {
+    return { act: false, reason: `author ${trigger.author} not in allow list` };
+  }
+  if (mentions(trigger.body, config.mention)) {
+    return { act: true, reason: "mentioned by allowed user" };
+  }
+  const work = has("work");
+  if (work !== undefined) return { act: true, reason: `rule: label ${work.label}` };
+  return { act: false, reason: "no mention" };
+}

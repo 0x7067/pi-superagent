@@ -1,0 +1,79 @@
+import { parse } from "yaml";
+
+export const CONFIG_PATH = ".pi/superagent.yml";
+
+export type Rule = {
+  /** Issue or PR label. */
+  readonly label: string;
+  /** `work`: an allowed person's comment opens a work item without a mention. `ignore`: never act. */
+  readonly action: "work" | "ignore";
+};
+
+/** The team-written rules of one repository, from `.pi/superagent.yml` on its base branch. */
+export type SuperagentConfig = {
+  /** `owner/name`. */
+  readonly repo: string;
+  /** The agent's GitHub account, such as `@my-agent-bot`. */
+  readonly mention: string;
+  /** Lowercase GitHub logins allowed to dispatch work. */
+  readonly allow: readonly string[];
+  readonly baseBranch: string;
+  /** Work items running at once; further ones queue. */
+  readonly maxConcurrent: number;
+  readonly rules: readonly Rule[];
+  /** Record work items without acting on them. */
+  readonly dryRun: boolean;
+};
+
+export class ConfigError extends Error {}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Validates the parsed file; every later use trusts the result. */
+export function normalizeConfig(raw: unknown): SuperagentConfig {
+  const config = isRecord(raw) ? raw : {};
+  const { repo, mention, allow, rules } = config;
+  if (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    throw new ConfigError("superagent.yml: `repo` must be owner/name");
+  }
+  if (typeof mention !== "string" || !/^@[\w-]+$/.test(mention)) {
+    throw new ConfigError("superagent.yml: `mention` must be a GitHub login starting with @");
+  }
+  const allowed = Array.isArray(allow) ? allow.map((login) => String(login).toLowerCase()) : [];
+  if (allowed.length === 0) {
+    throw new ConfigError("superagent.yml: `allow` must list at least one GitHub login");
+  }
+  const parsedRules = (Array.isArray(rules) ? rules : []).map((rule): Rule => {
+    if (
+      !isRecord(rule) ||
+      typeof rule.label !== "string" ||
+      (rule.action !== "work" && rule.action !== "ignore")
+    ) {
+      throw new ConfigError("superagent.yml: each rule needs label + action (work|ignore)");
+    }
+    return { label: rule.label, action: rule.action };
+  });
+  const maxConcurrent = Number(config.maxConcurrent ?? 1);
+  return {
+    repo,
+    mention,
+    allow: allowed,
+    baseBranch: typeof config.baseBranch === "string" ? config.baseBranch : "main",
+    maxConcurrent: Number.isInteger(maxConcurrent) && maxConcurrent >= 1 ? maxConcurrent : 1,
+    rules: parsedRules,
+    dryRun: config.dryRun === true,
+  };
+}
+
+export function parseConfig(text: string): SuperagentConfig {
+  let raw: unknown;
+  try {
+    raw = parse(text);
+  } catch (error) {
+    throw new ConfigError(
+      `superagent.yml: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return normalizeConfig(raw);
+}
