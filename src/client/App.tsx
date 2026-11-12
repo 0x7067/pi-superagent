@@ -1,12 +1,31 @@
-import { type SubmitEvent, useEffect, useState } from "react";
+import { lazy, type SubmitEvent, Suspense, useEffect, useState } from "react";
 import { ChatSession } from "./ChatSession.tsx";
 import { fetchIdentity, loadUsername, MAX_USERNAME_CHARACTERS, saveUsername } from "./identity.ts";
 
 const sessionRoute = /^\/sessions\/([^/]+)\/?$/;
 
+// The session workspace over fixed data, in development only: the production build leaves it out.
+const FixtureSession = import.meta.env.DEV
+  ? lazy(async () => {
+      const { useFixtureSession } = await import("./fixture.ts");
+      return {
+        default: () => (
+          <ChatSession sessionId="fixture" username="kim" useSession={useFixtureSession} />
+        ),
+      };
+    })
+  : undefined;
+
 export function App() {
   const pathname = window.location.pathname;
   if (pathname === "/") return <LandingPage />;
+  if (FixtureSession !== undefined && pathname === "/fixture") {
+    return (
+      <Suspense>
+        <FixtureSession />
+      </Suspense>
+    );
+  }
 
   const match = sessionRoute.exec(pathname);
   if (match !== null && match[1].length > 0) {
