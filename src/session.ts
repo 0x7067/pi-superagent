@@ -387,6 +387,14 @@ export class Session extends DurableObject<Env> {
       if (config.allow.includes(author.toLowerCase())) return true;
       return config.allowWriters && (await hasWriteAccess(author));
     };
+    // An explanation is a courtesy: a failure is logged and never changes what the delivery answers.
+    const explain = async (send: () => Promise<void>): Promise<void> => {
+      try {
+        await send();
+      } catch (error) {
+        reportError("GitHub explanation failed", error);
+      }
+    };
     const own = (author: string): boolean =>
       author.toLowerCase() === config.mention.slice(1).toLowerCase();
     if (event.kind === "opened") {
@@ -435,20 +443,22 @@ export class Session extends DurableObject<Env> {
           !feedback.bot &&
           (event.kind === "feedback" || !mentions(feedback.body, config.mention))
         ) {
-          await explainEnded(this.#harness, github, feedback, BACKGROUND_CONTEXT);
+          await explain(() => explainEnded(this.#harness, github, feedback, BACKGROUND_CONTEXT));
         }
         if (result !== "no work item" || event.kind === "feedback") return { result };
       } else {
-        await explainNotAllowed(
-          this.#harness,
-          github,
-          {
-            thread: feedback.pull,
-            author: feedback.author,
-            pull: feedback.pull,
-            writer: () => hasWriteAccess(feedback.author),
-          },
-          BACKGROUND_CONTEXT,
+        await explain(() =>
+          explainNotAllowed(
+            this.#harness,
+            github,
+            {
+              thread: feedback.pull,
+              author: feedback.author,
+              pull: feedback.pull,
+              writer: () => hasWriteAccess(feedback.author),
+            },
+            BACKGROUND_CONTEXT,
+          ),
         );
         if (event.kind === "feedback") {
           return { result: `ignored: author ${feedback.author} not in allow list` };
@@ -470,16 +480,18 @@ export class Session extends DurableObject<Env> {
       decision.reason === `author ${event.trigger.author} not in allow list` &&
       mentions(event.trigger.body, config.mention)
     ) {
-      await explainNotAllowed(
-        this.#harness,
-        github,
-        {
-          thread: event.trigger.issue,
-          author: event.trigger.author,
-          bot: event.trigger.bot === true,
-          writer: () => hasWriteAccess(event.trigger.author),
-        },
-        BACKGROUND_CONTEXT,
+      await explain(() =>
+        explainNotAllowed(
+          this.#harness,
+          github,
+          {
+            thread: event.trigger.issue,
+            author: event.trigger.author,
+            bot: event.trigger.bot === true,
+            writer: () => hasWriteAccess(event.trigger.author),
+          },
+          BACKGROUND_CONTEXT,
+        ),
       );
     }
     if (!decision.act) return { result: `skipped: ${decision.reason}` };

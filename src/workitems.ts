@@ -1181,17 +1181,24 @@ async function explainOnce(
   context: Context,
 ): Promise<void> {
   const key = `${thread}:${author.toLowerCase()}:${reason}`;
-  const sent = await harness.commit(
-    async (tx) => (await tx.doc(WorkItems)).notified?.includes(key) === true,
-    context,
-  );
-  if (sent) return;
-  // The marker keeps a crash between the post and the record from posting twice.
-  await commentOnce(github, thread, `<!-- superagent:explain:${key} -->`, body);
-  await harness.commit(async (tx) => {
+  // Claimed before posting, so two deliveries at once cannot both post.
+  const claimed = await harness.commit(async (tx) => {
     const state = await tx.doc(WorkItems);
+    if (state.notified?.includes(key) === true) return false;
     state.notified = [...(state.notified ?? []), key].slice(-MAX_NOTIFIED);
+    return true;
   }, context);
+  if (!claimed) return;
+  try {
+    await github.comment(thread, `${AUTOMATED_NOTICE}\n\n${body}`);
+  } catch (error) {
+    // Released, so a later delivery can try again.
+    await harness.commit(async (tx) => {
+      const state = await tx.doc(WorkItems);
+      state.notified = (state.notified ?? []).filter((sent) => sent !== key);
+    }, context);
+    throw error;
+  }
 }
 
 /**
