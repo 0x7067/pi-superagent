@@ -1,3 +1,5 @@
+import { authorize } from "./auth.ts";
+
 export { Session } from "./session.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -8,6 +10,10 @@ const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    // Every chat route spends model credits: only Cloudflare Access users and the admin token get through.
+    const authorization = await authorize(request, env);
+    if (!authorization.ok) return json({ error: authorization.reason }, 401);
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
       if (request.method !== "POST") {
@@ -25,7 +31,6 @@ export default {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
       }
-      // Demo-only surface: authenticate and rate limit before exposing model-backed rooms publicly.
       return env.SESSIONS.getByName(sessionMatch[1]).fetch(request);
     }
 
