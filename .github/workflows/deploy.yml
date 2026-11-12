@@ -3,7 +3,7 @@ name: deploy
 # Every push to main deploys the agent Worker. The Nimbus sandbox Worker (nimbus/) still deploys by hand.
 on:
   push:
-    branches: [main]
+    branches: [main, ci/deploy-on-merge] # TEMP: proves the token before merge
   workflow_dispatch:
 
 permissions:
