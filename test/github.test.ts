@@ -158,6 +158,66 @@ describe("GitHub deliveries", () => {
     });
   });
 
+  it("reads a review and a line comment of a pull request as feedback", () => {
+    const repository = { full_name: "acme/widgets" };
+    const pull_request = { number: 12 };
+    expect(
+      parseEvent("pull_request_review", {
+        action: "submitted",
+        repository,
+        pull_request,
+        review: {
+          id: 5,
+          state: "changes_requested",
+          body: "Please rename it.",
+          user: { login: "alice", type: "User" },
+        },
+      }),
+    ).toEqual({
+      kind: "feedback",
+      repo: "acme/widgets",
+      feedback: {
+        pull: 12,
+        id: "review-5",
+        author: "alice",
+        body: "Changes requested. Please rename it.",
+        bot: false,
+      },
+    });
+    expect(
+      parseEvent("pull_request_review_comment", {
+        action: "created",
+        repository,
+        pull_request,
+        comment: {
+          id: 6,
+          path: "src/greet.js",
+          body: "Typo here.",
+          user: { login: "lint[bot]", type: "Bot" },
+        },
+      }),
+    ).toEqual({
+      kind: "feedback",
+      repo: "acme/widgets",
+      feedback: {
+        pull: 12,
+        id: "comment-6",
+        author: "lint[bot]",
+        body: "On src/greet.js: Typo here.",
+        bot: true,
+      },
+    });
+    // An approval asks nothing.
+    expect(
+      parseEvent("pull_request_review", {
+        action: "submitted",
+        repository,
+        pull_request,
+        review: { id: 7, state: "approved", body: null, user: { login: "alice" } },
+      }),
+    ).toEqual({ kind: "ignored", reason: "pull_request_review without words" });
+  });
+
   it("reads a closed issue and a closed work item pull request as the end of the work item", () => {
     const repository = { full_name: "acme/widgets" };
     expect(parseEvent("issues", { action: "closed", repository, issue: { number: 7 } })).toEqual({

@@ -20,6 +20,18 @@ export async function drain(harness: Harness): Promise<void> {
       cursor = page.next;
     } while (cursor !== undefined);
     if (active.length === 0) return;
-    await Promise.all(active.map((id) => harness.waitForTask(id, context)));
+    // A task may go to sleep instead of ending, so look again at its next stored change as well.
+    await Promise.race([
+      Promise.all(active.map((id) => harness.waitForTask(id, context))),
+      new Promise<void>((resolve) => {
+        const observation = harness.observeCommits({
+          advance: () => {
+            observation.detach();
+            resolve();
+          },
+          end: () => resolve(),
+        });
+      }),
+    ]);
   }
 }

@@ -14,7 +14,11 @@ export interface GitHubPort {
     readonly base: string;
     readonly title: string;
     readonly body: string;
+    /** Opens it as a draft. */
+    readonly draft?: boolean;
   }): Promise<string>;
+  /** Marks a draft pull request ready for review; one that is ready stays as it is. */
+  markReady(number: number): Promise<void>;
   /** Title of an issue or pull request; `null` when it does not exist. */
   issueTitle(number: number): Promise<string | null>;
   /** Closes a pull request, leaving the reason as a comment. Closing a closed one changes nothing. */
@@ -34,7 +38,12 @@ export type PullRequest = {
   readonly deletions: number;
   readonly files: number;
   /** Each check run of the head commit: its name and how it ended, or its status while it runs. */
-  readonly checks: ReadonlyArray<{ readonly name: string; readonly result: string }>;
+  readonly checks: ReadonlyArray<{
+    readonly name: string;
+    readonly result: string;
+    /** What the check says about its result, when it says anything. */
+    readonly detail?: string;
+  }>;
 };
 
 /** The line that begins what the agent writes on GitHub. */
@@ -123,15 +132,44 @@ export function githubClient(options: {
       const pulls = (await response.json()) as Array<{ html_url: string }>;
       return pulls[0]?.html_url ?? null;
     },
-    createPullRequest: async ({ branch, base, title, body }) => {
+    createPullRequest: async ({ branch, base, title, body, draft }) => {
       const response = await ok(
         await call("/pulls", {
           method: "POST",
-          body: JSON.stringify({ head: branch, base, title, body }),
+          body: JSON.stringify({ head: branch, base, title, body, draft: draft === true }),
         }),
         `open pull request of ${branch}`,
       );
       return ((await response.json()) as { html_url: string }).html_url;
+    },
+    markReady: async (number) => {
+      const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
+      const pull = (await found.json()) as { node_id: string; draft?: boolean; state: string };
+      if (pull.draft !== true || pull.state !== "open") return;
+      // REST cannot take a pull request out of draft; GraphQL can.
+      const response = await ok(
+        await send("https://api.github.com/graphql", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${options.token}`,
+            "Content-Type": "application/json",
+            "User-Agent": "pi-superagent",
+          },
+          body: JSON.stringify({
+            query:
+              "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }",
+            variables: { id: pull.node_id },
+          }),
+        }),
+        `mark pull request #${number} ready`,
+      );
+      const result = (await response.json()) as { errors?: Array<{ message: string }> };
+      if (result.errors !== undefined && result.errors.length > 0) {
+        throw new GitHubError(
+          200,
+          `mark pull request #${number} ready failed: ${result.errors[0]!.message}`,
+        );
+      }
     },
     issueTitle: async (number) => {
       const response = await call(`/issues/${number}`);
@@ -176,7 +214,12 @@ export function githubClient(options: {
           `read checks of pull request #${number}`,
         )
       ).json()) as {
-        check_runs: Array<{ name: string; status: string; conclusion: string | null }>;
+        check_runs: Array<{
+          name: string;
+          status: string;
+          conclusion: string | null;
+          output?: { title?: string | null; summary?: string | null };
+        }>;
       };
       return {
         title: pull.title,
@@ -193,10 +236,16 @@ export function githubClient(options: {
         additions: pull.additions,
         deletions: pull.deletions,
         files: pull.changed_files,
-        checks: runs.check_runs.map((run) => ({
-          name: run.name,
-          result: run.conclusion ?? run.status,
-        })),
+        checks: runs.check_runs.map((run) => {
+          const detail = [run.output?.title, run.output?.summary]
+            .filter((part): part is string => typeof part === "string" && part !== "")
+            .join(": ");
+          return {
+            name: run.name,
+            result: run.conclusion ?? run.status,
+            ...(detail === "" ? {} : { detail }),
+          };
+        }),
       };
     },
     pullRequestDiff: async (number) =>

@@ -14,10 +14,18 @@ import { Harness, MemoryStorage, type Storage } from "@earendil-works/pi-durable
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { AUTOMATED_NOTICE, type GitHubPort } from "../src/github/client.ts";
+import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "../src/github/client.ts";
 import { parseConfig, type SuperagentConfig } from "../src/github/config.ts";
 import type { Trigger } from "../src/github/decide.ts";
-import { closeWorkItem, dispatchWorkItem, WorkItems } from "../src/workitems.ts";
+import {
+  CHECKS_GRACE_MS,
+  CHECKS_POLL_MS,
+  closeWorkItem,
+  dispatchFeedback,
+  dispatchWorkItem,
+  type Feedback,
+  WorkItems,
+} from "../src/workitems.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
 import { uniqueName } from "./names.ts";
@@ -62,11 +70,26 @@ class FakeGitHub implements GitHubPort {
     this.comments.set(issue, [...(this.comments.get(issue) ?? []), body]);
   };
   findPullRequest = async (branch: string) => this.pulls.get(branch)?.url ?? null;
-  createPullRequest: GitHubPort["createPullRequest"] = async ({ branch, base, title, body }) => {
-    const url = `https://github.com/acme/widgets/pull/${this.pulls.size + 1}`;
+  /** Numbers of the pull requests still in draft. */
+  readonly drafts = new Set<number>();
+  createPullRequest: GitHubPort["createPullRequest"] = async ({
+    branch,
+    base,
+    title,
+    body,
+    draft,
+  }) => {
+    const number = this.pulls.size + 1;
+    const url = `https://github.com/acme/widgets/pull/${number}`;
     this.pulls.set(branch, { url, title, base, body });
+    if (draft === true) this.drafts.add(number);
     return url;
   };
+  markReady = async (number: number) => {
+    this.drafts.delete(number);
+  };
+  /** What the checks say each time the pull request is read; once used up, they pass. */
+  readonly checkResults: Array<PullRequest["checks"]> = [];
   pullRequest: GitHubPort["pullRequest"] = async (number) => {
     const found = [...this.pulls].find(([, pull]) => pull.url.endsWith(`/pull/${number}`));
     if (found === undefined) return null;
@@ -74,12 +97,12 @@ class FakeGitHub implements GitHubPort {
     return {
       title: pull.title,
       body: pull.body,
-      state: "open",
+      state: this.drafts.has(number) ? "draft" : "open",
       branch,
       additions: 1,
       deletions: 1,
       files: 1,
-      checks: [{ name: "test", result: "success" }],
+      checks: this.checkResults.shift() ?? [{ name: "test", result: "success" }],
     };
   };
   readonly issues = new Map<number, string>();
@@ -154,6 +177,7 @@ async function open(
   world: World,
   storage: Storage = new MemoryStorage(),
   repository = false,
+  now?: () => number,
 ) {
   const faux = fauxProvider();
   const step: FauxResponseStep = (request) => {
@@ -171,10 +195,15 @@ async function open(
     sandboxes: world.sandboxes.provider,
     workItems: { github: world.github, git: { username: "widget-bot", token: TOKEN } },
   });
-  const harness = await Harness.open(storage, { ...agent.options, models }, context);
+  const harness = await Harness.open(
+    storage,
+    { ...agent.options, models, ...(now === undefined ? {} : { now }) },
+    context,
+  );
+  const feedback = (input: Feedback) => dispatchFeedback(harness, agent.workItems, input, context);
   const dispatch = (input: Trigger, rules = config()) =>
     dispatchWorkItem(harness, agent.workItems, agent.workItemDeps!, rules, input, context);
-  return { harness, dispatch };
+  return { harness, dispatch, feedback };
 }
 
 type World = { sandboxes: MemorySandboxes; github: FakeGitHub; git: FakeGit };
@@ -366,6 +395,153 @@ describe("GitHub work items", () => {
         ].join("\n\n"),
       );
       expect(toolResults.at(-1)).toBe("We use color.\n");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("opens a draft, sends failing checks back to the worker, and marks the pull request ready once they pass", async () => {
+    const w = world();
+    w.github.checkResults.push([
+      { name: "test", result: "failure", detail: "1 test failed: greet says Helo" },
+      { name: "lint", result: "success" },
+    ]);
+    const prompts: string[] = [];
+    const reports: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) {
+        reports.push(text);
+        return say("Noted.");
+      }
+      if (role === "user") {
+        prompts.push(text);
+        return call("bash", { command: "cd repo && git commit -am 'fix'" });
+      }
+      return say("Fixed.");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+
+      expect(prompts[1]).toBe(
+        [
+          "Automatic feedback on your pull request (round 1 of 3):",
+          "",
+          "These checks failed on https://github.com/acme/widgets/pull/1:",
+          "- test: failure",
+          "  1 test failed: greet says Helo",
+          "",
+          "Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short summary.",
+        ].join("\n"),
+      );
+      expect(w.git.pushed).toHaveLength(2);
+      expect(w.github.drafts.size).toBe(0);
+      expect(await item(harness)).toMatchObject({ status: "done", autoRounds: 1 });
+      // The person hears once, when the result is usable.
+      expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
+      expect(reports).toEqual([
+        '[work item #7 "Typo in README"] ready for review: https://github.com/acme/widgets/pull/1',
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("stops after three automatic rounds and leaves the pull request a draft", async () => {
+    const w = world();
+    const red = [{ name: "test", result: "failure" }];
+    w.github.checkResults.push(red, red, red, red);
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'try'" });
+      return say("Tried.");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+
+      expect(w.git.pushed).toHaveLength(4);
+      expect(w.github.drafts).toEqual(new Set([1]));
+      expect(await item(harness)).toMatchObject({ status: "needs-human", autoRounds: 3 });
+      expect(w.github.visible(7)).toEqual([
+        "⚠️ Checks still fail after 3 automatic rounds (test), so the PR stays a draft: https://github.com/acme/widgets/pull/1",
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("waits for checks that have not appeared or finished, without holding the worker", async () => {
+    const w = world();
+    w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch } = await open(fixer, w, new MemoryStorage(), false, () => now);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      // The check runs: the item waits, its pull request a draft, and nobody has been told anything.
+      expect(await item(harness)).toMatchObject({ status: "running" });
+      expect(w.github.drafts).toEqual(new Set([1]));
+      expect(w.github.visible(7)).toEqual([]);
+
+      now += CHECKS_POLL_MS;
+      harness.resume();
+      await settle(harness);
+      expect(w.github.drafts.size).toBe(0);
+      expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
+      expect(CHECKS_GRACE_MS).toBeGreaterThan(CHECKS_POLL_MS);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives a reviewer's words on the pull request to the worker, and caps an automated reviewer's rounds", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const { harness, dispatch, feedback } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") {
+        prompts.push(text);
+        return call("bash", { command: "cd repo && git commit -am 'change'" });
+      }
+      return say("Done.");
+    }, w);
+    const review = (id: string, overrides: Partial<Feedback> = {}): Feedback => ({
+      pull: 1,
+      id,
+      author: "alice",
+      body: "Rename the helper.",
+      bot: false,
+      ...overrides,
+    });
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(await feedback(review("review-1", { pull: 99 }))).toBe("no work item");
+
+      expect(await feedback(review("review-1"))).toBe("continued");
+      expect(await feedback(review("review-1"))).toBe("duplicate");
+      await settle(harness);
+      expect(prompts.at(-1)).toContain(
+        "Follow-up from @alice (reviewing the pull request) on issue #7:\n\nRename the helper.",
+      );
+      // The push answers a review: nothing more is written on the pull request or the issue.
+      expect(w.github.comments.get(1)).toBeUndefined();
+      expect(w.github.visible(7)).toHaveLength(1);
+
+      for (const round of [1, 2, 3]) {
+        expect(await feedback(review(`bot-${round}`, { author: "lint[bot]", bot: true }))).toBe(
+          "continued",
+        );
+        await settle(harness);
+      }
+      expect(await feedback(review("bot-4", { author: "lint[bot]", bot: true }))).toBe(
+        "round limit",
+      );
+      // A person asking starts the rounds over.
+      expect(await feedback(review("review-2"))).toBe("continued");
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "done", autoRounds: 0 });
     } finally {
       await harness.close(context);
     }

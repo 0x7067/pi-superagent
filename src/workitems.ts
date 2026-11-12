@@ -48,6 +48,12 @@ export type Job = {
   author: string;
   /** GitHub login of a person who asked in the chat, to mention on the pull request. */
   login?: string;
+  /** Feedback nobody typed for the agent: a failing check or an automated reviewer. Counted in rounds. */
+  auto?: boolean;
+  /** The comment whose answer this request owes, when it has no comment of its own. */
+  replyTo?: number;
+  /** The pull request a review asked on: an answer goes there, and a fix needs no answer. */
+  replyOn?: number;
 };
 
 /** What a request is known by across reruns. */
@@ -80,6 +86,12 @@ export type WorkItem = {
   summary?: string;
   /** The worker has its first prompt, with the rules; later requests are follow-ups. */
   briefed?: boolean;
+  /** Automatic feedback rounds since a person last asked; at `MAX_AUTO_ROUNDS` the item waits for a person. */
+  autoRounds?: number;
+  /** A person was told of the pull request; later answers say it was updated. */
+  announced?: boolean;
+  /** Reviews already taken, so a redelivered webhook opens nothing twice. */
+  handledIds?: string[];
   /** Comments already taken, so a redelivered webhook opens nothing twice. */
   handled: number[];
   /** Requests waiting for the worker, oldest first. */
@@ -163,7 +175,37 @@ async function commentOnce(
 
 /** Who asked, as the worker and the pull request name them. */
 const asker = (job: Job): string =>
-  job.commentId === undefined ? `${job.author} (in the chat)` : `@${job.author}`;
+  job.commentId !== undefined
+    ? `@${job.author}`
+    : job.replyOn !== undefined
+      ? `@${job.author} (reviewing the pull request)`
+      : `${job.author} (in the chat)`;
+
+/** Automatic feedback rounds one work item gets before it waits for a person. */
+export const MAX_AUTO_ROUNDS = 3;
+/** How long a new pull request may show no check before it counts as having none. */
+export const CHECKS_GRACE_MS = 90_000;
+export const CHECKS_POLL_MS = 30_000;
+/** How long checks may run before the item stops waiting for them. */
+export const CHECKS_MAX_MS = 30 * 60_000;
+
+const PENDING_CHECKS = new Set(["queued", "in_progress", "pending", "waiting", "requested"]);
+const FAILED_CHECKS = new Set([
+  "failure",
+  "timed_out",
+  "cancelled",
+  "action_required",
+  "startup_failure",
+]);
+
+export const autoPrompt = (item: WorkItem, job: Job): string =>
+  [
+    `Automatic feedback on your pull request (round ${item.autoRounds ?? 1} of ${MAX_AUTO_ROUNDS}):`,
+    "",
+    job.request,
+    "",
+    "Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short summary.",
+  ].join("\n");
 
 export function workerPrompt(item: WorkItem, job: Job): string {
   return [
@@ -189,6 +231,12 @@ export function workerPrompt(item: WorkItem, job: Job): string {
 }
 
 const REPORT_MAX_CHARS = 500;
+
+/** The number of an item's pull request. */
+const pullNumberOf = (item: WorkItem): number | undefined => {
+  const number = Number(/\/pull\/(\d+)$/.exec(item.prUrl ?? "")?.[1]);
+  return Number.isInteger(number) ? number : undefined;
+};
 
 /** First line of a pull request: who asked for the work, and where. */
 const requestLine = (item: WorkItem, job: Job): string =>
@@ -231,6 +279,7 @@ type RunState =
   | { phase: "prepare"; job: Job }
   | { phase: "run"; job: Job }
   | { phase: "publish"; job: Job; summary: string }
+  | { phase: "checks"; job: Job; summary: string; updated: boolean; since: number }
   | {
       phase: "reply";
       job: Job;
@@ -320,6 +369,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             await promote(tx, state);
             return done;
           }
+          // A person asked: the automatic rounds start over.
+          if (job.auto !== true) item.autoRounds = 0;
           return { status: "running", checkpoint: { phase: "ack", job } };
         }, context),
 
@@ -403,7 +454,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           await worker.submit(
             {
               type: "input",
-              content: first ? workerPrompt(item, job) : followUpPrompt(item, job),
+              content: first
+                ? workerPrompt(item, job)
+                : job.auto === true
+                  ? autoPrompt(item, job)
+                  : followUpPrompt(item, job),
               whenBusy: "followUp",
               // One submission per comment, however often this phase reruns.
               requestId: `work-item:${jobKey(job)}`,
@@ -462,6 +517,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             (await github.createPullRequest({
               branch: item.branch,
               base: item.baseBranch,
+              // A draft until its checks pass: opening a pull request is not readiness.
+              draft: true,
               title: `[superagent] ${item.title}`.slice(0, 120),
               body:
                 `${AUTOMATED_NOTICE}\n\n${requestLine(item, job)}\n\n${summary}\n\n---\n` +
@@ -471,7 +528,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           await runtime.commit(() => failed(job, error), context);
           return;
         }
-        const updated = item.prUrl !== undefined;
+        const updated = item.announced === true;
         await runtime.commit(async (tx) => {
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
@@ -480,35 +537,117 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           }
           return {
             status: "running",
-            checkpoint: {
-              phase: "reply",
-              job,
-              status: "done",
-              message: updated ? `✅ Updated the PR: ${prUrl}\n\n${summary}` : `✅ PR: ${prUrl}`,
-              summary,
-            },
+            checkpoint: { phase: "checks", job, summary, updated, since: runtime.now() },
           };
         }, context);
+      },
+
+      /**
+       * Waits for the pull request's checks. Green marks it ready and answers; red sends the failure back to the worker,
+       * for `MAX_AUTO_ROUNDS` rounds. Between looks the task sleeps, so a person's new request waits one poll at most.
+       */
+      checks: async (task, runtime, context) => {
+        const waiting = task.state.checkpoint as Extract<RunState, { phase: "checks" }>;
+        const { job, summary, updated, since } = waiting;
+        const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
+        if (item === undefined) return runtime.commit(() => done, context);
+        const answer = (status: WorkStatus, message: string) =>
+          runtime.commit(
+            () => ({
+              status: "running",
+              checkpoint: { phase: "reply", job, status, message, summary },
+            }),
+            context,
+          );
+        const ready = () =>
+          answer(
+            "done",
+            updated ? `✅ Updated the PR: ${item.prUrl}\n\n${summary}` : `✅ PR: ${item.prUrl}`,
+          );
+        const number = pullNumberOf(item);
+        // A person's request comes before the checks: the next run pushes again and waits for the new ones.
+        if (number === undefined || item.pending.length > 0) return ready();
+        try {
+          const { github } = need();
+          const pull = await github.pullRequest(number);
+          if (pull === null || pull.state === "closed" || pull.state === "merged") return ready();
+          const now = runtime.now();
+          const failing = pull.checks.filter((check) => FAILED_CHECKS.has(check.result));
+          const running = pull.checks.filter((check) => PENDING_CHECKS.has(check.result));
+          if (failing.length === 0) {
+            const unfinished =
+              running.length > 0 || (pull.checks.length === 0 && now - since < CHECKS_GRACE_MS);
+            if (unfinished && now - since < CHECKS_MAX_MS) {
+              return runtime.sleepUntil(now + CHECKS_POLL_MS, waiting, context);
+            }
+            if (unfinished) {
+              return answer(
+                "needs-human",
+                `⏳ The checks did not finish in ${CHECKS_MAX_MS / 60_000} minutes, so the PR stays a draft: ${item.prUrl}`,
+              );
+            }
+            if (pull.state === "draft") await github.markReady(number);
+            return ready();
+          }
+          const names = failing.map((check) => check.name).join(", ");
+          await runtime.commit(async (tx) => {
+            const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+            if (current === undefined) return done;
+            const rounds = current.autoRounds ?? 0;
+            if (rounds >= MAX_AUTO_ROUNDS) {
+              return {
+                status: "running",
+                checkpoint: {
+                  phase: "reply",
+                  job,
+                  status: "needs-human",
+                  summary: `Checks still fail after ${MAX_AUTO_ROUNDS} automatic rounds: ${names}.`,
+                  message: `⚠️ Checks still fail after ${MAX_AUTO_ROUNDS} automatic rounds (${names}), so the PR stays a draft: ${item.prUrl}`,
+                },
+              };
+            }
+            current.autoRounds = rounds + 1;
+            const owed = job.commentId ?? job.replyTo;
+            // Ahead of anything else waiting: the failure belongs to the request just worked on, and owes its answer.
+            current.pending.unshift({
+              id: `checks-${jobKey(job)}-${rounds + 1}`,
+              auto: true,
+              author: job.author,
+              ...(job.login === undefined ? {} : { login: job.login }),
+              ...(owed === undefined ? {} : { replyTo: owed }),
+              ...(job.replyOn === undefined ? {} : { replyOn: job.replyOn }),
+              request: [
+                `These checks failed on ${item.prUrl}:`,
+                ...failing.map(
+                  (check) =>
+                    `- ${check.name}: ${check.result}${check.detail === undefined ? "" : `\n  ${truncate(check.detail, 600)}`}`,
+                ),
+              ].join("\n"),
+            });
+            return { status: "running", checkpoint: { phase: "take" } };
+          }, context);
+        } catch (error) {
+          await runtime.commit(() => failed(job, error), context);
+        }
       },
 
       reply: async (task, runtime, context) => {
         const reply = task.state.checkpoint as Extract<RunState, { phase: "reply" }>;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
-        // The answer goes where the request was made: a request from the chat gets none on GitHub.
-        const commentId = reply.job.commentId;
+        // The answer goes where the request was made: a request from the chat gets none on GitHub, and a
+        // review's fix needs none, because the push is the answer.
+        const commentId = reply.job.commentId ?? reply.job.replyTo;
+        const thread = reply.job.replyOn ?? item?.issue;
+        const silent = reply.job.replyOn !== undefined && reply.status === "done";
         if (
           item !== undefined &&
           item.status !== "closed" &&
-          item.issue !== undefined &&
-          commentId !== undefined
+          thread !== undefined &&
+          commentId !== undefined &&
+          !silent
         ) {
           try {
-            await commentOnce(
-              need().github,
-              item.issue,
-              marker("result", commentId),
-              reply.message,
-            );
+            await commentOnce(need().github, thread, marker("result", commentId), reply.message);
           } catch (error) {
             // The outcome is recorded either way; the thread misses this one reply.
             runtime.report(error instanceof Error ? error : new Error(String(error)));
@@ -524,6 +663,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (reply.error === undefined) delete current.error;
           else current.error = reply.error;
           if (reply.summary !== undefined) current.summary = reply.summary;
+          if (reply.status === "done" && current.prUrl !== undefined) current.announced = true;
           // A request that arrived meanwhile keeps the item running; the next one starts from `take`.
           if (current.pending.length > 0)
             return { status: "running", checkpoint: { phase: "take" } };
@@ -692,6 +832,59 @@ export async function dispatchWorkItem(
   }, context);
 }
 
+/** What someone wrote on a work item's pull request: a comment or a review. */
+export type Feedback = {
+  /** The pull request's number. */
+  readonly pull: number;
+  /** What the feedback is known by across redeliveries. */
+  readonly id: string;
+  /** Set for a pull request comment, which an answer can be marked with. */
+  readonly commentId?: number;
+  readonly author: string;
+  readonly body: string;
+  /** Written by an automated reviewer: counted in rounds, as a failing check is. */
+  readonly bot: boolean;
+};
+
+export type FeedbackResult = "continued" | "duplicate" | "no work item" | "round limit";
+
+/**
+ * Gives feedback on a work item's pull request to its worker. A person's words always get through; an automated
+ * reviewer's count against `MAX_AUTO_ROUNDS`.
+ */
+export async function dispatchFeedback(
+  harness: Harness,
+  workItems: WorkItemExtension,
+  feedback: Feedback,
+  context: Context,
+): Promise<FeedbackResult> {
+  harness.resume();
+  return harness.commit(async (tx) => {
+    const state = await tx.doc(WorkItems);
+    const item = Object.values(state.items).find(
+      (candidate) => candidate.status !== "closed" && pullNumberOf(candidate) === feedback.pull,
+    );
+    if (item === undefined) return "no work item";
+    if (item.handledIds?.includes(feedback.id) === true) return "duplicate";
+    if (item.handledIds === undefined) item.handledIds = [];
+    item.handledIds.push(feedback.id);
+    if (feedback.bot) {
+      const rounds = item.autoRounds ?? 0;
+      if (rounds >= MAX_AUTO_ROUNDS) return "round limit";
+      item.autoRounds = rounds + 1;
+    }
+    await enqueue(tx, state, workItems.promote, item, {
+      id: feedback.id,
+      request: feedback.body,
+      author: feedback.author,
+      replyOn: feedback.pull,
+      ...(feedback.commentId === undefined ? {} : { replyTo: feedback.commentId }),
+      ...(feedback.bot ? { auto: true } : {}),
+    });
+    return "continued";
+  }, context);
+}
+
 /** Which work item a GitHub close ends: the one of an issue, or the one whose pull request came from a branch. */
 export type Closed = { readonly issue: number } | { readonly branch: string };
 
@@ -777,10 +970,7 @@ export function createRepositoryExtension(options: {
     if (item === undefined) throw new Error(`no work item ${id}`);
     return item;
   };
-  const pullNumber = (item: WorkItem): number | undefined => {
-    const number = Number(/\/pull\/(\d+)$/.exec(item.prUrl ?? "")?.[1]);
-    return Number.isInteger(number) ? number : undefined;
-  };
+  const pullNumber = pullNumberOf;
 
   const listTool: ToolRegistration = {
     name: "work_items",

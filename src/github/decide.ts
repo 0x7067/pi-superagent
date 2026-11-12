@@ -8,6 +8,10 @@ export type Trigger = {
   readonly body: string;
   readonly title: string;
   readonly labels: readonly string[];
+  /** Written by a GitHub App or another automated account. */
+  readonly bot?: boolean;
+  /** The comment is on a pull request, not an issue. */
+  readonly pullRequest?: boolean;
 };
 
 export type Decision =
