@@ -1,0 +1,66 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "pi-superagent-nimbus",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-26",
+  "compatibility_flags": ["enable_request_signal"],
+  "limits": {
+    "cpu_ms": 300000,
+    "subrequests": 10000000,
+  },
+  "assets": {
+    "directory": "node_modules/@nimbus-sh/worker/public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/s/*", "/new"],
+  },
+  "alias": {
+    "diff": "diff",
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "NIMBUS_SESSION",
+        "class_name": "NimbusSession",
+      },
+      {
+        "name": "NIMBUS_PUBLIC_DIRECTORY",
+        "class_name": "NimbusPublicDirectory",
+      },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "nimbus-v1",
+      "new_sqlite_classes": ["NimbusSession"],
+    },
+    {
+      "tag": "nimbus-v2",
+      "new_sqlite_classes": ["NimbusPublicDirectory"],
+    },
+  ],
+  "worker_loaders": [
+    {
+      "binding": "LOADER",
+    },
+  ],
+  "r2_buckets": [
+    {
+      "binding": "NPM_TARBALL_CACHE",
+      "bucket_name": "nimbus-npm-cache",
+    },
+    {
+      "binding": "NPM_PACKUMENT_CACHE",
+      "bucket_name": "nimbus-npm-packument-cache",
+    },
+    {
+      "binding": "NIMBUS_RUNTIME_CACHE",
+      "bucket_name": "nimbus-runtime-cache-public",
+    },
+  ],
+  "placement": {
+    "mode": "smart",
+  },
+  "vars": {
+    "NIMBUS_RUNTIME_CATALOG_SHA256": "ff55c69911e82fcd3f527848bf8e0bd4a3939887ad03c500b2af4db3137b818a",
+  },
+}
