@@ -500,3 +500,17 @@ body:has(.session-workspace) {
 .work-item-links {
   margin: 0 0 0.5rem;
 }
+
+.session-list {
+  padding: 0;
+  list-style: none;
+}
+
+.session-list li + li {
+  margin-block-start: 0.75rem;
+}
+
+.session-list small {
+  display: block;
+  opacity: 0.75;
+}

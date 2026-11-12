@@ -24,23 +24,55 @@ export function App() {
   );
 }
 
+interface ListedSession {
+  readonly id: string;
+  readonly url: string;
+  readonly title?: string;
+  readonly activeAt: number;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+const parseSessions = (value: unknown): ListedSession[] => {
+  if (!isRecord(value) || !Array.isArray(value.sessions)) return [];
+  return value.sessions.flatMap((session: unknown): ListedSession[] => {
+    if (
+      !isRecord(session) ||
+      typeof session.id !== "string" ||
+      typeof session.url !== "string" ||
+      typeof session.activeAt !== "number"
+    ) {
+      return [];
+    }
+    return [
+      {
+        id: session.id,
+        url: session.url,
+        activeAt: session.activeAt,
+        ...(typeof session.title === "string" ? { title: session.title } : {}),
+      },
+    ];
+  });
+};
+
 function LandingPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string>();
   const [username, setUsername] = useState(() => loadUsername() ?? "");
-  const [repository, setRepository] = useState<{ readonly repo: string; readonly url: string }>();
+  const [sessions, setSessions] = useState<readonly ListedSession[]>();
 
   useEffect(() => {
     let disposed = false;
     const load = async (): Promise<void> => {
-      const response = await fetch("/api/repository");
-      if (!response.ok) return;
-      const result = (await response.json()) as { readonly repo?: unknown; readonly url?: unknown };
-      if (disposed || typeof result.repo !== "string" || typeof result.url !== "string") return;
-      setRepository({ repo: result.repo, url: result.url });
+      const response = await fetch("/api/sessions");
+      if (!response.ok) throw new Error(`Session list failed (${response.status})`);
+      const listed = parseSessions(await response.json());
+      if (!disposed) setSessions(listed);
     };
-    // The link is an extra: the page works without it.
-    load().catch(() => undefined);
+    load().catch(() => {
+      if (!disposed) setSessions([]);
+    });
     // Suggest the signed-in name; what the person typed meanwhile stays.
     void fetchIdentity().then((identity) => {
       if (!disposed && identity !== undefined) setUsername((current) => current || identity);
@@ -96,18 +128,23 @@ function LandingPage() {
         </form>
         {error === undefined ? null : <p role="alert">{error}</p>}
       </section>
-      {repository === undefined ? null : (
-        <section aria-labelledby="repository-session-heading">
-          <h2 id="repository-session-heading">Repository work</h2>
-          <p>
-            The session where the agent works on issues of <strong>{repository.repo}</strong>: one
-            conversation per work item.
-          </p>
-          <p>
-            <a href={repository.url}>Open the repository session</a>
-          </p>
-        </section>
-      )}
+      <section aria-labelledby="sessions-heading">
+        <h2 id="sessions-heading">Sessions</h2>
+        {sessions === undefined ? (
+          <p>Loading sessions…</p>
+        ) : sessions.length === 0 ? (
+          <p>No sessions yet.</p>
+        ) : (
+          <ul className="session-list">
+            {sessions.map((session) => (
+              <li key={session.id}>
+                <a href={session.url}>{session.title ?? "Untitled session"}</a>
+                <small>Last used {new Date(session.activeAt).toLocaleString()}</small>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </main>
   );
 }

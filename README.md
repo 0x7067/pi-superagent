@@ -44,6 +44,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
+- [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers which sessions exist.
 - [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox
   Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
 - [`nimbus/`](nimbus): the Nimbus sandbox Worker, deployed separately and reached through a service binding.
@@ -119,8 +120,9 @@ Then put Cloudflare Access in front of the agent Worker:
 4. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
    let `/api/github/webhook` through; the signature is its authentication.
 
-The chat's landing page then links to the repository's session at `/sessions/repo`: one conversation per work item,
-with the same transcript and Activity panel as any other session.
+The chat's landing page lists every session, the most recently used first, named by its first prompt. The
+repository's session is among them at `/sessions/repo`: one conversation per work item, with the same transcript and
+Activity panel as any other session.
 
 ## Verify
 
