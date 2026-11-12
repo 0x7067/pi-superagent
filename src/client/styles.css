@@ -444,7 +444,7 @@ textarea:focus-visible {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--stamp-cell);
   align-items: start;
-  gap: 0.25rem 0.75rem;
+  gap: 0.25rem 0.5rem;
   padding: 0.55rem 0.625rem 0.55rem 0.75rem;
 }
 
@@ -452,7 +452,7 @@ textarea:focus-visible {
   content: "";
   position: absolute;
   inset-block: 0;
-  inset-inline-end: calc(var(--stamp-cell) + 1rem);
+  inset-inline-end: calc(var(--stamp-cell) + 0.875rem);
   inline-size: 1px;
   background: var(--rule);
 }
@@ -467,6 +467,7 @@ textarea:focus-visible {
   font-weight: 500;
   line-height: 1.35;
   text-decoration: none;
+  text-wrap: pretty;
   overflow-wrap: anywhere;
 }
 
@@ -1211,6 +1212,10 @@ time {
     border-block-start: 0;
   }
 
+  .conversation-list li {
+    scroll-margin-inline: 1rem;
+  }
+
   .conversation-list li::before {
     content: none;
   }
@@ -1232,6 +1237,8 @@ time {
 
   .runtime-information dl {
     flex-wrap: nowrap;
+    margin-inline-end: -1rem;
+    padding-inline-end: 1rem;
     overflow-x: auto;
     white-space: nowrap;
     scrollbar-width: none;

@@ -223,6 +223,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
   useEffect(() => {
     conversationListRef.current
       ?.querySelector('a[aria-current="page"]')
+      ?.closest("li")
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeConversationId]);
 
