@@ -713,6 +713,11 @@ button:disabled {
   inline-size: 100%;
 }
 
+/* Rows scroll beneath the sticky button, so its face is opaque. */
+.rail-actions .quiet-button:not(:hover) {
+  background: var(--lapis);
+}
+
 /* ---------- The open conversation ---------- */
 
 .conversation-view {
