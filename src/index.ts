@@ -1,5 +1,5 @@
 import { authorize } from "./auth.ts";
-import { parseEvent, verifySignature } from "./github/webhook.ts";
+import { parseEvent, repoSessionName, verifySignature } from "./github/webhook.ts";
 
 export { Session } from "./session.ts";
 export { LinuxSandbox } from "./sandbox/linux.ts";
@@ -10,9 +10,17 @@ const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
 
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
+/**
+ * Session id the chat uses for the served repository's session. That session's real name holds a slash, which a
+ * path segment cannot carry.
+ */
+const REPO_SESSION_ID = "repo";
+
+/** `Env` types each var as the literal in wrangler.jsonc; a deployment sets the repository it serves. */
+type WorkerEnv = Omit<Env, "GITHUB_REPO"> & { readonly GITHUB_REPO: string };
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
 
     // GitHub signs its deliveries; Cloudflare Access must let this one path through.
@@ -36,7 +44,7 @@ export default {
       const event = parseEvent(request.headers.get("X-GitHub-Event"), payload);
       if (event.kind === "ignored") return json({ result: `ignored: ${event.reason}` }, 200);
       // One session per repository holds its work items.
-      const session = env.SESSIONS.getByName(`repo:${event.repo.toLowerCase()}`);
+      const session = env.SESSIONS.getByName(repoSessionName(event.repo));
       return json(await session.github(event), 200);
     }
 
@@ -52,6 +60,15 @@ export default {
       return json({ sessionId, url: `/sessions/${sessionId}` }, 201);
     }
 
+    // Lets the chat offer the repository's session, where its GitHub work items run.
+    if (url.pathname === "/api/repository") {
+      if (request.method !== "GET") {
+        return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
+      }
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      return json({ repo: env.GITHUB_REPO, url: `/sessions/${REPO_SESSION_ID}` }, 200);
+    }
+
     const sessionMatch = sessionSocketRoute.exec(url.pathname);
     if (sessionMatch !== null) {
       if (request.method !== "GET") {
@@ -60,7 +77,11 @@ export default {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
       }
-      return env.SESSIONS.getByName(sessionMatch[1]).fetch(request);
+      if (sessionMatch[1] !== REPO_SESSION_ID) {
+        return env.SESSIONS.getByName(sessionMatch[1]).fetch(request);
+      }
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      return env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(request);
     }
 
     return json({ error: "Not found" }, 404);

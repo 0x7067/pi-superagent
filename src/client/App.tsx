@@ -1,4 +1,4 @@
-import { type SubmitEvent, useState } from "react";
+import { type SubmitEvent, useEffect, useState } from "react";
 import { ChatSession } from "./ChatSession.tsx";
 import { loadUsername, MAX_USERNAME_CHARACTERS, saveUsername } from "./identity.ts";
 
@@ -28,6 +28,23 @@ function LandingPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string>();
   const [username, setUsername] = useState(() => loadUsername() ?? "");
+  const [repository, setRepository] = useState<{ readonly repo: string; readonly url: string }>();
+
+  useEffect(() => {
+    let disposed = false;
+    const load = async (): Promise<void> => {
+      const response = await fetch("/api/repository");
+      if (!response.ok) return;
+      const result = (await response.json()) as { readonly repo?: unknown; readonly url?: unknown };
+      if (disposed || typeof result.repo !== "string" || typeof result.url !== "string") return;
+      setRepository({ repo: result.repo, url: result.url });
+    };
+    // The link is an extra: the page works without it.
+    load().catch(() => undefined);
+    return () => {
+      disposed = true;
+    };
+  }, []);
 
   const createSession = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -75,6 +92,18 @@ function LandingPage() {
         </form>
         {error === undefined ? null : <p role="alert">{error}</p>}
       </section>
+      {repository === undefined ? null : (
+        <section aria-labelledby="repository-session-heading">
+          <h2 id="repository-session-heading">Repository work</h2>
+          <p>
+            The session where the agent works on issues of <strong>{repository.repo}</strong>: one
+            conversation per work item.
+          </p>
+          <p>
+            <a href={repository.url}>Open the repository session</a>
+          </p>
+        </section>
+      )}
     </main>
   );
 }
