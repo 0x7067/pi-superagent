@@ -1,4 +1,6 @@
 import type { ToolDiagnostic } from "@earendil-works/pi-durable";
+import { PersonMark } from "./PersonMark.tsx";
+import { sameName, splitAuthor } from "./people.ts";
 import type {
   TranscriptEntry,
   TranscriptGap,
@@ -14,6 +16,8 @@ interface TranscriptListProps {
   readonly runActive: boolean;
   readonly onFork?: (entryId: number) => void;
   readonly onFillGap?: (gap: TranscriptGap) => void;
+  /** The person looking at the page, so their own messages read as theirs. */
+  readonly viewer?: string;
 }
 
 export function TranscriptList({
@@ -23,6 +27,7 @@ export function TranscriptList({
   runActive,
   onFork,
   onFillGap,
+  viewer,
 }: TranscriptListProps) {
   const { resultsByRequest, groupedResultIds } = correlateToolResults(entries);
   const progress = new Map(tools.map((tool) => [tool.callId, tool]));
@@ -61,6 +66,7 @@ export function TranscriptList({
           {entry.text.length > 0 ? (
             <TranscriptMessage
               entry={entry}
+              viewer={viewer}
               onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
             />
           ) : (
@@ -106,6 +112,7 @@ export function TranscriptList({
       <li key={entry.id}>
         <TranscriptMessage
           entry={entry}
+          viewer={viewer}
           onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
         />
       </li>
@@ -259,38 +266,60 @@ function ToolRequest({
 export function TranscriptMessage({
   entry,
   onFork,
+  viewer,
 }: {
   readonly entry: TranscriptEntry;
   readonly onFork?: () => void;
+  readonly viewer?: string;
 }) {
   const timestamp = entry.timestamp === undefined ? undefined : new Date(entry.timestamp);
+  // A user message names who wrote it; the prefix the server adds is not part of what they said.
+  const { author, text } =
+    entry.role === "user" ? splitAuthor(entry.text) : { author: undefined, text: entry.text };
+  const own = author !== undefined && viewer !== undefined && sameName(author, viewer);
 
   return (
-    <article className={`transcript-message transcript-message--${entry.role}`}>
+    <article
+      className={`transcript-message transcript-message--${entry.role}${own ? " transcript-message--own" : ""}`}
+    >
       <header>
-        <EntryTitle entryId={entry.id} label={roleLabel[entry.role]} timestamp={timestamp} />
+        <EntryTitle
+          entryId={entry.id}
+          label={roleLabel[entry.role]}
+          author={author}
+          own={own}
+          timestamp={timestamp}
+        />
         {!entry.canFork || onFork === undefined ? null : <ForkAction onFork={onFork} />}
       </header>
-      <MessageText text={entry.text} />
+      <MessageText text={text} />
       {entry.diagnostics === undefined ? null : <Diagnostics diagnostics={entry.diagnostics} />}
     </article>
   );
 }
 
-function EntryTitle({
+export function EntryTitle({
   entryId,
   label,
+  author,
+  own = false,
   detail,
   timestamp,
 }: {
   readonly entryId: number;
   readonly label: string;
+  readonly author?: string;
+  readonly own?: boolean;
   readonly detail?: string;
   readonly timestamp?: Date;
 }) {
   return (
     <div className="transcript-message-title" title={`Entry (id: ${entryId})`}>
-      <strong>{label}</strong>
+      <strong className="transcript-author">
+        {author === undefined ? null : <PersonMark name={author} size="sm" />}
+        <span>{author ?? label}</span>
+        {own ? <span className="person-you">you</span> : null}
+      </strong>
       {detail === undefined ? null : <span>{detail}</span>}
       {timestamp === undefined ? null : <MessageTime timestamp={timestamp} />}
     </div>

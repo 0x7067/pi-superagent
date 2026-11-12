@@ -1,0 +1,124 @@
+:root {
+  color-scheme: light;
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-2xl: 64px;
+  --space-3xl: 96px;
+  --space-4xl: 144px;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.2rem;
+  --text-xl: 1.44rem;
+  --text-2xl: 1.728rem;
+  --text-3xl: 2.074rem;
+  --text-display-s: 1.44rem;
+  --text-display: 1.728rem;
+  --text-section: 1.2rem;
+  --text-title: 1rem;
+  --text-lead: 1rem;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
+  --dur-long: 420ms;
+  --color-error: oklch(52% 0.19 27);
+  --color-success: oklch(50% 0.12 150);
+  --container: 1440px;
+  --gutter: 64px;
+  --gap-columns: 32px;
+  --section-gap-s: 120px;
+  --section-gap: 144px;
+  --section-gap-l: 176px;
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-sticky-nav: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
+  --color-paper: oklch(95.5% 0.006 250);
+  --color-paper-2: oklch(91% 0.009 250);
+  --color-paper-3: oklch(99.5% 0.005 250);
+  --color-ink: oklch(16% 0.014 262);
+  --color-ink-2: oklch(29% 0.014 262);
+  --color-muted: oklch(47% 0.016 260);
+  --color-rule: oklch(80% 0.011 250);
+  --color-ink-rule: oklch(34% 0.014 262);
+  --color-accent: oklch(51% 0.22 264);
+  --color-accent-2: oklch(81% 0.16 82);
+  --color-accent-ink: oklch(99.5% 0.003 250);
+  --color-focus: oklch(51% 0.22 264);
+  --font-display:
+    "Chivo Mono", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --font-body: var(--font-display);
+  --font-outlier: var(--font-body);
+  --radius-card: 0;
+  --radius-pill: 999px;
+  --rule-hair: 1px;
+  --rule-bar: 2px;
+  --shadow-card: 0 24px 40px -24px oklch(8% 0.01 260 / 0.6);
+  --tracking-display: -0.03em;
+  --display-weight: 800;
+}
+
+/* The signage roles. Gold is one role (signal): it paints only what waits for a person. Cobalt carries the rest. */
+:root {
+  --color-signal: var(--color-accent-2);
+  --color-on-signal: oklch(16% 0.014 262);
+  --color-signal-wash: oklch(94.5% 0.055 88);
+  --color-accent-hover: oklch(43% 0.22 264);
+  --color-plate: var(--color-ink);
+  --color-on-plate: var(--color-paper);
+  --color-plate-rule: var(--color-ink-rule);
+  --color-focus-plate: var(--color-paper);
+  --color-scrim: oklch(16% 0.014 262 / 0.55);
+  --color-on-line: oklch(16% 0.014 262);
+  --line-0: oklch(80% 0.12 15);
+  --line-1: oklch(80% 0.12 350);
+  --line-2: oklch(80% 0.11 315);
+  --line-3: oklch(82% 0.1 215);
+  --line-4: oklch(82% 0.1 185);
+  --line-5: oklch(82% 0.12 160);
+  --line-6: oklch(83% 0.13 135);
+  --line-7: oklch(80% 0.1 40);
+  --size-mark: 1.75rem;
+  --size-mark-sm: 1.375rem;
+  --width-board: clamp(19rem, 27vw, 25rem);
+  --width-activity: 24rem;
+  --width-transcript-gutter: 10rem;
+  --size-bottom-line: clamp(1.6rem, 1.1rem + 2.2vw, 2.9rem);
+}
+
+/* The night colourway of Wayfind: the same hues and roles, re-derived. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --color-paper: oklch(15% 0.012 262);
+    --color-paper-2: oklch(19% 0.013 262);
+    --color-paper-3: oklch(23% 0.014 262);
+    --color-ink: oklch(96% 0.005 250);
+    --color-ink-2: oklch(86% 0.008 250);
+    --color-muted: oklch(72% 0.012 260);
+    --color-rule: oklch(34% 0.014 262);
+    --color-ink-rule: oklch(42% 0.014 262);
+    --color-accent: oklch(66% 0.18 264);
+    --color-accent-ink: oklch(14% 0.014 262);
+    --color-focus: oklch(72% 0.17 264);
+    --color-accent-hover: oklch(73% 0.15 264);
+    --color-signal-wash: oklch(26% 0.045 85);
+    --color-plate: oklch(27% 0.014 262);
+    --color-on-plate: oklch(96% 0.005 250);
+    --color-plate-rule: oklch(42% 0.014 262);
+    --color-focus-plate: oklch(96% 0.005 250);
+    --color-scrim: oklch(8% 0.01 262 / 0.7);
+    --color-error: oklch(72% 0.17 27);
+  }
+}

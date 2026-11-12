@@ -131,7 +131,12 @@ export function ActivityPanel({
           <h2 id="activity-heading">Activity</h2>
           <p>{countLabel}</p>
         </div>
-        <button ref={closeButtonRef} type="button" onClick={onClose}>
+        <button
+          ref={closeButtonRef}
+          type="button"
+          className="button button--quiet"
+          onClick={onClose}
+        >
           Close
         </button>
       </header>

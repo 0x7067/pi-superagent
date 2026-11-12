@@ -1,0 +1,30 @@
+[
+  {
+    "mode": "redesign",
+    "depth": "full",
+    "scope": "app",
+    "shape": "app screen",
+    "theme": "wayfind",
+    "axes": "light/mono/cool",
+    "hero": "none (app screen)",
+    "nav": "signage band + board + conversation",
+    "footer": "none",
+    "imagery": "none",
+    "photos": [],
+    "entry": "/fixture",
+    "fingerprint": "wayfind-board-gold-bottom-line",
+    "sections": [
+      "bottom line",
+      "masthead",
+      "work board",
+      "conversation",
+      "activity",
+      "landing",
+      "join"
+    ],
+    "signature": "the bottom line as a gold station sign",
+    "waived": ["64"],
+    "prompt": "a live work console where a team and an AI agent handle tasks together",
+    "date": "2026-11-12"
+  }
+]

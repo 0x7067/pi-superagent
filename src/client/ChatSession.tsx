@@ -8,17 +8,16 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  MAX_PROMPT_CHARACTERS,
-  type ConversationSummary,
-  ROOT_CONVERSATION_ID,
-  type WorkItemSummary,
-  type WorkStatus,
-} from "../protocol.ts";
+import { MAX_PROMPT_CHARACTERS, ROOT_CONVERSATION_ID } from "../protocol.ts";
 import type { ConversationSnapshot } from "./session-state.ts";
 import { ActivityPanel } from "./ActivityPanel.tsx";
+import { bottomLine, bottomLineTone } from "./bottom-line.ts";
+import { CopyLink } from "./CopyLink.tsx";
+import { PeopleStrip, PersonMark, PersonName } from "./PersonMark.tsx";
+import { sameName, splitAuthor } from "./people.ts";
 import { MessageText, TranscriptList } from "./Transcript.tsx";
 import { usePiSession } from "./usePiSession.ts";
+import { conversationLabel, WorkBoard, WorkItemStatus } from "./WorkBoard.tsx";
 
 interface ChatSessionProps {
   readonly sessionId: string;
@@ -26,32 +25,6 @@ interface ChatSessionProps {
   /** Where the session's state comes from; the fixture page passes fixed data. */
   readonly useSession?: typeof usePiSession;
 }
-
-const workStatusLabel: Record<WorkStatus, string> = {
-  queued: "Queued",
-  running: "Running",
-  done: "Done",
-  "needs-human": "Needs you",
-  failed: "Failed",
-  closed: "Closed",
-  proposed: "Proposed",
-};
-
-const conversationLabel = (
-  { id, parent, owner }: ConversationSummary,
-  workItem?: WorkItemSummary,
-  inRepository = false,
-): string => {
-  if (workItem !== undefined) {
-    return workItem.issue === undefined ? workItem.title : `#${workItem.issue} ${workItem.title}`;
-  }
-  // In the repository's session the main conversation is where a person talks to the agent about the work.
-  if (id === ROOT_CONVERSATION_ID && inRepository) return "Chat";
-  if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
-  if (owner !== undefined) return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
-  if (parent !== undefined) return `Fork (id: ${id}, from: ${parent.at})`;
-  return `Conversation (id: ${id})`;
-};
 
 const statusLabel = {
   connecting: "Connecting",
@@ -80,6 +53,9 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
+  const [boardOpen, setBoardOpen] = useState(false);
+  const boardToggleRef = useRef<HTMLButtonElement | null>(null);
+  const boardCloseRef = useRef<HTMLButtonElement | null>(null);
   const activityToggleRef = useRef<HTMLButtonElement | null>(null);
   const activityCloseRef = useRef<HTMLButtonElement | null>(null);
   const conversationHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -274,6 +250,28 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
       window.history.pushState(null, "", event.currentTarget.href);
       session.openConversation(conversationId);
     }
+    // On a narrow screen the board is a sheet over the conversation: choosing one closes it.
+    setBoardOpen(false);
+    if (compactBoardLayout()) requestAnimationFrame(() => conversationHeadingRef.current?.focus());
+  };
+
+  const compactBoardLayout = (): boolean => window.matchMedia("(width < 64rem)").matches;
+
+  const toggleBoard = (): void => {
+    const opening = !boardOpen;
+    setBoardOpen(opening);
+    if (opening) requestAnimationFrame(() => boardCloseRef.current?.focus());
+  };
+
+  const closeBoard = (): void => {
+    setBoardOpen(false);
+    boardToggleRef.current?.focus();
+  };
+
+  const closeBoardOnEscape = (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.key !== "Escape" || !boardOpen) return;
+    setBoardOpen(false);
+    boardToggleRef.current?.focus();
   };
 
   const compactActivityLayout = (): boolean => window.matchMedia("(width < 75rem)").matches;
@@ -291,18 +289,45 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
     requestAnimationFrame(() => activityToggleRef.current?.focus());
   };
 
+  const hereNames = [
+    ...new Set(
+      session.people
+        .filter(({ conversationId }) => conversationId === activeConversationId)
+        .map(({ username }) => username),
+    ),
+  ];
+  const line = bottomLine(session.workItems, session.status);
+  const tone = bottomLineTone(session.workItems, session.status);
+  const workCount = session.workItems.filter(({ status }) => status !== "closed").length;
+
   return (
-    <div className={`session-workspace${activityOpen ? " session-workspace--activity-open" : ""}`}>
-      <aside className="session-sidebar">
-        <header className="session-header">
+    <div
+      className={`session-workspace${activityOpen ? " session-workspace--activity-open" : ""}${boardOpen ? " session-workspace--board-open" : ""}`}
+    >
+      <h1 className="visually-hidden">Session</h1>
+      <div className="session-top">
+        {line === undefined ? null : (
+          <p className={`bottom-line bottom-line--${tone}`} role="status">
+            {line}
+          </p>
+        )}
+
+        <header className="masthead">
           <a className="product-link" href="/">
             pi-superagent
           </a>
-          <h1>Session</h1>
-          <p className="participant-name">
-            Joining as <strong>{username}</strong>
-          </p>
-          <p className="connection-status" role="status">
+          <button
+            ref={boardToggleRef}
+            className="button button--quiet board-toggle"
+            type="button"
+            aria-controls="work-board"
+            aria-expanded={boardOpen}
+            onClick={toggleBoard}
+          >
+            Work <span className="num">{workCount}</span>
+          </button>
+          <PeopleStrip people={session.people} viewer={username} />
+          <p className={`connection-status${isConnected ? " visually-hidden" : ""}`} role="status">
             {statusLabel[session.status]}
           </p>
         </header>
@@ -312,105 +337,82 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
             {session.error}
           </p>
         )}
+      </div>
 
-        <nav className="conversation-navigation" aria-labelledby="conversations-heading">
-          <div className="conversation-navigation-header">
-            <h2 id="conversations-heading">Conversations</h2>
-            <button type="button" onClick={session.createConversation} disabled={!isConnected}>
-              New conversation
-            </button>
-          </div>
-          <div className="conversation-list" tabIndex={0}>
-            {session.conversations.length === 0 ? (
-              <p className="conversation-list-empty">No conversations yet.</p>
-            ) : (
-              <ul>
-                {session.conversations.map((conversation) => (
-                  <li key={conversation.id}>
-                    <a
-                      href={`?conversation=${conversation.id}`}
-                      aria-current={conversation.id === activeConversationId ? "page" : undefined}
-                      onClick={(event) => followConversationLink(event, conversation.id)}
-                    >
-                      {conversationLabel(
-                        conversation,
-                        workItems.get(conversation.id),
-                        workItems.size > 0,
-                      )}
-                    </a>
-                    <WorkItemStatus workItem={workItems.get(conversation.id)} />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </nav>
-        {proposals.length === 0 ? null : (
-          <section className="proposals" aria-labelledby="proposals-heading">
-            <h2 id="proposals-heading">Proposed</h2>
-            <ul>
-              {proposals.map((proposal) => (
-                <li key={proposal.id}>
-                  <strong>
-                    #{proposal.issue} {proposal.title}
-                  </strong>
-                  <p>{proposal.plan}</p>
-                  <button
-                    type="button"
-                    disabled={!isConnected || proposal.issue === undefined}
-                    onClick={() =>
-                      proposal.issue === undefined ? undefined : void startProposal(proposal.issue)
-                    }
-                  >
-                    Start
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-      </aside>
+      <div className="session-board" onKeyDown={closeBoardOnEscape}>
+        <WorkBoard
+          id="work-board"
+          conversations={session.conversations}
+          workItems={session.workItems}
+          people={session.people}
+          viewer={username}
+          activeConversationId={activeConversationId}
+          connected={isConnected}
+          onFollow={followConversationLink}
+          onCreate={() => {
+            session.createConversation();
+            setBoardOpen(false);
+          }}
+          onStartProposal={(issue) => void startProposal(issue)}
+          onClose={closeBoard}
+          closeRef={boardCloseRef}
+        />
+      </div>
+      <button
+        className="board-scrim"
+        type="button"
+        tabIndex={-1}
+        aria-hidden="true"
+        onClick={closeBoard}
+      />
 
       <main className="conversation-view">
         <header className="conversation-header">
-          <div className="conversation-titlebar">
+          <div className="conversation-heading-row">
             <h2 ref={conversationHeadingRef} id="transcript-heading" tabIndex={-1}>
               {activeSummary === undefined
                 ? "Conversation"
                 : conversationLabel(activeSummary, activeWorkItem, workItems.size > 0)}
             </h2>
-            <button
-              ref={activityToggleRef}
-              className="activity-toggle"
-              type="button"
-              aria-controls="activity-panel"
-              aria-expanded={activityOpen}
-              onClick={toggleActivity}
-            >
-              Activity <span aria-hidden="true">{activityCount}</span>
-            </button>
+            <div className="conversation-actions">
+              <CopyLink conversationId={activeConversationId} />
+              <button
+                ref={activityToggleRef}
+                className="button button--quiet activity-toggle"
+                type="button"
+                aria-controls="activity-panel"
+                aria-expanded={activityOpen}
+                onClick={toggleActivity}
+              >
+                Activity <span aria-hidden="true">{activityCount}</span>
+              </button>
+            </div>
           </div>
-          {activeWorkItem === undefined ? null : (
-            <p className="work-item-links">
-              <WorkItemStatus workItem={activeWorkItem} />
-              {activeWorkItem.issue === undefined ? null : (
-                <>
-                  {" "}
+          <div className="conversation-facts">
+            {activeWorkItem === undefined ? null : (
+              <p className="work-item-links">
+                <WorkItemStatus workItem={activeWorkItem} />
+                {activeWorkItem.issue === undefined ? null : (
                   <a
                     href={`https://github.com/${activeWorkItem.repo}/issues/${activeWorkItem.issue}`}
                   >
                     Issue #{activeWorkItem.issue}
                   </a>
-                </>
-              )}
-              {activeWorkItem.prUrl === undefined ? null : (
-                <>
-                  {" · "}
+                )}
+                {activeWorkItem.prUrl === undefined ? null : (
                   <a href={activeWorkItem.prUrl}>Pull request</a>
-                </>
-              )}
-            </p>
-          )}
+                )}
+              </p>
+            )}
+            {hereNames.length === 0 ? null : (
+              <p className="here-now">
+                <span className="here-label">Open here</span>
+                {hereNames.map((name) => (
+                  <PersonName key={name} name={name} you={sameName(name, username)} />
+                ))}
+              </p>
+            )}
+          </div>
           {activeConversation === undefined ? null : (
             <ConversationDetails conversation={activeConversation} />
           )}
@@ -450,6 +452,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
                 gaps={activeConversation.gaps}
                 tools={activeConversation.tools}
                 runActive={activeConversation.live !== null}
+                viewer={username}
                 onFork={
                   activeConversationId === undefined
                     ? undefined
@@ -467,7 +470,9 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
             >
               <header>
                 <div className="transcript-message-title">
-                  <strong>Assistant</strong>
+                  <strong className="transcript-author">
+                    <span>Assistant</span>
+                  </strong>
                 </div>
                 <button
                   className="text-button transcript-fork transcript-fork--placeholder"
@@ -505,19 +510,29 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
 
           {activeConversation === undefined || activeConversation.queued.length === 0 ? null : (
             <ol className="transcript-list queued-inputs" aria-label="Queued messages">
-              {activeConversation.queued.map((input) => (
-                <li key={input.submissionId}>
-                  <article className="transcript-message transcript-message--user transcript-message--queued">
-                    <header>
-                      <div className="transcript-message-title">
-                        <strong>User</strong>
-                        <span>Queued</span>
-                      </div>
-                    </header>
-                    <MessageText text={input.text} />
-                  </article>
-                </li>
-              ))}
+              {activeConversation.queued.map((input) => {
+                const { author, text } = splitAuthor(input.text);
+                const own = author !== undefined && sameName(author, username);
+                return (
+                  <li key={input.submissionId}>
+                    <article
+                      className={`transcript-message transcript-message--user transcript-message--queued${own ? " transcript-message--own" : ""}`}
+                    >
+                      <header>
+                        <div className="transcript-message-title">
+                          <strong className="transcript-author">
+                            {author === undefined ? null : <PersonMark name={author} size="sm" />}
+                            <span>{author ?? "User"}</span>
+                            {own ? <span className="person-you">you</span> : null}
+                          </strong>
+                          <span className="queued-note">Queued</span>
+                        </div>
+                      </header>
+                      <MessageText text={text} />
+                    </article>
+                  </li>
+                );
+              })}
             </ol>
           )}
         </section>
@@ -538,7 +553,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
             aria-keyshortcuts="Meta+Enter Control+Enter"
             disabled={!isConnected || activeConversationId === undefined}
           />
-          <button type="submit" disabled={!canSubmit}>
+          <button type="submit" className="button button--primary" disabled={!canSubmit}>
             {submitting ? "Sending…" : "Send"}
           </button>
           <p className="typing-indicator" aria-live="polite">
@@ -567,15 +582,6 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
   );
 }
 
-function WorkItemStatus({ workItem }: { readonly workItem: WorkItemSummary | undefined }) {
-  if (workItem === undefined) return null;
-  return (
-    <span className={`work-status work-status--${workItem.status}`}>
-      {workStatusLabel[workItem.status]}
-    </span>
-  );
-}
-
 function ConversationDetails({ conversation }: { readonly conversation: ConversationSnapshot }) {
   const agent = conversation.agent;
   const totals = usageTotals(conversation.usage);
@@ -594,18 +600,21 @@ function ConversationDetails({ conversation }: { readonly conversation: Conversa
 
   return (
     <section className="runtime-information" aria-label="Runtime information">
-      <dl>
-        <div className="runtime-primary">
-          <RuntimeDatum label="Model" value={model} />
-          <RuntimeDatum label="Thinking" value={agent?.thinkingLevel ?? "off"} />
-          <RuntimeDatum label="Tokens" value={totals.tokens.toLocaleString()} />
-          <RuntimeDatum label="Cost" value={formatCost(totals.cost)} />
-        </div>
-        <div className="runtime-tools">
-          <dt>Tools:</dt>
-          <dd>{tools}</dd>
-        </div>
-      </dl>
+      <details>
+        <summary>Runtime</summary>
+        <dl>
+          <div className="runtime-primary">
+            <RuntimeDatum label="Model" value={model} />
+            <RuntimeDatum label="Thinking" value={agent?.thinkingLevel ?? "off"} />
+            <RuntimeDatum label="Tokens" value={totals.tokens.toLocaleString()} />
+            <RuntimeDatum label="Cost" value={formatCost(totals.cost)} />
+          </div>
+          <div className="runtime-tools">
+            <dt>Tools:</dt>
+            <dd>{tools}</dd>
+          </div>
+        </dl>
+      </details>
     </section>
   );
 }

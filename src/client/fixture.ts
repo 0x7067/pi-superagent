@@ -142,7 +142,7 @@ const snapshots: Readonly<Record<number, ConversationSnapshot>> = {
   // The main chat: a turn in flight, a queued message, someone typing.
   1: snapshot(1, {
     entries: [
-      entry(1, 1, "user", "What is waiting for me?"),
+      entry(1, 1, "user", "[ana]\nWhat is waiting for me?"),
       entry(
         1,
         2,
@@ -150,10 +150,10 @@ const snapshots: Readonly<Record<number, ConversationSnapshot>> = {
         "One item needs you: #41 has a question about the retry limit.\n\n#38 is running and #35 is ready for review.",
       ),
       entry(1, 3, "scheduled", "Check the checks of #35."),
-      entry(1, 4, "user", "Start work on issue #47."),
+      entry(1, 4, "user", "[kim]\nStart work on issue #47."),
     ],
     live: { active: true, text: "" },
-    queued: [{ submissionId: 1, mode: "followUp", text: "And tell me when #38 is ready." }],
+    queued: [{ submissionId: 1, mode: "followUp", text: "[kim]\nAnd tell me when #38 is ready." }],
     typing: ["ana"],
     agent: { ...agent, tools: undefined },
   }),
@@ -163,7 +163,7 @@ const snapshots: Readonly<Record<number, ConversationSnapshot>> = {
     gaps: [{ kind: "gap", after: 11, upTo: 14 }] as unknown as ConversationSnapshot["gaps"],
     entries: [
       entry(2, 10, "system", "You are a worker on issue #41. Report milestones only."),
-      entry(2, 11, "user", "Retry the webhook when GitHub answers 502."),
+      entry(2, 11, "user", "[rui]\nRetry the webhook when GitHub answers 502."),
       entry(2, 14, "assistant", "I'll read the webhook handler first.", {
         toolCalls: [
           { callId: "a", name: "read", args: { path: "src/github/webhook.ts" } },
@@ -205,6 +205,7 @@ const snapshots: Readonly<Record<number, ConversationSnapshot>> = {
         "assistant",
         "The retry works. One question: how many attempts before the agent gives up, 3 or 5?",
       ),
+      entry(2, 21, "user", "[rui]\nI would say 3. Kim, you decide."),
     ],
     tools: [
       { callId: "d", name: "bash", status: "running", output: "RUN  test/github.test.ts" },
@@ -217,7 +218,7 @@ const snapshots: Readonly<Record<number, ConversationSnapshot>> = {
   }),
   3: snapshot(3, {
     entries: [
-      entry(3, 30, "user", "Trim the session list to the last 20."),
+      entry(3, 30, "user", "[tomás]\nTrim the session list to the last 20."),
       entry(3, 31, "assistant", "On it."),
     ],
     live: {
@@ -228,14 +229,14 @@ const snapshots: Readonly<Record<number, ConversationSnapshot>> = {
   }),
   4: snapshot(4, {
     entries: [
-      entry(4, 40, "user", "Name the person on the pull request."),
+      entry(4, 40, "user", "[ana]\nName the person on the pull request."),
       entry(4, 41, "assistant", "Done: the pull request body now names who asked.\n\nVERIFIED"),
     ],
   }),
   // A worker that failed.
   5: snapshot(5, {
     entries: [
-      entry(5, 50, "user", "Mask the token in tool output."),
+      entry(5, 50, "user", "[kim]\nMask the token in tool output."),
       entry(5, 51, "event", "The sandbox stopped."),
     ],
     failure: {
@@ -247,7 +248,7 @@ const snapshots: Readonly<Record<number, ConversationSnapshot>> = {
   6: snapshot(6),
   8: snapshot(8, {
     entries: [
-      entry(8, 80, "user", "List the files in your sandbox and report back."),
+      entry(8, 80, "user", "[kim]\nList the files in your sandbox and report back."),
       entry(8, 81, "assistant", "The sandbox holds README.md and src/."),
       entry(8, 82, "reset", "Context reset."),
     ],
