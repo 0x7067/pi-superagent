@@ -16,6 +16,9 @@ import { describe, expect, it } from "vitest";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
 import { getWeatherTool, scheduleTool } from "../src/tools.ts";
 
+/** The instant every harness clock in this file reads. */
+const NOW = Date.parse("2026-01-01T00:00:00.000Z");
+
 const conditions = new Set(["sunny", "partly cloudy", "overcast", "light rain"]);
 
 describe("custom tools", () => {
@@ -36,7 +39,7 @@ describe("custom tools", () => {
   });
   it("creates background delivery tasks at the requested deadlines", async () => {
     const context = BACKGROUND_CONTEXT;
-    const at = new Date(Date.now() + 30 * 60_000).toISOString();
+    const at = new Date(NOW + 30 * 60_000).toISOString();
     const recurrence = {
       cadence: { unit: "day", interval: 1 },
       timezone: "Europe/Vienna",
@@ -66,7 +69,11 @@ describe("custom tools", () => {
         tools: [scheduleTool],
       }),
     );
-    const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models, registry, now: () => NOW },
+      context,
+    );
     try {
       const root = await harness.root(context);
       await root.configure(
@@ -74,7 +81,6 @@ describe("custom tools", () => {
         context,
       );
 
-      const before = Date.now();
       const submission = await root.submit({ type: "input", content: "Remind me twice" }, context);
       await submission.wait(context);
 
@@ -96,14 +102,11 @@ describe("custom tools", () => {
             id: expect.stringMatching(/^schedule:\d+$/),
             conversationId: root.id,
             instruction: "Look outside",
-            runAt: expect.any(Number),
+            runAt: NOW + 5_000,
             recurrence,
           },
         ]),
       );
-      const delayed = inputs.find(({ instruction }) => instruction === "Look outside")!;
-      expect(delayed.runAt).toBeGreaterThanOrEqual(before + 5_000);
-      expect(delayed.runAt).toBeLessThanOrEqual(Date.now() + 5_000);
       expect(new Set(inputs.map(({ id }) => id)).size).toBe(2);
       expect(tasks.map(({ owner, background }) => ({ owner, background }))).toEqual([
         { owner: undefined, background: true },
@@ -118,7 +121,7 @@ describe("custom tools", () => {
     const context = BACKGROUND_CONTEXT;
     const calls: Array<Parameters<typeof fauxToolCall>[1]> = [
       { instruction: "Neither" },
-      { instruction: "Both", delaySeconds: 5, at: new Date(Date.now() + 60_000).toISOString() },
+      { instruction: "Both", delaySeconds: 5, at: new Date(NOW + 60_000).toISOString() },
       { instruction: "Local time", at: "2099-01-01T09:00:00" },
       {
         instruction: "Invalid timezone",
@@ -128,7 +131,7 @@ describe("custom tools", () => {
           timezone: "Mars/Olympus_Mons",
         },
       },
-      { instruction: "Past", at: new Date(Date.now() - 60_000).toISOString() },
+      { instruction: "Past", at: new Date(NOW - 60_000).toISOString() },
     ];
     const faux = fauxProvider();
     faux.setResponses([
@@ -148,7 +151,11 @@ describe("custom tools", () => {
         tools: [scheduleTool],
       }),
     );
-    const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models, registry, now: () => NOW },
+      context,
+    );
     try {
       const root = await harness.root(context);
       await root.configure(
