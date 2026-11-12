@@ -74,7 +74,16 @@ pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Wo
 ```
 
 `nimbus/deploy.sh` prints `NIMBUS_RUNTIME_CATALOG_SHA256`; set it in `nimbus/wrangler.jsonc` and deploy that Worker
-again. Then put Cloudflare Access in front of the agent Worker and set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`.
+again.
+
+Then put Cloudflare Access in front of the agent Worker:
+
+1. A self-hosted application for the Worker's hostname, with an allow policy for the people who may chat and, for
+   scripts, a service-auth policy for a service token.
+2. A second self-hosted application for `<hostname>/api/github/webhook` with a bypass policy for everyone: GitHub
+   cannot sign in, and the Worker verifies its signature.
+3. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
+   audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
 
 ## Serve a repository
 

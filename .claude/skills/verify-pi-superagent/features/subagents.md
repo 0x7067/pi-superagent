@@ -1,7 +1,7 @@
 # Background subagents
 
 ```sh
-AGENT_URL=… ADMIN_TOKEN=… node scripts/live-chat.mjs \
+AGENT_URL=… node scripts/live-chat.mjs \
   "Spawn one background subagent labelled hello to do this: clone https://github.com/octocat/Hello-World into the sandbox and report the exact README text. Then tell me what it found."
 ```
 
