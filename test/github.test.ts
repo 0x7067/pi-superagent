@@ -42,6 +42,19 @@ describe("superagent.yml", () => {
     });
   });
 
+  it("keeps logins that YAML would read as numbers, booleans or null", () => {
+    const parsed = parseConfig(
+      'repo: 0x7067/playground\nmention: "@0x7067-bot"\nallow: [0x7067, 123, true, NULL]\ndryRun: true\nmaxConcurrent: 3\n',
+    );
+    expect(parsed.allow).toEqual(["0x7067", "123", "true", "null"]);
+    expect(parsed.dryRun).toBe(true);
+    expect(parsed.maxConcurrent).toBe(3);
+    expect(decide(trigger({ author: "0x7067", body: "@0x7067-bot go" }), parsed)).toEqual({
+      act: true,
+      reason: "mentioned by allowed user",
+    });
+  });
+
   it.each([
     ["mention: '@bot'\nallow: [a]", "`repo` must be owner/name"],
     ["repo: a/b\nmention: bot\nallow: [a]", "`mention` must be a GitHub login starting with @"],

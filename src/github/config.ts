@@ -62,14 +62,15 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     baseBranch: typeof config.baseBranch === "string" ? config.baseBranch : "main",
     maxConcurrent: Number.isInteger(maxConcurrent) && maxConcurrent >= 1 ? maxConcurrent : 1,
     rules: parsedRules,
-    dryRun: config.dryRun === true,
+    dryRun: config.dryRun === true || config.dryRun === "true",
   };
 }
 
 export function parseConfig(text: string): SuperagentConfig {
   let raw: unknown;
   try {
-    raw = parse(text);
+    // Every scalar stays text: YAML's own types would read the login `0x7067` as a number and `true` as a boolean.
+    raw = parse(text, { schema: "failsafe" });
   } catch (error) {
     throw new ConfigError(
       `superagent.yml: ${error instanceof Error ? error.message : String(error)}`,
