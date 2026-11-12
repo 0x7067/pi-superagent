@@ -15,8 +15,14 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { normalizeUsername } from "./identity.ts";
-import { createChatHarnessOptions, DEFAULT_MAX_SUBAGENTS, openrouterModel } from "./chat.ts";
+import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, openrouterModel } from "./chat.ts";
+import { githubClient, type GitHubPort } from "./github/client.ts";
+import { CONFIG_PATH, parseConfig } from "./github/config.ts";
+import { decide } from "./github/decide.ts";
+import type { GitHubEvent } from "./github/webhook.ts";
+import { closeWorkItem, dispatchWorkItem } from "./workitems.ts";
 import { nimbusSandboxes } from "./sandbox/nimbus.ts";
+import type { SandboxProvider } from "./sandbox/port.ts";
 import { issueNimbusToken } from "@nimbus-sh/sdk/token";
 import { NIMBUS_SUBJECT, NIMBUS_TENANT } from "./sandbox/nimbus.ts";
 import {
@@ -156,6 +162,8 @@ const conversationSummary = (conversation: ConversationRecord): ConversationSumm
 
 export class Session extends DurableObject<Env> {
   #harness!: Harness;
+  #agent!: Agent;
+  #sandboxes!: SandboxProvider;
   #activity!: WatchHandle<TaskGraph>;
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
   readonly #typingConnections = new Set<WebSocket>();
@@ -174,26 +182,40 @@ export class Session extends DurableObject<Env> {
     if (current === null || current > fallback) await this.ctx.storage.setAlarm(fallback);
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
+    const sandboxes = nimbusSandboxes({
+      // The service binding routes the request; the host only has to parse.
+      endpoint: "https://nimbus.internal",
+      fetch: (input, init) => this.env.NIMBUS.fetch(input, init),
+      token: () =>
+        issueNimbusToken(
+          { JWT_SECRET: this.env.NIMBUS_JWT_SECRET },
+          { tn: NIMBUS_TENANT, sub: NIMBUS_SUBJECT },
+        ),
+    });
+    const github = this.#github();
+    const agent = createAgent({
+      mainModel: openrouterModel(this.env.MAIN_MODEL),
+      workerModel: openrouterModel(this.env.WORKER_MODEL),
+      maxSubagents: DEFAULT_MAX_SUBAGENTS,
+      // Unique per session and valid as a Nimbus sandbox id component.
+      sessionKey: this.ctx.id.toString(),
+      sandboxes,
+      ...(github === undefined
+        ? {}
+        : {
+            workItems: {
+              github,
+              // GitHub accepts any username with a token as the password.
+              git: { username: this.env.GITHUB_BOT_LOGIN, token: this.env.GITHUB_TOKEN },
+            },
+          }),
+    });
+    this.#agent = agent;
+    this.#sandboxes = sandboxes;
     const harness = await Harness.open(
       storage,
       {
-        ...createChatHarnessOptions({
-          mainModel: openrouterModel(this.env.MAIN_MODEL),
-          workerModel: openrouterModel(this.env.WORKER_MODEL),
-          maxSubagents: DEFAULT_MAX_SUBAGENTS,
-          // Unique per session and valid as a Nimbus sandbox id component.
-          sessionKey: this.ctx.id.toString(),
-          sandboxes: nimbusSandboxes({
-            // The service binding routes the request; the host only has to parse.
-            endpoint: "https://nimbus.internal",
-            fetch: (input, init) => this.env.NIMBUS.fetch(input, init),
-            token: () =>
-              issueNimbusToken(
-                { JWT_SECRET: this.env.NIMBUS_JWT_SECRET },
-                { tn: NIMBUS_TENANT, sub: NIMBUS_SUBJECT },
-              ),
-          }),
-        }),
+        ...agent.options,
         // `kind` says what happened, e.g. `task_faulted` or `task_interrupted`, with the task and extension.
         onReport: ({ error, ...report }) =>
           reportError("Harness reported a failure", error, report),
@@ -271,6 +293,57 @@ export class Session extends DurableObject<Env> {
     }
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** The GitHub client of the one repository this deployment serves; `undefined` while it is not configured. */
+  #github(): GitHubPort | undefined {
+    const { GITHUB_REPO: repo, GITHUB_TOKEN: token } = this.env;
+    return repo === "" || token === undefined || token === ""
+      ? undefined
+      : githubClient({ repo, token });
+  }
+
+  /**
+   * A verified GitHub delivery for this session's repository. The repository's own `.pi/superagent.yml` decides
+   * whether the comment opens work: the allow list and the label rules are read on every delivery.
+   */
+  async github(event: GitHubEvent): Promise<{ readonly result: string }> {
+    const github = this.#github();
+    const deps = this.#agent.workItemDeps;
+    if (github === undefined || deps === undefined) return { result: "github not configured" };
+    if (event.kind === "ignored") return { result: `ignored: ${event.reason}` };
+    if (event.repo.toLowerCase() !== this.env.GITHUB_REPO.toLowerCase()) {
+      return { result: `ignored: repository ${event.repo} is not served` };
+    }
+    // Armed before admitting work, as for a prompt.
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    if (event.kind === "closed") {
+      const closed = await closeWorkItem(
+        this.#harness,
+        this.#sandboxes,
+        event.issue,
+        BACKGROUND_CONTEXT,
+      );
+      return { result: closed ? "closed" : "ignored: no work item" };
+    }
+
+    const text = await github.readFile(CONFIG_PATH);
+    if (text === null) return { result: `ignored: no ${CONFIG_PATH}` };
+    const config = parseConfig(text);
+    if (config.repo.toLowerCase() !== event.repo.toLowerCase()) {
+      return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
+    }
+    const decision = decide(event.trigger, config);
+    if (!decision.act) return { result: `skipped: ${decision.reason}` };
+    const result = await dispatchWorkItem(
+      this.#harness,
+      this.#agent.workItems,
+      deps,
+      config,
+      event.trigger,
+      BACKGROUND_CONTEXT,
+    );
+    return { result: `${result}: ${decision.reason}` };
   }
 
   override async alarm(): Promise<void> {
