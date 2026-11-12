@@ -17,7 +17,9 @@ import {
 } from "../protocol.ts";
 import type { ConversationSnapshot } from "./session-state.ts";
 import { ActivityPanel } from "./ActivityPanel.tsx";
-import { MessageText, TranscriptList } from "./Transcript.tsx";
+import { bottomLine } from "./bottom-line.ts";
+import { PersonMark } from "./PersonMark.tsx";
+import { AuthorLabel, MessageText, splitAuthor, TranscriptList } from "./Transcript.tsx";
 import { usePiSession } from "./usePiSession.ts";
 
 interface ChatSessionProps {
@@ -110,6 +112,59 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
       session.openConversation(ROOT_CONVERSATION_ID);
     }
     await session.submitPrompt(ROOT_CONVERSATION_ID, `Start work on issue #${issue}.`);
+  };
+  const line = bottomLine(session.workItems, session.status);
+  const waitingCount = session.workItems.filter(({ status }) =>
+    ["needs-human", "failed", "proposed", "done"].includes(status),
+  ).length;
+  const hereNow = [
+    username,
+    ...new Set(session.people.map((person) => person.username).filter((name) => name !== username)),
+  ];
+  const teammatesIn = (conversationId: number): string[] => [
+    ...new Set(
+      session.people
+        .filter(
+          (person) => person.conversationId === conversationId && person.username !== username,
+        )
+        .map((person) => person.username),
+    ),
+  ];
+  const itemOf = (conversation: ConversationSummary): WorkItemSummary | undefined =>
+    workItems.get(conversation.id);
+  const waitsFor = session.conversations.filter((conversation) => {
+    const status = itemOf(conversation)?.status;
+    return status === "needs-human" || status === "failed" || status === "done";
+  });
+  const inMotion = session.conversations.filter((conversation) => {
+    const status = itemOf(conversation)?.status;
+    return status === "running" || status === "queued";
+  });
+  const settled = session.conversations.filter(
+    (conversation) => itemOf(conversation)?.status === "closed",
+  );
+  const chats = session.conversations.filter((conversation) => itemOf(conversation) === undefined);
+  const conversationRow = (conversation: ConversationSummary) => {
+    const others = teammatesIn(conversation.id);
+    return (
+      <li key={conversation.id}>
+        <a
+          href={`?conversation=${conversation.id}`}
+          aria-current={conversation.id === activeConversationId ? "page" : undefined}
+          onClick={(event) => followConversationLink(event, conversation.id)}
+        >
+          {conversationLabel(conversation, itemOf(conversation), workItems.size > 0)}
+        </a>
+        <WorkItemStatus workItem={itemOf(conversation)} />
+        {others.length === 0 ? null : (
+          <span className="conversation-people">
+            {others.map((name) => (
+              <PersonMark key={name} username={name} />
+            ))}
+          </span>
+        )}
+      </li>
+    );
   };
   const activeWorkItem =
     activeConversationId === undefined ? undefined : workItems.get(activeConversationId);
@@ -276,6 +331,22 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
     }
   };
 
+  const alsoHere = activeConversationId === undefined ? [] : teammatesIn(activeConversationId);
+  const [copied, setCopied] = useState(false);
+  const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copiedTimeoutRef.current), []);
+  const copyLink = (): void => {
+    if (activeConversationId === undefined) return;
+    const url = new URL(window.location.href);
+    url.search = `?conversation=${activeConversationId}`;
+    url.hash = "";
+    void navigator.clipboard.writeText(url.toString()).then(() => {
+      setCopied(true);
+      clearTimeout(copiedTimeoutRef.current);
+      copiedTimeoutRef.current = setTimeout(() => setCopied(false), 2_000);
+    });
+  };
+
   const compactActivityLayout = (): boolean => window.matchMedia("(width < 75rem)").matches;
 
   const toggleActivity = (): void => {
@@ -294,17 +365,36 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
   return (
     <div className={`session-workspace${activityOpen ? " session-workspace--activity-open" : ""}`}>
       <aside className="session-sidebar">
+        {line === undefined ? null : (
+          <p
+            className={`bottom-line${session.status === "failed" ? " bottom-line--offline" : waitingCount > 0 ? " bottom-line--waiting" : ""}`}
+            role="status"
+          >
+            {line}
+          </p>
+        )}
         <header className="session-header">
           <a className="product-link" href="/">
             pi-superagent
           </a>
           <h1>Session</h1>
-          <p className="participant-name">
-            Joining as <strong>{username}</strong>
-          </p>
-          <p className="connection-status" role="status">
+          <p
+            className={`connection-status${isConnected ? " connection-status--connected" : ""}`}
+            role="status"
+          >
             {statusLabel[session.status]}
           </p>
+          <section className="people" aria-labelledby="people-heading">
+            <h2 id="people-heading">Here now</h2>
+            <ul>
+              {hereNow.map((name) => (
+                <li key={name}>
+                  <PersonMark username={name} self={name === username} />
+                  <span>{name === username ? `${name} (you)` : name}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
         </header>
 
         {session.error === undefined ? null : (
@@ -313,62 +403,79 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
           </p>
         )}
 
-        <nav className="conversation-navigation" aria-labelledby="conversations-heading">
+        <nav className="conversation-navigation" aria-label="Conversations">
           <div className="conversation-navigation-header">
-            <h2 id="conversations-heading">Conversations</h2>
-            <button type="button" onClick={session.createConversation} disabled={!isConnected}>
+            <button
+              className="primary"
+              type="button"
+              onClick={session.createConversation}
+              disabled={!isConnected}
+            >
               New conversation
             </button>
           </div>
           <div className="conversation-list" tabIndex={0}>
-            {session.conversations.length === 0 ? (
+            {session.conversations.length === 0 && proposals.length === 0 ? (
               <p className="conversation-list-empty">No conversations yet.</p>
-            ) : (
-              <ul>
-                {session.conversations.map((conversation) => (
-                  <li key={conversation.id}>
-                    <a
-                      href={`?conversation=${conversation.id}`}
-                      aria-current={conversation.id === activeConversationId ? "page" : undefined}
-                      onClick={(event) => followConversationLink(event, conversation.id)}
-                    >
-                      {conversationLabel(
-                        conversation,
-                        workItems.get(conversation.id),
-                        workItems.size > 0,
-                      )}
-                    </a>
-                    <WorkItemStatus workItem={workItems.get(conversation.id)} />
-                  </li>
-                ))}
-              </ul>
+            ) : null}
+            {waitsFor.length === 0 && proposals.length === 0 ? null : (
+              <section
+                className="conversation-group conversation-group--waits"
+                aria-labelledby="waits-heading"
+              >
+                <h2 id="waits-heading">Waits for you</h2>
+                <ul>
+                  {waitsFor.map(conversationRow)}
+                  {proposals.map((proposal) => (
+                    <li className="proposal" key={proposal.id}>
+                      <span className="work-status work-status--proposed">
+                        <span className="work-status-glyph" aria-hidden="true" />
+                        {workStatusLabel.proposed}
+                      </span>
+                      <strong>
+                        <span className="mono">#{proposal.issue}</span> {proposal.title}
+                      </strong>
+                      <p>{proposal.plan}</p>
+                      <button
+                        className="resolve"
+                        type="button"
+                        disabled={!isConnected || proposal.issue === undefined}
+                        onClick={() =>
+                          proposal.issue === undefined
+                            ? undefined
+                            : void startProposal(proposal.issue)
+                        }
+                      >
+                        Start
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {inMotion.length === 0 ? null : (
+              <section className="conversation-group" aria-labelledby="motion-heading">
+                <h2 id="motion-heading">In motion</h2>
+                <ul>{inMotion.map(conversationRow)}</ul>
+              </section>
+            )}
+            {chats.length === 0 ? null : (
+              <section className="conversation-group" aria-labelledby="chats-heading">
+                <h2 id="chats-heading">Conversations</h2>
+                <ul>{chats.map(conversationRow)}</ul>
+              </section>
+            )}
+            {settled.length === 0 ? null : (
+              <details className="conversation-group conversation-group--settled">
+                <summary>
+                  <h2 id="settled-heading">Settled</h2>
+                  <span className="mono">{settled.length}</span>
+                </summary>
+                <ul>{settled.map(conversationRow)}</ul>
+              </details>
             )}
           </div>
         </nav>
-        {proposals.length === 0 ? null : (
-          <section className="proposals" aria-labelledby="proposals-heading">
-            <h2 id="proposals-heading">Proposed</h2>
-            <ul>
-              {proposals.map((proposal) => (
-                <li key={proposal.id}>
-                  <strong>
-                    #{proposal.issue} {proposal.title}
-                  </strong>
-                  <p>{proposal.plan}</p>
-                  <button
-                    type="button"
-                    disabled={!isConnected || proposal.issue === undefined}
-                    onClick={() =>
-                      proposal.issue === undefined ? undefined : void startProposal(proposal.issue)
-                    }
-                  >
-                    Start
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
       </aside>
 
       <main className="conversation-view">
@@ -387,8 +494,16 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
               aria-expanded={activityOpen}
               onClick={toggleActivity}
             >
-              Activity <span aria-hidden="true">{activityCount}</span>
+              Activity{" "}
+              <span className="mono" aria-hidden="true">
+                {activityCount}
+              </span>
             </button>
+            {activeConversationId === undefined ? null : (
+              <button type="button" onClick={copyLink}>
+                {copied ? "Copied" : "Copy link"}
+              </button>
+            )}
           </div>
           {activeWorkItem === undefined ? null : (
             <p className="work-item-links">
@@ -399,7 +514,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
                   <a
                     href={`https://github.com/${activeWorkItem.repo}/issues/${activeWorkItem.issue}`}
                   >
-                    Issue #{activeWorkItem.issue}
+                    Issue <span className="mono">#{activeWorkItem.issue}</span>
                   </a>
                 </>
               )}
@@ -409,6 +524,18 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
                   <a href={activeWorkItem.prUrl}>Pull request</a>
                 </>
               )}
+            </p>
+          )}
+          {activeConversationId === undefined || alsoHere.length === 0 ? null : (
+            <p className="also-here">
+              Also here:{" "}
+              {alsoHere.map((name, index) => (
+                <span className="also-here-person" key={name}>
+                  <PersonMark username={name} />
+                  {name}
+                  {index === alsoHere.length - 1 ? "" : ", "}
+                </span>
+              ))}
             </p>
           )}
           {activeConversation === undefined ? null : (
@@ -450,6 +577,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
                 gaps={activeConversation.gaps}
                 tools={activeConversation.tools}
                 runActive={activeConversation.live !== null}
+                viewer={username}
                 onFork={
                   activeConversationId === undefined
                     ? undefined
@@ -505,19 +633,24 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
 
           {activeConversation === undefined || activeConversation.queued.length === 0 ? null : (
             <ol className="transcript-list queued-inputs" aria-label="Queued messages">
-              {activeConversation.queued.map((input) => (
-                <li key={input.submissionId}>
-                  <article className="transcript-message transcript-message--user transcript-message--queued">
-                    <header>
-                      <div className="transcript-message-title">
-                        <strong>User</strong>
-                        <span>Queued</span>
-                      </div>
-                    </header>
-                    <MessageText text={input.text} />
-                  </article>
-                </li>
-              ))}
+              {activeConversation.queued.map((input) => {
+                const queued = splitAuthor(input.text);
+                return (
+                  <li key={input.submissionId}>
+                    <article
+                      className={`transcript-message transcript-message--user transcript-message--queued${queued.author !== undefined && queued.author === username ? " transcript-message--own" : ""}`}
+                    >
+                      <header>
+                        <div className="transcript-message-title">
+                          <AuthorLabel author={queued.author} viewer={username} />
+                          <span>Queued</span>
+                        </div>
+                      </header>
+                      <MessageText text={queued.text} />
+                    </article>
+                  </li>
+                );
+              })}
             </ol>
           )}
         </section>
@@ -538,7 +671,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
             aria-keyshortcuts="Meta+Enter Control+Enter"
             disabled={!isConnected || activeConversationId === undefined}
           />
-          <button type="submit" disabled={!canSubmit}>
+          <button className="primary" type="submit" disabled={!canSubmit}>
             {submitting ? "Sending…" : "Send"}
           </button>
           <p className="typing-indicator" aria-live="polite">
@@ -571,6 +704,7 @@ function WorkItemStatus({ workItem }: { readonly workItem: WorkItemSummary | und
   if (workItem === undefined) return null;
   return (
     <span className={`work-status work-status--${workItem.status}`}>
+      <span className="work-status-glyph" aria-hidden="true" />
       {workStatusLabel[workItem.status]}
     </span>
   );
@@ -593,20 +727,25 @@ function ConversationDetails({ conversation }: { readonly conversation: Conversa
         : `Host default except ${agent.tools.remove.join(", ")}`;
 
   return (
-    <section className="runtime-information" aria-label="Runtime information">
-      <dl>
-        <div className="runtime-primary">
-          <RuntimeDatum label="Model" value={model} />
-          <RuntimeDatum label="Thinking" value={agent?.thinkingLevel ?? "off"} />
-          <RuntimeDatum label="Tokens" value={totals.tokens.toLocaleString()} />
-          <RuntimeDatum label="Cost" value={formatCost(totals.cost)} />
-        </div>
-        <div className="runtime-tools">
-          <dt>Tools:</dt>
-          <dd>{tools}</dd>
-        </div>
-      </dl>
-    </section>
+    <details className="runtime-details">
+      <summary>
+        Runtime <span className="mono">{model}</span>
+      </summary>
+      <section className="runtime-information" aria-label="Runtime information">
+        <dl>
+          <div className="runtime-primary">
+            <RuntimeDatum label="Model" value={model} />
+            <RuntimeDatum label="Thinking" value={agent?.thinkingLevel ?? "off"} />
+            <RuntimeDatum label="Tokens" value={totals.tokens.toLocaleString()} />
+            <RuntimeDatum label="Cost" value={formatCost(totals.cost)} />
+          </div>
+          <div className="runtime-tools">
+            <dt>Tools:</dt>
+            <dd>{tools}</dd>
+          </div>
+        </dl>
+      </section>
+    </details>
   );
 }
 

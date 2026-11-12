@@ -80,7 +80,9 @@ export function ActivityPanel({
     const owned = children.get(node.id) ?? [];
     return (
       <li key={node.id}>
-        <article className="activity-task">
+        <article
+          className={`activity-task${node.blocked === undefined ? "" : " activity-task--blocked"}`}
+        >
           <header>
             <strong>{node.kind}</strong>
             <span>#{node.id}</span>

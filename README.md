@@ -174,6 +174,12 @@ The chat's landing page lists every session, the most recently used first, named
 repository's session is among them at `/sessions/repo`: one conversation per work item, with the same transcript and
 Activity panel as any other session.
 
+The session page opens with one sentence saying what waits for a person ("2 items wait for you. 1 in motion."), in gold
+when something does, and the sidebar lists first what waits: work items that need a person, failed or finished, and
+proposals with their Start button, then work in motion, other conversations, and a collapsed Settled group. A "Here now"
+row shows who is in the session, each conversation shows who has it open, and "Copy link" shares the conversation.
+Messages show their author, and the runtime details (model, tokens, cost) stay folded away until asked for.
+
 ## Verify
 
 `pnpm test` runs the suite in workerd with a scripted model and an in-memory sandbox. For a deployed copy, follow

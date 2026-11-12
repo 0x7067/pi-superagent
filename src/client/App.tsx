@@ -34,7 +34,7 @@ export function App() {
   }
 
   return (
-    <main>
+    <main className="page">
       <h1>Page not found</h1>
       <p>
         <a href="/">Return to the landing page</a>
@@ -120,15 +120,37 @@ function LandingPage() {
   };
 
   return (
-    <main>
-      <header>
+    <main className="page">
+      <header className="page-header">
         <h1>pi-superagent</h1>
         <p>Chat with the agent, and watch the work it does on your repository.</p>
       </header>
-      <section aria-labelledby="create-session-heading">
+      <section className="page-section" aria-labelledby="sessions-heading">
+        <h2 id="sessions-heading">Sessions</h2>
+        {sessions === undefined ? (
+          <p>Loading sessions…</p>
+        ) : sessions.length === 0 ? (
+          <p>No sessions yet.</p>
+        ) : (
+          <ul className="session-list">
+            {sessions.map((session) => (
+              <li key={session.id}>
+                <a href={session.url}>{session.title ?? "Untitled session"}</a>
+                <small>
+                  Last used{" "}
+                  <time className="mono" dateTime={new Date(session.activeAt).toISOString()}>
+                    {new Date(session.activeAt).toLocaleString()}
+                  </time>
+                </small>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section className="page-section" aria-labelledby="create-session-heading">
         <h2 id="create-session-heading">Start a session</h2>
         <p>Create an isolated durable session, send messages, and fork its transcript.</p>
-        <form onSubmit={createSession}>
+        <form className="name-form" onSubmit={createSession}>
           <p>
             <label htmlFor="username">Display name</label>{" "}
             <input
@@ -141,28 +163,11 @@ function LandingPage() {
               onChange={(event) => setUsername(event.currentTarget.value)}
             />
           </p>
-          <button type="submit" disabled={creating}>
+          <button className="primary" type="submit" disabled={creating}>
             {creating ? "Creating session…" : "Create session"}
           </button>
         </form>
         {error === undefined ? null : <p role="alert">{error}</p>}
-      </section>
-      <section aria-labelledby="sessions-heading">
-        <h2 id="sessions-heading">Sessions</h2>
-        {sessions === undefined ? (
-          <p>Loading sessions…</p>
-        ) : sessions.length === 0 ? (
-          <p>No sessions yet.</p>
-        ) : (
-          <ul className="session-list">
-            {sessions.map((session) => (
-              <li key={session.id}>
-                <a href={session.url}>{session.title ?? "Untitled session"}</a>
-                <small>Last used {new Date(session.activeAt).toLocaleString()}</small>
-              </li>
-            ))}
-          </ul>
-        )}
       </section>
     </main>
   );
@@ -191,7 +196,7 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
   if (username !== undefined) return <ChatSession sessionId={sessionId} username={username} />;
   if (identifying) {
     return (
-      <main>
+      <main className="page">
         <p role="status">Opening session…</p>
       </main>
     );
@@ -208,14 +213,14 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
   };
 
   return (
-    <main>
-      <header>
+    <main className="page">
+      <header className="page-header">
         <h1>pi-superagent</h1>
         <p>Choose the name others in this session see you as.</p>
       </header>
-      <section aria-labelledby="join-session-heading">
+      <section className="page-section" aria-labelledby="join-session-heading">
         <h2 id="join-session-heading">Join session</h2>
-        <form onSubmit={join}>
+        <form className="name-form" onSubmit={join}>
           <p>
             <label htmlFor="join-username">Display name</label>{" "}
             <input
@@ -229,7 +234,9 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
               onChange={(event) => setDraft(event.currentTarget.value)}
             />
           </p>
-          <button type="submit">Join</button>
+          <button className="primary" type="submit">
+            Join
+          </button>
         </form>
         {error === undefined ? null : <p role="alert">{error}</p>}
       </section>

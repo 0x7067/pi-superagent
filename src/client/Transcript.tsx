@@ -1,4 +1,5 @@
 import type { ToolDiagnostic } from "@earendil-works/pi-durable";
+import { PersonMark } from "./PersonMark.tsx";
 import type {
   TranscriptEntry,
   TranscriptGap,
@@ -12,6 +13,8 @@ interface TranscriptListProps {
   readonly gaps?: readonly TranscriptGap[];
   readonly tools: readonly ToolProgress[];
   readonly runActive: boolean;
+  /** The viewer's username; their own messages are marked. */
+  readonly viewer?: string;
   readonly onFork?: (entryId: number) => void;
   readonly onFillGap?: (gap: TranscriptGap) => void;
 }
@@ -21,6 +24,7 @@ export function TranscriptList({
   gaps = [],
   tools,
   runActive,
+  viewer,
   onFork,
   onFillGap,
 }: TranscriptListProps) {
@@ -61,6 +65,7 @@ export function TranscriptList({
           {entry.text.length > 0 ? (
             <TranscriptMessage
               entry={entry}
+              viewer={viewer}
               onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
             />
           ) : (
@@ -106,6 +111,7 @@ export function TranscriptList({
       <li key={entry.id}>
         <TranscriptMessage
           entry={entry}
+          viewer={viewer}
           onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
         />
       </li>
@@ -256,22 +262,58 @@ function ToolRequest({
   );
 }
 
+/** User text arrives as `[Name]\nbody`; the name is the author, the rest is what they said. */
+export function splitAuthor(text: string): { readonly author?: string; readonly text: string } {
+  const match = /^\[([^[\]\n]+)\]\n/.exec(text);
+  return match === null ? { text } : { author: match[1], text: text.slice(match[0].length) };
+}
+
+/** Who wrote a user message: the author's mark and name, or "User" when the text names no one. */
+export function AuthorLabel({
+  author,
+  viewer,
+}: {
+  readonly author: string | undefined;
+  readonly viewer: string | undefined;
+}) {
+  if (author === undefined) return <strong>User</strong>;
+  return (
+    <>
+      <PersonMark username={author} self={author === viewer} />
+      <strong>{author}</strong>
+    </>
+  );
+}
+
 export function TranscriptMessage({
   entry,
+  viewer,
   onFork,
 }: {
   readonly entry: TranscriptEntry;
+  readonly viewer?: string;
   readonly onFork?: () => void;
 }) {
   const timestamp = entry.timestamp === undefined ? undefined : new Date(entry.timestamp);
+  const { author, text } =
+    entry.role === "user" ? splitAuthor(entry.text) : { author: undefined, text: entry.text };
+  const own = author !== undefined && author === viewer;
 
   return (
-    <article className={`transcript-message transcript-message--${entry.role}`}>
+    <article
+      className={`transcript-message transcript-message--${entry.role}${own ? " transcript-message--own" : ""}`}
+    >
       <header>
-        <EntryTitle entryId={entry.id} label={roleLabel[entry.role]} timestamp={timestamp} />
+        <EntryTitle
+          entryId={entry.id}
+          label={author === undefined ? roleLabel[entry.role] : undefined}
+          author={author}
+          viewer={viewer}
+          timestamp={timestamp}
+        />
         {!entry.canFork || onFork === undefined ? null : <ForkAction onFork={onFork} />}
       </header>
-      <MessageText text={entry.text} />
+      <MessageText text={text} />
       {entry.diagnostics === undefined ? null : <Diagnostics diagnostics={entry.diagnostics} />}
     </article>
   );
@@ -280,17 +322,25 @@ export function TranscriptMessage({
 function EntryTitle({
   entryId,
   label,
+  author,
+  viewer,
   detail,
   timestamp,
 }: {
   readonly entryId: number;
-  readonly label: string;
+  readonly label?: string;
+  readonly author?: string;
+  readonly viewer?: string;
   readonly detail?: string;
   readonly timestamp?: Date;
 }) {
   return (
     <div className="transcript-message-title" title={`Entry (id: ${entryId})`}>
-      <strong>{label}</strong>
+      {author === undefined ? (
+        <strong>{label}</strong>
+      ) : (
+        <AuthorLabel author={author} viewer={viewer} />
+      )}
       {detail === undefined ? null : <span>{detail}</span>}
       {timestamp === undefined ? null : <MessageTime timestamp={timestamp} />}
     </div>
