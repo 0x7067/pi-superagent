@@ -173,6 +173,33 @@ async function commentOnce(
   await github.comment(issue, `${AUTOMATED_NOTICE}\n\n${body}\n\n${mark}`);
 }
 
+const VERIFIED = "VERIFIED";
+const UNVERIFIED = "UNVERIFIED";
+/** Where a container's worker keeps what proves its change, beside the repository. */
+const EVIDENCE_DIR = "../evidence";
+
+/**
+ * The worker's own verdict, from the last line of its answer: what is missing when it says the change is not proven.
+ * An answer without a verdict counts as proven by its summary.
+ */
+export function unverified(answer: string): string | undefined {
+  const last = answer.trim().split("\n").at(-1)?.trim() ?? "";
+  const match = /^\W*UNVERIFIED\b\W*(.*)$/i.exec(last);
+  return match === null ? undefined : match[1]!.trim() || "the worker gave no reason";
+}
+
+/** What a container's worker is asked once its pull request exists: attach the proof to it. */
+export const evidencePrompt = (item: WorkItem, number: number): string =>
+  [
+    `Your commits are pushed and pull request #${number} is open as a draft: ${item.prUrl}`,
+    "Put the proof of your change on it now. Change no code in this turn.",
+    `- Gather what ${EVIDENCE_DIR} holds and run again what is missing: the tests, and the application itself when the change shows in it.`,
+    "- For a change to what a user sees, you need real before and after screenshots; a short video (ffmpeg is installed) for a flow.",
+    `- Attach it yourself with gh, which is signed in as the agent: \`gh pr comment ${number} --body-file <notes>.md --attach <file> --attach <file>\`. Images and video go in --attach. The notes start with the line "${AUTOMATED_NOTICE}", say in a sentence what each file shows, and carry short log excerpts in code blocks.`,
+    "- For a change with nothing to run, attach nothing: your written check is the proof.",
+    `End with your verdict line: \`${VERIFIED}\`, or \`${UNVERIFIED}: <what is missing>\`.`,
+  ].join("\n");
+
 /** Who asked, as the worker and the pull request name them. */
 const asker = (job: Job): string =>
   job.commentId !== undefined
@@ -204,7 +231,7 @@ export const autoPrompt = (item: WorkItem, job: Job): string =>
     "",
     job.request,
     "",
-    "Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short summary.",
+    `Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short summary and your verdict line (\`${VERIFIED}\` or \`${UNVERIFIED}: <what is missing>\`).`,
   ].join("\n");
 
 export function workerPrompt(item: WorkItem, job: Job): string {
@@ -223,10 +250,18 @@ export function workerPrompt(item: WorkItem, job: Job): string {
           "- Your sandbox is a Linux container with root and internet access. Node, Python, Go, pnpm, bun and uv are installed; `mise install` in the repository installs the versions it declares, and `mise use <tool>` or `apt-get update && apt-get install -y <package>` installs anything else. Install the project's dependencies before running its tests.",
         ]
       : []),
-    "- Run the project's tests/typecheck if they exist. Commit your work with clear messages (git add + git commit). Do NOT push; the harness pushes and opens the PR.",
+    "- Prove your work. Read AGENTS.md or the README for how to run and test the project; when they do not say, work it out. Run the tests and typecheck, and the application itself when the change shows in it.",
+    "- A change with nothing to run, such as documentation, is proven by a written check of what you read. A change to what a user sees is proven only by real before and after screenshots: take the before screenshot before you change anything.",
+    ...(item.sandbox === "linux"
+      ? [
+          `- Keep evidence outside the repository, in ${EVIDENCE_DIR}: command output in files, and screenshots from \`chromium --headless --no-sandbox --disable-gpu --window-size=1280,800 --screenshot=<file>.png <url>\`. You attach it to the pull request in a later turn.`,
+        ]
+      : []),
+    "- Commit your work with clear messages (git add + git commit). Do NOT push; the harness pushes and opens the PR.",
     "- Never touch credentials, never use sudo.",
     "- If the request is unclear or needs a human decision, make no commits and reply with one short question.",
     "- End with a 2-5 line summary of what you changed and how you verified it. That summary is posted to the PR, which the harness opens after you finish: leave pushing and the PR out of it.",
+    `- The last line of your answer is your verdict: \`${VERIFIED}\` when the evidence proves the change, or \`${UNVERIFIED}: <what is missing>\` when it does not. Never claim more than you ran.`,
   ].join("\n");
 }
 
@@ -270,7 +305,7 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     "",
     job.request,
     "",
-    "Same rules as before: work in the same branch, commit your work, do not push, and end with a short summary.",
+    `Same rules as before: work in the same branch, commit your work, do not push, and end with a short summary and your verdict line (\`${VERIFIED}\` or \`${UNVERIFIED}: <what is missing>\`).`,
   ].join("\n");
 
 type RunState =
@@ -279,7 +314,16 @@ type RunState =
   | { phase: "prepare"; job: Job }
   | { phase: "run"; job: Job }
   | { phase: "publish"; job: Job; summary: string }
-  | { phase: "checks"; job: Job; summary: string; updated: boolean; since: number }
+  | { phase: "evidence"; job: Job; summary: string; updated: boolean; head: string }
+  | {
+      phase: "checks";
+      job: Job;
+      summary: string;
+      updated: boolean;
+      since: number;
+      /** What the worker says is missing; the pull request then stays a draft. */
+      unverified?: string;
+    }
   | {
       phase: "reply";
       job: Job;
@@ -535,9 +579,73 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             current.pushedSha = head;
             current.prUrl = prUrl;
           }
+          // A container's worker attaches its evidence once the pull request exists; elsewhere the summary is it.
+          if (item.sandbox === "linux") {
+            return {
+              status: "running",
+              checkpoint: { phase: "evidence", job, summary, updated, head },
+            };
+          }
+          const missing = unverified(summary);
           return {
             status: "running",
-            checkpoint: { phase: "checks", job, summary, updated, since: runtime.now() },
+            checkpoint: {
+              phase: "checks",
+              job,
+              summary,
+              updated,
+              since: runtime.now(),
+              ...(missing === undefined ? {} : { unverified: missing }),
+            },
+          };
+        }, context);
+      },
+
+      evidence: async (task, runtime, context) => {
+        const { job, summary, updated, head } = task.state.checkpoint as Extract<
+          RunState,
+          { phase: "evidence" }
+        >;
+        const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
+        const number = item === undefined ? undefined : pullNumberOf(item);
+        const worker =
+          item === undefined ? undefined : await runtime.conversation(item.conversationId, context);
+        if (item === undefined) return runtime.commit(() => done, context);
+        const settled =
+          number === undefined || worker === undefined
+            ? undefined
+            : await (
+                await worker.submit(
+                  {
+                    type: "input",
+                    content: evidencePrompt(item, number),
+                    whenBusy: "followUp",
+                    // One evidence turn per pushed commit, however often this phase reruns.
+                    requestId: `work-item-evidence:${itemKey(item)}:${head}`,
+                  },
+                  context,
+                )
+              ).wait(context);
+        await runtime.commit(async (tx) => {
+          let missing: string | undefined;
+          if (settled === undefined) {
+            missing = unverified(summary);
+          } else if (settled.status !== "done" || settled.type !== "input") {
+            missing = `the worker did not attach evidence (${settled.status})`;
+          } else {
+            const said = await tx.entry(AssistantEntry, settled.answer);
+            missing = unverified(textOf(said?.model?.[0] as AssistantMessage | undefined));
+          }
+          return {
+            status: "running",
+            checkpoint: {
+              phase: "checks",
+              job,
+              summary,
+              updated,
+              since: runtime.now(),
+              ...(missing === undefined ? {} : { unverified: missing }),
+            },
           };
         }, context);
       },
@@ -549,6 +657,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
       checks: async (task, runtime, context) => {
         const waiting = task.state.checkpoint as Extract<RunState, { phase: "checks" }>;
         const { job, summary, updated, since } = waiting;
+        const missing = waiting.unverified;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
         const answer = (status: WorkStatus, message: string) =>
@@ -584,6 +693,22 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               return answer(
                 "needs-human",
                 `⏳ The checks did not finish in ${CHECKS_MAX_MS / 60_000} minutes, so the PR stays a draft: ${item.prUrl}`,
+              );
+            }
+            // Opening a pull request is not readiness: without proof it stays a draft and a person decides.
+            if (missing !== undefined) {
+              return runtime.commit(
+                () => ({
+                  status: "running",
+                  checkpoint: {
+                    phase: "reply",
+                    job,
+                    status: "needs-human",
+                    summary: `Not proven: ${missing}`,
+                    message: `🔎 I could not prove this change, so the PR stays a draft: ${item.prUrl}\n\nMissing: ${missing}`,
+                  },
+                }),
+                context,
               );
             }
             if (pull.state === "draft") await github.markReady(number);
@@ -755,6 +880,8 @@ async function openItem(
   const assignment = await tx.doc(SandboxAssignment, worker.id);
   assignment.id = sandboxId;
   assignment.kind = placement.sandbox;
+  // Only a container can run gh; its worker attaches its own evidence.
+  if (placement.sandbox === "linux") assignment.github = true;
   state.items[spec.key] = {
     ...(spec.issue === undefined ? { id: spec.key } : { issue: spec.issue }),
     title: spec.title,

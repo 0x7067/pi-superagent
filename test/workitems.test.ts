@@ -24,6 +24,7 @@ import {
   dispatchFeedback,
   dispatchWorkItem,
   type Feedback,
+  unverified,
   WorkItems,
 } from "../src/workitems.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
@@ -260,7 +261,7 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("runs a Linux work item with clone and push done outside the sandbox, so no command receives the token", async () => {
+  it("runs a Linux work item with clone and push done outside the sandbox, and has its worker attach the evidence", async () => {
     const w = world();
     // The transport outside the sandbox creates the checkout and records the push.
     w.sandboxes.onGit = (operation, sandboxId) => {
@@ -299,6 +300,16 @@ describe("GitHub work items", () => {
       expect(prompts[0]).toContain(
         "Your sandbox is a Linux container with root and internet access.",
       );
+      // Once the pull request exists, the worker is asked to put its proof on it, with gh signed in as the agent.
+      expect(prompts[1]).toContain(
+        "Your commits are pushed and pull request #1 is open as a draft: https://github.com/acme/widgets/pull/1",
+      );
+      expect(prompts[1]).toContain("gh pr comment 1 --body-file");
+      const workerCalls = w.sandboxes.calls.filter((entry) => entry.command.includes("git commit"));
+      expect(workerCalls.map((entry) => entry.env)).toEqual([
+        { GH_TOKEN: TOKEN },
+        { GH_TOKEN: TOKEN },
+      ]);
       expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
     } finally {
       await harness.close(context);
@@ -431,7 +442,7 @@ describe("GitHub work items", () => {
           "- test: failure",
           "  1 test failed: greet says Helo",
           "",
-          "Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short summary.",
+          "Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short summary and your verdict line (`VERIFIED` or `UNVERIFIED: <what is missing>`).",
         ].join("\n"),
       );
       expect(w.git.pushed).toHaveLength(2);
@@ -442,6 +453,35 @@ describe("GitHub work items", () => {
       expect(reports).toEqual([
         '[work item #7 "Typo in README"] ready for review: https://github.com/acme/widgets/pull/1',
       ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps the pull request a draft when the worker says its change is not proven", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'ui'" });
+      return say(
+        "Moved the button.\nUNVERIFIED: no before screenshot, this sandbox has no browser",
+      );
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+
+      expect(w.github.drafts).toEqual(new Set([1]));
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        summary: "Not proven: no before screenshot, this sandbox has no browser",
+      });
+      expect(w.github.visible(7)).toEqual([
+        "🔎 I could not prove this change, so the PR stays a draft: https://github.com/acme/widgets/pull/1\n\nMissing: no before screenshot, this sandbox has no browser",
+      ]);
+      expect(unverified("All good.\nVERIFIED")).toBeUndefined();
+      expect(unverified("All good.")).toBeUndefined();
+      expect(unverified("Hm.\n**UNVERIFIED**")).toBe("the worker gave no reason");
     } finally {
       await harness.close(context);
     }
@@ -686,7 +726,7 @@ describe("GitHub work items", () => {
         prUrl: "https://github.com/acme/widgets/pull/1",
       });
       expect(prompts[1]).toBe(
-        "Follow-up from @alice on issue #7:\n\nuse color\n\nSame rules as before: work in the same branch, commit your work, do not push, and end with a short summary.",
+        "Follow-up from @alice on issue #7:\n\nuse color\n\nSame rules as before: work in the same branch, commit your work, do not push, and end with a short summary and your verdict line (`VERIFIED` or `UNVERIFIED: <what is missing>`).",
       );
       expect(
         w.sandboxes.calls.filter((entry) => entry.command.startsWith("git clone")),

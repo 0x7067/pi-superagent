@@ -55,6 +55,8 @@ export type AgentConfig = {
   readonly workItems?: Pick<WorkItemDeps, "github" | "git">;
   /** This is the session of the served repository: its main agent follows the work items. */
   readonly repository?: boolean;
+  /** `owner/name` of the served repository, for the `gh` of a work item's worker. */
+  readonly repo?: string;
 };
 
 export type Agent = {
@@ -147,7 +149,16 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       const assignment = await read.snapshot(SandboxAssignment, conversationId, context);
       return assignment?.id === undefined
         ? undefined
-        : new SandboxExecutionEnv(sandboxes(assignment.id, assignment.kind), cwd);
+        : new SandboxExecutionEnv(
+            sandboxes(assignment.id, assignment.kind),
+            cwd,
+            assignment.github === true && config.workItems !== undefined
+              ? {
+                  GH_TOKEN: config.workItems.git.token,
+                  ...(config.repo === undefined ? {} : { GH_REPO: config.repo }),
+                }
+              : {},
+          );
     },
     conversationCreated: (tx, conversation) =>
       conversation.owner === undefined && conversation.parent === undefined

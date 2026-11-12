@@ -10,6 +10,8 @@ const DENY: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bmkfs\b|\bdd\s+if=/, "disk write"],
   [/(~|\$HOME)\/\.(ssh|aws|config\/gh)\b|\bid_rsa\b/, "credential access"],
   [/\bgh\s+(repo\s+delete|secret|auth\s+token)\b/, "dangerous gh command"],
+  // gh is signed in through the environment; a command has no reason to read the token itself.
+  [/\b(GH|GITHUB)_TOKEN\b|\bprintenv\b/, "credential access"],
 ];
 
 export type CommandCheck = { readonly ok: true } | { readonly ok: false; readonly reason: string };

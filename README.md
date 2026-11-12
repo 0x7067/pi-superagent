@@ -38,6 +38,12 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - **Draft until proven.** A pull request opens as a draft. The work item then waits for the checks of its head
   commit, asleep between looks: green marks it ready for review and only then tells the person; red sends the
   failure back to the worker. A repository with no checks is ready after 90 seconds without one.
+- **Proof.** A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or
+  `UNVERIFIED: <what is missing>`. It reads the repository's `AGENTS.md` or README for how to run and test, and works
+  it out when they do not say. A change with nothing to run is proven by a written check; a change to what a user
+  sees needs real before and after screenshots. In a Linux sandbox the worker has Chromium, ffmpeg and `gh` signed in
+  as the agent, and once its pull request exists it attaches screenshots, video and logs to it itself. An unproven
+  change stays a draft and waits for a person.
 - **Feedback.** What a person on the allow list writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
@@ -48,7 +54,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   access, Node, Python, Go, pnpm, bun and uv preinstalled, and `mise` for everything else. The repository's files live
   in the sandbox object's storage and survive the container, which stops after ten idle minutes; dependency folders
   such as `node_modules` stay on the container's disk and are reinstalled after a stop. Clone and push run in the
-  Worker, so the GitHub token never enters the container.
+  Worker. A work item's worker gets the bot's token as `GH_TOKEN`, for `gh` only: the guard refuses commands that
+  name the token, and output that repeats it is masked.
 - **Guard.** Subagents run without approval prompts, so a denylist blocks dangerous `bash` calls (sudo, `rm -rf /`,
   `git push`, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its SQLite

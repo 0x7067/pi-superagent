@@ -15,6 +15,8 @@ describe("command guard", () => {
     ["cat $HOME/.aws/credentials", "credential access"],
     ["gh auth token", "dangerous gh command"],
     ["gh secret list", "dangerous gh command"],
+    ["echo $GH_TOKEN", "credential access"],
+    ["printenv | grep TOKEN", "credential access"],
   ])("blocks %s", (command, reason) => {
     expect(checkCommand(command)).toEqual({ ok: false, reason });
   });

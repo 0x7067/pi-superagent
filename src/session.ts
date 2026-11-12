@@ -213,6 +213,7 @@ export class Session extends DurableObject<Env> {
       github !== undefined && this.ctx.id.name?.startsWith(REPO_SESSION_PREFIX) === true;
     const agent = createAgent({
       repository,
+      repo: this.env.GITHUB_REPO,
       mainModel: openrouterModel(this.env.MAIN_MODEL),
       workerModel: openrouterModel(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,

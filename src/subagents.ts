@@ -88,7 +88,12 @@ export const SubagentLink = defineDoc<{ parent?: { conversationId: ConversationI
 });
 
 /** Which sandbox a conversation's tools run in; a conversation without one has no execution environment. */
-export const SandboxAssignment = defineDoc<{ id?: string; kind?: SandboxKind }>({
+export const SandboxAssignment = defineDoc<{
+  id?: string;
+  kind?: SandboxKind;
+  /** The conversation's commands get `gh`, signed in as the agent, to attach evidence to its pull request. */
+  github?: boolean;
+}>({
   kind: "app.sandbox",
   version: 1,
   scope: "conversation",
