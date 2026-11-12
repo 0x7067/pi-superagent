@@ -7,6 +7,8 @@ export interface GitHubPort {
   comment(issue: number, body: string): Promise<void>;
   /** Reacts to a comment as the bot. GitHub keeps one reaction of a kind per account, so repeating it changes nothing. */
   react(commentId: number, reaction: "eyes"): Promise<void>;
+  /** Whether `branch` exists in the repository. */
+  branchExists(branch: string): Promise<boolean>;
   /** URL of the open pull request from `branch`; `null` when there is none. */
   findPullRequest(branch: string): Promise<string | null>;
   createPullRequest(options: {
@@ -125,6 +127,12 @@ export function githubClient(options: {
         }),
         `react to comment ${commentId}`,
       );
+    },
+    branchExists: async (branch) => {
+      const response = await call(`/branches/${encodeURIComponent(branch)}`);
+      if (response.status === 404) return false;
+      await ok(response, `look up branch ${branch}`);
+      return true;
     },
     findPullRequest: async (branch) => {
       const response = await ok(

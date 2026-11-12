@@ -494,6 +494,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           try {
             const box = need().sandboxes(item.sandboxId, item.sandbox);
             const cwd = `${box.root}/${REPO_DIR}`;
+            // A branch left by earlier work (a reopened item) is continued, so a push stays a fast-forward.
+            const continued = await need().github.branchExists(item.branch);
             // A rerun finds the clone and the branch it already made.
             if ((await box.stat(`${cwd}/.git`)) === null) {
               if (box.git === undefined) {
@@ -502,11 +504,18 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   timeoutMs: 300_000,
                 });
               } else {
-                await box.git.clone({ repo: item.repo, branch: item.baseBranch, dir: cwd });
+                await box.git.clone({
+                  repo: item.repo,
+                  branch: continued ? item.branch : item.baseBranch,
+                  dir: cwd,
+                });
               }
             }
             const current = (await must(box, "git rev-parse --abbrev-ref HEAD", { cwd })).trim();
-            if (current !== item.branch) {
+            if (current !== item.branch && continued) {
+              await must(box, `git fetch origin ${item.branch}`, { cwd, credentials: true });
+              await must(box, `git checkout -B ${item.branch} FETCH_HEAD`, { cwd });
+            } else if (current !== item.branch) {
               if (current !== item.baseBranch) {
                 await must(box, `git fetch origin ${item.baseBranch}`, { cwd, credentials: true });
                 await must(box, `git checkout ${item.baseBranch}`, { cwd });
