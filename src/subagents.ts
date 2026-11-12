@@ -195,7 +195,7 @@ const ProgressFlush = defineTask<{ id: string; at: number }, FlushState, null>({
     send: async (task, runtime, context) => {
       const report = task.state.checkpoint.report;
       if (report !== undefined) {
-        await note(runtime, report, `subagent-flush:${task.id}`, context);
+        await note(runtime, report, `${HOST_REQUEST_PREFIX.subagentFlush}${task.id}`, context);
       }
       await runtime.commit(
         () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
@@ -405,7 +405,13 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
         }
         const report = task.state.checkpoint.report;
         if (report !== undefined) {
-          await wake(runtime, runtime.conversationId, report, `subagent-final:${task.id}`, context);
+          await wake(
+            runtime,
+            runtime.conversationId,
+            report,
+            `${HOST_REQUEST_PREFIX.subagentFinal}${task.id}`,
+            context,
+          );
         }
         await runtime.commit(
           () => ({ status: "terminal", outcome: { status: "completed", result: null } }),

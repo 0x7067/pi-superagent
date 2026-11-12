@@ -1025,7 +1025,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           runtime,
           ROOT_CONVERSATION_ID,
           report,
-          `work-item-report:${key ?? commentId}`,
+          `${HOST_REQUEST_PREFIX.workItemReport}${key ?? commentId}`,
           context,
         );
         await runtime.commit(() => done, context);

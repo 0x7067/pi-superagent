@@ -1725,6 +1725,21 @@ describe("the grant an item keeps", () => {
     }
   });
 
+  it("does not bind again a request whose entry was evicted", async () => {
+    const { harness, tell } = await chat();
+    try {
+      await tell("old", { title: "Old" });
+      // The newest-200 bound dropped this request's entry.
+      await harness.commit(async (tx) => {
+        (await tx.doc(PromptIdentitiesDoc)).entries = [];
+      }, context);
+      await tell("old", { title: "Old" }, "late@example.com");
+      expect((await harness.snapshot(PromptIdentitiesDoc, context))?.entries).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("loads stored work item state that still has the old person field", async () => {
     const { harness, tell } = await chat();
     try {

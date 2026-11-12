@@ -1,5 +1,4 @@
 import { type Grant, parseGrant } from "./grant.ts";
-import { isHostRequestId } from "./request-ids.ts";
 import { assertValidOp, type Op } from "@earendil-works/chord/delta";
 import type {
   BlockedReason,
@@ -463,6 +462,8 @@ export function parseClientCommand(message: string): ClientCommand {
   }
 
   const requestId = requireRequestId(value.requestId);
+  // The host's own ids all contain a colon, so a client's id can never be one of them.
+  if (requestId.includes(":")) throw new InvalidClientCommand("requestId may not contain a colon");
   switch (value.type) {
     case "conversation.open":
       return {
@@ -485,9 +486,6 @@ export function parseClientCommand(message: string): ClientCommand {
       }
       if (value.content.length > MAX_PROMPT_CHARACTERS) {
         throw new InvalidClientCommand(`content cannot exceed ${MAX_PROMPT_CHARACTERS} characters`);
-      }
-      if (isHostRequestId(requestId)) {
-        throw new InvalidClientCommand("requestId is reserved for the host");
       }
       return {
         type: value.type,

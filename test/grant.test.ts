@@ -2,6 +2,8 @@ import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IDENTITY_HEADER, withVerifiedIdentity } from "../src/auth.ts";
 import { githubGrant, grantSentence, parseGrant, type Grant } from "../src/grant.ts";
+import { parseClientCommand } from "../src/protocol.ts";
+import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { parseEvent, repoSessionName } from "../src/github/webhook.ts";
 import { uniqueName } from "./names.ts";
 
@@ -158,5 +160,24 @@ describe("the grant a GitHub delivery records", () => {
     const { mention, items } = await serve("write");
     expect((await mention("Dana")).result).toContain("dry-run");
     expect((await items())[0]!.grant).toEqual(grant({ by: "Dana", allowedBy: "writer" }));
+  });
+});
+
+describe("request ids a person may use", () => {
+  const prompt = (requestId: string) =>
+    JSON.stringify({ type: "prompt.submit", requestId, conversationId: 1, content: "Hi" });
+
+  it("ends every host prefix with a colon", () => {
+    for (const prefix of Object.values(HOST_REQUEST_PREFIX))
+      expect(prefix.endsWith(":")).toBe(true);
+  });
+
+  it("refuses an id with a colon and accepts one without", () => {
+    for (const id of ["subagent-final:7", "anything:else", ":"]) {
+      expect(() => parseClientCommand(prompt(id))).toThrow("requestId may not contain a colon");
+    }
+    for (const id of [crypto.randomUUID(), "verify-3"]) {
+      expect(parseClientCommand(prompt(id))).toMatchObject({ requestId: id });
+    }
   });
 });
