@@ -16,7 +16,7 @@ import type { GitHubPort } from "./github/client.ts";
 import type { SuperagentConfig } from "./github/config.ts";
 import { stripMention, type Trigger } from "./github/decide.ts";
 import { guardExtension } from "./guard.ts";
-import type { SandboxPort, SandboxProvider } from "./sandbox/port.ts";
+import type { SandboxKind, SandboxPort, SandboxProvider } from "./sandbox/port.ts";
 import {
   Anchor,
   BACKGROUND,
@@ -41,6 +41,8 @@ export type WorkItem = {
   branch: string;
   conversationId: ConversationId;
   sandboxId: string;
+  /** Absent on items opened before sandboxes had kinds: those run on Nimbus. */
+  sandbox?: SandboxKind;
   status: WorkStatus;
   /** The repository is cloned and the branch exists in the sandbox. */
   prepared: boolean;
@@ -104,6 +106,11 @@ export function workerPrompt(item: WorkItem, job: Job): string {
     "",
     "Rules:",
     `- The repository is cloned at ./${REPO_DIR} in your sandbox, on its own branch (${item.branch}). Work there. Make the smallest change that fully satisfies the request.`,
+    ...(item.sandbox === "linux"
+      ? [
+          "- Your sandbox is a Linux container with root and internet access. Node, Python, Go, pnpm, bun and uv are installed; `mise install` in the repository installs the versions it declares, and `mise use <tool>` or `apt-get update && apt-get install -y <package>` installs anything else. Install the project's dependencies before running its tests.",
+        ]
+      : []),
     "- Run the project's tests/typecheck if they exist. Commit your work with clear messages (git add + git commit). Do NOT push; the harness pushes and opens the PR.",
     "- Never touch credentials, never use sudo.",
     "- If the request is unclear or needs a human decision, make no commits and reply with one short question.",
@@ -228,14 +235,18 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         let baseSha = item.baseSha;
         if (!item.prepared) {
           try {
-            const box = need().sandboxes(item.sandboxId);
+            const box = need().sandboxes(item.sandboxId, item.sandbox);
             const cwd = `${box.root}/${REPO_DIR}`;
             // A rerun finds the clone and the branch it already made.
             if ((await box.stat(`${cwd}/.git`)) === null) {
-              await must(box, `git clone https://github.com/${item.repo}.git ${REPO_DIR}`, {
-                credentials: true,
-                timeoutMs: 300_000,
-              });
+              if (box.git === undefined) {
+                await must(box, `git clone https://github.com/${item.repo}.git ${REPO_DIR}`, {
+                  credentials: true,
+                  timeoutMs: 300_000,
+                });
+              } else {
+                await box.git.clone({ repo: item.repo, branch: item.baseBranch, dir: cwd });
+              }
             }
             const current = (await must(box, "git rev-parse --abbrev-ref HEAD", { cwd })).trim();
             if (current !== item.branch) {
@@ -304,7 +315,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         let prUrl: string | undefined;
         try {
           const { github, sandboxes } = need();
-          const box = sandboxes(item.sandboxId);
+          const box = sandboxes(item.sandboxId, item.sandbox);
           const cwd = `${box.root}/${REPO_DIR}`;
           head = (await must(box, "git rev-parse HEAD", { cwd })).trim();
           // No new commit: the worker has a question, or nothing to change.
@@ -324,7 +335,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return;
           }
           // Pushing a pushed branch and finding an open pull request are both safe to repeat.
-          await must(box, `git push origin ${item.branch}`, { cwd, credentials: true });
+          if (box.git === undefined) {
+            await must(box, `git push origin ${item.branch}`, { cwd, credentials: true });
+          } else {
+            await box.git.push({ dir: cwd, branch: item.branch });
+          }
           prUrl =
             (await github.findPullRequest(item.branch)) ??
             (await github.createPullRequest({
@@ -453,7 +468,9 @@ export async function dispatchWorkItem(
         instructions: null,
       });
       const sandboxId = `${deps.sessionKey}-${worker.id}`;
-      (await tx.doc(SandboxAssignment, worker.id)).id = sandboxId;
+      const assignment = await tx.doc(SandboxAssignment, worker.id);
+      assignment.id = sandboxId;
+      assignment.kind = config.sandbox;
       item = {
         issue: trigger.issue,
         title: trigger.title,
@@ -462,6 +479,7 @@ export async function dispatchWorkItem(
         branch: `superagent/${trigger.issue}`,
         conversationId: worker.id,
         sandboxId,
+        sandbox: config.sandbox,
         status: "queued",
         prepared: false,
         // A reopened issue keeps the comments its closed work item took.
@@ -500,10 +518,14 @@ export async function closeWorkItem(
     if (current === undefined) return undefined;
     current.status = "closed";
     current.pending = [];
-    return { conversationId: current.conversationId, sandboxId: current.sandboxId };
+    return {
+      conversationId: current.conversationId,
+      sandboxId: current.sandboxId,
+      sandbox: current.sandbox,
+    };
   }, context);
   if (item === undefined) return false;
   await (await harness.conversation(item.conversationId, context))?.abort(context);
-  await sandboxes?.(item.sandboxId).destroy(`issue #${issue} closed`);
+  await sandboxes?.(item.sandboxId, item.sandbox).destroy(`issue #${issue} closed`);
   return true;
 }

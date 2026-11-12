@@ -122,7 +122,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       const assignment = await read.snapshot(SandboxAssignment, conversationId, context);
       return assignment?.id === undefined
         ? undefined
-        : new SandboxExecutionEnv(sandboxes(assignment.id), cwd);
+        : new SandboxExecutionEnv(sandboxes(assignment.id, assignment.kind), cwd);
     },
     conversationCreated: (tx, conversation) =>
       conversation.owner === undefined && conversation.parent === undefined
