@@ -492,7 +492,7 @@ describe("chat application", () => {
         docs: {
           "pi.agent": {
             model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" },
-            thinkingLevel: "off",
+            thinkingLevel: "high",
             tools: [
               "schedule",
               "search_history",

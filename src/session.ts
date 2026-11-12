@@ -247,15 +247,17 @@ export class Session extends DurableObject<Env> {
       BACKGROUND_CONTEXT,
     );
 
-    if (repository) {
-      // A main conversation made before its agent had today's tools and role gets them now.
-      await harness.commit(async (tx) => {
-        if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
-        const tools = (await tx.doc(AgentDoc, ROOT_CONVERSATION_ID)).tools;
-        if (Array.isArray(tools) && agent.mainTools.every((name) => tools.includes(name))) return;
-        await agent.configureMain(tx);
-      }, BACKGROUND_CONTEXT);
-    }
+    // A main conversation made before its agent had today's tools, role and thinking level gets them now.
+    await harness.commit(async (tx) => {
+      if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
+      const stored = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
+      const tools = stored.tools;
+      const current =
+        stored.thinkingLevel === agent.mainThinking &&
+        Array.isArray(tools) &&
+        agent.mainTools.every((name) => tools.includes(name));
+      if (!current) await agent.configureMain(tx);
+    }, BACKGROUND_CONTEXT);
 
     // A storage error closes the harness. Reset the object so the next event reopens it.
     void harness.closed.then((end) => {

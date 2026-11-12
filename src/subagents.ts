@@ -130,6 +130,9 @@ const describe = (record: SubagentRecord): string => {
   );
 };
 
+/** How hard the main agent and every worker think before they answer. */
+export const THINKING_LEVEL = "high" as const;
+
 export const BACKGROUND = { ownership: { kind: "conversation" }, background: true } as const;
 
 /** The tools an unattended worker runs in its sandbox. */
@@ -534,6 +537,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
         });
         // The child starts as a copy of the main agent: give it the worker's model, tools and rules instead.
         await configure(tx, child.id, {
+          thinkingLevel: THINKING_LEVEL,
           model:
             model === undefined
               ? options.workerModel

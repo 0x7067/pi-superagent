@@ -30,6 +30,7 @@ import {
   type ModelRef,
   SandboxAssignment,
   textOf,
+  THINKING_LEVEL,
   transcriptTail,
   truncate,
   wake,
@@ -464,6 +465,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           }
           // A person asked: the automatic rounds start over.
           if (job.auto !== true) item.autoRounds = 0;
+          // A worker made before workers thought at this level thinks at it from its next request on.
+          await configure(tx, item.conversationId, { thinkingLevel: THINKING_LEVEL });
           return { status: "running", checkpoint: { phase: "ack", job } };
         }, context),
 
@@ -999,6 +1002,7 @@ async function openItem(
   });
   const worker = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
   await configure(tx, worker.id, {
+    thinkingLevel: THINKING_LEVEL,
     model: deps.workerModel,
     extensions: [codingExtension, guardExtension],
     tools: codingTools,
