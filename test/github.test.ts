@@ -39,7 +39,17 @@ describe("superagent.yml", () => {
         { label: "no-agent", action: "ignore" },
       ],
       dryRun: false,
+      sandbox: "nimbus",
     });
+  });
+
+  it("lets a repository choose the Linux sandbox and refuses an unknown one", () => {
+    const base = 'repo: a/b\nmention: "@bot"\nallow: [a]\n';
+    expect(parseConfig(`${base}sandbox: linux\n`).sandbox).toBe("linux");
+    expect(parseConfig(`${base}sandbox: nimbus\n`).sandbox).toBe("nimbus");
+    expect(() => parseConfig(`${base}sandbox: docker\n`)).toThrow(
+      "`sandbox` must be nimbus or linux",
+    );
   });
 
   it("keeps logins that YAML would read as numbers, booleans or null", () => {

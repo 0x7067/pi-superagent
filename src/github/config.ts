@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import type { SandboxKind } from "../sandbox/port.ts";
 
 export const CONFIG_PATH = ".pi/superagent.yml";
 
@@ -23,6 +24,8 @@ export type SuperagentConfig = {
   readonly rules: readonly Rule[];
   /** Record work items without acting on them. */
   readonly dryRun: boolean;
+  /** Where work items run: `nimbus` (default), or `linux` for any runtime and test runner. */
+  readonly sandbox: SandboxKind;
 };
 
 export class ConfigError extends Error {}
@@ -54,6 +57,10 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     }
     return { label: rule.label, action: rule.action };
   });
+  const sandbox = config.sandbox ?? "nimbus";
+  if (sandbox !== "nimbus" && sandbox !== "linux") {
+    throw new ConfigError("superagent.yml: `sandbox` must be nimbus or linux");
+  }
   const maxConcurrent = Number(config.maxConcurrent ?? 1);
   return {
     repo,
@@ -63,6 +70,7 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     maxConcurrent: Number.isInteger(maxConcurrent) && maxConcurrent >= 1 ? maxConcurrent : 1,
     rules: parsedRules,
     dryRun: config.dryRun === true || config.dryRun === "true",
+    sandbox,
   };
 }
 

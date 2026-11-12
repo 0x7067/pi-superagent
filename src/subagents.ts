@@ -20,7 +20,7 @@ import {
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
 import { guardExtension } from "./guard.ts";
-import type { SandboxProvider } from "./sandbox/port.ts";
+import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 
 export const REPORT_TOOL_NAME = "report_to_parent";
 
@@ -88,7 +88,7 @@ export const SubagentLink = defineDoc<{ parent?: { conversationId: ConversationI
 });
 
 /** Which sandbox a conversation's tools run in; a conversation without one has no execution environment. */
-export const SandboxAssignment = defineDoc<{ id?: string }>({
+export const SandboxAssignment = defineDoc<{ id?: string; kind?: SandboxKind }>({
   kind: "app.sandbox",
   version: 1,
   scope: "conversation",

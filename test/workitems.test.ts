@@ -199,6 +199,51 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("runs a Linux work item with clone and push done outside the sandbox, so no command receives the token", async () => {
+    const w = world();
+    // The transport outside the sandbox creates the checkout and records the push.
+    w.sandboxes.onGit = (operation, sandboxId) => {
+      if (operation === "clone")
+        w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
+      const repo = w.git.repos.get(sandboxId)!;
+      if (operation === "push")
+        w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
+    };
+    const prompts: string[] = [];
+    const { harness, dispatch } = await open((last) => {
+      if (last.role === "user") prompts.push(last.text);
+      return fixer(last);
+    }, w);
+    try {
+      await dispatch(trigger(), config("sandbox: linux"));
+      await settle(harness);
+
+      const record = (await item(harness))!;
+      expect(record).toMatchObject({
+        status: "done",
+        sandbox: "linux",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+      });
+      expect(w.sandboxes.kinds.get(record.sandboxId)).toBe("linux");
+      expect(w.sandboxes.gitCalls).toEqual([
+        "clone acme/widgets main -> /workspace/repo",
+        "push superagent/7 from /workspace/repo",
+      ]);
+      // Nothing that ran in the sandbox was given credentials or asked to clone or push.
+      expect(w.sandboxes.calls.filter((entry) => entry.env?.GIT_TOKEN !== undefined)).toEqual([]);
+      expect(w.sandboxes.calls.filter((entry) => /git (clone|push)/.test(entry.command))).toEqual(
+        [],
+      );
+      expect(w.sandboxes.calls.every((entry) => entry.cwd?.startsWith("/workspace"))).toBe(true);
+      expect(prompts[0]).toContain(
+        "Your sandbox is a Linux container with root and internet access.",
+      );
+      expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("gives the token only to the clone and push the harness runs, never to the worker's commands", async () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);

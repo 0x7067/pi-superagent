@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+FROM ghcr.io/cloudflare/computer-computerd-linux-x64:0.11.1 AS computerd
+FROM jdxcode/mise:2026.11.7 AS mise
+FROM debian:trixie-slim
+
+# Commands run with a minimal environment (PATH, HOME, ...), so every tool lives in root's default locations.
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 HOME=/root \
+    PATH=/root/.local/share/mise/shims:/root/.cargo/bin:$PATH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      fuse3 libfuse2t64 ca-certificates curl git git-lfs openssh-client \
+      build-essential pkg-config libssl-dev zlib1g-dev libffi-dev libatomic1 \
+      unzip xz-utils zstd jq ripgrep procps less \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
+
+RUN mkdir -p /root/.config/mise && cat > /root/.config/mise/config.toml <<'TOML'
+[settings]
+idiomatic_version_file_enable_tools = ["node", "python", "go", "rust", "ruby", "java", "pnpm", "yarn", "bun"]
+trusted_config_paths = ["/workspace"]
+
+[tools]
+node = "24"
+python = "3.13"
+go = "latest"
+uv = "latest"
+pnpm = "latest"
+bun = "latest"
+TOML
+
+RUN mise install && mise install node@22 python@3.12 && mise reshim
+
+COPY --from=computerd /usr/local/bin/computerd /usr/local/bin/computerd
+ENV PORT=8080 MOUNT_POINT=/workspace FUSE_MOUNT=auto EXEC_SHELL=/bin/bash
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/computerd"]

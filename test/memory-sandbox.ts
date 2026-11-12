@@ -15,13 +15,19 @@ export class MemorySandboxes {
   readonly files = new Map<string, Map<string, Uint8Array>>();
   readonly calls: ExecCall[] = [];
   readonly destroyed: string[] = [];
+  /** Kind each sandbox id was opened as. */
+  readonly kinds = new Map<string, string>();
+  /** Clones and pushes made through the host-side git transport of Linux sandboxes. */
+  readonly gitCalls: string[] = [];
+  onGit?: (operation: "clone" | "push", sandboxId: string) => void | Promise<void>;
   run: (call: ExecCall) => SandboxExecResult | Promise<SandboxExecResult> = () => ({
     exitCode: 0,
     stdout: "ok\n",
     stderr: "",
   });
 
-  readonly provider: SandboxProvider = (id) => {
+  readonly provider: SandboxProvider = (id, kind = "nimbus") => {
+    this.kinds.set(id, kind);
     const files = (): Map<string, Uint8Array> => {
       let existing = this.files.get(id);
       if (existing === undefined) this.files.set(id, (existing = new Map()));
@@ -29,7 +35,22 @@ export class MemorySandboxes {
     };
     const port: SandboxPort = {
       id: `memory:${id}`,
-      root: "/home/user",
+      root: kind === "linux" ? "/workspace" : "/home/user",
+      ...(kind === "linux"
+        ? {
+            git: {
+              clone: async ({ repo, branch, dir }) => {
+                this.gitCalls.push(`clone ${repo} ${branch} -> ${dir}`);
+                files().set(`${dir}/.git/HEAD`, new TextEncoder().encode("ref"));
+                await this.onGit?.("clone", id);
+              },
+              push: async ({ dir, branch }) => {
+                this.gitCalls.push(`push ${branch} from ${dir}`);
+                await this.onGit?.("push", id);
+              },
+            },
+          }
+        : {}),
       exec: async (command, options) => {
         const call = { sandboxId: id, command, ...options };
         this.calls.push(call);
@@ -46,7 +67,7 @@ export class MemorySandboxes {
         const bytes = files().get(path);
         if (bytes !== undefined) return { kind: "file", size: bytes.byteLength, mtimeMs: 1 };
         const isDirectory = [...files().keys()].some((file) => file.startsWith(`${path}/`));
-        return isDirectory || path === "/home/user"
+        return isDirectory || path === "/home/user" || path === "/workspace"
           ? { kind: "directory", size: 0, mtimeMs: 1 }
           : null;
       },

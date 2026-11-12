@@ -21,6 +21,7 @@ import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import { decide } from "./github/decide.ts";
 import type { GitHubEvent } from "./github/webhook.ts";
 import { closeWorkItem, dispatchWorkItem } from "./workitems.ts";
+import { linuxSandboxes } from "./sandbox/linux.ts";
 import { nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { issueNimbusToken } from "@nimbus-sh/sdk/token";
@@ -182,7 +183,7 @@ export class Session extends DurableObject<Env> {
     if (current === null || current > fallback) await this.ctx.storage.setAlarm(fallback);
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
-    const sandboxes = nimbusSandboxes({
+    const nimbus = nimbusSandboxes({
       // The service binding routes the request; the host only has to parse.
       endpoint: "https://nimbus.internal",
       fetch: (input, init) => this.env.NIMBUS.fetch(input, init),
@@ -192,6 +193,8 @@ export class Session extends DurableObject<Env> {
           { tn: NIMBUS_TENANT, sub: NIMBUS_SUBJECT },
         ),
     });
+    const linux = linuxSandboxes(this.env.LINUX_SANDBOX);
+    const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
     const github = this.#github();
     const agent = createAgent({
       mainModel: openrouterModel(this.env.MAIN_MODEL),

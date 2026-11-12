@@ -22,6 +22,13 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   request and replies with the link, or with one question when the worker commits nothing. One work item per issue:
   a later mention reaches the same worker, sandbox and branch and updates the same pull request. Closing the issue or
   the pull request ends the work item and releases its sandbox.
+- **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
+  ports. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
+  [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet
+  access, Node, Python, Go, pnpm, bun and uv preinstalled, and `mise` for everything else. The repository's files live
+  in the sandbox object's storage and survive the container, which stops after ten idle minutes; dependency folders
+  such as `node_modules` stay on the container's disk and are reinstalled after a stop. Clone and push run in the
+  Worker, so the GitHub token never enters the container.
 - **Guard.** Subagents run without approval prompts, so a denylist blocks dangerous `bash` calls (sudo, `rm -rf /`,
   `git push`, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its SQLite
@@ -37,6 +44,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
+- [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox
+  Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
 - [`nimbus/`](nimbus): the Nimbus sandbox Worker, deployed separately and reached through a service binding.
 
 ## Configuration
@@ -66,7 +75,9 @@ pnpm dev
 
 ## Deploy
 
-Both Workers need the Workers Paid plan (Nimbus uses Worker Loader and facets).
+Both Workers need the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers).
+Deploying the agent Worker builds `sandbox/Dockerfile`, so Docker must be running. The container backend of
+`@cloudflare/computer` is experimental; its package version and the `computerd` image tag in the Dockerfile must match.
 
 ```sh
 CLOUDFLARE_ACCOUNT_ID=<id> NIMBUS_JWT_SECRET=<hex> nimbus/deploy.sh   # sandbox Worker
@@ -97,6 +108,7 @@ Then put Cloudflare Access in front of the agent Worker:
    baseBranch: main
    maxConcurrent: 1
    dryRun: true # record work items only; set false when you trust it
+   sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
    rules:
      - { label: agent-ok, action: work } # allowed users' comments trigger work without a mention
      - { label: no-agent, action: ignore } # never act on these

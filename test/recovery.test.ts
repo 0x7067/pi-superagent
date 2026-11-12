@@ -123,7 +123,12 @@ describe("session recovery", () => {
 
   it("re-arms a persisted scheduled instruction after eviction and submits it from the alarm", async () => {
     const stub = env.SESSIONS.getByName("scheduled-instruction-recovery");
-    const runAt = Date.now() + 1_500;
+    // Start the Session first: loading the Worker takes seconds on a cold runner, and the deadline must still be
+    // ahead when the alarm is read.
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+    });
+    const runAt = Date.now() + 3_000;
     await seed(stub, (harness) =>
       harness.commit(
         (tx) =>
