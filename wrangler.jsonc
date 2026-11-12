@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "pi-durable-cloudflare-do",
+  "name": "pi-superagent",
   "main": "src/index.ts",
   "compatibility_date": "2026-09-23",
   "durable_objects": {
@@ -10,6 +10,19 @@
         "class_name": "Session",
       },
     ],
+  },
+  "services": [
+    // The Nimbus sandbox Worker (see nimbus/), where subagent tools run.
+    { "binding": "NIMBUS", "service": "pi-superagent-nimbus" },
+  ],
+  "vars": {
+    // OpenRouter model ids; z-ai/glm-5.3-flash is the cheaper alternative.
+    "MAIN_MODEL": "deepseek/deepseek-v4.1-flash-1017",
+    "WORKER_MODEL": "deepseek/deepseek-v4.1-flash-1017",
+    // Cloudflare Access in front of the chat: the team domain (name.cloudflareaccess.com) and the application's
+    // audience tag. Empty until Access is set up; the admin token is then the only way in.
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
   },
   "exports": {
     "Session": {

@@ -1,0 +1,521 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Message } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  type FauxResponseStep,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import {
+  type Conversation,
+  Harness,
+  MemoryStorage,
+  type Storage,
+} from "@earendil-works/pi-durable";
+import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { describe, expect, it } from "vitest";
+import { createChatHarnessOptions } from "../src/chat.ts";
+import { Subagents } from "../src/subagents.ts";
+import { MemorySandboxes } from "./memory-sandbox.ts";
+
+const context = BACKGROUND_CONTEXT;
+const model = { provider: "faux", modelId: "faux-1" };
+
+const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+  fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
+
+const textOf = (message: Message | undefined): string => {
+  if (message === undefined) return "";
+  if (typeof message.content === "string") return message.content;
+  return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+};
+
+/** The request's newest message that is not a prompt change: what the model is answering. */
+const latest = (messages: readonly Message[]): Message =>
+  messages.findLast((message) => (message.role as string) !== "system")!;
+
+/** One scripted model for the main agent and its subagents: `route` answers by the newest message. */
+async function open(
+  route: (
+    last: { role: string; text: string },
+    messages: readonly Message[],
+  ) => ReturnType<typeof say>,
+  options: {
+    maxSubagents?: number;
+    storage?: Storage;
+    sandboxes?: MemorySandboxes;
+    progressThrottleMs?: number;
+    existing?: boolean;
+  } = {},
+) {
+  const faux = fauxProvider();
+  const step: FauxResponseStep = (request) => {
+    const last = latest(request.messages);
+    return route({ role: last.role, text: textOf(last) }, request.messages);
+  };
+  faux.setResponses(Array.from({ length: 80 }, () => step));
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const sandboxes = options.sandboxes ?? new MemorySandboxes();
+  const harness = await Harness.open(
+    options.storage ?? new MemoryStorage(),
+    {
+      ...createChatHarnessOptions({
+        mainModel: model,
+        workerModel: model,
+        sessionKey: "test",
+        sandboxes: sandboxes.provider,
+        ...(options.maxSubagents === undefined ? {} : { maxSubagents: options.maxSubagents }),
+        ...(options.progressThrottleMs === undefined
+          ? {}
+          : { progressThrottleMs: options.progressThrottleMs }),
+      }),
+      models,
+    },
+    context,
+  );
+  // A reopened storage already holds the main conversation: the first ownerless one.
+  const main =
+    options.existing === true
+      ? (await harness.conversation(
+          (await harness.commit((tx) => tx.scanConversations({}, 1), context)).items[0]!.id,
+          context,
+        ))!
+      : await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
+  return { harness, main, sandboxes };
+}
+
+async function ask(conversation: Conversation, content: string): Promise<void> {
+  const settled = await (
+    await conversation.submit({ type: "input", content }, context)
+  ).wait(context);
+  expect(settled.status).toBe("done");
+}
+
+async function until(check: () => Promise<boolean>, what: string): Promise<void> {
+  for (let tries = 0; tries < 500; tries++) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`Timed out waiting for ${what}`);
+}
+
+const agents = async (harness: Harness, main: Conversation) =>
+  (await harness.snapshot(Subagents, main.id, context))?.agents ?? {};
+
+/** Text of every message the main agent's model can see, oldest first. */
+async function mainTranscript(harness: Harness, main: Conversation): Promise<string[]> {
+  const page = await harness.commit(
+    (tx) => tx.scanEntries({ conversationId: main.id }, 200),
+    context,
+  );
+  return page.items
+    .toReversed()
+    .flatMap((entry) => entry.model ?? [])
+    .map((message) => `${message.role}: ${textOf(message)}`);
+}
+
+const settle = async (harness: Harness, main: Conversation, ids: readonly string[]) => {
+  await until(
+    async () => {
+      const records = await agents(harness, main);
+      return ids.every((id) => !["queued", "running"].includes(records[id]?.state ?? "queued"));
+    },
+    `subagents ${ids.join(", ")} to finish`,
+  );
+  await harness.waitForIdle(context);
+};
+
+describe("background subagents", () => {
+  it("runs a subagent in its own sandbox and wakes the main agent with only its result", async () => {
+    const { harness, main, sandboxes } = await open(({ role, text }) => {
+      if (text.includes("Write the report")) {
+        return call("subagent_spawn", { task: "Create report.md saying hello", label: "writer" });
+      }
+      if (role === "toolResult" && text.startsWith("Spawned")) return say("Started the writer.");
+      if (text.includes("Create report.md")) {
+        return call("write", { path: "report.md", content: "hello\n" });
+      }
+      if (role === "toolResult") return say("Wrote report.md with the greeting.");
+      if (text.startsWith("[subagent sa1 · writer] done")) return say("The writer finished.");
+      return say("?");
+    });
+    try {
+      await ask(main, "Write the report in the background");
+      // The main agent answered before the subagent finished: it did not wait for it.
+      expect((await mainTranscript(harness, main)).at(-1)).toBe("assistant: Started the writer.");
+
+      await settle(harness, main, ["sa1"]);
+
+      const record = (await agents(harness, main)).sa1!;
+      expect(record).toMatchObject({ state: "done", result: "Wrote report.md with the greeting." });
+      const transcript = await mainTranscript(harness, main);
+      expect(transcript.slice(-2)).toEqual([
+        "user: [subagent sa1 · writer] done:\nWrote report.md with the greeting.\nFull log: subagent_result id=sa1 log=true",
+        "assistant: The writer finished.",
+      ]);
+      // The subagent's task prompt and tool calls stay out of the main agent's context.
+      expect(transcript.join("\n")).not.toContain("hello");
+      // It worked in its own sandbox, which is released once it is done.
+      expect(sandboxes.destroyed).toEqual([record.sandboxId]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("writes the subagent's file into the sandbox assigned to its conversation", async () => {
+    const sandboxes = new MemorySandboxes();
+    const written: string[] = [];
+    const original = sandboxes.provider;
+    const { harness, main } = await open(
+      ({ role, text }) => {
+        if (text.includes("go")) return call("subagent_spawn", { task: "Create a.txt" });
+        if (role === "toolResult" && text.startsWith("Spawned")) return say("ok");
+        if (text.includes("Create a.txt"))
+          return call("write", { path: "src/a.txt", content: "A" });
+        if (role === "toolResult") {
+          written.push(...[...sandboxes.files.values()].flatMap((files) => [...files.keys()]));
+          return say("done");
+        }
+        return say("noted");
+      },
+      { sandboxes },
+    );
+    expect(sandboxes.provider).toBe(original);
+    try {
+      await ask(main, "go");
+      await settle(harness, main, ["sa1"]);
+      expect(written).toEqual(["/home/user/src/a.txt"]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("blocks a denied command before it reaches the sandbox", async () => {
+    const results: string[] = [];
+    const { harness, main, sandboxes } = await open(({ role, text }) => {
+      if (text.includes("go"))
+        return call("subagent_spawn", { task: "Publish the branch", label: "pusher" });
+      if (role === "toolResult" && text.startsWith("Spawned")) return say("ok");
+      if (text.startsWith("[subagent")) return say("noted");
+      if (text.includes("Publish the branch"))
+        return call("bash", { command: "git push origin main" });
+      if (role === "toolResult") {
+        results.push(text);
+        return say("I could not push.");
+      }
+      return say("noted");
+    });
+    try {
+      await ask(main, "go");
+      await settle(harness, main, ["sa1"]);
+      expect(results).toHaveLength(1);
+      expect(results[0]).toContain(
+        "Tool call blocked: superagent guard: git push (the harness pushes your commits)",
+      );
+      expect(sandboxes.calls).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("delivers a blocked report as a question that wakes the main agent, and steers the subagent with the answer", async () => {
+    const { harness, main } = await open(({ role, text }) => {
+      if (text.includes("Pick a database"))
+        return call("subagent_spawn", { task: "Choose the database", label: "db" });
+      if (role === "toolResult" && text.startsWith("Spawned")) return say("Asked db.");
+      if (text.includes("Choose the database")) {
+        return call("report_to_parent", {
+          status: "blocked",
+          summary: "Two options fit.",
+          question: "Postgres or SQLite?",
+        });
+      }
+      if (role === "toolResult" && text === "Reported to main agent.")
+        return say("Waiting for the decision.");
+      if (text.startsWith("[subagent sa1 · db] blocked"))
+        return say("db needs a decision: Postgres or SQLite?");
+      if (text.startsWith("[subagent sa1 · db] done")) return say("db is waiting.");
+      return say("noted");
+    });
+    try {
+      await ask(main, "Pick a database");
+      await settle(harness, main, ["sa1"]);
+
+      const transcript = await mainTranscript(harness, main);
+      expect(transcript).toContain(
+        "user: [subagent sa1 · db] blocked: Two options fit.\nQuestion for you: Postgres or SQLite?",
+      );
+      expect(transcript).toContain("assistant: db needs a decision: Postgres or SQLite?");
+      expect((await agents(harness, main)).sa1!.reports).toMatchObject([
+        { status: "blocked", summary: "Two options fit.", question: "Postgres or SQLite?" },
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("adds a progress report to the main agent's context without starting a turn, and holds a second one inside the throttle window", async () => {
+    let reports = 0;
+    const { harness, main } = await open(({ role, text }) => {
+      if (text.includes("Index the repo"))
+        return call("subagent_spawn", { task: "Index everything", label: "indexer" });
+      if (role === "toolResult" && text.startsWith("Spawned")) return say("Indexing.");
+      if (text.includes("Index everything") || (role === "toolResult" && reports < 2)) {
+        reports++;
+        return call("report_to_parent", { status: "progress", summary: `step ${reports}` });
+      }
+      if (role === "toolResult") return say("Indexed.");
+      if (text.startsWith("[subagent sa1 · indexer] done")) return say("Index ready.");
+      return say("unexpected turn");
+    });
+    try {
+      await ask(main, "Index the repo");
+      await settle(harness, main, ["sa1"]);
+
+      const transcript = await mainTranscript(harness, main);
+      // The first progress report is in context; no turn answered it, and the second was held.
+      expect(transcript).toContain("user: [subagent sa1 · indexer] progress: step 1");
+      expect(transcript.join("\n")).not.toContain("progress: step 2");
+      expect(transcript.join("\n")).not.toContain("unexpected turn");
+      expect((await agents(harness, main)).sa1!.reports.map((report) => report.summary)).toEqual([
+        "step 1",
+        "step 2",
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("queues subagents past the concurrency cap and starts the next when one finishes", async () => {
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const sandboxes = new MemorySandboxes();
+    // The first subagent's command holds its slot until released.
+    sandboxes.run = async () => {
+      started.resolve();
+      await release.promise;
+      return { exitCode: 0, stdout: "ok\n", stderr: "" };
+    };
+    const { harness, main } = await open(
+      ({ role, text }) => {
+        if (text.includes("Review both")) {
+          return fauxAssistantMessage(
+            [
+              fauxToolCall("subagent_spawn", { task: "Check file one", label: "first" }),
+              fauxToolCall("subagent_spawn", { task: "Check file two", label: "second" }),
+            ],
+            { stopReason: "toolUse" },
+          );
+        }
+        if (role === "toolResult" && text.startsWith("Spawned")) return say("Both dispatched.");
+        if (text.startsWith("[subagent")) return say("noted");
+        if (text.includes("Check file one")) return call("bash", { command: "npm test" });
+        if (role === "toolResult") return say("First reviewed.");
+        if (text.includes("Check file two")) return say("Second reviewed.");
+        return say("noted");
+      },
+      { maxSubagents: 1, sandboxes },
+    );
+    const states = async () =>
+      Object.values(await agents(harness, main)).map((record) => record.state);
+    try {
+      await ask(main, "Review both files");
+      await started.promise;
+      expect(await states()).toEqual(["running", "queued"]);
+
+      release.resolve();
+      await settle(harness, main, ["sa1", "sa2"]);
+      expect(await states()).toEqual(["done", "done"]);
+      expect(Object.values(await agents(harness, main)).map((record) => record.result)).toEqual([
+        "First reviewed.",
+        "Second reviewed.",
+      ]);
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("stops a running subagent without reporting a result", async () => {
+    const started = Promise.withResolvers<void>();
+    const sandboxes = new MemorySandboxes();
+    sandboxes.run = () => {
+      started.resolve();
+      return new Promise(() => {});
+    };
+    const { harness, main } = await open(
+      ({ role, text }) => {
+        if (text.includes("Start a long job"))
+          return call("subagent_spawn", { task: "Run the long job", label: "job" });
+        if (text.includes("Cancel it")) return call("subagent_stop", { id: "sa1" });
+        if (role === "toolResult" && text.startsWith("Spawned")) return say("Started.");
+        if (role === "toolResult" && text.startsWith("Stopped")) return say("Cancelled.");
+        if (text.includes("Run the long job")) return call("bash", { command: "sleep 600" });
+        return say("unexpected turn");
+      },
+      { sandboxes },
+    );
+    try {
+      await ask(main, "Start a long job");
+      await started.promise;
+      await ask(main, "Cancel it");
+      await until(
+        async () => sandboxes.destroyed.length === 1,
+        "the stopped subagent's sandbox to be destroyed",
+      );
+      await harness.waitForIdle(context);
+
+      expect((await agents(harness, main)).sa1!.state).toBe("stopped");
+      const transcript = (await mainTranscript(harness, main)).join("\n");
+      expect(transcript).not.toContain("[subagent sa1");
+      expect(transcript).not.toContain("unexpected turn");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("reads a subagent's result and its transcript tail on demand", async () => {
+    const outputs: string[] = [];
+    const { harness, main } = await open(({ role, text }) => {
+      if (text.includes("in the background"))
+        return call("subagent_spawn", { task: "Summarize the changelog", label: "sum" });
+      if (role === "toolResult" && text.startsWith("Spawned")) return say("Started.");
+      if (text === "Summarize the changelog") return call("bash", { command: "cat CHANGELOG.md" });
+      if (text.startsWith("[subagent sa1 · sum] done")) return say("Summary is in.");
+      if (text.includes("Show the result")) return call("subagent_result", { id: "sa1" });
+      if (text.includes("Show the log")) return call("subagent_result", { id: "sa1", log: true });
+      if (role === "toolResult" && text.startsWith("ok")) return say("Three releases this month.");
+      if (role === "toolResult") {
+        outputs.push(text);
+        return say("Shown.");
+      }
+      return say("noted");
+    });
+    try {
+      await ask(main, "Summarize the changelog in the background");
+      await settle(harness, main, ["sa1"]);
+      await ask(main, "Show the result");
+      await ask(main, "Show the log");
+
+      expect(outputs).toEqual([
+        "Three releases this month.",
+        '[tool] bash {"command":"cat CHANGELOG.md"}\n[assistant] Three releases this month.',
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("delivers the newest held progress report once the throttle window passes", async () => {
+    const release = Promise.withResolvers<void>();
+    const holding = Promise.withResolvers<void>();
+    const sandboxes = new MemorySandboxes();
+    sandboxes.run = async () => {
+      holding.resolve();
+      await release.promise;
+      return { exitCode: 0, stdout: "ok\n", stderr: "" };
+    };
+    let reports = 0;
+    const { harness, main } = await open(
+      ({ role, text }) => {
+        if (text.includes("Index the repo"))
+          return call("subagent_spawn", { task: "Index everything", label: "indexer" });
+        if (role === "toolResult" && text.startsWith("Spawned")) return say("Indexing.");
+        if (text.startsWith("[subagent")) return say("Index ready.");
+        if (text === "Index everything" || (role === "toolResult" && reports < 3)) {
+          reports++;
+          return call("report_to_parent", { status: "progress", summary: `step ${reports}` });
+        }
+        if (role === "toolResult" && text === "Reported to main agent.")
+          return call("bash", { command: "npm run index" });
+        return say("Indexed.");
+      },
+      { sandboxes, progressThrottleMs: 40 },
+    );
+    try {
+      await ask(main, "Index the repo");
+      await holding.promise;
+      await until(async () => {
+        // Sleeps are woken by the host: here, as an alarm would.
+        harness.resume();
+        return (await mainTranscript(harness, main)).some((line) =>
+          line.includes("progress: step 3"),
+        );
+      }, "the held progress report");
+
+      const transcript = (await mainTranscript(harness, main)).join("\n");
+      expect(transcript).toContain("[subagent sa1 · indexer] progress: step 1");
+      // Step 2 was superseded by step 3 while held.
+      expect(transcript).not.toContain("progress: step 2");
+      release.resolve();
+      await settle(harness, main, ["sa1"]);
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("finishes a subagent and reports it once after the process restarts mid-run", async () => {
+    const sandboxes = new MemorySandboxes();
+    const holding = Promise.withResolvers<void>();
+    sandboxes.run = () => {
+      holding.resolve();
+      return new Promise(() => {});
+    };
+    const route = ({ role, text }: { role: string; text: string }) => {
+      if (text.includes("Fix the test"))
+        return call("subagent_spawn", { task: "Repair the flaky test", label: "fixer" });
+      if (role === "toolResult" && text.startsWith("Spawned")) return say("Dispatched.");
+      if (text.startsWith("[subagent")) return say("The fixer is done.");
+      if (text === "Repair the flaky test") return call("bash", { command: "npm test" });
+      // After the restart the model is told its command was interrupted, and finishes.
+      if (role === "toolResult") return say("Repaired after an interrupted run.");
+      return say("noted");
+    };
+    // A Durable Object's SQLite outlives the harness that wrote it, as it outlives an evicted instance.
+    await runInDurableObject(
+      env.SESSIONS.getByName("subagent-restart"),
+      async (_instance, state) => {
+        // Let the Session finish opening its own harness before writing beside it.
+        await state.blockConcurrencyWhile(async () => {});
+        const first = await open(route, {
+          storage: await openDurableObjectSqliteStorage(state.storage),
+          sandboxes,
+        });
+        await ask(first.main, "Fix the test in the background");
+        await holding.promise;
+        // The process dies while the subagent's command runs.
+        await first.harness.close(context);
+
+        sandboxes.run = () => ({ exitCode: 0, stdout: "ok\n", stderr: "" });
+        const second = await open(route, {
+          storage: await openDurableObjectSqliteStorage(state.storage),
+          sandboxes,
+          existing: true,
+        });
+        try {
+          second.harness.resume();
+          await settle(second.harness, second.main, ["sa1"]);
+
+          expect((await agents(second.harness, second.main)).sa1).toMatchObject({
+            state: "done",
+            result: "Repaired after an interrupted run.",
+          });
+          const reports = (await mainTranscript(second.harness, second.main)).filter((line) =>
+            line.startsWith("user: [subagent sa1 · fixer] done"),
+          );
+          expect(reports).toHaveLength(1);
+          expect(Object.keys(await agents(second.harness, second.main))).toEqual(["sa1"]);
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
+  });
+});
