@@ -23,6 +23,11 @@
         "name": "LINUX_SANDBOX",
         "class_name": "LinuxSandbox",
       },
+      {
+        // The list of sessions the landing page shows.
+        "name": "SESSION_INDEX",
+        "class_name": "SessionIndex",
+      },
     ],
   },
   "services": [
@@ -47,6 +52,10 @@
       "storage": "sqlite",
     },
     "LinuxSandbox": {
+      "type": "durable-object",
+      "storage": "sqlite",
+    },
+    "SessionIndex": {
       "type": "durable-object",
       "storage": "sqlite",
     },

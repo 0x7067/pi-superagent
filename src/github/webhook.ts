@@ -101,4 +101,13 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
 }
 
 /** Name of the session that holds a repository's work items. */
-export const repoSessionName = (repo: string): string => `repo:${repo.toLowerCase()}`;
+export const REPO_SESSION_PREFIX = "repo:";
+
+/**
+ * Session id the chat uses for the served repository's session. That session's real name holds a slash, which a
+ * path segment cannot carry.
+ */
+export const REPO_SESSION_ID = "repo";
+
+export const repoSessionName = (repo: string): string =>
+  `${REPO_SESSION_PREFIX}${repo.toLowerCase()}`;

@@ -19,7 +19,8 @@ import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, openrouterModel } from 
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import { decide } from "./github/decide.ts";
-import type { GitHubEvent } from "./github/webhook.ts";
+import { REPO_SESSION_ID, REPO_SESSION_PREFIX, type GitHubEvent } from "./github/webhook.ts";
+import { sessionIndex, sessionTitle } from "./session-index.ts";
 import {
   closeWorkItem,
   dispatchWorkItem,
@@ -585,6 +586,7 @@ export class Session extends DurableObject<Env> {
       }
       case "prompt.submit": {
         this.#setTyping(socket, false);
+        await this.#listPrompt(command.content);
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
@@ -614,6 +616,22 @@ export class Session extends DurableObject<Env> {
         });
         return;
       }
+    }
+  }
+
+  /** Keeps the session list current: this session was used now, and its first prompt names it. */
+  async #listPrompt(content: string): Promise<void> {
+    const name = this.ctx.id.name;
+    if (name === undefined) return;
+    try {
+      await sessionIndex(this.env).touch(
+        name.startsWith(REPO_SESSION_PREFIX) ? REPO_SESSION_ID : name,
+        Date.now(),
+        sessionTitle(content),
+      );
+    } catch (error) {
+      // The list is a convenience; a prompt goes through without it.
+      reportError("Session list update failed", error);
     }
   }
 

@@ -1,20 +1,19 @@
 import { authorize } from "./auth.ts";
-import { parseEvent, repoSessionName, verifySignature } from "./github/webhook.ts";
+import { parseEvent, REPO_SESSION_ID, repoSessionName, verifySignature } from "./github/webhook.ts";
+import { sessionIndex } from "./session-index.ts";
 
 export { Session } from "./session.ts";
 export { LinuxSandbox } from "./sandbox/linux.ts";
+export { SessionIndex } from "./session-index.ts";
 // The container of a Linux sandbox reaches its workspace through this entrypoint.
 export { WorkspaceProxy } from "@cloudflare/computer";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
 
+const repoSessionTitle = (repo: string): string => `GitHub work on ${repo}`;
+
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
-/**
- * Session id the chat uses for the served repository's session. That session's real name holds a slash, which a
- * path segment cannot carry.
- */
-const REPO_SESSION_ID = "repo";
 
 /** `Env` types each var as the literal in wrangler.jsonc; a deployment sets the repository it serves. */
 type WorkerEnv = Omit<Env, "GITHUB_REPO"> & { readonly GITHUB_REPO: string };
@@ -53,20 +52,25 @@ export default {
     if (!authorization.ok) return json({ error: authorization.reason }, 401);
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
+      if (request.method === "GET") {
+        const index = sessionIndex(env);
+        let sessions = await index.list();
+        // The served repository's session exists from the first delivery on; list it before anyone opens it.
+        if (env.GITHUB_REPO !== "" && !sessions.some(({ id }) => id === REPO_SESSION_ID)) {
+          await index.touch(REPO_SESSION_ID, Date.now(), repoSessionTitle(env.GITHUB_REPO));
+          sessions = await index.list();
+        }
+        return json(
+          { sessions: sessions.map((session) => ({ ...session, url: `/sessions/${session.id}` })) },
+          200,
+        );
+      }
       if (request.method !== "POST") {
-        return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
+        return json({ error: "Method not allowed" }, 405, { Allow: "GET, POST" });
       }
       const sessionId = crypto.randomUUID();
+      await sessionIndex(env).touch(sessionId, Date.now());
       return json({ sessionId, url: `/sessions/${sessionId}` }, 201);
-    }
-
-    // Lets the chat offer the repository's session, where its GitHub work items run.
-    if (url.pathname === "/api/repository") {
-      if (request.method !== "GET") {
-        return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
-      }
-      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
-      return json({ repo: env.GITHUB_REPO, url: `/sessions/${REPO_SESSION_ID}` }, 200);
     }
 
     const sessionMatch = sessionSocketRoute.exec(url.pathname);
@@ -78,9 +82,12 @@ export default {
         return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
       }
       if (sessionMatch[1] !== REPO_SESSION_ID) {
+        // Opening a session lists it, so one made before the list existed appears once it is used again.
+        await sessionIndex(env).touch(sessionMatch[1], Date.now());
         return env.SESSIONS.getByName(sessionMatch[1]).fetch(request);
       }
       if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      await sessionIndex(env).touch(REPO_SESSION_ID, Date.now(), repoSessionTitle(env.GITHUB_REPO));
       return env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(request);
     }
 
