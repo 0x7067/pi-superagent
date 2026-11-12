@@ -96,29 +96,34 @@ export async function handleSlack(
       },
       config,
     );
-  const first = judge();
-  if (!first.act) {
-    if (first.reason === `author ${login} not in allow list`) {
+  const text = unowned ? event.text.trim() : withoutMentions(event.text);
+  if (text === "") return "ignored: no request";
+  // A thread an item owns takes the message as a follow-up, whatever issue it names.
+  const number = mention && !threadOwned ? namedIssue(text) : undefined;
+  // Read before the decision, which needs the issue's labels; this read answers nobody.
+  const found = number === undefined ? undefined : await github.issue(number);
+  const existing = found ?? undefined;
+  // The one decision of this message, as a GitHub comment on the issue gets it.
+  const decision = judge(
+    number === undefined || existing === undefined
+      ? undefined
+      : { number, title: existing.title, labels: existing.labels },
+  );
+  if (!decision.act) {
+    if (decision.reason === `author ${login} not in allow list`) {
       if (!mention) return "ignored: author not allowed";
       await explain("not-allowed");
       return "refused: user not allowed";
     }
-    return `skipped: ${first.reason}`;
+    return `skipped: ${decision.reason}`;
   }
   if (unowned) {
-    const note = { channel: event.channel, ts: event.ts, text: event.text.trim() };
-    if (note.text === "") return "ignored: no request";
-    return `triage: ${await proposeSlackMessage(harness, workItems, note, context)}`;
+    return `triage: ${await proposeSlackMessage(harness, workItems, { channel: event.channel, ts: event.ts, text }, context)}`;
   }
-  const text = withoutMentions(event.text);
-  if (text === "") return "ignored: no request";
-  // A thread an item owns takes the message as a follow-up, whatever issue it names.
-  const number = mention && !threadOwned ? namedIssue(text) : undefined;
   let issue: { number: number; title: string } | undefined;
-  let allowedBy = first.allowedBy;
   if (number !== undefined) {
-    const found = await github.issue(number);
-    if (found === null || found.pullRequest) {
+    // Only a person the decision accepted is answered.
+    if (found === null || found?.pullRequest === true) {
       const refusal =
         found === null
           ? { key: "issue-not-found", text: `Issue #${number} was not found in ${config.repo}.` }
@@ -134,11 +139,9 @@ export async function handleSlack(
       });
       return `refused: ${refusal.key}`;
     }
-    const decision = judge({ number, title: found.title, labels: found.labels });
-    if (!decision.act) return `skipped: ${decision.reason}`;
-    allowedBy = decision.allowedBy;
-    issue = { number, title: found.title };
+    if (existing !== undefined) issue = { number, title: existing.title };
   }
+  const allowedBy = decision.allowedBy;
   return dispatchSlack(
     harness,
     workItems,

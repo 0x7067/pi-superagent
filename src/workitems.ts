@@ -1058,6 +1058,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   context,
                 );
               }
+              runtime.report(
+                new Error(
+                  `Slack reply given up after ${MAX_REPLY_ATTEMPTS + 1} tries: item ${itemName(item)}, thread ${slackThread.channel}/${slackThread.ts}`,
+                ),
+              );
             }
             if (sent) {
               // Recorded at once, so a rerun of this phase skips the read.

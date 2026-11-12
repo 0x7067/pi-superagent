@@ -165,10 +165,19 @@ class FakeSlack implements SlackPort {
   /** Slack threads as a read sees them: the keys of the replies already in each. */
   readonly threads: Array<{ channel: string; threadTs: string; key: string }> = [];
   postMessage: SlackPort["postMessage"] = async (args) => {
+    this.postAttempts++;
+    if (this.failPosts > 0) {
+      this.failPosts--;
+      throw new Error("Slack is down");
+    }
     this.posts.push(args);
     this.threads.push({ channel: args.channel, threadTs: args.threadTs, key: args.key });
     return `${this.posts.length}.0`;
   };
+  /** Posts that fail before one goes out. */
+  failPosts = 0;
+  /** Posts attempted, failed or not. */
+  postAttempts = 0;
   /** Reads that fail before one answers, as Slack does when it is down. */
   failReads = 0;
   repliedKeys: SlackPort["repliedKeys"] = async ({ channel, threadTs }) => {
@@ -2352,6 +2361,44 @@ describe("Slack requests judged as GitHub comments are", () => {
       harness.resume();
       await settle(harness, "c1");
       expect(w.slack.posts).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("posts no reply for an ignored issue's mention from a stranger, as a GitHub comment gets none", async () => {
+    const w = world();
+    w.github.issues.set(12, "Crash on start");
+    w.github.issueLabels.set(12, ["no-agent"]);
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      expect(await slackEvent(named({ user: "U2" }), rules())).toBe("skipped: ignored by rule");
+      expect(
+        decide(trigger({ issue: 12, author: "dave", labels: ["no-agent"] }), rules()),
+      ).toMatchObject({ act: false, reason: "ignored by rule" });
+      expect(w.slack.posts).toEqual([]);
+      expect((await harness.snapshot(WorkItems, context))?.items ?? {}).toEqual({});
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives up on a reply after its tries run out, records none, and ends the step", async () => {
+    const w = world();
+    let now = 1_800_000_000_000;
+    const { harness, slackEvent } = await open(fixer, w, new MemoryStorage(), false, () => now);
+    try {
+      w.slack.failPosts = 100;
+      await slackEvent(mention(), rules());
+      for (let round = 0; round < 8; round++) {
+        await drain(harness);
+        now += 120_000;
+        harness.resume();
+      }
+      await settle(harness, "c1");
+      expect(w.slack.postAttempts).toBe(6);
+      expect(w.slack.posts).toEqual([]);
+      expect((await item(harness, "c1"))?.slackReplied).toBeUndefined();
     } finally {
       await harness.close(context);
     }
