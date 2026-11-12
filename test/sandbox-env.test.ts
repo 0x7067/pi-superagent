@@ -40,11 +40,9 @@ describe("sandbox execution environment", () => {
     await env.writeFile("dir/a.txt", "x", context);
 
     const missing = await env.readTextFile("nope.txt", context);
-    expect(missing.ok).toBe(false);
-    if (!missing.ok) expect(missing.error.code).toBe("not_found");
+    expect(missing).toMatchObject({ ok: false, error: { code: "not_found" } });
     const directory = await env.readTextFile("dir", context);
-    expect(directory.ok).toBe(false);
-    if (!directory.ok) expect(directory.error.code).toBe("is_directory");
+    expect(directory).toMatchObject({ ok: false, error: { code: "is_directory" } });
   });
 
   it("reads a byte range and scans lines through a binary reader", async () => {
@@ -97,8 +95,7 @@ describe("sandbox execution environment", () => {
 
     const result = await env.exec("sleep 5", { timeout: 1 }, context);
 
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.code).toBe("timeout");
+    expect(result).toMatchObject({ ok: false, error: { code: "timeout" } });
   });
 
   it("quotes an argument vector into one shell command", async () => {

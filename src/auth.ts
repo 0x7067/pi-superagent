@@ -10,6 +10,9 @@ export type AuthEnv = {
   readonly ACCESS_AUD?: string;
 };
 
+/** A `fetch`-compatible function, so a caller can route or fake the request. */
+export type Fetch = typeof fetch;
+
 export type Authorization =
   | { readonly ok: true; readonly via: "off" | "token" | "access" }
   | { readonly ok: false; readonly reason: string };
@@ -53,7 +56,7 @@ export async function verifyAccessJwt(
   token: string,
   teamDomain: string,
   audience: string,
-  options: { readonly fetch?: typeof fetch; readonly now?: number } = {},
+  options: { readonly fetch?: Fetch; readonly now?: number } = {},
 ): Promise<Authorization> {
   const parts = token.split(".");
   if (parts.length !== 3) return { ok: false, reason: "malformed Access token" };
@@ -110,7 +113,7 @@ export async function verifyAccessJwt(
 export async function authorize(
   request: Request,
   env: AuthEnv,
-  options: { readonly fetch?: typeof fetch; readonly now?: number } = {},
+  options: { readonly fetch?: Fetch; readonly now?: number } = {},
 ): Promise<Authorization> {
   if (env.AUTH === "off") return { ok: true, via: "off" };
 

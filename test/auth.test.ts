@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authorize } from "../src/auth.ts";
+import { authorize, type Fetch } from "../src/auth.ts";
 
 const TEAM = "team.cloudflareaccess.com";
 const AUD = "aud-tag";
@@ -41,7 +41,7 @@ async function accessIssuer() {
     );
     return `${body}.${encode(signature)}`;
   };
-  const certs: typeof fetch = async (input) => {
+  const certs: Fetch = async (input) => {
     expect(String(input)).toBe(`https://${TEAM}/cdn-cgi/access/certs`);
     return Response.json({ keys: [jwk] });
   };
