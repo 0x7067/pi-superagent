@@ -1,0 +1,587 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-12T21:50:32Z",
+  "title": "Design System: pi-superagent",
+  "extensions": {
+    "colorMeta": {
+      "ground": {
+        "role": "surface",
+        "displayName": "Lime-wash Blue Ground",
+        "canonical": "oklch(96.8% 0.014 245)",
+        "tonalRamp": [
+          "oklch(15% 0.005 245)",
+          "oklch(26.4% 0.009 245)",
+          "oklch(37.9% 0.012 245)",
+          "oklch(49.3% 0.014 245)",
+          "oklch(60.7% 0.014 245)",
+          "oklch(72.1% 0.012 245)",
+          "oklch(83.6% 0.009 245)",
+          "oklch(95% 0.005 245)"
+        ],
+        "darkCanonical": "oklch(20% 0.05 264)"
+      },
+      "paper": {
+        "role": "surface",
+        "displayName": "Pale Paper",
+        "canonical": "oklch(99.2% 0.005 245)",
+        "tonalRamp": [
+          "oklch(15% 0.002 245)",
+          "oklch(26.4% 0.003 245)",
+          "oklch(37.9% 0.004 245)",
+          "oklch(49.3% 0.005 245)",
+          "oklch(60.7% 0.005 245)",
+          "oklch(72.1% 0.004 245)",
+          "oklch(83.6% 0.003 245)",
+          "oklch(95% 0.002 245)"
+        ],
+        "darkCanonical": "oklch(24.5% 0.055 264)"
+      },
+      "ink": {
+        "role": "text",
+        "displayName": "Deep Ink Blue",
+        "canonical": "oklch(24% 0.055 262)",
+        "tonalRamp": [
+          "oklch(15% 0.019 262)",
+          "oklch(26.4% 0.035 262)",
+          "oklch(37.9% 0.047 262)",
+          "oklch(49.3% 0.054 262)",
+          "oklch(60.7% 0.054 262)",
+          "oklch(72.1% 0.047 262)",
+          "oklch(83.6% 0.035 262)",
+          "oklch(95% 0.019 262)"
+        ],
+        "darkCanonical": "oklch(95.5% 0.012 250)"
+      },
+      "ink-soft": {
+        "role": "text",
+        "displayName": "Soft Slate Ink",
+        "canonical": "oklch(43% 0.05 260)",
+        "tonalRamp": [
+          "oklch(15% 0.017 260)",
+          "oklch(26.4% 0.032 260)",
+          "oklch(37.9% 0.043 260)",
+          "oklch(49.3% 0.049 260)",
+          "oklch(60.7% 0.049 260)",
+          "oklch(72.1% 0.043 260)",
+          "oklch(83.6% 0.032 260)",
+          "oklch(95% 0.018 260)"
+        ],
+        "darkCanonical": "oklch(77% 0.035 255)"
+      },
+      "line": {
+        "role": "border",
+        "displayName": "Hairline Blue",
+        "canonical": "oklch(87% 0.025 250)",
+        "tonalRamp": [
+          "oklch(15% 0.009 250)",
+          "oklch(26.4% 0.016 250)",
+          "oklch(37.9% 0.021 250)",
+          "oklch(49.3% 0.025 250)",
+          "oklch(60.7% 0.025 250)",
+          "oklch(72.1% 0.021 250)",
+          "oklch(83.6% 0.016 250)",
+          "oklch(95% 0.009 250)"
+        ],
+        "darkCanonical": "oklch(34% 0.06 262)"
+      },
+      "line-strong": {
+        "role": "border",
+        "displayName": "Field Blue Stroke",
+        "canonical": "oklch(76% 0.04 252)",
+        "tonalRamp": [
+          "oklch(15% 0.014 252)",
+          "oklch(26.4% 0.025 252)",
+          "oklch(37.9% 0.034 252)",
+          "oklch(49.3% 0.039 252)",
+          "oklch(60.7% 0.039 252)",
+          "oklch(72.1% 0.034 252)",
+          "oklch(83.6% 0.025 252)",
+          "oklch(95% 0.014 252)"
+        ],
+        "darkCanonical": "oklch(46% 0.08 260)"
+      },
+      "azure": {
+        "role": "accent",
+        "displayName": "Lapis Azure",
+        "canonical": "oklch(46% 0.18 258)",
+        "tonalRamp": [
+          "oklch(15% 0.063 258)",
+          "oklch(26.4% 0.114 258)",
+          "oklch(37.9% 0.154 258)",
+          "oklch(49.3% 0.177 258)",
+          "oklch(60.7% 0.177 258)",
+          "oklch(72.1% 0.154 258)",
+          "oklch(83.6% 0.114 258)",
+          "oklch(95% 0.063 258)"
+        ],
+        "darkCanonical": "oklch(80% 0.11 245)"
+      },
+      "azure-deep": {
+        "role": "accent",
+        "displayName": "Pressed Azure",
+        "canonical": "oklch(41% 0.18 258)",
+        "tonalRamp": [
+          "oklch(15% 0.063 258)",
+          "oklch(26.4% 0.114 258)",
+          "oklch(37.9% 0.154 258)",
+          "oklch(49.3% 0.177 258)",
+          "oklch(60.7% 0.177 258)",
+          "oklch(72.1% 0.154 258)",
+          "oklch(83.6% 0.114 258)",
+          "oklch(95% 0.063 258)"
+        ],
+        "darkCanonical": "oklch(75% 0.11 245)"
+      },
+      "azure-wash": {
+        "role": "accent",
+        "displayName": "Azure Wash",
+        "canonical": "oklch(94.5% 0.04 250)",
+        "tonalRamp": [
+          "oklch(15% 0.014 250)",
+          "oklch(26.4% 0.025 250)",
+          "oklch(37.9% 0.034 250)",
+          "oklch(49.3% 0.039 250)",
+          "oklch(60.7% 0.039 250)",
+          "oklch(72.1% 0.034 250)",
+          "oklch(83.6% 0.025 250)",
+          "oklch(95% 0.014 250)"
+        ],
+        "darkCanonical": "oklch(30% 0.07 262)"
+      },
+      "on-azure": {
+        "role": "on-accent",
+        "displayName": "Azure Ink",
+        "canonical": "oklch(98.5% 0.01 250)",
+        "tonalRamp": [
+          "oklch(15% 0.003 250)",
+          "oklch(26.4% 0.006 250)",
+          "oklch(37.9% 0.009 250)",
+          "oklch(49.3% 0.01 250)",
+          "oklch(60.7% 0.01 250)",
+          "oklch(72.1% 0.009 250)",
+          "oklch(83.6% 0.006 250)",
+          "oklch(95% 0.004 250)"
+        ],
+        "darkCanonical": "oklch(20% 0.05 264)"
+      },
+      "focus": {
+        "role": "focus",
+        "displayName": "Focus Azure",
+        "canonical": "oklch(46% 0.2 258)",
+        "tonalRamp": [
+          "oklch(15% 0.07 258)",
+          "oklch(26.4% 0.126 258)",
+          "oklch(37.9% 0.172 258)",
+          "oklch(49.3% 0.197 258)",
+          "oklch(60.7% 0.197 258)",
+          "oklch(72.1% 0.172 258)",
+          "oklch(83.6% 0.126 258)",
+          "oklch(95% 0.07 258)"
+        ],
+        "darkCanonical": "oklch(86% 0.1 230)"
+      },
+      "lapis": {
+        "role": "shell",
+        "displayName": "Lapis Shell",
+        "canonical": "oklch(32% 0.13 265)",
+        "tonalRamp": [
+          "oklch(15% 0.045 265)",
+          "oklch(26.4% 0.082 265)",
+          "oklch(37.9% 0.112 265)",
+          "oklch(49.3% 0.128 265)",
+          "oklch(60.7% 0.128 265)",
+          "oklch(72.1% 0.112 265)",
+          "oklch(83.6% 0.082 265)",
+          "oklch(95% 0.046 265)"
+        ],
+        "darkCanonical": "oklch(26% 0.1 266)"
+      },
+      "lapis-raised": {
+        "role": "shell",
+        "displayName": "Raised Lapis",
+        "canonical": "oklch(38% 0.14 264)",
+        "tonalRamp": [
+          "oklch(15% 0.049 264)",
+          "oklch(26.4% 0.088 264)",
+          "oklch(37.9% 0.12 264)",
+          "oklch(49.3% 0.138 264)",
+          "oklch(60.7% 0.138 264)",
+          "oklch(72.1% 0.12 264)",
+          "oklch(83.6% 0.088 264)",
+          "oklch(95% 0.049 264)"
+        ],
+        "darkCanonical": "oklch(33% 0.12 265)"
+      },
+      "lapis-line": {
+        "role": "shell",
+        "displayName": "Lapis Seam",
+        "canonical": "oklch(46% 0.1 262)",
+        "tonalRamp": [
+          "oklch(15% 0.035 262)",
+          "oklch(26.4% 0.063 262)",
+          "oklch(37.9% 0.086 262)",
+          "oklch(49.3% 0.098 262)",
+          "oklch(60.7% 0.098 262)",
+          "oklch(72.1% 0.086 262)",
+          "oklch(83.6% 0.063 262)",
+          "oklch(95% 0.035 262)"
+        ],
+        "darkCanonical": "oklch(40% 0.1 264)"
+      },
+      "on-lapis": {
+        "role": "on-shell",
+        "displayName": "Lapis Paper",
+        "canonical": "oklch(97% 0.014 250)",
+        "tonalRamp": [
+          "oklch(15% 0.005 250)",
+          "oklch(26.4% 0.009 250)",
+          "oklch(37.9% 0.012 250)",
+          "oklch(49.3% 0.014 250)",
+          "oklch(60.7% 0.014 250)",
+          "oklch(72.1% 0.012 250)",
+          "oklch(83.6% 0.009 250)",
+          "oklch(95% 0.005 250)"
+        ]
+      },
+      "on-lapis-soft": {
+        "role": "on-shell",
+        "displayName": "Lapis Mist",
+        "canonical": "oklch(84% 0.05 255)",
+        "tonalRamp": [
+          "oklch(15% 0.017 255)",
+          "oklch(26.4% 0.032 255)",
+          "oklch(37.9% 0.043 255)",
+          "oklch(49.3% 0.049 255)",
+          "oklch(60.7% 0.049 255)",
+          "oklch(72.1% 0.043 255)",
+          "oklch(83.6% 0.032 255)",
+          "oklch(95% 0.018 255)"
+        ]
+      },
+      "focus-on-lapis": {
+        "role": "focus",
+        "displayName": "Lapis Focus",
+        "canonical": "oklch(90% 0.09 225)",
+        "tonalRamp": [
+          "oklch(15% 0.032 225)",
+          "oklch(26.4% 0.057 225)",
+          "oklch(37.9% 0.077 225)",
+          "oklch(49.3% 0.089 225)",
+          "oklch(60.7% 0.089 225)",
+          "oklch(72.1% 0.077 225)",
+          "oklch(83.6% 0.057 225)",
+          "oklch(95% 0.032 225)"
+        ]
+      },
+      "gold": {
+        "role": "waiting",
+        "displayName": "Tessera Gold",
+        "canonical": "oklch(82.5% 0.162 86)",
+        "tonalRamp": [
+          "oklch(15% 0.057 86)",
+          "oklch(26.4% 0.102 86)",
+          "oklch(37.9% 0.139 86)",
+          "oklch(49.3% 0.159 86)",
+          "oklch(60.7% 0.159 86)",
+          "oklch(72.1% 0.139 86)",
+          "oklch(83.6% 0.102 86)",
+          "oklch(95% 0.057 86)"
+        ]
+      },
+      "gold-ink": {
+        "role": "on-waiting",
+        "displayName": "Gold Ink",
+        "canonical": "oklch(25% 0.06 70)",
+        "tonalRamp": [
+          "oklch(15% 0.021 70)",
+          "oklch(26.4% 0.038 70)",
+          "oklch(37.9% 0.051 70)",
+          "oklch(49.3% 0.059 70)",
+          "oklch(60.7% 0.059 70)",
+          "oklch(72.1% 0.051 70)",
+          "oklch(83.6% 0.038 70)",
+          "oklch(95% 0.021 70)"
+        ]
+      },
+      "gold-text": {
+        "role": "waiting-text",
+        "displayName": "Gold Word",
+        "canonical": "oklch(45% 0.11 72)",
+        "tonalRamp": [
+          "oklch(15% 0.038 72)",
+          "oklch(26.4% 0.07 72)",
+          "oklch(37.9% 0.094 72)",
+          "oklch(49.3% 0.108 72)",
+          "oklch(60.7% 0.108 72)",
+          "oklch(72.1% 0.094 72)",
+          "oklch(83.6% 0.07 72)",
+          "oklch(95% 0.039 72)"
+        ],
+        "darkCanonical": "oklch(84% 0.15 88)"
+      },
+      "rose": {
+        "role": "lost",
+        "displayName": "Disconnect Rose",
+        "canonical": "oklch(50% 0.2 20)",
+        "tonalRamp": [
+          "oklch(15% 0.07 20)",
+          "oklch(26.4% 0.126 20)",
+          "oklch(37.9% 0.172 20)",
+          "oklch(49.3% 0.197 20)",
+          "oklch(60.7% 0.197 20)",
+          "oklch(72.1% 0.172 20)",
+          "oklch(83.6% 0.126 20)",
+          "oklch(95% 0.07 20)"
+        ],
+        "darkCanonical": "oklch(76% 0.15 20)"
+      },
+      "rose-wash": {
+        "role": "lost",
+        "displayName": "Rose Wash",
+        "canonical": "oklch(94.5% 0.04 20)",
+        "tonalRamp": [
+          "oklch(15% 0.014 20)",
+          "oklch(26.4% 0.025 20)",
+          "oklch(37.9% 0.034 20)",
+          "oklch(49.3% 0.039 20)",
+          "oklch(60.7% 0.039 20)",
+          "oklch(72.1% 0.034 20)",
+          "oklch(83.6% 0.025 20)",
+          "oklch(95% 0.014 20)"
+        ],
+        "darkCanonical": "oklch(28% 0.07 20)"
+      },
+      "rose-band": {
+        "role": "lost",
+        "displayName": "Hatched Rose Band",
+        "canonical": "oklch(38% 0.15 20)",
+        "tonalRamp": [
+          "oklch(15% 0.052 20)",
+          "oklch(26.4% 0.095 20)",
+          "oklch(37.9% 0.129 20)",
+          "oklch(49.3% 0.148 20)",
+          "oklch(60.7% 0.148 20)",
+          "oklch(72.1% 0.129 20)",
+          "oklch(83.6% 0.095 20)",
+          "oklch(95% 0.053 20)"
+        ]
+      },
+      "on-rose": {
+        "role": "on-lost",
+        "displayName": "Rose Paper",
+        "canonical": "oklch(98% 0.01 20)",
+        "tonalRamp": [
+          "oklch(15% 0.003 20)",
+          "oklch(26.4% 0.006 20)",
+          "oklch(37.9% 0.009 20)",
+          "oklch(49.3% 0.01 20)",
+          "oklch(60.7% 0.01 20)",
+          "oklch(72.1% 0.009 20)",
+          "oklch(83.6% 0.006 20)",
+          "oklch(95% 0.004 20)"
+        ]
+      },
+      "moss": {
+        "role": "status",
+        "displayName": "Settled Moss",
+        "canonical": "oklch(45% 0.11 160)",
+        "tonalRamp": [
+          "oklch(15% 0.038 160)",
+          "oklch(26.4% 0.07 160)",
+          "oklch(37.9% 0.094 160)",
+          "oklch(49.3% 0.108 160)",
+          "oklch(60.7% 0.108 160)",
+          "oklch(72.1% 0.094 160)",
+          "oklch(83.6% 0.07 160)",
+          "oklch(95% 0.039 160)"
+        ],
+        "darkCanonical": "oklch(76% 0.13 160)"
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The landing and join page title only; 2.5rem at most."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "The open conversation's title in the header."
+      },
+      "statement": {
+        "displayName": "Bottom Line",
+        "purpose": "The one sentence in the band that says what waits for a person; the page's first read."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Activity and page section headings."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Transcript text, prompt and descriptions; lines held to about 68ch."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Rail group headings, status words, counts and small facts; no uppercase."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Tool names, arguments and output only."
+      }
+    },
+    "shadows": [
+      {
+        "name": "overlay",
+        "value": "0 1px 2px oklch(24% 0.06 262 / 0.1), 0 6px 18px oklch(24% 0.06 262 / 0.08)",
+        "darkValue": "0 1px 2px oklch(10% 0.05 264 / 0.5), 0 8px 24px oklch(10% 0.05 264 / 0.35)",
+        "purpose": "Only the Activity panel when it floats as a sheet below 75rem. No resting shadow on any surface."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Every state change and arrival."
+      },
+      {
+        "name": "tone-shift",
+        "value": "0.4s ease-out",
+        "purpose": "Band colour when the waiting tone changes."
+      },
+      {
+        "name": "state",
+        "value": "0.15s",
+        "purpose": "Button and row colour changes."
+      },
+      {
+        "name": "settle",
+        "value": "0.32s ease-out, scale 0.55 to 1",
+        "purpose": "A status tile or proposal arriving. Off under reduced motion."
+      },
+      {
+        "name": "arrive",
+        "value": "0.24s ease-out, rise 0.375rem",
+        "purpose": "A transcript message arriving. Off under reduced motion."
+      },
+      {
+        "name": "breathe",
+        "value": "1.8s ease-in-out infinite, opacity 1 to 0.45",
+        "purpose": "A running tile only. Off under reduced motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "narrow",
+        "value": "75rem",
+        "purpose": "Below it the Activity panel becomes an overlay sheet."
+      },
+      {
+        "name": "phone",
+        "value": "60rem",
+        "purpose": "Below it the band stacks, the rail becomes a sheet behind a Work switch, and the prompt bar stacks."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one action a screen offers: start, send, create. Azure fill, ink-on-azure text.",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">Send</button>",
+      "css": ".ds-btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:2.5rem;padding:0 16px;border:1px solid var(--azure, oklch(46% 0.18 258));border-radius:3px;background:var(--azure, oklch(46% 0.18 258));color:var(--on-azure, oklch(98.5% 0.01 250));font:600 1rem/1.2 var(--font, system-ui, sans-serif);cursor:pointer;transition:background-color .15s,transform .15s cubic-bezier(.16,1,.3,1)}.ds-btn-primary:hover{background:oklch(from var(--azure, oklch(46% 0.18 258)) calc(l - 0.05) c h)}.ds-btn-primary:active{transform:translateY(1px)}.ds-btn-primary:focus-visible{outline:3px solid var(--focus, oklch(46% 0.2 258));outline-offset:2px;border-radius:2px}"
+    },
+    {
+      "name": "Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Every secondary action: Copy link, New conversation, Activity. Transparent, hairline edge.",
+      "html": "<button class=\"ds-btn-quiet\" type=\"button\">Copy link</button>",
+      "css": ".ds-btn-quiet{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:2.5rem;padding:0 16px;border:1px solid var(--line-strong, oklch(76% 0.04 252));border-radius:3px;background:transparent;color:var(--ink, oklch(24% 0.055 262));font:600 1rem/1.2 var(--font, system-ui, sans-serif);cursor:pointer}.ds-btn-quiet:hover{background:var(--azure-wash, oklch(94.5% 0.04 250));border-color:var(--azure, oklch(46% 0.18 258))}.ds-btn-quiet:focus-visible{outline:3px solid var(--focus, oklch(46% 0.2 258));outline-offset:2px;border-radius:2px}"
+    },
+    {
+      "name": "Waiting Tile",
+      "kind": "chip",
+      "refersTo": "status-tile-waiting",
+      "description": "A work item that waits for a person: a gold square tile with a glyph shape and a word.",
+      "html": "<span class=\"ds-status ds-status--waits\"><svg class=\"ds-tile\" viewBox=\"0 0 12 12\" aria-hidden=\"true\" focusable=\"false\"><rect width=\"12\" height=\"12\" rx=\"1.5\"/><path d=\"M3 2.5h6v4.2H6.6L4.8 9v-2.3H3z\" fill=\"currentColor\"/></svg>Needs you</span>",
+      "css": ".ds-status{display:inline-flex;align-items:center;gap:6px;font:600 .8125rem/1.2 var(--font, system-ui, sans-serif);white-space:nowrap}.ds-tile{width:18px;height:18px;flex:none}.ds-tile rect{fill:var(--gold, oklch(82.5% 0.162 86))}.ds-tile path{stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}.ds-status--waits{color:var(--gold-text, oklch(45% 0.11 72))}.ds-status--waits .ds-tile{color:var(--gold-ink, oklch(25% 0.06 70))}"
+    },
+    {
+      "name": "Person Mark",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "A teammate as a 3 by 3 mirrored mosaic in a hue that is never gold. Set --person-hue inline per name.",
+      "html": "<span class=\"ds-person\" style=\"--person-hue:250\"><svg class=\"ds-person-mark\" viewBox=\"0 0 3 3\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"0\" y=\"0\" width=\"1\" height=\"1\"/><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"/><rect x=\"1\" y=\"1\" width=\"1\" height=\"1\"/><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"/><rect x=\"2\" y=\"2\" width=\"1\" height=\"1\"/></svg>Ana</span>",
+      "css": ".ds-person{display:inline-flex;align-items:center;gap:6px}.ds-person-mark{width:20px;height:20px;padding:1px;border-radius:2px;shape-rendering:crispEdges;background:oklch(50% 0.1 var(--person-hue, 250) / 0.2)}.ds-person-mark rect{fill:oklch(50% 0.15 var(--person-hue, 250))}"
+    },
+    {
+      "name": "Work Row",
+      "kind": "nav",
+      "refersTo": "",
+      "description": "A conversation or work item in the lapis rail. The open row takes a raised lapis fill and an inset ring.",
+      "html": "<a class=\"ds-row\" href=\"#\" aria-current=\"page\">Fix the flaky export test</a>",
+      "css": ".ds-row{display:block;padding:8px 12px;border-radius:3px;color:var(--on-lapis, oklch(97% 0.014 250));font-weight:560;line-height:1.3;text-decoration:none;overflow-wrap:anywhere}.ds-row:hover{background:oklch(100% 0 0 / 0.07)}.ds-row[aria-current=\"page\"]{background:var(--lapis-raised, oklch(38% 0.14 264));box-shadow:inset 0 0 0 1px var(--on-lapis-soft, oklch(84% 0.05 255));font-weight:700}.ds-row:focus-visible{outline:3px solid var(--focus-on-lapis, oklch(90% 0.09 225));outline-offset:-3px}"
+    },
+    {
+      "name": "Prompt Field",
+      "kind": "input",
+      "refersTo": "",
+      "description": "The message field at the foot of a conversation. Ground fill, hairline stroke, square-ish corners.",
+      "html": "<textarea class=\"ds-field\" placeholder=\"Message the agent\"></textarea>",
+      "css": ".ds-field{inline-size:100%;min-height:3.5rem;max-height:12rem;padding:10px 12px;background:var(--ground, oklch(96.8% 0.014 245));color:var(--ink, oklch(24% 0.055 262));border:1px solid var(--line-strong, oklch(76% 0.04 252));border-radius:3px;font:inherit;resize:vertical}.ds-field::placeholder{color:var(--ink-soft, oklch(43% 0.05 260))}.ds-field:focus-visible{outline:3px solid var(--focus, oklch(46% 0.2 258));outline-offset:2px}"
+    },
+    {
+      "name": "Own Message",
+      "kind": "card",
+      "refersTo": "",
+      "description": "The reader's own message: azure wash, aligned right, capped at 38rem.",
+      "html": "<article class=\"ds-message ds-message--own\"><p>Ship it once the check is green.</p></article>",
+      "css": ".ds-message{max-inline-size:38rem;padding:12px 16px;border:1px solid transparent;border-radius:4px;font:400 1rem/1.5 var(--font, system-ui, sans-serif)}.ds-message p{margin:0;max-inline-size:68ch;overflow-wrap:anywhere}.ds-message--own{margin-inline-start:auto;background:var(--azure-wash, oklch(94.5% 0.04 250));border-color:color-mix(in oklch, var(--azure, oklch(46% 0.18 258)) 35%, transparent)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Lapis Apse",
+    "overview": "A mosaic dedication. The shell is lapis azure and the ground is pale blue. Gold tesserae are set only on what waits for a person; everything else sits on the blue. A person opens the page, reads one sentence, sees gold only where they are needed, answers, and leaves.",
+    "keyCharacteristics": [
+      "Lapis shell in both schemes: the band and the Work rail never change to grey.",
+      "Gold means waiting for a person, and nothing else.",
+      "Square tesserae are the only mark: status, person and product.",
+      "Every size is a multiple of 0.25rem.",
+      "Flat surfaces; depth comes from tone and a hairline, not from shadow."
+    ],
+    "rules": [
+      {
+        "name": "The Waits-Only Gold Rule",
+        "body": "Gold is spent only on what waits for a person (needs-human, failed, proposed, done): the band, the waiting tile, the waiting count and the proposal action. Its rarity is the signal.",
+        "section": "colors"
+      },
+      {
+        "name": "The Module Rule",
+        "body": "Every size, gap and padding is a multiple of 0.25rem (one module), so spacing reads as one rhythm.",
+        "section": "layout"
+      },
+      {
+        "name": "The Square Tessera Rule",
+        "body": "Marks are square tiles with corners of 1 to 2px. Status, person and product marks are squares, never circles or pills.",
+        "section": "shapes"
+      },
+      {
+        "name": "The Lapis Shell Rule",
+        "body": "The band, the Work rail and the landing band stay lapis in both schemes. Only a lost connection changes the band, to hatched rose.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do set gold only on a waiting item, the band in its waiting tone, the waiting count and the proposal action.",
+      "Do give every status a shape inside its square tile and a word, so no status relies on colour alone.",
+      "Do keep a person's mark hue outside the gold range (30 to 125 degrees).",
+      "Do size every dimension in multiples of 0.25rem."
+    ],
+    "donts": [
+      "Don't put gold on a control that starts or creates work when nothing waits for a person.",
+      "Don't add a resting drop shadow to a card, row or button.",
+      "Don't set gold as a fill under light text; ink sits on gold.",
+      "Don't load external fonts, images or network assets."
+    ]
+  }
+}
