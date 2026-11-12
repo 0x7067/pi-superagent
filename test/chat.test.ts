@@ -17,6 +17,7 @@ import { describe, expect, it } from "vitest";
 import { createChatHarnessOptions } from "../src/chat.ts";
 import { alarmOnceSettled } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
+import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
 import { MAX_CLIENT_FRAME_CHARACTERS, queuedInputs } from "../src/protocol.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
@@ -611,6 +612,58 @@ describe("chat application", () => {
       error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
     });
     await expect(closed).resolves.toMatchObject({ code: 1009 });
+  });
+
+  it("opens the served repository's session under the id `repo`", async () => {
+    const repo = `Acme/${uniqueName("widgets")}`;
+    const served = { ...env, GITHUB_REPO: repo };
+
+    const described = await worker.fetch(new Request("https://example.com/api/repository"), served);
+    expect(described.status).toBe(200);
+    await expect(described.json()).resolves.toEqual({ repo, url: "/sessions/repo" });
+
+    const response = await worker.fetch(
+      new Request(sessionSocketUrl("repo", "Alice", "repo-session-client"), {
+        headers: { Upgrade: "websocket" },
+      }),
+      served,
+    );
+    expect(response.status).toBe(101);
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    socket.send(JSON.stringify({ type: "conversation.create", requestId: "repo-session-create" }));
+    await messages.nextMatching<{ type: string; requestId?: string }>(
+      ({ type, requestId }) => type === "command.result" && requestId === "repo-session-create",
+    );
+    socket.close(1000, "test complete");
+
+    // The session GitHub deliveries reach now holds the conversation created through the chat.
+    const direct = await env.SESSIONS.getByName(repoSessionName(repo)).fetch(
+      sessionSocketUrl("ignored", "Bob", "repo-session-direct"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const directSocket = direct.webSocket!;
+    const directMessages = jsonMessages(directSocket);
+    directSocket.accept();
+    const snapshot = await directMessages.next<{
+      session: { conversations: Array<{ id: number }> };
+    }>();
+    expect(snapshot.session.conversations).toHaveLength(2);
+    directSocket.close(1000, "test complete");
+  });
+
+  it("offers no repository session while no repository is served", async () => {
+    const described = await worker.fetch(new Request("https://example.com/api/repository"), env);
+    expect(described.status).toBe(404);
+    await described.body?.cancel();
+
+    const response = await worker.fetch(
+      new Request("https://example.com/api/sessions/repo", { headers: { Upgrade: "websocket" } }),
+      env,
+    );
+    expect(response.status).toBe(404);
+    await response.body?.cancel();
   });
 
   it("requires a GET WebSocket upgrade on session socket routes", async () => {

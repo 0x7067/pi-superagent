@@ -99,3 +99,6 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
   }
   return { kind: "ignored", reason: `event ${name ?? "unknown"}.${String(action)}` };
 }
+
+/** Name of the session that holds a repository's work items. */
+export const repoSessionName = (repo: string): string => `repo:${repo.toLowerCase()}`;

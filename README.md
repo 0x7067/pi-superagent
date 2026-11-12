@@ -119,6 +119,9 @@ Then put Cloudflare Access in front of the agent Worker:
 4. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
    let `/api/github/webhook` through; the signature is its authentication.
 
+The chat's landing page then links to the repository's session at `/sessions/repo`: one conversation per work item,
+with the same transcript and Activity panel as any other session.
+
 ## Verify
 
 `pnpm test` runs the suite in workerd with a scripted model and an in-memory sandbox. For a deployed copy, follow
