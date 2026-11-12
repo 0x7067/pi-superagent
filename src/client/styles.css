@@ -1293,3 +1293,11 @@ textarea:focus-visible {
 .conversation-titlebar .copy-link {
   margin-inline-start: 0;
 }
+
+/* The work list is never hidden in the wide layout, whatever the disclosure says. */
+@media (width >= 44rem) {
+  .all-work::details-content {
+    content-visibility: visible;
+    display: block;
+  }
+}

@@ -332,12 +332,27 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
   };
 
   const alsoHere = activeConversationId === undefined ? [] : teammatesIn(activeConversationId);
-  const [allWorkOpen, setAllWorkOpen] = useState(
-    () => window.matchMedia("(width >= 44rem)").matches,
-  );
+  // Closed on phones, where its summary is the way in; always open once the window is wide.
+  const [allWorkOpen, setAllWorkOpen] = useState(false);
+  useLayoutEffect(() => {
+    const wide = window.matchMedia("(width >= 44rem)");
+    setAllWorkOpen(wide.matches);
+    const opensWhenWide = (event: MediaQueryListEvent): void => {
+      if (event.matches) setAllWorkOpen(true);
+    };
+    wide.addEventListener("change", opensWhenWide);
+    return () => wide.removeEventListener("change", opensWhenWide);
+  }, []);
   const [copied, setCopied] = useState<"copied" | "failed">();
   const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(copiedTimeoutRef.current), []);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(copiedTimeoutRef.current);
+    };
+  }, []);
   const copyLink = (): void => {
     if (activeConversationId === undefined) return;
     const url = new URL(window.location.href);
@@ -351,6 +366,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
       } catch {
         outcome = "failed";
       }
+      if (!mountedRef.current) return;
       setCopied(outcome);
       clearTimeout(copiedTimeoutRef.current);
       copiedTimeoutRef.current = setTimeout(() => setCopied(undefined), 2_000);
