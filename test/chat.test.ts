@@ -407,6 +407,47 @@ describe("chat application", () => {
     reopenedSocket.close(1000, "test complete");
   });
 
+  it("lists a created session, named by its first prompt and moved up by use", async () => {
+    type Listed = { id: string; url: string; title?: string; createdAt: number; activeAt: number };
+    const list = async (): Promise<Listed[]> => {
+      const response = await exports.default.fetch("https://example.com/api/sessions");
+      expect(response.status).toBe(200);
+      return (await response.json<{ sessions: Listed[] }>()).sessions;
+    };
+
+    const created = await exports.default.fetch("https://example.com/api/sessions", {
+      method: "POST",
+    });
+    const { sessionId } = await created.json<{ sessionId: string }>();
+    const fresh = (await list()).find(({ id }) => id === sessionId);
+    expect(fresh).toMatchObject({ id: sessionId, url: `/sessions/${sessionId}` });
+    expect(fresh?.title).toBeUndefined();
+
+    const response = await exports.default.fetch(
+      sessionSocketUrl(sessionId, "Alice", "session-list-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    for (const [requestId, content] of [
+      ["list-1", "  Plan the\n  release  "],
+      ["list-2", "and a second prompt"],
+    ]) {
+      socket.send(JSON.stringify({ type: "prompt.submit", requestId, conversationId: 1, content }));
+      await messages.nextMatching<{ type: string; requestId?: string }>(
+        (event) => event.type === "command.result" && event.requestId === requestId,
+      );
+    }
+    socket.close(1000, "test complete");
+
+    const used = (await list()).find(({ id }) => id === sessionId);
+    expect(used?.title).toBe("Plan the release");
+    expect(used!.activeAt).toBeGreaterThanOrEqual(fresh!.activeAt);
+    expect(used!.createdAt).toBe(fresh!.createdAt);
+  });
+
   it("creates an opaque session URL", async () => {
     const response = await exports.default.fetch("https://example.com/api/sessions", {
       method: "POST",
@@ -620,9 +661,11 @@ describe("chat application", () => {
     const repo = `Acme/${uniqueName("widgets")}`;
     const served = { ...env, GITHUB_REPO: repo };
 
-    const described = await worker.fetch(new Request("https://example.com/api/repository"), served);
-    expect(described.status).toBe(200);
-    await expect(described.json()).resolves.toEqual({ repo, url: "/sessions/repo" });
+    const listed = await worker.fetch(new Request("https://example.com/api/sessions"), served);
+    const { sessions } = await listed.json<{ sessions: Array<{ id: string; title?: string }> }>();
+    expect(sessions.find(({ id }) => id === "repo")?.title).toMatch(
+      /^GitHub work on Acme\/widgets/,
+    );
 
     const response = await worker.fetch(
       new Request(sessionSocketUrl("repo", "Alice", "repo-session-client"), {
@@ -698,10 +741,6 @@ describe("chat application", () => {
   });
 
   it("offers no repository session while no repository is served", async () => {
-    const described = await worker.fetch(new Request("https://example.com/api/repository"), env);
-    expect(described.status).toBe(404);
-    await described.body?.cancel();
-
     const response = await worker.fetch(
       new Request("https://example.com/api/sessions/repo", { headers: { Upgrade: "websocket" } }),
       env,
