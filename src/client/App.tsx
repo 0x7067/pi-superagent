@@ -15,7 +15,7 @@ export function App() {
   }
 
   return (
-    <main>
+    <main className="page">
       <h1>Page not found</h1>
       <p>
         <a href="/">Return to the landing page</a>
@@ -101,50 +101,52 @@ function LandingPage() {
   };
 
   return (
-    <main>
-      <header>
+    <main className="page">
+      <header className="page-header">
         <h1>pi-superagent</h1>
         <p>Chat with the agent, and watch the work it does on your repository.</p>
       </header>
-      <section aria-labelledby="create-session-heading">
-        <h2 id="create-session-heading">Start a session</h2>
-        <p>Create an isolated durable session, send messages, and fork its transcript.</p>
-        <form onSubmit={createSession}>
-          <p>
-            <label htmlFor="username">Display name</label>{" "}
-            <input
-              id="username"
-              name="username"
-              value={username}
-              maxLength={MAX_USERNAME_CHARACTERS}
-              autoComplete="nickname"
-              required
-              onChange={(event) => setUsername(event.currentTarget.value)}
-            />
-          </p>
-          <button type="submit" disabled={creating}>
-            {creating ? "Creating session…" : "Create session"}
-          </button>
-        </form>
-        {error === undefined ? null : <p role="alert">{error}</p>}
-      </section>
-      <section aria-labelledby="sessions-heading">
-        <h2 id="sessions-heading">Sessions</h2>
-        {sessions === undefined ? (
-          <p>Loading sessions…</p>
-        ) : sessions.length === 0 ? (
-          <p>No sessions yet.</p>
-        ) : (
-          <ul className="session-list">
-            {sessions.map((session) => (
-              <li key={session.id}>
-                <a href={session.url}>{session.title ?? "Untitled session"}</a>
-                <small>Last used {new Date(session.activeAt).toLocaleString()}</small>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <div className="page-columns">
+        <section className="page-card" aria-labelledby="create-session-heading">
+          <h2 id="create-session-heading">Start a session</h2>
+          <p>Create an isolated durable session, send messages, and fork its transcript.</p>
+          <form onSubmit={createSession}>
+            <div className="field">
+              <label htmlFor="username">Display name</label>
+              <input
+                id="username"
+                name="username"
+                value={username}
+                maxLength={MAX_USERNAME_CHARACTERS}
+                autoComplete="nickname"
+                required
+                onChange={(event) => setUsername(event.currentTarget.value)}
+              />
+            </div>
+            <button type="submit" disabled={creating}>
+              {creating ? "Creating session…" : "Create session"}
+            </button>
+          </form>
+          {error === undefined ? null : <p role="alert">{error}</p>}
+        </section>
+        <section className="page-list" aria-labelledby="sessions-heading">
+          <h2 id="sessions-heading">Sessions</h2>
+          {sessions === undefined ? (
+            <p>Loading sessions…</p>
+          ) : sessions.length === 0 ? (
+            <p>No sessions yet.</p>
+          ) : (
+            <ul className="session-list">
+              {sessions.map((session) => (
+                <li key={session.id}>
+                  <a href={session.url}>{session.title ?? "Untitled session"}</a>
+                  <small>Last used {new Date(session.activeAt).toLocaleString()}</small>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
     </main>
   );
 }
@@ -172,7 +174,7 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
   if (username !== undefined) return <ChatSession sessionId={sessionId} username={username} />;
   if (identifying) {
     return (
-      <main>
+      <main className="page">
         <p role="status">Opening session…</p>
       </main>
     );
@@ -189,16 +191,16 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
   };
 
   return (
-    <main>
-      <header>
+    <main className="page">
+      <header className="page-header">
         <h1>pi-superagent</h1>
         <p>Choose the name others in this session see you as.</p>
       </header>
-      <section aria-labelledby="join-session-heading">
+      <section className="page-card" aria-labelledby="join-session-heading">
         <h2 id="join-session-heading">Join session</h2>
         <form onSubmit={join}>
-          <p>
-            <label htmlFor="join-username">Display name</label>{" "}
+          <div className="field">
+            <label htmlFor="join-username">Display name</label>
             <input
               id="join-username"
               name="username"
@@ -209,7 +211,7 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
               required
               onChange={(event) => setDraft(event.currentTarget.value)}
             />
-          </p>
+          </div>
           <button type="submit">Join</button>
         </form>
         {error === undefined ? null : <p role="alert">{error}</p>}

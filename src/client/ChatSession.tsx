@@ -300,7 +300,7 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
           <p className="participant-name">
             Joining as <strong>{username}</strong>
           </p>
-          <p className="connection-status" role="status">
+          <p className="connection-status" role="status" data-status={session.status}>
             {statusLabel[session.status]}
           </p>
         </header>
@@ -309,6 +309,31 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
           <p className="session-error" role="alert">
             {session.error}
           </p>
+        )}
+
+        {proposals.length === 0 ? null : (
+          <section className="proposals" aria-labelledby="proposals-heading">
+            <h2 id="proposals-heading">Proposed</h2>
+            <ul>
+              {proposals.map((proposal) => (
+                <li key={proposal.id}>
+                  <strong>
+                    #{proposal.issue} {proposal.title}
+                  </strong>
+                  <p>{proposal.plan}</p>
+                  <button
+                    type="button"
+                    disabled={!isConnected || proposal.issue === undefined}
+                    onClick={() =>
+                      proposal.issue === undefined ? undefined : void startProposal(proposal.issue)
+                    }
+                  >
+                    Start
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
 
         <nav className="conversation-navigation" aria-labelledby="conversations-heading">
@@ -343,35 +368,11 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
             )}
           </div>
         </nav>
-        {proposals.length === 0 ? null : (
-          <section className="proposals" aria-labelledby="proposals-heading">
-            <h2 id="proposals-heading">Proposed</h2>
-            <ul>
-              {proposals.map((proposal) => (
-                <li key={proposal.id}>
-                  <strong>
-                    #{proposal.issue} {proposal.title}
-                  </strong>
-                  <p>{proposal.plan}</p>
-                  <button
-                    type="button"
-                    disabled={!isConnected || proposal.issue === undefined}
-                    onClick={() =>
-                      proposal.issue === undefined ? undefined : void startProposal(proposal.issue)
-                    }
-                  >
-                    Start
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
       </aside>
 
       <main className="conversation-view">
         <header className="conversation-header">
-          <div className="conversation-titlebar">
+          <div className="conversation-heading-row">
             <h2 ref={conversationHeadingRef} id="transcript-heading" tabIndex={-1}>
               {activeSummary === undefined
                 ? "Conversation"
@@ -392,20 +393,14 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
             <p className="work-item-links">
               <WorkItemStatus workItem={activeWorkItem} />
               {activeWorkItem.issue === undefined ? null : (
-                <>
-                  {" "}
-                  <a
-                    href={`https://github.com/${activeWorkItem.repo}/issues/${activeWorkItem.issue}`}
-                  >
-                    Issue #{activeWorkItem.issue}
-                  </a>
-                </>
+                <a
+                  href={`https://github.com/${activeWorkItem.repo}/issues/${activeWorkItem.issue}`}
+                >
+                  Issue #{activeWorkItem.issue}
+                </a>
               )}
               {activeWorkItem.prUrl === undefined ? null : (
-                <>
-                  {" · "}
-                  <a href={activeWorkItem.prUrl}>Pull request</a>
-                </>
+                <a href={activeWorkItem.prUrl}>Pull request</a>
               )}
             </p>
           )}
@@ -521,21 +516,21 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
         </section>
 
         <form className="prompt-bar" onSubmit={submit}>
-          <label className="visually-hidden" htmlFor="prompt">
-            Message
-          </label>
-          <textarea
-            id="prompt"
-            name="prompt"
-            rows={3}
-            maxLength={MAX_PROMPT_CHARACTERS}
-            value={draft}
-            placeholder="Send a message…"
-            onChange={(event) => updateDraft(event.currentTarget.value)}
-            onKeyDown={submitWithKeyboardShortcut}
-            aria-keyshortcuts="Meta+Enter Control+Enter"
-            disabled={!isConnected || activeConversationId === undefined}
-          />
+          <div className="prompt-field">
+            <label htmlFor="prompt">Message</label>
+            <textarea
+              id="prompt"
+              name="prompt"
+              rows={3}
+              maxLength={MAX_PROMPT_CHARACTERS}
+              value={draft}
+              placeholder="Send a message…"
+              onChange={(event) => updateDraft(event.currentTarget.value)}
+              onKeyDown={submitWithKeyboardShortcut}
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+              disabled={!isConnected || activeConversationId === undefined}
+            />
+          </div>
           <button type="submit" disabled={!canSubmit}>
             {submitting ? "Sending…" : "Send"}
           </button>
