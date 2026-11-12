@@ -582,9 +582,13 @@ export class Session extends DurableObject<Env> {
   ): Promise<void> {
     try {
       await this.#connectionOperations.run(socket, async () => {
-        this.#setTyping(socket, false);
-        await this.#stopView(socket);
-        this.#broadcastPeople(socket);
+        try {
+          this.#setTyping(socket, false);
+          await this.#stopView(socket);
+        } finally {
+          // Peers learn that this person left even when the cleanup fails.
+          this.#broadcastPeople(socket);
+        }
       });
     } catch (error) {
       reportError("Session WebSocket close failed", error);
@@ -597,9 +601,12 @@ export class Session extends DurableObject<Env> {
     try {
       await this.#connectionOperations.run(socket, async () => {
         reportError("Session WebSocket failed", error);
-        this.#setTyping(socket, false);
-        await this.#stopView(socket);
-        this.#broadcastPeople(socket);
+        try {
+          this.#setTyping(socket, false);
+          await this.#stopView(socket);
+        } finally {
+          this.#broadcastPeople(socket);
+        }
       });
     } catch (handlerError) {
       reportError("Session WebSocket error cleanup failed", handlerError);
