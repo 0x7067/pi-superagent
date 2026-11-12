@@ -20,6 +20,7 @@ import {
   queuedInputs,
   type ConnectionStatus,
   type ConversationSummary,
+  type WorkItemSummary,
   type QueuedInput,
   type ServerEvent,
 } from "../protocol.ts";
@@ -117,6 +118,7 @@ export interface SessionState {
   readonly activeConversationId?: number;
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
   readonly activity?: TaskGraph;
+  readonly workItems: readonly WorkItemSummary[];
   readonly error?: string;
 }
 
@@ -133,6 +135,7 @@ export const initialSessionState: SessionState = {
   status: "connecting",
   conversations: [],
   snapshots: {},
+  workItems: [],
 };
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
@@ -173,8 +176,11 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         conversations,
         activeConversationId,
         ...(event.session.activity === undefined ? {} : { activity: event.session.activity }),
+        workItems: event.session.workItems ?? [],
       };
     }
+    case "session.work-items":
+      return { ...state, workItems: event.workItems };
     case "conversation.created": {
       const conversations = [
         ...state.conversations.filter(({ id }) => id !== event.conversation.id),

@@ -11,6 +11,7 @@ import {
   Harness,
   type HarnessOptions,
   type InboxState,
+  ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
@@ -21,6 +22,7 @@ import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
 import { MAX_CLIENT_FRAME_CHARACTERS, queuedInputs } from "../src/protocol.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
+import { WorkItems } from "../src/workitems.ts";
 
 type ProtocolMessage = {
   readonly type?: string;
@@ -651,6 +653,48 @@ describe("chat application", () => {
     }>();
     expect(snapshot.session.conversations).toHaveLength(2);
     directSocket.close(1000, "test complete");
+  });
+
+  it("lists a session's work items with its conversations", async () => {
+    const sessionId = uniqueName("work-item-summaries");
+    await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).items[7] = {
+          issue: 7,
+          title: "Typo in README",
+          repo: "acme/widgets",
+          baseBranch: "main",
+          branch: "superagent/7",
+          conversationId: ROOT_CONVERSATION_ID,
+          sandboxId: "sandbox-7",
+          status: "done",
+          prepared: true,
+          prUrl: "https://github.com/acme/widgets/pull/8",
+          handled: [100],
+          pending: [],
+        };
+      }, BACKGROUND_CONTEXT),
+    );
+
+    const response = await exports.default.fetch(
+      sessionSocketUrl(sessionId, "Alice", "work-item-summaries-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const snapshot = await messages.next<{ session: { workItems?: unknown } }>();
+    expect(snapshot.session.workItems).toEqual([
+      {
+        conversationId: 1,
+        issue: 7,
+        title: "Typo in README",
+        repo: "acme/widgets",
+        status: "done",
+        prUrl: "https://github.com/acme/widgets/pull/8",
+      },
+    ]);
+    socket.close(1000, "test complete");
   });
 
   it("offers no repository session while no repository is served", async () => {

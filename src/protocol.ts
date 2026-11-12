@@ -94,6 +94,26 @@ export interface ConversationSummary {
   };
 }
 
+export const WORK_STATUSES = [
+  "queued",
+  "running",
+  "done",
+  "needs-human",
+  "failed",
+  "closed",
+] as const;
+export type WorkStatus = (typeof WORK_STATUSES)[number];
+
+/** What the chat shows of a GitHub work item: the issue behind one conversation. */
+export interface WorkItemSummary {
+  readonly conversationId: number;
+  readonly issue: number;
+  readonly title: string;
+  readonly repo: string;
+  readonly status: WorkStatus;
+  readonly prUrl?: string;
+}
+
 export type ClientCommand =
   | {
       readonly type: "presence.typing";
@@ -161,7 +181,14 @@ export type ServerEvent =
       readonly session: {
         readonly conversations: readonly ConversationSummary[];
         readonly activity?: TaskGraph;
+        /** Absent while the session holds no work item. */
+        readonly workItems?: readonly WorkItemSummary[];
       };
+    }
+  | {
+      /** The session's work items after one of them changed. */
+      readonly type: "session.work-items";
+      readonly workItems: readonly WorkItemSummary[];
     }
   | {
       readonly type: "conversation.created";
@@ -369,6 +396,32 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   return summary;
 };
 
+const isWorkStatus = (value: unknown): value is WorkStatus =>
+  WORK_STATUSES.some((status) => status === value);
+
+const parseWorkItems = (value: unknown): WorkItemSummary[] => {
+  if (!Array.isArray(value)) throw new Error("Work items payload is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.title !== "string" ||
+      typeof item.repo !== "string" ||
+      !isWorkStatus(item.status) ||
+      (item.prUrl !== undefined && typeof item.prUrl !== "string")
+    ) {
+      throw new Error("Work item is invalid");
+    }
+    return {
+      conversationId: requireId(item.conversationId, "workItem.conversationId"),
+      issue: requireId(item.issue, "workItem.issue"),
+      title: item.title,
+      repo: item.repo,
+      status: item.status,
+      ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
+    };
+  });
+};
+
 export function parseClientCommand(message: string): ClientCommand {
   let value: unknown;
   try {
@@ -471,9 +524,14 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.activity === undefined
             ? {}
             : { activity: parseTaskGraph(value.session.activity) }),
+          ...(value.session.workItems === undefined
+            ? {}
+            : { workItems: parseWorkItems(value.session.workItems) }),
         },
       };
     }
+    case "session.work-items":
+      return { type: value.type, workItems: parseWorkItems(value.workItems) };
     case "conversation.created":
       return { type: value.type, conversation: parseConversationSummary(value.conversation) };
     case "session.activity":
