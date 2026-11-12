@@ -382,6 +382,40 @@ describe("a worker that pushes for itself and gives up on its own", () => {
     }
   });
 
+  it("settles a held item whose automatic feedback queued while it worked, and a person then restarts it", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    let blocked = false;
+    const { harness, dispatch, feedback } = await open((last) => {
+      if (last.role === "user" && isReport(last.text)) return say("Noted.");
+      if (last.role === "user") {
+        prompts.push(last.text);
+        return blocked ? say("Stuck.\nBLOCKED: needs a decision") : fixer(last);
+      }
+      return fixer(last);
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      blocked = true;
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot another thing" }));
+      // The bot's review arrives before the worker gives up.
+      expect(await feedback(review("bot-1"))).toBe("continued");
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "needs-human", held: true, pending: [] });
+
+      blocked = false;
+      expect(await dispatch(trigger({ commentId: 102, body: "@widget-bot go on" }))).toBe(
+        "continued",
+      );
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "done" });
+      expect(prompts.at(-1)).toContain("go on");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("records failed, with one message and no retry, when the harness hits an error that is not transient", async () => {
     const w = world();
     const { harness, dispatch, feedback } = await open(fixer, w);

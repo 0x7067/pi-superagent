@@ -896,8 +896,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             await promote(tx, state);
             return done;
           }
-          if (reply.held === true) current.held = true;
-          else delete current.held;
+          if (reply.held === true) {
+            current.held = true;
+            // Automatic feedback that queued while the worker ran is recorded (its id is kept), not delivered; leaving it
+            // pending would send the item back to `take` with nothing to run.
+            current.pending = current.pending.filter((pending) => pending.auto !== true);
+          } else delete current.held;
           if (reply.error === undefined) delete current.error;
           else current.error = reply.error;
           if (reply.summary !== undefined) current.summary = reply.summary;
