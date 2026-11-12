@@ -34,7 +34,7 @@ export function App() {
   }
 
   return (
-    <main>
+    <main className="landing landing--notice">
       <h1>Page not found</h1>
       <p>
         <a href="/">Return to the landing page</a>
@@ -120,16 +120,16 @@ function LandingPage() {
   };
 
   return (
-    <main>
-      <header>
+    <main className="landing">
+      <header className="landing-cover">
         <h1>pi-superagent</h1>
         <p>Chat with the agent, and watch the work it does on your repository.</p>
       </header>
-      <section aria-labelledby="create-session-heading">
+      <section className="landing-start" aria-labelledby="create-session-heading">
         <h2 id="create-session-heading">Start a session</h2>
         <p>Create an isolated durable session, send messages, and fork its transcript.</p>
         <form onSubmit={createSession}>
-          <p>
+          <p className="field">
             <label htmlFor="username">Display name</label>{" "}
             <input
               id="username"
@@ -147,7 +147,7 @@ function LandingPage() {
         </form>
         {error === undefined ? null : <p role="alert">{error}</p>}
       </section>
-      <section aria-labelledby="sessions-heading">
+      <section className="landing-sessions" aria-labelledby="sessions-heading">
         <h2 id="sessions-heading">Sessions</h2>
         {sessions === undefined ? (
           <p>Loading sessions…</p>
@@ -191,7 +191,7 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
   if (username !== undefined) return <ChatSession sessionId={sessionId} username={username} />;
   if (identifying) {
     return (
-      <main>
+      <main className="landing landing--notice">
         <p role="status">Opening session…</p>
       </main>
     );
@@ -208,15 +208,15 @@ function ExistingSession({ sessionId }: { readonly sessionId: string }) {
   };
 
   return (
-    <main>
-      <header>
+    <main className="landing">
+      <header className="landing-cover">
         <h1>pi-superagent</h1>
         <p>Choose the name others in this session see you as.</p>
       </header>
-      <section aria-labelledby="join-session-heading">
+      <section className="landing-start" aria-labelledby="join-session-heading">
         <h2 id="join-session-heading">Join session</h2>
         <form onSubmit={join}>
-          <p>
+          <p className="field">
             <label htmlFor="join-username">Display name</label>{" "}
             <input
               id="join-username"

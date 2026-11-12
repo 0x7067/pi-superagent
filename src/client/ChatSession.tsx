@@ -53,6 +53,14 @@ const conversationLabel = (
   return `Conversation (id: ${id})`;
 };
 
+/** What waits for a person comes first; everything else keeps its order. */
+const waitingRank = (conversation: ConversationSummary, workItem?: WorkItemSummary): number => {
+  if (conversation.id === ROOT_CONVERSATION_ID) return 0;
+  if (workItem?.status === "needs-human") return 1;
+  if (workItem?.status === "failed") return 2;
+  return 3;
+};
+
 const statusLabel = {
   connecting: "Connecting",
   connected: "Connected",
@@ -83,6 +91,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
   const activityToggleRef = useRef<HTMLButtonElement | null>(null);
   const activityCloseRef = useRef<HTMLButtonElement | null>(null);
   const conversationHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const conversationListRef = useRef<HTMLDivElement | null>(null);
   const transcriptRef = useRef<HTMLElement | null>(null);
   const pinToLatestRef = useRef(true);
   const renderedConversationRef = useRef<number | undefined>(undefined);
@@ -111,6 +120,10 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
     }
     await session.submitPrompt(ROOT_CONVERSATION_ID, `Start work on issue #${issue}.`);
   };
+  const listedConversations = session.conversations.toSorted(
+    (left, right) =>
+      waitingRank(left, workItems.get(left.id)) - waitingRank(right, workItems.get(right.id)),
+  );
   const activeWorkItem =
     activeConversationId === undefined ? undefined : workItems.get(activeConversationId);
   const activityCount = Object.keys(session.activity?.tasks ?? {}).length;
@@ -205,6 +218,13 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
   });
 
   useEffect(() => () => stopAutoScroll(), []);
+
+  // Keep the open conversation's row in view in the list, which scrolls sideways on a phone.
+  useEffect(() => {
+    conversationListRef.current
+      ?.querySelector('a[aria-current="page"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeConversationId]);
 
   const openLinkedConversation = useEffectEvent(() => {
     const conversationId = conversationIdFromLocation() ?? ROOT_CONVERSATION_ID;
@@ -302,7 +322,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
           <p className="participant-name">
             Joining as <strong>{username}</strong>
           </p>
-          <p className="connection-status" role="status">
+          <p className={`connection-status connection-status--${session.status}`} role="status">
             {statusLabel[session.status]}
           </p>
         </header>
@@ -320,23 +340,25 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
               New conversation
             </button>
           </div>
-          <div className="conversation-list" tabIndex={0}>
+          <div ref={conversationListRef} className="conversation-list" tabIndex={0}>
             {session.conversations.length === 0 ? (
               <p className="conversation-list-empty">No conversations yet.</p>
             ) : (
               <ul>
-                {session.conversations.map((conversation) => (
+                {listedConversations.map((conversation) => (
                   <li key={conversation.id}>
                     <a
                       href={`?conversation=${conversation.id}`}
                       aria-current={conversation.id === activeConversationId ? "page" : undefined}
                       onClick={(event) => followConversationLink(event, conversation.id)}
                     >
-                      {conversationLabel(
-                        conversation,
-                        workItems.get(conversation.id),
-                        workItems.size > 0,
-                      )}
+                      <Label
+                        text={conversationLabel(
+                          conversation,
+                          workItems.get(conversation.id),
+                          workItems.size > 0,
+                        )}
+                      />
                     </a>
                     <WorkItemStatus workItem={workItems.get(conversation.id)} />
                   </li>
@@ -352,7 +374,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
               {proposals.map((proposal) => (
                 <li key={proposal.id}>
                   <strong>
-                    #{proposal.issue} {proposal.title}
+                    <span className="call-number">#{proposal.issue}</span> {proposal.title}
                   </strong>
                   <p>{proposal.plan}</p>
                   <button
@@ -375,9 +397,13 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
         <header className="conversation-header">
           <div className="conversation-titlebar">
             <h2 ref={conversationHeadingRef} id="transcript-heading" tabIndex={-1}>
-              {activeSummary === undefined
-                ? "Conversation"
-                : conversationLabel(activeSummary, activeWorkItem, workItems.size > 0)}
+              {activeSummary === undefined ? (
+                "Conversation"
+              ) : (
+                <Label
+                  text={conversationLabel(activeSummary, activeWorkItem, workItems.size > 0)}
+                />
+              )}
             </h2>
             <button
               ref={activityToggleRef}
@@ -387,7 +413,13 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
               aria-expanded={activityOpen}
               onClick={toggleActivity}
             >
-              Activity <span aria-hidden="true">{activityCount}</span>
+              Activity{" "}
+              <span
+                className={activityCount === 0 ? "activity-count--none" : undefined}
+                aria-hidden="true"
+              >
+                {activityCount}
+              </span>
             </button>
           </div>
           {activeWorkItem === undefined ? null : (
@@ -564,6 +596,17 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
         }}
       />
     </div>
+  );
+}
+
+/** Sets a label's leading issue number in the face the rest of the UI uses for ids. */
+function Label({ text }: { readonly text: string }) {
+  const match = /^(#\d+) (.*)$/s.exec(text);
+  if (match === null) return text;
+  return (
+    <>
+      <span className="call-number">{match[1]}</span> {match[2]}
+    </>
   );
 }
 
