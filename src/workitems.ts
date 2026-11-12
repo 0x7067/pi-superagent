@@ -115,6 +115,8 @@ export type WorkItemsState = {
   proposals?: Record<string, Proposal>;
   /** The one conversation that assesses new issues, and the issues it has been asked about. */
   triage?: { conversationId: ConversationId; asked: number[] };
+  /** Explanations already sent, as `thread:login:reason`, so a person is told once. The newest `MAX_NOTIFIED` stay. */
+  notified?: string[];
 };
 
 export type Proposal = { issue: number; title: string; plan: string };
@@ -1222,6 +1224,105 @@ export async function dispatchFeedback(
     });
     return "continued";
   }, context);
+}
+
+const MAX_NOTIFIED = 500;
+
+/** Says why the agent did not act, once per thread, person and reason; the key is kept so redeliveries stay quiet. */
+async function explainOnce(
+  harness: Harness,
+  github: GitHubPort,
+  thread: number,
+  author: string,
+  reason: string,
+  body: string,
+  context: Context,
+): Promise<void> {
+  const key = `${thread}:${author.toLowerCase()}:${reason}`;
+  // Claimed before posting, so two deliveries at once cannot both post.
+  const claimed = await harness.commit(async (tx) => {
+    const state = await tx.doc(WorkItems);
+    if (state.notified?.includes(key) === true) return false;
+    state.notified = [...(state.notified ?? []), key].slice(-MAX_NOTIFIED);
+    return true;
+  }, context);
+  if (!claimed) return;
+  try {
+    await github.comment(thread, `${AUTOMATED_NOTICE}\n\n${body}`);
+  } catch (error) {
+    // Released, so a later delivery can try again.
+    await harness.commit(async (tx) => {
+      const state = await tx.doc(WorkItems);
+      state.notified = (state.notified ?? []).filter((sent) => sent !== key);
+    }, context);
+    throw error;
+  }
+}
+
+/**
+ * Tells a teammate (one `writer` confirms has write access) that their request was refused only because they are not
+ * allowed. With `pull`, only a pull request that belongs to a work item counts. Bots and strangers get nothing.
+ */
+export async function explainNotAllowed(
+  harness: Harness,
+  github: GitHubPort,
+  input: {
+    readonly thread: number;
+    readonly author: string;
+    readonly bot?: boolean;
+    readonly pull?: number;
+    readonly writer: () => Promise<boolean>;
+  },
+  context: Context,
+): Promise<void> {
+  if (input.bot === true) return;
+  if (input.pull !== undefined) {
+    const owned = await harness.commit(
+      async (tx) =>
+        Object.values((await tx.doc(WorkItems)).items).some(
+          (candidate) => pullNumberOf(candidate) === input.pull,
+        ),
+      context,
+    );
+    if (!owned) return;
+  }
+  if (!(await input.writer())) return;
+  await explainOnce(
+    harness,
+    github,
+    input.thread,
+    input.author,
+    "not-allowed",
+    `@${input.author} I can't take this request: only people listed under \`allow\` in \`.pi/superagent.yml\` can ask me for work. A maintainer can add you.`,
+    context,
+  );
+}
+
+/** Tells an allowed person that feedback on a pull request found no work item because its issue was closed. */
+export async function explainEnded(
+  harness: Harness,
+  github: GitHubPort,
+  input: { readonly pull: number; readonly author: string; readonly bot?: boolean },
+  context: Context,
+): Promise<void> {
+  if (input.bot === true) return;
+  const issue = await harness.commit(async (tx) => {
+    const owners = Object.values((await tx.doc(WorkItems)).items).filter(
+      (candidate) => pullNumberOf(candidate) === input.pull,
+    );
+    if (owners.some((candidate) => candidate.status !== "closed")) return undefined;
+    return owners.find((candidate) => candidate.issue !== undefined)?.issue;
+  }, context);
+  if (issue === undefined) return;
+  await explainOnce(
+    harness,
+    github,
+    input.pull,
+    input.author,
+    "ended",
+    `@${input.author} I didn't pick this up: the work item for #${issue} ended when the issue was closed. Mention me on #${issue} to continue.`,
+    context,
+  );
 }
 
 /** Which work item a GitHub close ends: the one of an issue, or the one whose pull request came from a branch. */

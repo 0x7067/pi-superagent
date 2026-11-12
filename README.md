@@ -23,7 +23,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   the comment, clones the repo into a sandbox, runs a worker on branch `superagent/<issue>`, pushes, opens a pull
   request and replies with the link, or with one question when the worker commits nothing. One work item per issue:
   a later mention reaches the same worker, sandbox and branch and updates the same pull request. Closing the issue or
-  the pull request ends the work item and releases its sandbox.
+  the pull request ends the work item and releases its sandbox. A teammate with write access who mentions the agent
+  without being on the allow list is told once why nothing happened; anyone else gets nothing.
 - **The repository's main conversation.** In the served repository's session the main agent follows the work items
   and can look at the work itself: `work_items` lists them, `work_item_changes` shows a pull request with its checks
   and diff, `repository_file` reads a file at any branch, and `work_item_result` gives the worker's own account. It
@@ -51,7 +52,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - **Feedback.** What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
-  starts the rounds over. People merge: the agent never merges under its own account.
+  starts the rounds over. Feedback after the work item ended with its closed issue gets one reply naming the issue to
+  mention. People merge: the agent never merges under its own account.
 - **Pushing, and giving up.** A work item's worker pushes its own branch with `git` and uses `gh`, signed in as the
   agent's account, as in dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request
   once the branch is on GitHub. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent
@@ -126,6 +128,9 @@ Deploying the agent Worker builds `sandbox/Dockerfile`, so Docker must be runnin
 CLOUDFLARE_ACCOUNT_ID=<id> NIMBUS_JWT_SECRET=<hex> nimbus/deploy.sh   # sandbox Worker
 pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Worker
 ```
+
+Every push to `main` deploys the agent Worker through `.github/workflows/deploy.yml`, with the repository secret
+`CLOUDFLARE_API_TOKEN`. Secrets and the Nimbus Worker still go up by hand.
 
 `nimbus/deploy.sh` prints `NIMBUS_RUNTIME_CATALOG_SHA256`; set it in `nimbus/wrangler.jsonc` and deploy that Worker
 again.
