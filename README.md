@@ -1,56 +1,74 @@
-# pi-durable on Cloudflare
+# pi-superagent
 
-A working example of [`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable) running in a Cloudflare Durable Object.
+A proactive superagent on [`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable),
+running in a Cloudflare Durable Object, with tools that execute in [Nimbus](https://nimbus-os.dev/docs/) sandboxes.
+Modeled on [pi-superagent](https://github.com/aicodewith-team/pi-superagent), a port of DeepSeek's
+`dsh-superagent-prototype`: take as little human attention as possible, give as much value as possible.
 
-Start with the [Pi Durable announcement](https://earendil.com/posts/pi-durable/) for the ideas behind the harness. This repository shows one way to put those ideas into a small, usable web application.
+Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durable-cloudflare) sample (MIT).
 
-Pi Durable is experimental, so its APIs may still change.
+## How it works
 
-## What you can try
+- **Main agent.** A chat conversation in a Durable Object. It has no files or shell of its own; it delegates.
+- **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
+  node, python). The main agent keeps chatting; it does not wait or poll.
+- **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the
+  task it wrote, short milestone reports sent with `report_to_parent` (`progress` at most once a minute per subagent,
+  `blocked` with one question, `ready`, `failed`, `dropped`), and the final result, cut to 2,000 characters. A
+  `blocked` report and the final result wake the main agent. `subagent_result` reads the full transcript on demand.
+- **Guard.** Subagents run without approval prompts, so a denylist blocks dangerous `bash` calls (sudo, `rm -rf /`,
+  `git push`, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary.
+- **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its SQLite
+  storage and continues; request IDs keep each task and each report delivered once.
 
-- Create a shared chat session and open it in multiple browsers.
-- Run several conversations at once and fork a conversation from an earlier message.
-- Reconnect without losing committed transcripts or queued prompts.
-- Schedule one-time or recurring follow-ups.
-- Ask a search subagent about earlier conversations.
-- Open Activity to inspect live task ownership, waits, sleeps, tool calls, and background work while conversations run.
+## Layout
 
-This is a sample, not a production service. It intentionally has no authentication or rate limiting.
+- [`src/chat.ts`](src/chat.ts): models, extensions and the default agent.
+- [`src/subagents.ts`](src/subagents.ts): subagent records, the run and report tasks, and the `subagent_*` tools.
+- [`src/sandbox/`](src/sandbox): the sandbox port, the pi-durable execution environment over it, and the Nimbus client.
+- [`src/guard.ts`](src/guard.ts): the command denylist.
+- [`src/auth.ts`](src/auth.ts): who may call the chat API.
+- [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
+- [`nimbus/`](nimbus): the Nimbus sandbox Worker, deployed separately and reached through a service binding.
+
+## Configuration
+
+| Name                               | Kind   | Purpose                                                                   |
+| ---------------------------------- | ------ | ------------------------------------------------------------------------- |
+| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter.                                          |
+| `NIMBUS_JWT_SECRET`                | secret | Signs sandbox tokens; the same value is the Nimbus Worker's `JWT_SECRET`. |
+| `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.               |
+| `MAIN_MODEL`, `WORKER_MODEL`       | var    | OpenRouter model ids of the main agent and of subagents.                  |
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                       |
+
+The chat API refuses every request that carries neither a valid Cloudflare Access token nor the admin token.
 
 ## Run it locally
 
-You need Node.js 22.19 or newer, pnpm 11, and an OpenAI API key.
+You need Node.js 22.19 or newer and pnpm 11.
 
 ```sh
 pnpm install
-cp .dev.vars.example .dev.vars
-```
-
-Add your key to `.dev.vars`:
-
-```dotenv
-OPENAI_API_KEY=your-key
-```
-
-Then start the Worker and React client together:
-
-```sh
+cp .dev.vars.example .dev.vars   # fill in the secrets
 pnpm dev
 ```
 
-Open the local URL printed by Vite, create a session, and send a message. Open the session URL in another browser to try the multiplayer flow.
+## Deploy
 
-## Where to look
+Both Workers need the Workers Paid plan (Nimbus uses Worker Loader and facets).
 
-The shortest path through the project is:
+```sh
+CLOUDFLARE_ACCOUNT_ID=<id> NIMBUS_JWT_SECRET=<hex> nimbus/deploy.sh   # sandbox Worker
+pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Worker
+```
 
-- [`src/chat.ts`](src/chat.ts) defines the models, extensions, tools, and default agent.
-- [`src/session.ts`](src/session.ts) hosts the harness with Pi Durable's built-in Durable Object SQLite storage and connects it to Cloudflare's native hibernating WebSockets and alarms. Each socket watches one conversation's view (`Conversation.watch()`): the server sends its first value, then its changes as Chord operations, and pages older entries on request.
-- [`src/tools.ts`](src/tools.ts), [`src/schedule.ts`](src/schedule.ts), and [`src/search.ts`](src/search.ts) contain the example tools and tasks.
-- [`src/client/`](src/client/) is the React client. It applies the operations to each conversation's view, keeps the whole transcript with Pi Durable's `ConversationTranscript`, and renders the result: entries, and `pi.live` for the run, the streamed answer, tool progress, and failures.
-- [`test/`](test/) covers application flows including restart recovery, scheduling, forks, and inboxes. Pi Durable tests its built-in Cloudflare storage adapter inside a Durable Object itself.
+`nimbus/deploy.sh` prints `NIMBUS_RUNTIME_CATALOG_SHA256`; set it in `nimbus/wrangler.jsonc` and deploy that Worker
+again. Then put Cloudflare Access in front of the agent Worker and set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`.
 
-The code is the documentation for this integration. In particular, the tests are useful examples of restart behavior, scheduling, forks, and inboxes.
+## Verify
+
+`pnpm test` runs the suite in workerd with a scripted model and an in-memory sandbox. For a deployed copy, follow
+[`.claude/skills/verify-pi-superagent`](.claude/skills/verify-pi-superagent/SKILL.md).
 
 ## Commands
 
@@ -58,25 +76,5 @@ The code is the documentation for this integration. In particular, the tests are
 pnpm dev        # local development
 pnpm test       # test suite
 pnpm check      # formatting, types, build, and deploy dry run
-pnpm build      # production build
-pnpm preview    # preview the production build locally
+pnpm deploy     # build and deploy the agent Worker
 ```
-
-## Deploy
-
-Authenticate Wrangler, store the API key as a Worker secret, then deploy:
-
-```sh
-pnpm exec wrangler login
-pnpm exec wrangler secret put OPENAI_API_KEY
-pnpm deploy
-```
-
-Before exposing a deployment, add authentication, authorization, and rate limiting. Anyone who can reach this sample can create sessions that use your model credentials.
-
-## Further reading
-
-- [Pi Durable announcement](https://earendil.com/posts/pi-durable/)
-- [pi-durable package documentation](https://github.com/earendil-works/pi/tree/main/packages/durable)
-- [pi-durable examples](https://github.com/earendil-works/pi/tree/main/packages/durable/test/examples)
-- [Cloudflare Durable Objects](https://developers.cloudflare.com/durable-objects/)

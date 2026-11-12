@@ -15,7 +15,10 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { normalizeUsername } from "./identity.ts";
-import { createChatHarnessOptions } from "./chat.ts";
+import { createChatHarnessOptions, DEFAULT_MAX_SUBAGENTS, openrouterModel } from "./chat.ts";
+import { nimbusSandboxes } from "./sandbox/nimbus.ts";
+import { issueNimbusToken } from "@nimbus-sh/sdk/token";
+import { NIMBUS_SUBJECT, NIMBUS_TENANT } from "./sandbox/nimbus.ts";
 import {
   InvalidClientCommand,
   MAX_CLIENT_FRAME_CHARACTERS,
@@ -174,7 +177,23 @@ export class Session extends DurableObject<Env> {
     const harness = await Harness.open(
       storage,
       {
-        ...createChatHarnessOptions(),
+        ...createChatHarnessOptions({
+          mainModel: openrouterModel(this.env.MAIN_MODEL),
+          workerModel: openrouterModel(this.env.WORKER_MODEL),
+          maxSubagents: DEFAULT_MAX_SUBAGENTS,
+          // Unique per session and valid as a Nimbus sandbox id component.
+          sessionKey: this.ctx.id.toString(),
+          sandboxes: nimbusSandboxes({
+            // The service binding routes the request; the host only has to parse.
+            endpoint: "https://nimbus.internal",
+            fetch: (input, init) => this.env.NIMBUS.fetch(input, init),
+            token: () =>
+              issueNimbusToken(
+                { JWT_SECRET: this.env.NIMBUS_JWT_SECRET },
+                { tn: NIMBUS_TENANT, sub: NIMBUS_SUBJECT },
+              ),
+          }),
+        }),
         // `kind` says what happened, e.g. `task_faulted` or `task_interrupted`, with the task and extension.
         onReport: ({ error, ...report }) =>
           reportError("Harness reported a failure", error, report),

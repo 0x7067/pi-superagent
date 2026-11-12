@@ -446,9 +446,18 @@ describe("chat application", () => {
         entries: [],
         docs: {
           "pi.agent": {
-            model: { provider: "openai", modelId: "gpt-6-luna" },
+            model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" },
             thinkingLevel: "off",
-            tools: ["get_weather", "schedule", "search_history"],
+            tools: [
+              "schedule",
+              "search_history",
+              "subagent_spawn",
+              "subagent_list",
+              "subagent_status",
+              "subagent_message",
+              "subagent_stop",
+              "subagent_result",
+            ],
           },
         },
       },
