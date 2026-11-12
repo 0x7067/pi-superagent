@@ -143,7 +143,7 @@ time,
 /* Focus */
 
 :where(a, button, summary, input, textarea, [tabindex]):focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
   box-shadow: var(--focus);
 }
 
@@ -364,31 +364,6 @@ textarea:focus-visible {
   }
 }
 
-@media (width < 44rem) {
-  .session-workspace {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(9rem, 38dvh) minmax(0, 1fr);
-  }
-
-  .session-sidebar {
-    overflow-y: auto;
-    border-inline-end: 0;
-    border-block-end: var(--rule-width) solid var(--rule);
-  }
-
-  .conversation-navigation,
-  .conversation-list {
-    overflow: visible;
-    flex: none;
-  }
-
-  .activity-panel {
-    grid-column: 1;
-    grid-row: 2;
-    border-inline-start: 0;
-  }
-}
-
 /* Bottom line */
 
 .bottom-line {
@@ -416,9 +391,11 @@ textarea:focus-visible {
 /* Sidebar header and people */
 
 .session-header {
-  display: grid;
-  gap: var(--s1);
-  padding: var(--s2) var(--s3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: var(--s1) var(--s3);
   border-block-end: var(--rule-width) solid var(--rule);
 }
 
@@ -427,14 +404,6 @@ textarea:focus-visible {
   font-size: var(--t-1);
   font-weight: 600;
   text-decoration: none;
-}
-
-.session-header h1 {
-  font-size: var(--t-1);
-  font-weight: 600;
-  color: var(--ink-2);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
 }
 
 .connection-status {
@@ -452,8 +421,7 @@ textarea:focus-visible {
   clip-path: inset(50%);
 }
 
-.people h2,
-.conversation-group > h2,
+.conversation-group h2,
 .conversation-group > summary h2 {
   font-size: var(--t-1);
   font-weight: 600;
@@ -465,8 +433,9 @@ textarea:focus-visible {
 .people ul {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--s1) var(--s2);
-  margin: var(--s1) 0 0;
+  margin: 0;
   padding: 0;
   list-style: none;
   font-size: var(--t-1);
@@ -529,12 +498,26 @@ textarea:focus-visible {
   min-block-size: 0;
 }
 
-.conversation-navigation-header {
-  padding: var(--s2) var(--s3);
+.conversation-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
 }
 
-.conversation-navigation-header button {
-  inline-size: 100%;
+.new-conversation {
+  padding: 2px var(--s1);
+}
+
+.all-work {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-block-size: 0;
+}
+
+.all-work > summary {
+  display: none;
 }
 
 .conversation-list {
@@ -543,7 +526,7 @@ textarea:focus-visible {
   gap: var(--s3);
   flex: 1;
   min-block-size: 0;
-  padding: 0 var(--s3) var(--s3);
+  padding: var(--s2) var(--s3) var(--s3);
   overflow-y: auto;
 }
 
@@ -589,6 +572,9 @@ textarea:focus-visible {
 
 .conversation-group li:has(> a[aria-current="page"]) {
   background: color-mix(in srgb, var(--azure) 10%, transparent);
+}
+
+.conversation-group:not(.conversation-group--waits) li:has(> a[aria-current="page"]) {
   box-shadow: inset var(--rule-width) 0 0 var(--azure);
 }
 
@@ -617,16 +603,39 @@ textarea:focus-visible {
   background: var(--gold-wash);
 }
 
+.conversation-group--waits li a[aria-current="page"] {
+  text-decoration: underline;
+  text-decoration-thickness: var(--rule-width);
+}
+
+.conversation-group--settled summary::before {
+  content: "";
+  flex: none;
+  inline-size: 0.45em;
+  block-size: 0.45em;
+  border-inline-end: var(--rule-width) solid currentColor;
+  border-block-end: var(--rule-width) solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.conversation-group--settled[open] summary::before {
+  transform: rotate(45deg);
+}
+
 .conversation-group--settled summary {
+  list-style: none;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  gap: var(--s1);
   gap: var(--s2);
   padding-block: var(--s1);
   border-block-start: var(--rule-width) solid var(--rule);
   color: var(--ink-2);
   font-size: var(--t-1);
   cursor: pointer;
+}
+
+.conversation-group--settled summary h2 {
+  flex: 1;
 }
 
 .conversation-group--settled li a {
@@ -659,6 +668,9 @@ textarea:focus-visible {
 
 .work-status {
   display: inline-flex;
+  justify-self: start;
+  align-self: center;
+  inline-size: fit-content;
   align-items: center;
   gap: 0.35em;
   padding: 1px var(--s1);
@@ -901,7 +913,13 @@ textarea:focus-visible {
 }
 
 .transcript-message--own {
-  background: color-mix(in srgb, var(--azure) 7%, transparent);
+  background: color-mix(in srgb, var(--azure) 6%, transparent);
+  border-inline-start-style: solid;
+  padding-block: var(--s1);
+}
+
+.transcript-message--user:not(.transcript-message--own) {
+  border-inline-start-color: color-mix(in srgb, var(--azure) 45%, var(--rule));
 }
 
 .transcript-message--queued {
@@ -1174,6 +1192,64 @@ textarea:focus-visible {
   color: var(--ink-2);
 }
 
+@media (width < 44rem) {
+  .session-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .session-sidebar {
+    max-block-size: 55dvh;
+    overflow-y: auto;
+    border-inline-end: 0;
+    border-block-end: var(--rule-width) solid var(--rule);
+  }
+
+  .all-work {
+    flex: none;
+  }
+
+  .all-work > summary {
+    display: block;
+    padding: var(--s1) var(--s3);
+    border-block-end: var(--rule-width) solid var(--rule);
+    font-size: var(--t-1);
+    font-weight: 600;
+    color: var(--azure);
+    cursor: pointer;
+  }
+
+  .conversation-navigation,
+  .conversation-list {
+    overflow: visible;
+    flex: none;
+  }
+
+  .conversation-header {
+    padding-inline: var(--s3);
+  }
+
+  .conversation-titlebar h2 {
+    flex-basis: 100%;
+    font-size: var(--t1);
+  }
+
+  .conversation-titlebar {
+    flex-wrap: wrap;
+  }
+
+  .transcript,
+  .prompt-bar {
+    padding-inline: var(--s3);
+  }
+
+  .activity-panel {
+    grid-column: 1;
+    grid-row: 2;
+    border-inline-start: 0;
+  }
+}
+
 /* Motion: a quiet pulse on running work, and none when the person asks for less */
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1204,4 +1280,16 @@ textarea:focus-visible {
 .activity-task-conversation,
 .activity-task-owned {
   color: var(--ink-2);
+}
+
+.copy-link {
+  margin-inline-start: auto;
+}
+
+.conversation-titlebar .activity-toggle {
+  margin-inline-start: auto;
+}
+
+.conversation-titlebar .copy-link {
+  margin-inline-start: 0;
 }

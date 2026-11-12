@@ -332,7 +332,10 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
   };
 
   const alsoHere = activeConversationId === undefined ? [] : teammatesIn(activeConversationId);
-  const [copied, setCopied] = useState(false);
+  const [allWorkOpen, setAllWorkOpen] = useState(
+    () => window.matchMedia("(width >= 44rem)").matches,
+  );
+  const [copied, setCopied] = useState<"copied" | "failed">();
   const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(copiedTimeoutRef.current), []);
   const copyLink = (): void => {
@@ -340,11 +343,18 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
     const url = new URL(window.location.href);
     url.search = `?conversation=${activeConversationId}`;
     url.hash = "";
-    void navigator.clipboard.writeText(url.toString()).then(() => {
-      setCopied(true);
+    void (async () => {
+      let outcome: "copied" | "failed" = "copied";
+      try {
+        if (navigator.clipboard === undefined) throw new Error("Clipboard unavailable");
+        await navigator.clipboard.writeText(url.toString());
+      } catch {
+        outcome = "failed";
+      }
+      setCopied(outcome);
       clearTimeout(copiedTimeoutRef.current);
-      copiedTimeoutRef.current = setTimeout(() => setCopied(false), 2_000);
-    });
+      copiedTimeoutRef.current = setTimeout(() => setCopied(undefined), 2_000);
+    })();
   };
 
   const compactActivityLayout = (): boolean => window.matchMedia("(width < 75rem)").matches;
@@ -377,7 +387,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
           <a className="product-link" href="/">
             pi-superagent
           </a>
-          <h1>Session</h1>
+          <h1 className="visually-hidden">Session</h1>
           <p
             className={`connection-status${isConnected ? " connection-status--connected" : ""}`}
             role="status"
@@ -385,12 +395,14 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
             {statusLabel[session.status]}
           </p>
           <section className="people" aria-labelledby="people-heading">
-            <h2 id="people-heading">Here now</h2>
+            <h2 id="people-heading" className="visually-hidden">
+              Here now
+            </h2>
             <ul>
               {hereNow.map((name) => (
-                <li key={name}>
+                <li key={name} title={name === username ? `${name} (you)` : name}>
                   <PersonMark username={name} self={name === username} />
-                  <span>{name === username ? `${name} (you)` : name}</span>
+                  {name === username ? <span>{name} (you)</span> : null}
                 </li>
               ))}
             </ul>
@@ -403,79 +415,84 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
           </p>
         )}
 
-        <nav className="conversation-navigation" aria-label="Conversations">
-          <div className="conversation-navigation-header">
-            <button
-              className="primary"
-              type="button"
-              onClick={session.createConversation}
-              disabled={!isConnected}
-            >
-              New conversation
-            </button>
-          </div>
-          <div className="conversation-list" tabIndex={0}>
-            {session.conversations.length === 0 && proposals.length === 0 ? (
-              <p className="conversation-list-empty">No conversations yet.</p>
-            ) : null}
-            {waitsFor.length === 0 && proposals.length === 0 ? null : (
-              <section
-                className="conversation-group conversation-group--waits"
-                aria-labelledby="waits-heading"
-              >
-                <h2 id="waits-heading">Waits for you</h2>
-                <ul>
-                  {waitsFor.map(conversationRow)}
-                  {proposals.map((proposal) => (
-                    <li className="proposal" key={proposal.id}>
-                      <span className="work-status work-status--proposed">
-                        <span className="work-status-glyph" aria-hidden="true" />
-                        {workStatusLabel.proposed}
-                      </span>
-                      <strong>
-                        <span className="mono">#{proposal.issue}</span> {proposal.title}
-                      </strong>
-                      <p>{proposal.plan}</p>
-                      <button
-                        className="resolve"
-                        type="button"
-                        disabled={!isConnected || proposal.issue === undefined}
-                        onClick={() =>
-                          proposal.issue === undefined
-                            ? undefined
-                            : void startProposal(proposal.issue)
-                        }
-                      >
-                        Start
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            {inMotion.length === 0 ? null : (
-              <section className="conversation-group" aria-labelledby="motion-heading">
-                <h2 id="motion-heading">In motion</h2>
-                <ul>{inMotion.map(conversationRow)}</ul>
-              </section>
-            )}
-            {chats.length === 0 ? null : (
+        <details
+          className="all-work"
+          open={allWorkOpen}
+          onToggle={(event) => setAllWorkOpen(event.currentTarget.open)}
+        >
+          <summary>All work</summary>
+          <nav className="conversation-navigation" aria-label="Conversations">
+            <div className="conversation-list" tabIndex={0}>
+              {session.conversations.length === 0 && proposals.length === 0 ? (
+                <p className="conversation-list-empty">No conversations yet.</p>
+              ) : null}
+              {waitsFor.length === 0 && proposals.length === 0 ? null : (
+                <section
+                  className="conversation-group conversation-group--waits"
+                  aria-labelledby="waits-heading"
+                >
+                  <h2 id="waits-heading">Waits for you</h2>
+                  <ul>
+                    {waitsFor.map(conversationRow)}
+                    {proposals.map((proposal) => (
+                      <li className="proposal" key={proposal.id}>
+                        <span className="work-status work-status--proposed">
+                          <span className="work-status-glyph" aria-hidden="true" />
+                          {workStatusLabel.proposed}
+                        </span>
+                        <strong>
+                          <span className="mono">#{proposal.issue}</span> {proposal.title}
+                        </strong>
+                        <p>{proposal.plan}</p>
+                        <button
+                          className="resolve"
+                          type="button"
+                          disabled={!isConnected || proposal.issue === undefined}
+                          onClick={() =>
+                            proposal.issue === undefined
+                              ? undefined
+                              : void startProposal(proposal.issue)
+                          }
+                        >
+                          Start
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {inMotion.length === 0 ? null : (
+                <section className="conversation-group" aria-labelledby="motion-heading">
+                  <h2 id="motion-heading">In motion</h2>
+                  <ul>{inMotion.map(conversationRow)}</ul>
+                </section>
+              )}
               <section className="conversation-group" aria-labelledby="chats-heading">
-                <h2 id="chats-heading">Conversations</h2>
-                <ul>{chats.map(conversationRow)}</ul>
+                <div className="conversation-group-header">
+                  <h2 id="chats-heading">Conversations</h2>
+                  <button
+                    className="new-conversation"
+                    type="button"
+                    onClick={session.createConversation}
+                    disabled={!isConnected}
+                  >
+                    New conversation
+                  </button>
+                </div>
+                {chats.length === 0 ? null : <ul>{chats.map(conversationRow)}</ul>}
               </section>
-            )}
-            {settled.length === 0 ? null : (
-              <details className="conversation-group conversation-group--settled">
-                <summary>
-                  <h2 id="settled-heading">Settled</h2>
-                  <span className="mono">{settled.length}</span>
-                </summary>
-                <ul>{settled.map(conversationRow)}</ul>
-              </details>
-            )}
-          </div>
-        </nav>
+              {settled.length === 0 ? null : (
+                <details className="conversation-group conversation-group--settled">
+                  <summary>
+                    <h2 id="settled-heading">Settled</h2>
+                    <span className="mono">{settled.length}</span>
+                  </summary>
+                  <ul>{settled.map(conversationRow)}</ul>
+                </details>
+              )}
+            </div>
+          </nav>
+        </details>
       </aside>
 
       <main className="conversation-view">
@@ -500,8 +517,8 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
               </span>
             </button>
             {activeConversationId === undefined ? null : (
-              <button type="button" onClick={copyLink}>
-                {copied ? "Copied" : "Copy link"}
+              <button className="copy-link" type="button" onClick={copyLink}>
+                {copied === "copied" ? "Copied" : copied === "failed" ? "Copy failed" : "Copy link"}
               </button>
             )}
           </div>
