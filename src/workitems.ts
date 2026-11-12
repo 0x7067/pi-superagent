@@ -9,6 +9,7 @@ import {
   defineTask,
   type Extension,
   type Harness,
+  LiveDoc,
   ROOT_CONVERSATION_ID,
   section,
   type ToolRegistration,
@@ -114,8 +115,6 @@ export type WorkItemsState = {
   items: Record<string, WorkItem>;
   /** Numbers the chat's work items and requests. */
   chatSequence?: number;
-  /** The verified identity of the person who last prompted the root conversation. */
-  person?: string;
   /** GitHub login by lowercase display name, for people who ask in the chat. */
   logins?: Record<string, string>;
   /** Issues the agent assessed and could take, by issue number. Recorded only: nothing starts from here. */
@@ -153,6 +152,59 @@ export const WorkItems = defineDoc<WorkItemsState>({
   initial: () => ({ maxConcurrent: 1, items: {} }),
   checkpointWhen: () => false,
 });
+
+/** The verified identity behind each person's submission, so a tool reads who asked in the turn it is part of. */
+export type PromptIdentities = {
+  /** Newest last; `key` is `<conversation id>:<request id>`. */
+  entries: Array<{ key: string; identity: string }>;
+};
+
+/** The person submissions the session has seen. Scheduled instructions and subagent reports are never in it. */
+export const PromptIdentitiesDoc = defineDoc<PromptIdentities>({
+  kind: "app.prompt-identities",
+  version: 1,
+  scope: "session",
+  initial: () => ({ entries: [] }),
+  checkpointWhen: () => false,
+});
+
+const MAX_PROMPT_IDENTITIES = 200;
+const identityKey = (conversationId: ConversationId, requestId: string): string =>
+  `${conversationId}:${requestId}`;
+
+/** Binds a verified identity to the submission with `requestId`. The first binding of a request stays. */
+export async function recordPromptIdentity(
+  tx: Tx,
+  conversationId: ConversationId,
+  requestId: string,
+  identity: string,
+): Promise<void> {
+  const state = await tx.doc(PromptIdentitiesDoc);
+  const key = identityKey(conversationId, requestId);
+  if (state.entries.some((entry) => entry.key === key)) return;
+  state.entries = [...state.entries, { key, identity }].slice(-MAX_PROMPT_IDENTITIES);
+}
+
+/**
+ * The person whose message the calling turn is processing: the identity bound to every submission of the conversation's
+ * current run. None when the run has no submission, any of them is not a person's, or they are different people.
+ */
+async function personOfTurn(tx: Tx, conversationId: ConversationId): Promise<string | undefined> {
+  const inputs = (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? [];
+  if (inputs.length === 0) return undefined;
+  const { entries } = await tx.doc(PromptIdentitiesDoc);
+  const identities = new Set<string | undefined>();
+  for (const id of inputs) {
+    const requestId = (await tx.submission(id))?.requestId;
+    identities.add(
+      requestId === undefined
+        ? undefined
+        : entries.find((entry) => entry.key === identityKey(conversationId, requestId))?.identity,
+    );
+  }
+  const [only] = identities;
+  return identities.size === 1 ? only : undefined;
+}
 
 /** The work items as the chat lists them, by issue number, and after them the issues the agent proposes to take. */
 export const workItemSummaries = (
@@ -1534,11 +1586,15 @@ export function createRepositoryExtension(options: {
     },
   };
 
-  /** What lets a chat request in: the Access identity of the person who last prompted. None is recorded before that. */
-  const chatGrant = (state: WorkItemsState, strength: Grant["strength"]): Grant | undefined =>
-    state.person === undefined || state.person === ""
-      ? undefined
-      : { source: "chat", by: state.person, strength, allowedBy: "access" };
+  /** What lets a chat request in: the Access identity of the person whose message the turn answers, if any. */
+  const chatGrant = async (
+    tx: Tx,
+    api: ToolApi,
+    strength: Grant["strength"],
+  ): Promise<Grant | undefined> => {
+    const by = await personOfTurn(tx, api.conversationId);
+    return by === undefined ? undefined : { source: "chat", by, strength, allowedBy: "access" };
+  };
 
   /** A request from the chat, numbered so a rerun of the call that made it is recognized. */
   const chatJob = (
@@ -1620,7 +1676,7 @@ export function createRepositoryExtension(options: {
             request,
             requestedBy.trim(),
             api.taskId,
-            chatGrant(state, proposed ? "inferred" : "explicit"),
+            await chatGrant(tx, api, proposed ? "inferred" : "explicit"),
           );
           const known = Object.values(state.items).find((item) =>
             item.pending.some((pending) => pending.id === job.id),
@@ -1679,7 +1735,7 @@ export function createRepositoryExtension(options: {
             message,
             requestedBy.trim(),
             api.taskId,
-            chatGrant(state, "explicit"),
+            await chatGrant(tx, api, "explicit"),
           );
           if (!item.pending.some((pending) => pending.id === job.id)) {
             await enqueue(tx, state, options.promote, item, job);

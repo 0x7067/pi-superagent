@@ -10,7 +10,12 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { Harness, MemoryStorage, type Storage } from "@earendil-works/pi-durable";
+import {
+  Harness,
+  MemoryStorage,
+  ROOT_CONVERSATION_ID,
+  type Storage,
+} from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
@@ -29,6 +34,7 @@ import {
   type NewIssue,
   proposedPlan,
   proposeWorkItem,
+  recordPromptIdentity,
   unverified,
   workItemSummaries,
   WorkItems,
@@ -1502,8 +1508,8 @@ describe("the grant an item keeps", () => {
     }
   });
 
-  /** Plays the person's prompts as the model's tool calls; each prompt is `[Pedro]\n<json of the call>`. */
-  const chat = async (person: string | null = IDENTITY) => {
+  /** Plays each prompt as the model's tool call: the text after `[Pedro]\n` is the call's JSON. */
+  const chat = async () => {
     const w = world();
     w.github.files.set(
       "main:.pi/superagent.yml",
@@ -1512,18 +1518,23 @@ describe("the grant an item keeps", () => {
     w.github.issues.set(7, "Typo in README");
     const opened = await open(
       ({ role, text }) => {
-        if (role === "user" && text.startsWith("[Pedro]\n")) {
-          const args: unknown = JSON.parse(text.slice("[Pedro]\n".length));
+        if (role === "user" && text.includes("[Pedro]\n")) {
+          const args: unknown = JSON.parse(
+            text.slice(text.indexOf("[Pedro]\n") + "[Pedro]\n".length),
+          );
           if (typeof args === "object" && args !== null && "id" in args) {
             return call("work_item_message", { requestedBy: "Pedro", message: "Go on.", id: "c1" });
           }
+          const issue = typeof args === "object" && args !== null && "issue" in args;
+          const title =
+            typeof args === "object" && args !== null && "title" in args
+              ? String(args.title)
+              : "Add a flag";
           return call("work_item_start", {
             requestedBy: "Somebody else",
             request: "Do it.",
             githubLogin: "pedro-gh",
-            ...(typeof args === "object" && args !== null && "issue" in args
-              ? { issue: 7 }
-              : { title: "Add a flag" }),
+            ...(issue ? { issue: 7 } : { title }),
           });
         }
         return say("Noted.");
@@ -1532,25 +1543,49 @@ describe("the grant an item keeps", () => {
       new MemoryStorage(),
       true,
     );
-    if (person !== null) {
-      await opened.harness.commit(async (tx) => {
-        (await tx.doc(WorkItems)).person = person;
-      }, context);
-    }
-    const tell = async (requestId: string, payload: object) => {
+    /** A person's prompt: its verified identity (when it has one) is bound to this request, as the session does. */
+    const submit = async (requestId: string, payload: object, by: string | null = IDENTITY) => {
+      if (by !== null) {
+        await opened.harness.commit(
+          (tx) => recordPromptIdentity(tx, ROOT_CONVERSATION_ID, requestId, by),
+          context,
+        );
+      }
+      const main = await opened.harness.root(context);
+      return main.submit(
+        {
+          type: "input",
+          content: `[Pedro]\n${JSON.stringify(payload)}`,
+          requestId,
+          whenBusy: "followUp",
+        },
+        context,
+      );
+    };
+    const tell = async (requestId: string, payload: object, by: string | null = IDENTITY) => {
+      await (await submit(requestId, payload, by)).wait(context);
+      await drain(opened.harness);
+    };
+    /** A turn nobody typed: a scheduled instruction or a subagent report, which the session never binds to a person. */
+    const wake = async (requestId: string) => {
       const main = await opened.harness.root(context);
       await (
         await main.submit(
-          { type: "input", content: `[Pedro]\n${JSON.stringify(payload)}`, requestId },
+          {
+            type: "input",
+            content: `[Pedro]\n${JSON.stringify({ title: "From the wake" })}`,
+            requestId,
+            whenBusy: "followUp",
+          },
           context,
         )
       ).wait(context);
       await drain(opened.harness);
     };
-    return { ...opened, tell };
+    return { ...opened, submit, tell, wake };
   };
 
-  it("stamps a chat start with the recorded identity, whatever the model names", async () => {
+  it("stamps a chat start with the identity of the prompt, whatever the model names", async () => {
     const { harness, tell } = await chat();
     try {
       await tell("start", {});
@@ -1558,6 +1593,39 @@ describe("the grant an item keeps", () => {
       expect(started!.grant).toEqual(CHAT);
       expect(started!.pending[0]!.grant).toEqual(CHAT);
       expect(started!.pending[0]!.author).toBe("Somebody else");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("names the person whose prompt started each turn when two people prompt at once", async () => {
+    const { harness, submit } = await chat();
+    try {
+      const first = await submit("a", { title: "From A" }, "a@example.com");
+      const second = await submit("b", { title: "From B" }, "b@example.com");
+      await first.wait(context);
+      await second.wait(context);
+      await drain(harness);
+      expect((await item(harness, "c1"))!.grant).toEqual({ ...CHAT, by: "a@example.com" });
+      expect((await item(harness, "c2"))!.grant).toEqual({ ...CHAT, by: "b@example.com" });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("records no person for a turn a schedule or a subagent report started", async () => {
+    const { harness, tell, wake } = await chat();
+    try {
+      await tell("typed", { title: "Typed" });
+      await wake("schedule:due");
+      await wake("subagent:report");
+      for (const key of ["c2", "c3"]) {
+        const woken = await item(harness, key);
+        expect(woken).toBeDefined();
+        expect(woken!.grant).toBeUndefined();
+        expect(woken!.pending[0]!.grant).toBeUndefined();
+      }
+      expect((await item(harness, "c1"))!.grant).toEqual(CHAT);
     } finally {
       await harness.close(context);
     }
@@ -1578,14 +1646,16 @@ describe("the grant an item keeps", () => {
     }
   });
 
-  it("starts work without a grant when no person identity is recorded", async () => {
-    const { harness, tell } = await chat(null);
+  it("starts work without a grant when the prompt had no verified identity", async () => {
+    const { harness, tell } = await chat();
     try {
-      await tell("start", {});
-      const started = await item(harness, "c1");
+      await tell("known", { title: "Known" });
+      await tell("anonymous", { title: "Anonymous" }, null);
+      const started = await item(harness, "c2");
       expect(started).toBeDefined();
       expect(started!.grant).toBeUndefined();
       expect(started!.pending[0]!.grant).toBeUndefined();
+      expect((await item(harness, "c1"))!.grant).toEqual(CHAT);
     } finally {
       await harness.close(context);
     }

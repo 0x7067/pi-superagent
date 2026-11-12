@@ -33,6 +33,7 @@ import {
   explainNotAllowed,
   type Feedback,
   proposeWorkItem,
+  recordPromptIdentity,
   WORK_ITEMS_KIND,
   WorkItems,
   workItemSummaries,
@@ -739,10 +740,15 @@ export class Session extends DurableObject<Env> {
       }
       case "prompt.submit": {
         this.#setTyping(socket, false);
-        await this.#recordPerson(connectionState(socket)?.identity, command.conversationId);
         await this.#listPrompt(command.content);
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
+        );
+        // Bound before the submission is admitted: its turn can start the moment it is.
+        await this.#recordPrompter(
+          connectionState(socket)?.identity,
+          conversation.id,
+          command.requestId,
         );
         // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
         // still woken. An early alarm is harmless; a missing one strands the turn.
@@ -773,13 +779,17 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  /** Remembers who last prompted the root conversation, so work they start carries their verified identity. */
-  async #recordPerson(identity: string | undefined, conversationId: number): Promise<void> {
-    if (identity === undefined || conversationId !== ROOT_CONVERSATION_ID) return;
-    await this.#harness.commit(async (tx) => {
-      const state = await tx.doc(WorkItems);
-      if (state.person !== identity) state.person = identity;
-    }, BACKGROUND_CONTEXT);
+  /** Binds the connection's verified identity to this submission, so the turn that answers it knows who asked. */
+  async #recordPrompter(
+    identity: string | undefined,
+    conversationId: ConversationId,
+    requestId: string,
+  ): Promise<void> {
+    if (identity === undefined) return;
+    await this.#harness.commit(
+      (tx) => recordPromptIdentity(tx, conversationId, requestId, identity),
+      BACKGROUND_CONTEXT,
+    );
   }
 
   /** Keeps the session list current: this session was used now, and its first prompt names it. */
