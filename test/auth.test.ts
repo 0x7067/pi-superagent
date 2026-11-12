@@ -93,6 +93,24 @@ describe("chat API authorization", () => {
     ).toEqual({ ok: true, via: "access" });
   });
 
+  it("reports who Cloudflare Access signed in", async () => {
+    const { sign, certs } = await accessIssuer();
+    const env = { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD };
+    const token = await sign({
+      iss: `https://${TEAM}`,
+      aud: [AUD],
+      exp: NOW / 1000 + 60,
+      email: "alice@example.com",
+    });
+
+    expect(
+      await authorize(request({ "Cf-Access-Jwt-Assertion": token }), env, {
+        fetch: certs,
+        now: NOW,
+      }),
+    ).toEqual({ ok: true, via: "access", email: "alice@example.com" });
+  });
+
   it("refuses Access tokens that are expired, for another application, from another team, or tampered with", async () => {
     const { sign, certs } = await accessIssuer();
     const env = { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD };

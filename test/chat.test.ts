@@ -740,6 +740,12 @@ describe("chat application", () => {
     socket.close(1000, "test complete");
   });
 
+  it("names nobody when the caller has no signed-in identity", async () => {
+    const response = await exports.default.fetch("https://example.com/api/identity");
+    expect(response.status).toBe(404);
+    await response.body?.cancel();
+  });
+
   it("offers no repository session while no repository is served", async () => {
     const response = await worker.fetch(
       new Request("https://example.com/api/sessions/repo", { headers: { Upgrade: "websocket" } }),
