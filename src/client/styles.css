@@ -514,3 +514,23 @@ body:has(.session-workspace) {
   display: block;
   opacity: 0.75;
 }
+
+.proposals {
+  padding: 0 1rem 1rem;
+  overflow-y: auto;
+}
+
+.proposals ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.proposals li + li {
+  margin-block-start: 0.75rem;
+}
+
+.proposals p {
+  margin: 0.25rem 0;
+  font-size: 0.9em;
+}

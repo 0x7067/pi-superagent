@@ -28,6 +28,7 @@ import {
   dispatchFeedback,
   dispatchWorkItem,
   type Feedback,
+  proposeWorkItem,
   WORK_ITEMS_KIND,
   WorkItems,
   workItemSummaries,
@@ -279,10 +280,10 @@ export class Session extends DurableObject<Env> {
             if (change.type === "document") {
               if (change.kind !== "change" || change.record.kind !== WORK_ITEMS_KIND) continue;
               // The value of this kind is the document `WorkItems` defines.
-              const { items } = change.value as unknown as WorkItemsState;
+              const state = change.value as unknown as WorkItemsState;
               this.#broadcast({
                 type: "session.work-items",
-                workItems: workItemSummaries(items),
+                workItems: workItemSummaries(state),
               });
               continue;
             }
@@ -377,6 +378,23 @@ export class Session extends DurableObject<Env> {
     const allowed = (author: string): boolean => config.allow.includes(author.toLowerCase());
     const own = (author: string): boolean =>
       author.toLowerCase() === config.mention.slice(1).toLowerCase();
+    if (event.kind === "opened") {
+      // Work nobody asked for needs a rule the team wrote, and here it only records what the agent would do.
+      if (!config.triage) return { result: "ignored: triage is off" };
+      if (own(event.issue.author)) return { result: "ignored: own issue" };
+      const ignored = config.rules.find(
+        (rule) => rule.action === "ignore" && event.issue.labels.includes(rule.label),
+      );
+      if (ignored !== undefined) return { result: "ignored by rule" };
+      return {
+        result: await proposeWorkItem(
+          this.#harness,
+          this.#agent.workItems,
+          event.issue,
+          BACKGROUND_CONTEXT,
+        ),
+      };
+    }
     // What an allowed person or an automated reviewer writes on a work item's pull request goes to its worker,
     // mention or not: the thread is the work item's own.
     const feedback: Feedback | undefined =
@@ -704,7 +722,7 @@ export class Session extends DurableObject<Env> {
   async #sessionSnapshotEvent(): Promise<ServerEvent> {
     const conversations = await this.#sessionSnapshot();
     const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
-    const workItems = workItemSummaries(state?.items ?? {});
+    const workItems = workItemSummaries(state);
     return {
       type: "session.snapshot",
       session: {

@@ -101,6 +101,8 @@ export const WORK_STATUSES = [
   "needs-human",
   "failed",
   "closed",
+  // Not yet a work item: an issue the agent has only said it could take.
+  "proposed",
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
 
@@ -115,6 +117,8 @@ export interface WorkItemSummary {
   readonly repo: string;
   readonly status: WorkStatus;
   readonly prUrl?: string;
+  /** For a proposed item: what the agent would do. */
+  readonly plan?: string;
 }
 
 export type ClientCommand =
@@ -411,7 +415,8 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       typeof item.title !== "string" ||
       typeof item.repo !== "string" ||
       !isWorkStatus(item.status) ||
-      (item.prUrl !== undefined && typeof item.prUrl !== "string")
+      (item.prUrl !== undefined && typeof item.prUrl !== "string") ||
+      (item.plan !== undefined && typeof item.plan !== "string")
     ) {
       throw new Error("Work item is invalid");
     }
@@ -423,6 +428,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       repo: item.repo,
       status: item.status,
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
+      ...(item.plan === undefined ? {} : { plan: item.plan }),
     };
   });
 };

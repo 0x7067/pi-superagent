@@ -24,7 +24,11 @@ import {
   dispatchFeedback,
   dispatchWorkItem,
   type Feedback,
+  type NewIssue,
+  proposedPlan,
+  proposeWorkItem,
   unverified,
+  workItemSummaries,
   WorkItems,
 } from "../src/workitems.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
@@ -204,7 +208,8 @@ async function open(
   const feedback = (input: Feedback) => dispatchFeedback(harness, agent.workItems, input, context);
   const dispatch = (input: Trigger, rules = config()) =>
     dispatchWorkItem(harness, agent.workItems, agent.workItemDeps!, rules, input, context);
-  return { harness, dispatch, feedback };
+  const propose = (issue: NewIssue) => proposeWorkItem(harness, agent.workItems, issue, context);
+  return { harness, dispatch, feedback, propose };
 }
 
 type World = { sandboxes: MemorySandboxes; github: FakeGitHub; git: FakeGit };
@@ -582,6 +587,66 @@ describe("GitHub work items", () => {
       expect(await feedback(review("review-2"))).toBe("continued");
       await settle(harness);
       expect(await item(harness)).toMatchObject({ status: "done", autoRounds: 0 });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("records a new issue it could take as a proposal, and starts nothing until someone asks", async () => {
+    const w = world();
+    const asked: string[] = [];
+    const { harness, dispatch, propose } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.startsWith("Issue #")) {
+        asked.push(text);
+        return say(
+          text.includes("misspells")
+            ? "yes: change Helo to Hello in src/greet.js"
+            : "no: needs a design decision",
+        );
+      }
+      return fixer({ role, text });
+    }, w);
+    const issue = (number: number, title: string): NewIssue => ({
+      issue: number,
+      title,
+      body: "Details.",
+      author: "carol",
+      labels: [],
+    });
+    try {
+      expect(await propose(issue(7, "greet() misspells Hello"))).toBe("assessing");
+      expect(await propose(issue(8, "Rethink the API"))).toBe("assessing");
+      expect(await propose(issue(7, "greet() misspells Hello"))).toBe("duplicate");
+      await drain(harness);
+
+      expect(asked).toEqual([
+        "Issue #7: greet() misspells Hello\n\nDetails.",
+        "Issue #8: Rethink the API\n\nDetails.",
+      ]);
+      const state = await harness.snapshot(WorkItems, context);
+      expect(state?.proposals).toEqual({
+        7: {
+          issue: 7,
+          title: "greet() misspells Hello",
+          plan: "change Helo to Hello in src/greet.js",
+        },
+      });
+      // Recorded only: no work item, no sandbox, nothing on GitHub.
+      expect(state?.items).toEqual({});
+      expect(w.sandboxes.calls).toEqual([]);
+      expect(w.github.comments.size).toBe(0);
+      expect(workItemSummaries(state)).toMatchObject([
+        { id: "7", issue: 7, status: "proposed", plan: "change Helo to Hello in src/greet.js" },
+      ]);
+
+      // Someone asks for the work: the proposal becomes a work item.
+      await dispatch(trigger());
+      await settle(harness);
+      const after = await harness.snapshot(WorkItems, context);
+      expect(after?.proposals).toEqual({});
+      expect(after?.items[7]).toMatchObject({ status: "done" });
+      expect(proposedPlan("No: unclear")).toBeUndefined();
     } finally {
       await harness.close(context);
     }

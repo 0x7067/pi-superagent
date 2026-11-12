@@ -44,6 +44,10 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   sees needs real before and after screenshots. In a Linux sandbox the worker has Chromium, ffmpeg and `gh` signed in
   as the agent, and once its pull request exists it attaches screenshots, video and logs to it itself. An unproven
   change stays a draft and waits for a person.
+- **Triage.** With `triage: true` in `.pi/superagent.yml`, each new issue is assessed once by a conversation with no
+  tools: could the agent resolve it alone with one small pull request? A yes is recorded as a proposal with a
+  one-sentence plan and shown in the repository session's "Proposed" list. Nothing starts and nothing is written on
+  GitHub; a person starts one with its Start button or by telling the main agent.
 - **Feedback.** What a person on the allow list writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
@@ -137,6 +141,7 @@ Then put Cloudflare Access in front of the agent Worker:
    maxConcurrent: 1
    dryRun: true # record work items only; set false when you trust it
    sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
+   triage: false # true: assess new issues and list the ones the agent could take; it starts none
    rules:
      - { label: agent-ok, action: work } # allowed users' comments trigger work without a mention
      - { label: no-agent, action: ignore } # never act on these

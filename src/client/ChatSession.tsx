@@ -32,6 +32,7 @@ const workStatusLabel: Record<WorkStatus, string> = {
   "needs-human": "Needs you",
   failed: "Failed",
   closed: "Closed",
+  proposed: "Proposed",
 };
 
 const conversationLabel = (
@@ -94,7 +95,20 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
   const activeConversationId = session.activeConversationId;
   const activeConversation = session.activeConversation;
   const activeSummary = session.conversations.find(({ id }) => id === activeConversationId);
-  const workItems = new Map(session.workItems.map((item) => [item.conversationId, item]));
+  // A proposal is an issue the agent could take; it has no conversation of its own.
+  const proposals = session.workItems.filter((item) => item.status === "proposed");
+  const triageConversationId = proposals[0]?.conversationId;
+  const workItems = new Map(
+    session.workItems
+      .filter((item) => item.status !== "proposed")
+      .map((item) => [item.conversationId, item]),
+  );
+  const startProposal = async (issue: number): Promise<void> => {
+    if (ROOT_CONVERSATION_ID !== session.activeConversationId) {
+      session.openConversation(ROOT_CONVERSATION_ID);
+    }
+    await session.submitPrompt(ROOT_CONVERSATION_ID, `Start work on issue #${issue}.`);
+  };
   const activeWorkItem =
     activeConversationId === undefined ? undefined : workItems.get(activeConversationId);
   const activityCount = Object.keys(session.activity?.tasks ?? {}).length;
@@ -329,6 +343,30 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
             )}
           </div>
         </nav>
+        {proposals.length === 0 ? null : (
+          <section className="proposals" aria-labelledby="proposals-heading">
+            <h2 id="proposals-heading">Proposed</h2>
+            <ul>
+              {proposals.map((proposal) => (
+                <li key={proposal.id}>
+                  <strong>
+                    #{proposal.issue} {proposal.title}
+                  </strong>
+                  <p>{proposal.plan}</p>
+                  <button
+                    type="button"
+                    disabled={!isConnected || proposal.issue === undefined}
+                    onClick={() =>
+                      proposal.issue === undefined ? undefined : void startProposal(proposal.issue)
+                    }
+                  >
+                    Start
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </aside>
 
       <main className="conversation-view">
