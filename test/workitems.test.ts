@@ -41,6 +41,9 @@ import {
   WorkItems,
 } from "../src/workitems.ts";
 import type { Grant } from "../src/grant.ts";
+import type { SlackPort } from "../src/slack/client.ts";
+import type { SlackEvent } from "../src/slack/events.ts";
+import { handleSlack } from "../src/slack/handle.ts";
 import { InvalidClientCommand, parseClientCommand } from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
@@ -144,6 +147,15 @@ class FakeGitHub implements GitHubPort {
   }
 }
 
+/** Slack as the bot sees it: the messages it posted, in order. */
+class FakeSlack implements SlackPort {
+  readonly posts: Array<{ channel: string; threadTs: string; text: string }> = [];
+  postMessage: SlackPort["postMessage"] = async (args) => {
+    this.posts.push(args);
+    return `${this.posts.length}.0`;
+  };
+}
+
 /** A git checkout per sandbox, as far as the harness's commands can tell. */
 class FakeGit {
   readonly repos = new Map<string, { branch: string; head: string; commits: number }>();
@@ -209,7 +221,10 @@ const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
   fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
 
-type Route = (last: { role: string; text: string }) => ReturnType<typeof say>;
+type Route = (last: {
+  role: string;
+  text: string;
+}) => ReturnType<typeof say> | Promise<ReturnType<typeof say>>;
 
 /** A report of a finished request, as the main conversation receives it. */
 const isReport = (text: string): boolean => text.startsWith("[work item ");
@@ -235,7 +250,11 @@ async function open(
     sessionKey: "test",
     repository,
     sandboxes: world.sandboxes.provider,
-    workItems: { github: world.github, git: { username: "widget-bot", token: TOKEN } },
+    workItems: {
+      github: world.github,
+      slack: world.slack,
+      git: { username: "widget-bot", token: TOKEN },
+    },
   });
   const harness = await Harness.open(
     storage,
@@ -246,22 +265,40 @@ async function open(
   const dispatch = (input: Trigger, rules = config(), by: Grant = GRANT) =>
     dispatchWorkItem(harness, agent.workItems, agent.workItemDeps!, rules, input, by, context);
   const propose = (issue: NewIssue) => proposeWorkItem(harness, agent.workItems, issue, context);
-  return { harness, dispatch, feedback, propose };
+  const slackEvent = (event: SlackMessage, rules = slackConfig()) =>
+    handleSlack(
+      {
+        harness,
+        workItems: agent.workItems,
+        deps: agent.workItemDeps!,
+        config: rules,
+        github: world.github,
+        slack: world.slack,
+        event,
+      },
+      context,
+    );
+  return { harness, dispatch, feedback, propose, slackEvent };
 }
 
-type World = { sandboxes: MemorySandboxes; github: FakeGitHub; git: FakeGit };
+type World = {
+  sandboxes: MemorySandboxes;
+  github: FakeGitHub;
+  git: FakeGit;
+  slack: FakeSlack;
+};
 const world = (): World => {
   const sandboxes = new MemorySandboxes();
   const git = new FakeGit(sandboxes);
   sandboxes.run = git.run;
-  return { sandboxes, github: new FakeGitHub(), git };
+  return { sandboxes, github: new FakeGitHub(), git, slack: new FakeSlack() };
 };
 
 const item = async (harness: Harness, key: number | string = 7) =>
   (await harness.snapshot(WorkItems, context))?.items[key];
 
 /** Waits for everything the harness can run, then checks that the work item is no longer in progress. */
-async function settle(harness: Harness, issue = 7): Promise<void> {
+async function settle(harness: Harness, issue: number | string = 7): Promise<void> {
   await drain(harness);
   expect(["queued", "running"]).not.toContain((await item(harness, issue))?.status);
 }
@@ -1748,6 +1785,212 @@ describe("the grant an item keeps", () => {
       }, context);
       await tell("after", {});
       expect((await item(harness, "c1"))!.grant).toEqual(CHAT);
+    } finally {
+      await harness.close(context);
+    }
+  });
+});
+
+type SlackMessage = Extract<SlackEvent, { kind: "mention" | "message" }>;
+
+/** Alice and dave are mapped; only alice is on the allow list. */
+const slackConfig = (extra = ""): SuperagentConfig =>
+  config(`slack:\n  users:\n    U1: alice\n    U2: dave\n    U3: nobody-mapped-yet\n${extra}`);
+
+const mention = (overrides: Partial<SlackMessage> = {}): SlackMessage => ({
+  kind: "mention",
+  eventId: "Ev1",
+  team: "T1",
+  channel: "C1",
+  user: "U1",
+  text: "<@UBOT> fix the typo in the README",
+  ts: "100.1",
+  threadTs: "100.1",
+  ...overrides,
+});
+
+const twin = (overrides: Partial<SlackMessage> = {}): SlackMessage =>
+  mention({ kind: "message", eventId: "Ev2", ...overrides });
+
+describe("Slack as a source of requests", () => {
+  const PR = "✅ PR: https://github.com/acme/widgets/pull/1";
+
+  it("starts an item without an issue from an allowed mention and replies once with the PR link", async () => {
+    const w = world();
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      expect(await slackEvent(mention())).toBe("opened");
+      await settle(harness, "c1");
+      expect(await item(harness, "c1")).toMatchObject({
+        branch: "superagent/chat-1",
+        status: "done",
+        grant: { source: "slack", by: "alice", strength: "explicit", allowedBy: "allow" },
+        slackThread: { channel: "C1", threadTs: "100.1" },
+      });
+      expect(w.slack.posts).toEqual([{ channel: "C1", threadTs: "100.1", text: PR }]);
+      expect(w.github.comments.size).toBe(0);
+      expect(w.github.pulls.has("superagent/chat-1")).toBe(true);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("works the issue a mention names on its branch", async () => {
+    const w = world();
+    w.github.issues.set(12, "Crash on start");
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      expect(await slackEvent(mention({ text: "<@UBOT> please take a look at #12" }))).toBe(
+        "opened",
+      );
+      await settle(harness, 12);
+      expect(await item(harness, 12)).toMatchObject({
+        issue: 12,
+        title: "Crash on start",
+        branch: "superagent/12",
+        grant: { source: "slack" },
+      });
+      expect(w.slack.posts).toHaveLength(1);
+      expect(w.github.comments.size).toBe(0);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("takes a redelivered event once, and an app_mention with its message twin as one request", async () => {
+    const w = world();
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      expect(await slackEvent(mention())).toBe("opened");
+      expect(await slackEvent(mention())).toBe("duplicate");
+      expect(await slackEvent(twin())).toBe("duplicate");
+      await settle(harness, "c1");
+      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["c1"]);
+      expect(w.slack.posts).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("posts nothing for a reply already recorded as sent", async () => {
+    const w = world();
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      expect(await slackEvent(mention(), slackConfig("dryRun: true\n"))).toBe("dry-run");
+      // The first request's reply went out before the step was replayed.
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).items.c1!.slackReplied = ["slack-C1-100.1"];
+      }, context);
+      expect(await slackEvent(twin({ eventId: "Ev5", ts: "100.9", text: "and the footer" }))).toBe(
+        "continued",
+      );
+      await settle(harness, "c1");
+      expect(w.slack.posts).toHaveLength(1);
+      expect(w.slack.posts[0]!.text).toContain("Updated the PR");
+      expect((await item(harness, "c1"))?.slackReplied).toEqual([
+        "slack-C1-100.1",
+        "slack-C1-100.9",
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("explains once to an unmapped user and starts nothing", async () => {
+    const w = world();
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      const stranger = { user: "U9" };
+      expect(await slackEvent(mention(stranger))).toBe("refused: user not mapped");
+      expect(
+        await slackEvent(mention({ ...stranger, eventId: "Ev3", ts: "200.1", threadTs: "200.1" })),
+      ).toBe("refused: user not mapped");
+      expect((await harness.snapshot(WorkItems, context))?.items ?? {}).toEqual({});
+      expect(w.slack.posts).toHaveLength(1);
+      expect(w.slack.posts[0]).toMatchObject({ channel: "C1", threadTs: "100.1" });
+      expect(w.slack.posts[0]!.text).toContain("slack.users");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("refuses a mapped user off the allow list, and accepts a writer when writers are allowed", async () => {
+    const w = world();
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      const dave = { user: "U2" };
+      expect(await slackEvent(mention(dave))).toBe("refused: user not allowed");
+      expect(
+        await slackEvent(mention({ ...dave, eventId: "Ev3", ts: "200.1", threadTs: "200.1" })),
+      ).toBe("refused: user not allowed");
+      expect(w.slack.posts).toHaveLength(1);
+      expect(w.slack.posts[0]!.text).toContain("allow");
+      expect((await harness.snapshot(WorkItems, context))?.items ?? {}).toEqual({});
+
+      w.github.canWrite = async () => true;
+      const rules = slackConfig("allowWriters: true\n");
+      expect(
+        await slackEvent(
+          mention({ ...dave, eventId: "Ev4", ts: "300.1", threadTs: "300.1" }),
+          rules,
+        ),
+      ).toBe("opened");
+      expect((await item(harness, "c1"))?.grant).toMatchObject({
+        by: "dave",
+        allowedBy: "writer",
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("takes a plain message in the item's thread as a follow-up, and ignores the rest", async () => {
+    const w = world();
+    const { harness, slackEvent } = await open(fixer, w);
+    const rules = slackConfig("dryRun: true\n");
+    try {
+      expect(await slackEvent(mention(), rules)).toBe("dry-run");
+      const reply = (overrides: Partial<SlackMessage>) =>
+        twin({ eventId: "Ev5", ts: "100.9", user: "U1", ...overrides });
+      expect(await slackEvent(reply({ text: "also fix the footer" }), rules)).toBe("dry-run");
+      expect(await slackEvent(reply({ eventId: "Ev6", ts: "100.10", user: "U2" }), rules)).toBe(
+        "ignored: author not allowed",
+      );
+      expect(
+        await slackEvent(reply({ eventId: "Ev7", ts: "400.1", threadTs: "400.1" }), rules),
+      ).toBe("ignored: thread has no work item");
+      expect(
+        await slackEvent(reply({ eventId: "Ev8", threadTs: "100.1", ts: "100.11" }), rules),
+      ).toBe("dry-run");
+      const current = await item(harness, "c1");
+      expect(current?.pending.map((job) => job.request)).toEqual([
+        "fix the typo in the README",
+        "also fix the footer",
+        "fix the typo in the README",
+      ]);
+      expect(current?.pending.every((job) => job.grant?.source === "slack")).toBe(true);
+      expect(current?.pending[1]).toMatchObject({
+        thread: { channel: "C1", ts: "100.1" },
+        grant: { by: "alice", allowedBy: "allow" },
+      });
+      expect(w.slack.posts).toHaveLength(0);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("records a dry-run mention as a pending job and starts nothing", async () => {
+    const w = world();
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      expect(await slackEvent(mention(), slackConfig("dryRun: true\n"))).toBe("dry-run");
+      await harness.waitForIdle(context);
+      expect(await item(harness, "c1")).toMatchObject({
+        status: "queued",
+        pending: [{ grant: { source: "slack" } }],
+      });
+      expect(w.sandboxes.calls).toHaveLength(0);
+      expect(w.slack.posts).toHaveLength(0);
     } finally {
       await harness.close(context);
     }

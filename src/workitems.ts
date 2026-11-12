@@ -39,6 +39,7 @@ import {
   truncate,
   wake,
 } from "./subagents.ts";
+import type { SlackPort } from "./slack/client.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 export type { WorkStatus };
@@ -60,6 +61,10 @@ export type Job = {
   replyTo?: number;
   /** The pull request a review asked on: an answer goes there, and a fix needs no answer. */
   replyOn?: number;
+  /** The Slack thread that asked: the answer is posted there instead of on GitHub. */
+  thread?: { channel: string; ts: string };
+  /** What the answer owed to a Slack request is recorded under, when it is not the request's own key. */
+  replyKey?: string;
   /** Why the request was accepted. Absent on Jobs stored before grants existed. */
   readonly grant?: Grant;
 };
@@ -109,6 +114,10 @@ export type WorkItem = {
   handled: number[];
   /** Requests waiting for the worker, oldest first. */
   pending: Job[];
+  /** The Slack thread that opened this item: later messages in it are requests to this item. */
+  slackThread?: { channel: string; threadTs: string };
+  /** Slack replies already posted, by request key, so a replayed step posts nothing twice. */
+  slackReplied?: string[];
   /** Why the request that opened this item was accepted. Written once, when the item is created. */
   grant?: Grant;
 };
@@ -126,6 +135,8 @@ export type WorkItemsState = {
   triage?: { conversationId: ConversationId; asked: number[] };
   /** Explanations already sent, as `thread:login:reason`, so a person is told once. The newest `MAX_NOTIFIED` stay. */
   notified?: string[];
+  /** Slack events already taken, as event ids and `channel:ts`. The newest `MAX_SLACK_SEEN` stay. */
+  slackSeen?: string[];
 };
 
 export type Proposal = { issue: number; title: string; plan: string };
@@ -282,6 +293,8 @@ export type WorkItemDeps = {
   readonly workerModel: ModelRef;
   /** Prefix of every sandbox id, unique to this session. */
   readonly sessionKey: string;
+  /** Where Slack-origin requests are answered; without it they get no reply. */
+  readonly slack?: SlackPort;
   /**
    * The agent's GitHub account, for `git clone` and `git push` run by the harness and, in the worker's environment, for
    * the worker's own `git` and `gh`, as in dsh-superagent. A default, not a security boundary.
@@ -289,6 +302,7 @@ export type WorkItemDeps = {
   readonly git: { readonly username: string; readonly token: string };
 };
 
+const MAX_SLACK_REPLIED = 100;
 const REPO_DIR = "repo";
 /** The worker's way out when it cannot go on: one line the harness turns into the single message people read. */
 const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
@@ -368,9 +382,11 @@ export const evidencePrompt = (item: WorkItem, number: number): string =>
 const asker = (job: Job): string =>
   job.commentId !== undefined
     ? `@${job.author}`
-    : job.replyOn !== undefined
-      ? `@${job.author} (reviewing the pull request)`
-      : `${job.author} (in the chat)`;
+    : job.thread !== undefined
+      ? `@${job.author} (on Slack)`
+      : job.replyOn !== undefined
+        ? `@${job.author} (reviewing the pull request)`
+        : `${job.author} (in the chat)`;
 
 /** Automatic feedback rounds one work item gets before it waits for a person. */
 export const MAX_AUTO_ROUNDS = 3;
@@ -442,12 +458,18 @@ const pullNumberOf = (item: WorkItem): number | undefined => {
 const requestLine = (item: WorkItem, job: Job): string =>
   item.issue !== undefined && job.commentId !== undefined
     ? `Requested by @${job.author} in #${item.issue}.`
-    : `Requested by ${job.login === undefined ? job.author : `@${job.login}`} in the chat` +
-      `${item.issue === undefined ? "" : ` for #${item.issue}`}:\n\n` +
-      job.request
-        .split("\n")
-        .map((line) => `> ${line}`)
-        .join("\n");
+    : job.thread !== undefined
+      ? `Requested by @${job.author} on Slack${item.issue === undefined ? "" : ` for #${item.issue}`}:\n\n` +
+        job.request
+          .split("\n")
+          .map((line) => `> ${line}`)
+          .join("\n")
+      : `Requested by ${job.login === undefined ? job.author : `@${job.login}`} in the chat` +
+        `${item.issue === undefined ? "" : ` for #${item.issue}`}:\n\n` +
+        job.request
+          .split("\n")
+          .map((line) => `> ${line}`)
+          .join("\n");
 
 /** One line for the main agent on how a request ended. */
 export function outcomeReport(item: WorkItem): string {
@@ -496,6 +518,8 @@ type RunState =
       message: string;
       error?: string;
       summary?: string;
+      /** The Slack reply went out; set with its record, so a rerun of this phase posts nothing. */
+      posted?: boolean;
       /** The worker or the harness gave up: the item holds automatic feedback. */
       held?: boolean;
     }
@@ -945,6 +969,9 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               ...(job.login === undefined ? {} : { login: job.login }),
               ...(owed === undefined ? {} : { replyTo: owed }),
               ...(job.replyOn === undefined ? {} : { replyOn: job.replyOn }),
+              ...(job.thread === undefined
+                ? {}
+                : { thread: job.thread, replyKey: job.replyKey ?? jobKey(job) }),
               request: [
                 `These checks failed on ${item.prUrl}:`,
                 ...failing.map(
@@ -968,6 +995,43 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const commentId = reply.job.commentId ?? reply.job.replyTo;
         const thread = reply.job.replyOn ?? item?.issue;
         const silent = reply.job.replyOn !== undefined && reply.status === "done";
+        const slackThread = reply.job.thread;
+        if (slackThread !== undefined) {
+          const key = reply.job.replyKey ?? jobKey(reply.job);
+          const slack = deps?.slack;
+          if (
+            slack !== undefined &&
+            item !== undefined &&
+            item.status !== "closed" &&
+            reply.posted !== true &&
+            item.slackReplied?.includes(key) !== true
+          ) {
+            let posted = false;
+            try {
+              await slack.postMessage({
+                channel: slackThread.channel,
+                threadTs: slackThread.ts,
+                text: reply.message,
+              });
+              posted = true;
+            } catch (error) {
+              // The outcome is recorded either way; the thread misses this one reply.
+              runtime.report(error instanceof Error ? error : new Error(String(error)));
+            }
+            if (posted) {
+              // Recorded at once, so a rerun of this phase finds the reply sent.
+              return runtime.commit(async (tx) => {
+                const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+                if (current !== undefined) {
+                  current.slackReplied = [...(current.slackReplied ?? []), key].slice(
+                    -MAX_SLACK_REPLIED,
+                  );
+                }
+                return { status: "running", checkpoint: { ...reply, posted: true } };
+              }, context);
+            }
+          }
+        }
         if (
           item !== undefined &&
           item.status !== "closed" &&
@@ -1329,11 +1393,10 @@ const MAX_NOTIFIED = 500;
 /** Says why the agent did not act, once per thread, person and reason; the key is kept so redeliveries stay quiet. */
 async function explainOnce(
   harness: Harness,
-  github: GitHubPort,
-  thread: number,
+  thread: number | string,
   author: string,
   reason: string,
-  body: string,
+  post: () => Promise<void>,
   context: Context,
 ): Promise<void> {
   const key = `${thread}:${author.toLowerCase()}:${reason}`;
@@ -1346,7 +1409,7 @@ async function explainOnce(
   }, context);
   if (!claimed) return;
   try {
-    await github.comment(thread, `${AUTOMATED_NOTICE}\n\n${body}`);
+    await post();
   } catch (error) {
     // Released, so a later delivery can try again.
     await harness.commit(async (tx) => {
@@ -1385,15 +1448,162 @@ export async function explainNotAllowed(
     if (!owned) return;
   }
   if (!(await input.writer())) return;
+  const body = `@${input.author} I can't take this request: only people listed under \`allow\` in \`.pi/superagent.yml\` can ask me for work. A maintainer can add you.`;
   await explainOnce(
     harness,
-    github,
     input.thread,
     input.author,
     "not-allowed",
-    `@${input.author} I can't take this request: only people listed under \`allow\` in \`.pi/superagent.yml\` can ask me for work. A maintainer can add you.`,
+    () => github.comment(input.thread, `${AUTOMATED_NOTICE}\n\n${body}`),
     context,
   );
+}
+
+/** Why a Slack mention is refused: its author has no GitHub login mapped, or is not allowed. */
+export type SlackRefusal = "unmapped" | "not-allowed";
+
+/**
+ * Tells a person in the thread of their mention why the agent will not act on it, once per person and channel so
+ * a second mention stays quiet.
+ */
+export async function explainSlack(
+  harness: Harness,
+  slack: SlackPort,
+  input: {
+    readonly channel: string;
+    readonly threadTs: string;
+    readonly user: string;
+    readonly reason: SlackRefusal;
+  },
+  context: Context,
+): Promise<void> {
+  const why =
+    input.reason === "unmapped"
+      ? "your Slack account is not mapped to a GitHub login under `slack.users` in `.pi/superagent.yml`."
+      : "only people listed under `allow` in `.pi/superagent.yml` can ask me for work. A maintainer can add you.";
+  await explainOnce(
+    harness,
+    `slack:${input.channel}`,
+    input.user,
+    input.reason,
+    async () => {
+      await slack.postMessage({
+        channel: input.channel,
+        threadTs: input.threadTs,
+        text: `<@${input.user}> I can't take this request: ${why}`,
+      });
+    },
+    context,
+  );
+}
+
+const MAX_SLACK_SEEN = 500;
+
+/** Whether an open work item owns this Slack thread, so a plain message in it is a request. */
+export function ownsSlackThread(
+  harness: Harness,
+  channel: string,
+  threadTs: string,
+  context: Context,
+): Promise<boolean> {
+  return harness.commit(
+    async (tx) =>
+      Object.values((await tx.doc(WorkItems)).items).some(
+        (item) =>
+          item.status !== "closed" &&
+          item.slackThread?.channel === channel &&
+          item.slackThread.threadTs === threadTs,
+      ),
+    context,
+  );
+}
+
+/** A request an allowed person wrote in Slack. */
+export type SlackRequest = {
+  /** What the event is known by across redeliveries and twin events: its id and `channel:ts`. */
+  readonly keys: readonly string[];
+  readonly channel: string;
+  /** The thread the request belongs to; the answer is posted there. */
+  readonly threadTs: string;
+  /** The message's own ts. */
+  readonly ts: string;
+  readonly text: string;
+  /** The person's GitHub login. */
+  readonly author: string;
+  readonly grant: Grant;
+  /** The issue the message names, with its title. */
+  readonly issue?: { readonly number: number; readonly title: string };
+  /** A message that may start an item; without it only a work item that owns the thread takes the request. */
+  readonly mayStart: boolean;
+};
+
+/**
+ * Records a Slack request and hands it to a worker: the item that owns the thread, else the one of the named issue
+ * (as an issue comment would), else a new item without an issue. Events already taken start nothing.
+ */
+export async function dispatchSlack(
+  harness: Harness,
+  workItems: WorkItemExtension,
+  deps: Pick<WorkItemDeps, "workerModel" | "sessionKey">,
+  config: SuperagentConfig,
+  input: SlackRequest,
+  context: Context,
+): Promise<DispatchResult | "no work item"> {
+  await harness.root(context);
+  harness.resume();
+  return harness.commit(async (tx) => {
+    const state = await tx.doc(WorkItems);
+    if (input.keys.some((key) => state.slackSeen?.includes(key) === true)) return "duplicate";
+    const owner = Object.values(state.items).find(
+      (candidate) =>
+        candidate.status !== "closed" &&
+        candidate.slackThread?.channel === input.channel &&
+        candidate.slackThread.threadTs === input.threadTs,
+    );
+    if (owner === undefined && !input.mayStart) return "no work item";
+    state.slackSeen = [...(state.slackSeen ?? []), ...input.keys].slice(-MAX_SLACK_SEEN);
+    const job: Job = {
+      id: `slack-${input.channel}-${input.ts}`,
+      request: input.text,
+      author: input.author,
+      login: input.author,
+      thread: { channel: input.channel, ts: input.threadTs },
+      grant: input.grant,
+    };
+    let item: WorkItem;
+    let opened = false;
+    if (owner !== undefined) item = owner;
+    else {
+      let spec: Parameters<typeof openItem>[4];
+      if (input.issue !== undefined) {
+        const key = String(input.issue.number);
+        spec = {
+          key,
+          issue: input.issue.number,
+          title: input.issue.title,
+          branch: `superagent/${key}`,
+          grant: input.grant,
+        };
+      } else {
+        const number = (state.chatSequence ?? 0) + 1;
+        state.chatSequence = number;
+        spec = {
+          key: `c${number}`,
+          title: input.text.split("\n")[0]!.trim().slice(0, 80) || "Slack request",
+          branch: `superagent/chat-${number}`,
+          grant: input.grant,
+        };
+      }
+      ({ item, opened } = await openItem(tx, state, deps, config, spec));
+      if (opened) item.slackThread = { channel: input.channel, threadTs: input.threadTs };
+    }
+    if (config.dryRun) {
+      item.pending.push(job);
+      return "dry-run";
+    }
+    await enqueue(tx, state, workItems.promote, item, job);
+    return opened ? "opened" : "continued";
+  }, context);
 }
 
 /** Tells an allowed person that feedback on a pull request found no work item because its issue was closed. */
@@ -1412,13 +1622,13 @@ export async function explainEnded(
     return owners.find((candidate) => candidate.issue !== undefined)?.issue;
   }, context);
   if (issue === undefined) return;
+  const body = `@${input.author} I didn't pick this up: the work item for #${issue} ended when the issue was closed. Mention me on #${issue} to continue.`;
   await explainOnce(
     harness,
-    github,
     input.pull,
     input.author,
     "ended",
-    `@${input.author} I didn't pick this up: the work item for #${issue} ended when the issue was closed. Mention me on #${issue} to continue.`,
+    () => github.comment(input.pull, `${AUTOMATED_NOTICE}\n\n${body}`),
     context,
   );
 }

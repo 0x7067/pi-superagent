@@ -3,3 +3,7 @@ NIMBUS_JWT_SECRET=
 ADMIN_TOKEN=
 GITHUB_TOKEN=
 GITHUB_WEBHOOK_SECRET=
+SLACK_SIGNING_SECRET=
+SLACK_BOT_TOKEN=
+# Optional: a base URL standing in for https://slack.com/api, for tests.
+SLACK_API_URL=

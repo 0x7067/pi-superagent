@@ -27,7 +27,9 @@ export function slackClient(args: {
         body: JSON.stringify({ channel, thread_ts: threadTs, text }),
       });
       if (!response.ok) {
-        throw new Error(`post to ${channel} failed: ${response.status} ${(await response.text()).slice(0, 200)}`);
+        throw new Error(
+          `post to ${channel} failed: ${response.status} ${(await response.text()).slice(0, 200)}`,
+        );
       }
       // Slack reports most failures as HTTP 200 with `ok: false`.
       const result: unknown = await response.json();
