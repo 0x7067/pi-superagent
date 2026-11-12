@@ -18,6 +18,8 @@ export type SuperagentConfig = {
   readonly mention: string;
   /** Lowercase GitHub logins allowed to dispatch work. */
   readonly allow: readonly string[];
+  /** Anyone with write access to the repository may dispatch work, besides `allow`. */
+  readonly allowWriters: boolean;
   readonly baseBranch: string;
   /** Work items running at once; further ones queue. */
   readonly maxConcurrent: number;
@@ -46,8 +48,11 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     throw new ConfigError("superagent.yml: `mention` must be a GitHub login starting with @");
   }
   const allowed = Array.isArray(allow) ? allow.map((login) => String(login).toLowerCase()) : [];
-  if (allowed.length === 0) {
-    throw new ConfigError("superagent.yml: `allow` must list at least one GitHub login");
+  const allowWriters = config.allowWriters === true || config.allowWriters === "true";
+  if (allowed.length === 0 && !allowWriters) {
+    throw new ConfigError(
+      "superagent.yml: `allow` must list at least one GitHub login, or set `allowWriters: true`",
+    );
   }
   const parsedRules = (Array.isArray(rules) ? rules : []).map((rule): Rule => {
     if (
@@ -68,6 +73,7 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     repo,
     mention,
     allow: allowed,
+    allowWriters,
     baseBranch: typeof config.baseBranch === "string" ? config.baseBranch : "main",
     maxConcurrent: Number.isInteger(maxConcurrent) && maxConcurrent >= 1 ? maxConcurrent : 1,
     rules: parsedRules,

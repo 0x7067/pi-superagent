@@ -63,6 +63,7 @@ class FakeGitHub implements GitHubPort {
     this.reactionRequests++;
     this.reactions.add(commentId);
   };
+  canWrite = async () => false;
   failNextComment = false;
   readFile = async (path: string, ref?: string) =>
     this.files.get(`${ref ?? "main"}:${path}`) ?? null;

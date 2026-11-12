@@ -21,3 +21,5 @@ Pass:
    Settings, Webhooks, Recent Deliveries) says `skipped: …` with the reason.
 5. Redelivering a delivery answers `duplicate` and adds no comment.
 6. Closing the issue answers `closed`.
+
+With `allowWriters: true` in `.pi/superagent.yml`, check 4 needs an author without write access.

@@ -48,7 +48,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   tools: could the agent resolve it alone with one small pull request? A yes is recorded as a proposal with a
   one-sentence plan and shown in the repository session's "Proposed" list. Nothing starts and nothing is written on
   GitHub; a person starts one with its Start button or by telling the main agent.
-- **Feedback.** What a person on the allow list writes on a work item's pull request (a comment, a review, a line
+- **Feedback.** What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
   starts the rounds over. People merge: the agent never merges under its own account.
@@ -141,6 +141,7 @@ Then put Cloudflare Access in front of the agent Worker:
    repo: your-org/your-repo
    mention: "@your-agent-bot"
    allow: [your-github-login] # who may dispatch work
+   allowWriters: false # true: anyone with write access may dispatch work too
    baseBranch: main
    maxConcurrent: 1
    dryRun: true # record work items only; set false when you trust it
