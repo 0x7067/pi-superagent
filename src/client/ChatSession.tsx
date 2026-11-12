@@ -19,6 +19,7 @@ import type { ConversationSnapshot } from "./session-state.ts";
 import { ActivityPanel } from "./ActivityPanel.tsx";
 import { bottomLine, bottomLineTone, countWork, type BottomLineTone } from "./bottom-line.ts";
 import { splitAuthor } from "./people.ts";
+import { railKeyAction, SHEET_QUERY } from "./rail.ts";
 import { CopyLink, Person, PersonMark, StatusTile } from "./Person.tsx";
 import { MessageText, TranscriptList } from "./Transcript.tsx";
 import { groupWork, type WorkGroup } from "./work-groups.ts";
@@ -77,6 +78,8 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
   const [railOpen, setRailOpen] = useState(false);
   const activityToggleRef = useRef<HTMLButtonElement | null>(null);
   const railRef = useRef<HTMLElement | null>(null);
+  const railCloseRef = useRef<HTMLButtonElement | null>(null);
+  const workSwitchRef = useRef<HTMLButtonElement | null>(null);
   const activityCloseRef = useRef<HTMLButtonElement | null>(null);
   const conversationHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const transcriptRef = useRef<HTMLElement | null>(null);
@@ -289,6 +292,34 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
     }
   };
 
+  const openRail = (): void => {
+    setRailOpen(true);
+    requestAnimationFrame(() => railCloseRef.current?.focus());
+  };
+
+  const closeRail = (returnFocus = true): void => {
+    setRailOpen(false);
+    if (returnFocus) requestAnimationFrame(() => workSwitchRef.current?.focus());
+  };
+
+  // The sheet closes with Escape, and when the window grows wide enough to show the rail beside the conversation.
+  useEffect(() => {
+    if (!railOpen) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (railKeyAction(event.key, true) === "close") closeRail();
+    };
+    const wide = window.matchMedia(SHEET_QUERY);
+    const onChange = (): void => {
+      if (!wide.matches) setRailOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    wide.addEventListener("change", onChange);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      wide.removeEventListener("change", onChange);
+    };
+  }, [railOpen]);
+
   const closeActivity = (): void => {
     setActivityOpen(false);
     requestAnimationFrame(() => activityToggleRef.current?.focus());
@@ -417,6 +448,16 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
             <h2 id="conversations-heading" className="visually-hidden">
               Conversations
             </h2>
+            <div className="rail-close">
+              <button
+                type="button"
+                ref={railCloseRef}
+                className="quiet-button"
+                onClick={() => closeRail()}
+              >
+                Close
+              </button>
+            </div>
             {groups.length === 0 ? (
               <p className="rail-empty">No conversations yet.</p>
             ) : (
@@ -432,11 +473,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
                   </>
                 );
                 return group.key === "settled" ? (
-                  <details
-                    key={`${group.key}-${containsActive}`}
-                    className="group group--settled"
-                    open={containsActive}
-                  >
+                  <details key={group.key} className="group group--settled" open={containsActive}>
                     <summary>{heading}</summary>
                     <ul>{rowsOf(group)}</ul>
                   </details>
@@ -468,10 +505,11 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
           <header className="conversation-header">
             <button
               type="button"
+              ref={workSwitchRef}
               className="work-switch"
               aria-controls="work-rail"
               aria-expanded={railOpen}
-              onClick={() => setRailOpen((open) => !open)}
+              onClick={() => (railOpen ? closeRail() : openRail())}
             >
               Work
               {counts.waiting === 0 ? null : (

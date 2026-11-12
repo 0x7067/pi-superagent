@@ -143,8 +143,8 @@ A blue-only palette with one warm signal. Lapis and azure carry structure and ac
 
 ### Primary
 
-- **Lapis Azure** (`oklch(46% 0.18 258)`, dark `oklch(80% 0.11 245)`): The one action colour: primary buttons, the focus-adjacent accent, the running tile and the assistant's marker. Pressed state is Pressed Azure (`oklch(41% 0.18 258)`).
-- **Lapis Shell** (`oklch(32% 0.13 265)`, dark `oklch(26% 0.1 266)`): The band, the Work rail and the landing band. It is the shell that never changes colour between schemes except in tone.
+- **Lapis Azure** (`oklch(46% 0.18 258)`, dark `oklch(80% 0.11 245)`): The one action colour: primary buttons, the running tile and the assistant's marker. Pressed state is Pressed Azure (`oklch(41% 0.18 258)`).
+- **Lapis Shell** (`oklch(32% 0.13 265)`, dark `oklch(26% 0.1 266)`): The band, the Work rail and the landing band. The shell keeps its hue in both schemes; only its lightness changes.
 - **Tessera Gold** (`oklch(82.5% 0.162 86)`): The fill of a waiting tile, the waiting band in its waiting tone, the waiting count and the proposal action. Ink sits on it.
 
 ### Secondary
@@ -203,9 +203,7 @@ The rhythm is one module of 0.25rem. Observed steps are 4, 6, 8, 10, 12, 16, 20,
 
 The transcript scrolls inside its column while the band, the rail and the prompt bar stay put. The body takes the full viewport height.
 
-### The Module Rule
-
-Every size, gap and padding is a multiple of 0.25rem. A value that is not a multiple does not belong to this system.
+**The Module Rule.** Every size, gap and padding is a multiple of 0.25rem. A value that is not a multiple does not belong to this system.
 
 ## Elevation & Depth
 
@@ -225,9 +223,7 @@ Corners are small and square-ish: 1px for a transcript marker, 2px for tiles and
 
 Borders are 1px. Focus is a 3px outline offset 2px, in azure on paper and in pale blue on lapis.
 
-### The Square Tessera Rule
-
-Marks are square tiles. Status, person and product marks are squares, never circles.
+**The Square Tessera Rule.** Marks are square tiles. Status, person and product marks are squares, never circles.
 
 ## Components
 
@@ -264,7 +260,7 @@ Components are plain and square. Action is azure; gold waits; lapis holds the sh
 ### Band
 
 - **Shape:** Full width, 12px by 24px padding, 4.5rem minimum height.
-- **Content:** The product mark (a 1rem gold square), then the bottom line, then the people and the Activity toggle. In the waiting tone the whole band becomes gold with Gold Ink text; in the calm tone it stays lapis with a quiet mark; in the lost tone it becomes hatched rose.
+- **Content:** The product mark (a 1rem pale square, lapis on the gold band), then the bottom line, then the people and the Activity toggle. Gold never marks the product. In the waiting tone the whole band becomes gold with Gold Ink text; in the calm tone it stays lapis with a quiet mark; in the lost tone it becomes hatched rose.
 
 ### Transcript Messages
 
@@ -287,7 +283,7 @@ Components are plain and square. Action is azure; gold waits; lapis holds the sh
 
 - **Page band:** Lapis, 3.5rem minimum.
 - **Session list:** Hairline rules, no cards. Each session is a 1.125rem link.
-- **Forms:** A 2.75rem paper field with a Field Blue Stroke edge. The join page's submit is gold on a lapis section; this is a divergence recorded in the report, not a model for future surfaces.
+- **Forms:** A 2.75rem paper field with a Field Blue Stroke edge, set on lapis sections where the field takes a lapis seam.
 
 ## Do's and Don'ts
 

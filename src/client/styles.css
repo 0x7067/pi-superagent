@@ -289,14 +289,12 @@ button:disabled {
 .product-tile {
   inline-size: 1rem;
   block-size: 1rem;
-  background: var(--gold);
+  background: var(--on-lapis);
   border-radius: 2px;
-  box-shadow: inset 0 0 0 1px oklch(25% 0.06 70 / 0.25);
 }
 
 .workspace[data-tone="waiting"] .product-tile {
   background: var(--lapis);
-  box-shadow: none;
 }
 
 .bottom-line {
@@ -699,6 +697,10 @@ button:disabled {
   background: oklch(from var(--gold) calc(l + 0.05) c h);
 }
 
+.rail-close {
+  display: none;
+}
+
 .rail-actions {
   position: sticky;
   inset-block-end: calc(var(--module) * -6);
@@ -761,6 +763,7 @@ button:disabled {
 }
 
 .copy-link {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: calc(var(--module) * 2);
@@ -779,7 +782,11 @@ button:disabled {
 }
 
 .copy-feedback--idle {
-  display: none;
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .conversation-facts {
@@ -1610,6 +1617,15 @@ button:disabled {
 
   .workspace--rail-open .rail {
     display: block;
+  }
+
+  .workspace--rail-open .rail-close {
+    display: block;
+    padding: 0 calc(var(--module) * 3);
+  }
+
+  .rail-close .quiet-button {
+    inline-size: 100%;
   }
 
   .workspace--rail-open .conversation-view {
