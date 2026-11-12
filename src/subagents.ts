@@ -229,7 +229,7 @@ async function note(
 }
 
 /** Delivers a report as input: it starts a turn when the main agent is idle, or waits for its current answer. */
-async function wake(
+export async function wake(
   api: Pick<Conversations, "conversation">,
   to: ConversationId,
   report: string,
@@ -238,6 +238,43 @@ async function wake(
 ): Promise<void> {
   const main = await api.conversation(to, context);
   await main?.submit({ type: "input", content: report, whenBusy: "followUp", requestId }, context);
+}
+
+/** The end of a conversation's transcript: what the assistant said and which tools it called, oldest first. */
+export async function transcriptTail(
+  api: Pick<ToolApi, "commit">,
+  conversationId: ConversationId,
+  max: number,
+  context: CallContext,
+): Promise<string> {
+  // Newest first, so the scan stops once the tail is full.
+  const lines: string[] = [];
+  let size = 0;
+  let cursor: Parameters<Tx["scanEntries"]>[2];
+  do {
+    const page = await api.commit((tx) => tx.scanEntries({ conversationId }, 50, cursor), context);
+    for (const entry of page.items) {
+      for (const message of [...(entry.model ?? [])].reverse()) {
+        if (message.role !== "assistant") continue;
+        for (const part of [...message.content].reverse()) {
+          const line =
+            part.type === "text"
+              ? `[assistant] ${part.text}`
+              : part.type === "toolCall"
+                ? `[tool] ${part.name} ${truncate(JSON.stringify(part.arguments), 300)}`
+                : undefined;
+          if (line === undefined) continue;
+          lines.push(line);
+          size += line.length + 1;
+        }
+      }
+    }
+    cursor = size >= max ? undefined : page.next;
+  } while (cursor !== undefined);
+  const transcript = lines.reverse().join("\n");
+  return transcript.length > max
+    ? `…[${transcript.length - max} earlier chars omitted]\n${transcript.slice(-max)}`
+    : transcript || "(empty log)";
 }
 
 export type SubagentOptions = {
@@ -636,39 +673,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
             : `${id} is ${record.state}${record.error === undefined ? "" : `: ${record.error}`}`,
         );
       }
-      // Newest first, so the scan stops once the tail is full.
-      const lines: string[] = [];
-      let size = 0;
-      let cursor: Parameters<Tx["scanEntries"]>[2];
-      do {
-        const page = await api.commit(
-          (tx) => tx.scanEntries({ conversationId: record.conversationId }, 50, cursor),
-          context,
-        );
-        for (const entry of page.items) {
-          for (const message of [...(entry.model ?? [])].reverse()) {
-            if (message.role !== "assistant") continue;
-            for (const part of [...message.content].reverse()) {
-              const line =
-                part.type === "text"
-                  ? `[assistant] ${part.text}`
-                  : part.type === "toolCall"
-                    ? `[tool] ${part.name} ${truncate(JSON.stringify(part.arguments), 300)}`
-                    : undefined;
-              if (line === undefined) continue;
-              lines.push(line);
-              size += line.length + 1;
-            }
-          }
-        }
-        cursor = size >= max ? undefined : page.next;
-      } while (cursor !== undefined);
-      const transcript = lines.reverse().join("\n");
-      return text(
-        transcript.length > max
-          ? `…[${transcript.length - max} earlier chars omitted]\n${transcript.slice(-max)}`
-          : transcript || "(empty log)",
-      );
+      return text(await transcriptTail(api, record.conversationId, max, context));
     },
   };
 

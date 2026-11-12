@@ -119,7 +119,15 @@ const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
 
 type Route = (last: { role: string; text: string }) => ReturnType<typeof say>;
 
-async function open(route: Route, world: World, storage: Storage = new MemoryStorage()) {
+/** A report of a finished request, as the main conversation receives it. */
+const isReport = (text: string): boolean => text.startsWith("[work item #");
+
+async function open(
+  route: Route,
+  world: World,
+  storage: Storage = new MemoryStorage(),
+  repository = false,
+) {
   const faux = fauxProvider();
   const step: FauxResponseStep = (request) => {
     const last = request.messages.findLast((message) => (message.role as string) !== "system")!;
@@ -132,6 +140,7 @@ async function open(route: Route, world: World, storage: Storage = new MemorySto
     mainModel: model,
     workerModel: model,
     sessionKey: "test",
+    repository,
     sandboxes: world.sandboxes.provider,
     workItems: { github: world.github, git: { username: "widget-bot", token: TOKEN } },
   });
@@ -261,10 +270,64 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("tells the main conversation once how each request ended, and answers questions about the work", async () => {
+    const w = world();
+    const reports: string[] = [];
+    const toolResults: string[] = [];
+    const { harness, dispatch } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) {
+          reports.push(text);
+          return say("Noted.");
+        }
+        if (role === "user" && text.includes("requested by"))
+          return say("Which spelling do you want: colour or color?");
+        if (role === "user" && text.startsWith("Follow-up"))
+          return call("bash", { command: "cd repo && git commit -am 'fix: use color'" });
+        if (role === "user" && text === "What is open?") return call("work_items", {});
+        if (role === "user" && text === "What happened on 7?")
+          return call("work_item_result", { issue: 7 });
+        if (role === "user") return say("Unexpected prompt.");
+        if (text.includes("#7")) toolResults.push(text);
+        return say("Switched to color everywhere.");
+      },
+      w,
+      new MemoryStorage(),
+      true,
+    );
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot use color" }));
+      await settle(harness);
+
+      expect(reports).toEqual([
+        '[work item #7 "Typo in README"] needs an answer: Which spelling do you want: colour or color?',
+        '[work item #7 "Typo in README"] ready for review: https://github.com/acme/widgets/pull/1',
+      ]);
+
+      const main = await harness.root(context);
+      for (const [requestId, content] of [
+        ["ask-open", "What is open?"],
+        ["ask-7", "What happened on 7?"],
+      ]) {
+        await (await main.submit({ type: "input", content, requestId }, context)).wait(context);
+      }
+      expect(toolResults).toEqual([
+        '#7 "Typo in README": done · PR https://github.com/acme/widgets/pull/1',
+        '#7 "Typo in README": done · PR https://github.com/acme/widgets/pull/1\n\nSwitched to color everywhere.',
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("replies with the worker's question when it commits nothing, then continues the same work item on a follow-up", async () => {
     const w = world();
     const prompts: string[] = [];
     const { harness, dispatch } = await open(({ role, text }) => {
+      // The main conversation is told of each outcome; this test follows the worker.
+      if (role === "user" && isReport(text)) return say("Noted.");
       if (role === "user") prompts.push(text);
       if (role === "user" && text.includes("requested by"))
         return say("Which spelling do you want: colour or color?");

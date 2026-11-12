@@ -37,8 +37,11 @@ const workStatusLabel: Record<WorkStatus, string> = {
 const conversationLabel = (
   { id, parent, owner }: ConversationSummary,
   workItem?: WorkItemSummary,
+  inRepository = false,
 ): string => {
   if (workItem !== undefined) return `#${workItem.issue} ${workItem.title}`;
+  // In the repository's session the main conversation is where a person talks to the agent about the work.
+  if (id === ROOT_CONVERSATION_ID && inRepository) return "Chat";
   if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
   if (owner !== undefined) return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
   if (parent !== undefined) return `Fork (id: ${id}, from: ${parent.at})`;
@@ -311,7 +314,11 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
                       aria-current={conversation.id === activeConversationId ? "page" : undefined}
                       onClick={(event) => followConversationLink(event, conversation.id)}
                     >
-                      {conversationLabel(conversation, workItems.get(conversation.id))}
+                      {conversationLabel(
+                        conversation,
+                        workItems.get(conversation.id),
+                        workItems.size > 0,
+                      )}
                     </a>
                     <WorkItemStatus workItem={workItems.get(conversation.id)} />
                   </li>
@@ -328,7 +335,7 @@ export function ChatSession({ sessionId, username }: ChatSessionProps) {
             <h2 ref={conversationHeadingRef} id="transcript-heading" tabIndex={-1}>
               {activeSummary === undefined
                 ? "Conversation"
-                : conversationLabel(activeSummary, activeWorkItem)}
+                : conversationLabel(activeSummary, activeWorkItem, workItems.size > 0)}
             </h2>
             <button
               ref={activityToggleRef}
