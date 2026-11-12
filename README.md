@@ -129,6 +129,8 @@ Then put Cloudflare Access in front of the agent Worker:
 ```sh
 pnpm dev        # local development
 pnpm test       # test suite
+pnpm lint       # test guards: no real clocks, timers, network, retries, mocks or snapshots in tests
+pnpm test:repeat  # every test 20 more times in a shuffled order
 pnpm check      # formatting, types, build, and deploy dry run
 pnpm deploy     # build and deploy the agent Worker
 ```

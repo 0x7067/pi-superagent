@@ -4,7 +4,18 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   // Workerd cannot read Vitest 5's host-filesystem module cache.
   // The first request of a file loads the whole Worker module graph, which takes several seconds untransformed.
-  test: { fsModuleCache: false, testTimeout: 30_000 },
+  test: {
+    fsModuleCache: false,
+    testTimeout: 30_000,
+    // Guards against flaky tests: a random order each run, no second attempts, and no state carried between tests.
+    sequence: { shuffle: true },
+    retry: 0,
+    allowOnly: false,
+    passWithNoTests: false,
+    restoreMocks: true,
+    unstubGlobals: true,
+    unstubEnvs: true,
+  },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
