@@ -2,6 +2,7 @@ import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { ConfigError, parseConfig } from "../src/github/config.ts";
 import { decide, mentions, stripMention, type Trigger } from "../src/github/decide.ts";
+import { GitHubError, githubClient } from "../src/github/client.ts";
 import { parseEvent, verifySignature } from "../src/github/webhook.ts";
 
 const config = parseConfig(`
@@ -32,6 +33,7 @@ describe("superagent.yml", () => {
       repo: "acme/widgets",
       mention: "@widget-bot",
       allow: ["alice", "bob"],
+      allowWriters: false,
       baseBranch: "main",
       maxConcurrent: 2,
       rules: [
@@ -54,6 +56,16 @@ describe("superagent.yml", () => {
     );
   });
 
+  it("lets write access stand in for an empty allow list only when allowWriters is on", () => {
+    const open = parseConfig('repo: a/b\nmention: "@bot"\nallowWriters: true\n');
+    expect(open.allow).toEqual([]);
+    expect(open.allowWriters).toBe(true);
+    expect(parseConfig('repo: a/b\nmention: "@bot"\nallow: [a]\n').allowWriters).toBe(false);
+    expect(() => parseConfig('repo: a/b\nmention: "@bot"\nallowWriters: false\n')).toThrow(
+      "or set `allowWriters: true`",
+    );
+  });
+
   it("keeps logins that YAML would read as numbers, booleans or null", () => {
     const parsed = parseConfig(
       'repo: 0x7067/playground\nmention: "@0x7067-bot"\nallow: [0x7067, 123, true, NULL]\ndryRun: true\nmaxConcurrent: 3\n',
@@ -70,7 +82,10 @@ describe("superagent.yml", () => {
   it.each([
     ["mention: '@bot'\nallow: [a]", "`repo` must be owner/name"],
     ["repo: a/b\nmention: bot\nallow: [a]", "`mention` must be a GitHub login starting with @"],
-    ["repo: a/b\nmention: '@bot'", "`allow` must list at least one GitHub login"],
+    [
+      "repo: a/b\nmention: '@bot'",
+      "`allow` must list at least one GitHub login, or set `allowWriters: true`",
+    ],
     [
       "repo: a/b\nmention: '@bot'\nallow: [a]\nrules: [{label: x, action: nuke}]",
       "each rule needs label + action",
@@ -108,6 +123,72 @@ describe("who may dispatch work", () => {
     expect(mentions("ping @widget-bot-2", "@widget-bot")).toBe(false);
     expect(mentions("mail me at x@widget-bot", "@widget-bot")).toBe(false);
     expect(stripMention("@widget-bot  fix the typo ", "@widget-bot")).toBe("fix the typo");
+  });
+});
+
+describe("write access may dispatch work", () => {
+  const withWriters = parseConfig(
+    'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\nallowWriters: true\n',
+  );
+  it.each([
+    [
+      trigger({ author: "mallory", writer: true }),
+      withWriters,
+      { act: true, reason: "mentioned by allowed user" },
+    ],
+    [
+      trigger({ author: "mallory", writer: false }),
+      withWriters,
+      { act: false, reason: "author mallory not in allow list" },
+    ],
+    [
+      trigger({ author: "mallory", writer: true }),
+      config,
+      { act: false, reason: "author mallory not in allow list" },
+    ],
+  ])("decides %#", (input, settings, decision) => {
+    expect(decide(input, settings)).toEqual(decision);
+  });
+});
+
+describe("write access to the repository", () => {
+  const permissionOf = (status: number, permission = "") =>
+    githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async () => new Response(JSON.stringify({ permission }), { status }),
+    });
+
+  it.each([
+    ["write", true],
+    ["admin", true],
+    ["read", false],
+  ])("reads permission %s as write access %s", async (permission, expected) => {
+    expect(await permissionOf(200, permission).canWrite("mallory")).toBe(expected);
+  });
+
+  it("treats a login that is not a collaborator as no write access", async () => {
+    expect(await permissionOf(404).canWrite("mallory")).toBe(false);
+  });
+
+  it("throws on other failures", async () => {
+    await expect(permissionOf(500).canWrite("mallory")).rejects.toThrow(GitHubError);
+  });
+
+  it("asks for the permission of the URL-encoded login", async () => {
+    const urls: string[] = [];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (url) => {
+        urls.push(String(url));
+        return new Response(JSON.stringify({ permission: "write" }));
+      },
+    });
+    await client.canWrite("a b");
+    expect(urls).toEqual([
+      "https://api.github.com/repos/acme/widgets/collaborators/a%20b/permission",
+    ]);
   });
 });
 

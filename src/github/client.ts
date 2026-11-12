@@ -27,6 +27,8 @@ export interface GitHubPort {
   pullRequest(number: number): Promise<PullRequest | null>;
   /** The pull request's changes as a unified diff. */
   pullRequestDiff(number: number): Promise<string>;
+  /** Whether `login` has write access: admin or write permission, which GitHub also reports for maintainers. */
+  canWrite(login: string): Promise<boolean>;
 }
 
 export type PullRequest = {
@@ -247,6 +249,14 @@ export function githubClient(options: {
           };
         }),
       };
+    },
+    canWrite: async (login) => {
+      const response = await call(`/collaborators/${encodeURIComponent(login)}/permission`);
+      if (response.status === 404) return false;
+      const body = (await (await ok(response, `read the permission of ${login}`)).json()) as {
+        permission?: string;
+      };
+      return body.permission === "admin" || body.permission === "write";
     },
     pullRequestDiff: async (number) =>
       (

@@ -12,6 +12,8 @@ export type Trigger = {
   readonly bot?: boolean;
   /** The comment is on a pull request, not an issue. */
   readonly pullRequest?: boolean;
+  /** The author has write access to the repository. */
+  readonly writer?: boolean;
 };
 
 export type Decision =
@@ -37,7 +39,7 @@ export function decide(trigger: Trigger, config: SuperagentConfig): Decision {
   const has = (action: "work" | "ignore") =>
     config.rules.find((rule) => rule.action === action && trigger.labels.includes(rule.label));
   if (has("ignore") !== undefined) return { act: false, reason: "ignored by rule" };
-  if (!config.allow.includes(author)) {
+  if (!config.allow.includes(author) && !(config.allowWriters && trigger.writer === true)) {
     return { act: false, reason: `author ${trigger.author} not in allow list` };
   }
   if (mentions(trigger.body, config.mention)) {

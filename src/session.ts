@@ -377,7 +377,14 @@ export class Session extends DurableObject<Env> {
     if (config.repo.toLowerCase() !== event.repo.toLowerCase()) {
       return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
     }
-    const allowed = (author: string): boolean => config.allow.includes(author.toLowerCase());
+    // A delivery concerns one author, so GitHub is asked for that author's write access at most once.
+    let writeAccess: Promise<boolean> | undefined;
+    const hasWriteAccess = (author: string): Promise<boolean> =>
+      (writeAccess ??= github.canWrite(author));
+    const allowed = async (author: string): Promise<boolean> => {
+      if (config.allow.includes(author.toLowerCase())) return true;
+      return config.allowWriters && (await hasWriteAccess(author));
+    };
     const own = (author: string): boolean =>
       author.toLowerCase() === config.mention.slice(1).toLowerCase();
     if (event.kind === "opened") {
@@ -414,7 +421,7 @@ export class Session extends DurableObject<Env> {
           : undefined;
     if (feedback !== undefined) {
       if (own(feedback.author)) return { result: "ignored: own comment" };
-      if (feedback.bot || allowed(feedback.author)) {
+      if (feedback.bot || (await allowed(feedback.author))) {
         const result = await dispatchFeedback(
           this.#harness,
           this.#agent.workItems,
@@ -427,7 +434,15 @@ export class Session extends DurableObject<Env> {
       }
     }
     if (event.kind === "feedback") return { result: "ignored: no work item" };
-    const decision = decide(event.trigger, config);
+    // Write access counts only for a person not already on the list; a bot never gets it.
+    const writer =
+      config.allowWriters &&
+      event.trigger.bot !== true &&
+      !own(event.trigger.author) &&
+      !config.allow.includes(event.trigger.author.toLowerCase())
+        ? await hasWriteAccess(event.trigger.author)
+        : false;
+    const decision = decide({ ...event.trigger, writer }, config);
     if (!decision.act) return { result: `skipped: ${decision.reason}` };
     const result = await dispatchWorkItem(
       this.#harness,
