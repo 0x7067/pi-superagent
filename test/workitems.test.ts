@@ -21,7 +21,7 @@ import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "../src/github/client.ts";
 import { parseConfig, type SuperagentConfig } from "../src/github/config.ts";
-import type { Trigger } from "../src/github/decide.ts";
+import { decide, type Trigger } from "../src/github/decide.ts";
 import {
   CHECKS_GRACE_MS,
   CHECKS_POLL_MS,
@@ -131,6 +131,18 @@ class FakeGitHub implements GitHubPort {
     };
   };
   readonly issues = new Map<number, string>();
+  readonly issueLabels = new Map<number, string[]>();
+  /** Numbers that are pull requests, which `issue` reports as such. */
+  readonly pullNumbers = new Set<number>();
+  issue: GitHubPort["issue"] = async (number) => {
+    if (this.pullNumbers.has(number)) {
+      return { title: "A pull request", labels: [], pullRequest: true };
+    }
+    const title = this.issues.get(number);
+    return title === undefined
+      ? null
+      : { title, labels: this.issueLabels.get(number) ?? [], pullRequest: false };
+  };
   issueTitle = async (number: number) => this.issues.get(number) ?? null;
   readonly closed: Array<{ number: number; reason: string }> = [];
   closePullRequest = async (number: number, reason: string) => {
@@ -157,7 +169,13 @@ class FakeSlack implements SlackPort {
     this.threads.push({ channel: args.channel, threadTs: args.threadTs, key: args.key });
     return `${this.posts.length}.0`;
   };
+  /** Reads that fail before one answers, as Slack does when it is down. */
+  failReads = 0;
   repliedKeys: SlackPort["repliedKeys"] = async ({ channel, threadTs }) => {
+    if (this.failReads > 0) {
+      this.failReads--;
+      throw new Error("Slack is down");
+    }
     return this.threads
       .filter((entry) => entry.channel === channel && entry.threadTs === threadTs)
       .map((entry) => entry.key);
@@ -1573,6 +1591,15 @@ describe("the grant an item keeps", () => {
           if (typeof args === "object" && args !== null && "id" in args) {
             return call("work_item_message", { requestedBy: "Pedro", message: "Go on.", id: "c1" });
           }
+          if (typeof args === "object" && args !== null && "both" in args) {
+            return call("work_item_start", {
+              requestedBy: "Somebody else",
+              request: "Do it.",
+              githubLogin: "pedro-gh",
+              issue: 7,
+              proposal: "slack:C1:100.1",
+            });
+          }
           const issue = typeof args === "object" && args !== null && "issue" in args;
           const title =
             typeof args === "object" && args !== null && "title" in args
@@ -1682,6 +1709,16 @@ describe("the grant an item keeps", () => {
       }, context);
       await tell("start", { issue: 7 });
       expect((await item(harness, 7))!.grant).toEqual({ ...CHAT, strength: "inferred" });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("refuses a start that names both an issue and a proposal, and opens nothing", async () => {
+    const { harness, tell } = await chat();
+    try {
+      await tell("both", { both: true });
+      expect((await harness.snapshot(WorkItems, context))?.items ?? {}).toEqual({});
     } finally {
       await harness.close(context);
     }
@@ -2183,6 +2220,138 @@ describe("Slack channel triage", () => {
       expect(w.slack.posts[0]).toMatchObject({ channel: "C1", threadTs: "100.1" });
       expect(w.slack.posts[0]!.text).toContain("pull/1");
       expect(w.github.comments.size).toBe(0);
+    } finally {
+      await harness.close(context);
+    }
+  });
+});
+
+describe("Slack requests judged as GitHub comments are", () => {
+  const rules = (extra = "") =>
+    slackConfig(
+      `rules:\n  - label: no-agent\n    action: ignore\n  - label: agent-ok\n    action: work\n${extra}`,
+    );
+  const named = (overrides: Partial<SlackMessage> = {}): SlackMessage =>
+    mention({ text: "<@UBOT> please take #12", ...overrides });
+
+  it("refuses an issue an ignore rule covers, for the comment and for the mention alike", async () => {
+    const w = world();
+    w.github.issues.set(12, "Crash on start");
+    w.github.issueLabels.set(12, ["no-agent"]);
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      expect(decide(trigger({ issue: 12, labels: ["no-agent"] }), rules())).toMatchObject({
+        act: false,
+        reason: "ignored by rule",
+      });
+      expect(await slackEvent(named(), rules())).toBe("skipped: ignored by rule");
+      expect((await harness.snapshot(WorkItems, context))?.items ?? {}).toEqual({});
+      expect(w.slack.posts).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("admits a writer and a work label for a mention as for a comment", async () => {
+    const w = world();
+    w.github.issues.set(12, "Crash on start");
+    w.github.issueLabels.set(12, ["agent-ok"]);
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      const writers = rules("allowWriters: true\n");
+      const asked = {
+        ...trigger({ issue: 12, author: "dave", labels: ["agent-ok"] }),
+        writer: true,
+      };
+      expect(decide(asked, writers)).toMatchObject({ act: true, allowedBy: "writer" });
+      expect(decide({ ...asked, writer: false }, writers)).toMatchObject({ act: false });
+
+      w.github.canWrite = async () => false;
+      expect(await slackEvent(named({ user: "U2" }), writers)).toBe("refused: user not allowed");
+      w.github.canWrite = async () => true;
+      expect(
+        await slackEvent(
+          named({ user: "U2", eventId: "Ev9", ts: "900.1", threadTs: "900.1" }),
+          writers,
+        ),
+      ).toBe("opened");
+      expect((await item(harness, 12))?.grant).toMatchObject({ by: "dave", allowedBy: "writer" });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("answers a number that is no issue once, and starts nothing", async () => {
+    const w = world();
+    w.github.pullNumbers.add(5);
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      const missing = named({ text: "<@UBOT> take #999" });
+      expect(await slackEvent(missing, rules())).toBe("refused: issue-not-found");
+      expect(await slackEvent(missing, rules())).toBe("refused: issue-not-found");
+      expect(w.slack.posts.map((post) => post.text)).toEqual([
+        "Issue #999 was not found in acme/widgets.",
+      ]);
+      const pull = named({
+        eventId: "Ev2",
+        ts: "200.1",
+        threadTs: "200.1",
+        text: "<@UBOT> take #5",
+      });
+      expect(await slackEvent(pull, rules())).toBe("refused: not-an-issue");
+      expect(w.slack.posts.map((post) => post.text)).toEqual([
+        "Issue #999 was not found in acme/widgets.",
+        "#5 is a pull request. Name an issue, or describe the work.",
+      ]);
+      expect((await harness.snapshot(WorkItems, context))?.items ?? {}).toEqual({});
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("makes a mention in a second thread a follow-up that replies there, and its thread the item's", async () => {
+    const w = world();
+    w.github.issues.set(12, "Crash on start");
+    const { harness, slackEvent } = await open(fixer, w);
+    try {
+      expect(await slackEvent(named(), rules())).toBe("opened");
+      await settle(harness, 12);
+      const second = { channel: "C1", ts: "500.1", threadTs: "500.1" };
+      expect(
+        await slackEvent(named({ eventId: "Ev5", ...second, text: "<@UBOT> #12 again" }), rules()),
+      ).toBe("continued");
+      await settle(harness, 12);
+      expect((await item(harness, 12))?.slackThreads).toEqual([
+        { channel: "C1", threadTs: "500.1" },
+      ]);
+      const later = twin({
+        eventId: "Ev6",
+        ts: "500.9",
+        threadTs: "500.1",
+        text: "and the footer",
+      });
+      expect(await slackEvent(later, rules())).toBe("continued");
+      await settle(harness, 12);
+      expect(w.slack.posts.map((post) => post.threadTs)).toEqual(["100.1", "500.1", "500.1"]);
+      expect(w.github.comments.size).toBe(0);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("tries a failed reply again later and posts it exactly once", async () => {
+    const w = world();
+    let now = 1_800_000_000_000;
+    const { harness, slackEvent } = await open(fixer, w, new MemoryStorage(), false, () => now);
+    try {
+      w.slack.failReads = 1;
+      await slackEvent(mention(), rules());
+      await drain(harness);
+      expect(w.slack.posts).toEqual([]);
+      now += 60_000;
+      harness.resume();
+      await settle(harness, "c1");
+      expect(w.slack.posts).toHaveLength(1);
     } finally {
       await harness.close(context);
     }

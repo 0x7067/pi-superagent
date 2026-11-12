@@ -1,4 +1,3 @@
-import { waitUntil } from "cloudflare:workers";
 import { authorize, withVerifiedIdentity } from "./auth.ts";
 import { parseEvent, REPO_SESSION_ID, repoSessionName, verifySignature } from "./github/webhook.ts";
 import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
@@ -74,18 +73,19 @@ export default {
       if (event.kind === "challenge") return json({ challenge: event.challenge }, 200);
       if (event.kind === "ignored") return json({ result: `ignored: ${event.reason}` }, 200);
       const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
-      // Slack resends an event not answered within 3 seconds: the work continues after the answer.
-      waitUntil(
-        session.slack(event).catch((error: unknown) => {
-          console.error(
-            JSON.stringify({
-              message: "Slack event failed",
-              error: error instanceof Error ? error.message : String(error),
-            }),
-          );
-        }),
-      );
-      return json({ result: "accepted" }, 200);
+      // Answered once the event is durably claimed and queued (the work's run is not awaited). A failure before
+      // that answers 500, so Slack redelivers; the claim makes the redelivery safe.
+      try {
+        return json(await session.slack(event), 200);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            message: "Slack event failed",
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        return json({ error: "event not taken" }, 500);
+      }
     }
 
     // Every chat route spends model credits: only Cloudflare Access users and the admin token get through.

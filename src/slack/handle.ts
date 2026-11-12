@@ -1,8 +1,8 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
 import type { GitHubPort } from "../github/client.ts";
+import { decide } from "../github/decide.ts";
 import { slackLogin, type SuperagentConfig } from "../github/config.ts";
-import type { Grant } from "../grant.ts";
 import {
   dispatchSlack,
   explainSlack,
@@ -11,7 +11,7 @@ import {
   type WorkItemDeps,
   type WorkItemExtension,
 } from "../workitems.ts";
-import type { SlackPort } from "./client.ts";
+import { postOnce, type SlackPort } from "./client.ts";
 import type { SlackEvent } from "./events.ts";
 
 type Handled = Extract<SlackEvent, { kind: "mention" | "message" }>;
@@ -44,7 +44,8 @@ export async function handleSlack(
 ): Promise<string> {
   const { harness, workItems, deps, config, github, slack, event } = input;
   const mention = event.kind === "mention";
-  const owned = mention || (await ownsSlackThread(harness, event.channel, event.threadTs, context));
+  const threadOwned = await ownsSlackThread(harness, event.channel, event.threadTs, context);
+  const owned = mention || threadOwned;
   // What nobody addressed to the agent and no item owns is offered to triage, when the team turned it on.
   const unowned = !owned;
   if (unowned) {
@@ -54,24 +55,13 @@ export async function handleSlack(
     if (/<@[A-Z0-9]+/.test(event.text)) return "ignored: addressed message";
   }
   const login = slackLogin(config, event.user);
-  let allowedBy: Grant["allowedBy"] | undefined;
-  if (login !== undefined) {
-    if (config.allow.includes(login.toLowerCase())) allowedBy = "allow";
-    else if (config.allowWriters && (await github.canWrite(login))) allowedBy = "writer";
-  }
-  if (login === undefined || allowedBy === undefined) {
-    if (!mention) return "ignored: author not allowed";
-    // An explanation is a courtesy: a failure never changes what the delivery answers.
+  // An explanation is a courtesy: a failure never changes what the delivery answers.
+  const explain = async (reason: "unmapped" | "not-allowed"): Promise<void> => {
     try {
       await explainSlack(
         harness,
         slack,
-        {
-          channel: event.channel,
-          threadTs: event.threadTs,
-          user: event.user,
-          reason: login === undefined ? "unmapped" : "not-allowed",
-        },
+        { channel: event.channel, threadTs: event.threadTs, user: event.user, reason },
         context,
       );
     } catch (error) {
@@ -82,7 +72,38 @@ export async function handleSlack(
         }),
       );
     }
-    return login === undefined ? "refused: user not mapped" : "refused: user not allowed";
+  };
+  if (login === undefined) {
+    if (!mention) return "ignored: author not allowed";
+    await explain("unmapped");
+    return "refused: user not mapped";
+  }
+  // The decision a GitHub comment gets: the mapped login as author, the agent's mention as the body.
+  const writer =
+    config.allowWriters && !config.allow.includes(login.toLowerCase())
+      ? await github.canWrite(login)
+      : false;
+  const judge = (issue?: { number: number; title: string; labels: readonly string[] }) =>
+    decide(
+      {
+        issue: issue?.number ?? 0,
+        commentId: 0,
+        author: login,
+        body: config.mention,
+        title: issue?.title ?? "",
+        labels: issue?.labels ?? [],
+        writer,
+      },
+      config,
+    );
+  const first = judge();
+  if (!first.act) {
+    if (first.reason === `author ${login} not in allow list`) {
+      if (!mention) return "ignored: author not allowed";
+      await explain("not-allowed");
+      return "refused: user not allowed";
+    }
+    return `skipped: ${first.reason}`;
   }
   if (unowned) {
     const note = { channel: event.channel, ts: event.ts, text: event.text.trim() };
@@ -91,11 +112,33 @@ export async function handleSlack(
   }
   const text = withoutMentions(event.text);
   if (text === "") return "ignored: no request";
-  const number = mention ? namedIssue(text) : undefined;
-  const issue =
-    number === undefined
-      ? undefined
-      : { number, title: (await github.issueTitle(number)) ?? `Issue #${number}` };
+  // A thread an item owns takes the message as a follow-up, whatever issue it names.
+  const number = mention && !threadOwned ? namedIssue(text) : undefined;
+  let issue: { number: number; title: string } | undefined;
+  let allowedBy = first.allowedBy;
+  if (number !== undefined) {
+    const found = await github.issue(number);
+    if (found === null || found.pullRequest) {
+      const refusal =
+        found === null
+          ? { key: "issue-not-found", text: `Issue #${number} was not found in ${config.repo}.` }
+          : {
+              key: "not-an-issue",
+              text: `#${number} is a pull request. Name an issue, or describe the work.`,
+            };
+      await postOnce(slack, {
+        channel: event.channel,
+        threadTs: event.threadTs,
+        text: refusal.text,
+        key: `${refusal.key}:${event.channel}:${event.ts}`,
+      });
+      return `refused: ${refusal.key}`;
+    }
+    const decision = judge({ number, title: found.title, labels: found.labels });
+    if (!decision.act) return `skipped: ${decision.reason}`;
+    allowedBy = decision.allowedBy;
+    issue = { number, title: found.title };
+  }
   return dispatchSlack(
     harness,
     workItems,

@@ -100,3 +100,12 @@ export function slackClient(args: {
     },
   };
 }
+
+/** Posts a reply unless the thread already holds one with this key, so a rerun after a crash posts once. */
+export async function postOnce(
+  slack: SlackPort,
+  args: { channel: string; threadTs: string; text: string; key: string },
+): Promise<void> {
+  const sent = await slack.repliedKeys({ channel: args.channel, threadTs: args.threadTs });
+  if (!sent.includes(args.key)) await slack.postMessage(args);
+}

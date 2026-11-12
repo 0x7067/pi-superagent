@@ -39,7 +39,7 @@ import {
   truncate,
   wake,
 } from "./subagents.ts";
-import type { SlackPort } from "./slack/client.ts";
+import { postOnce, type SlackPort } from "./slack/client.ts";
 import { type SlackNote, slackProposalKey, slackProposalTitle } from "./slack/triage.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
@@ -117,6 +117,8 @@ export type WorkItem = {
   pending: Job[];
   /** The Slack thread that opened this item: later messages in it are requests to this item. */
   slackThread?: { channel: string; threadTs: string };
+  /** Further Slack threads that reached this item: a mention there named its issue. */
+  slackThreads?: Array<{ channel: string; threadTs: string }>;
   /** Slack replies already posted, by request key, so a replayed step posts nothing twice. */
   slackReplied?: string[];
   /** Why the request that opened this item was accepted. Written once, when the item is created. */
@@ -324,6 +326,9 @@ export type WorkItemDeps = {
 };
 
 const MAX_SLACK_REPLIED = 100;
+const MAX_REPLY_ATTEMPTS = 5;
+/** Wait before the first retry of a Slack reply; each later one waits longer. */
+const SLACK_RETRY_MS = 5_000;
 const REPO_DIR = "repo";
 /** The worker's way out when it cannot go on: one line the harness turns into the single message people read. */
 const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
@@ -540,6 +545,8 @@ type RunState =
       message: string;
       error?: string;
       summary?: string;
+      /** Failed tries to post the Slack reply, which is retried with a growing wait. */
+      attempts?: number;
       /** The Slack reply went out; set with its record, so a rerun of this phase posts nothing. */
       posted?: boolean;
       /** The worker or the harness gave up: the item holds automatic feedback. */
@@ -1030,27 +1037,29 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             reply.posted !== true &&
             item.slackReplied?.includes(key) !== true
           ) {
-            let settled = false;
+            let sent = false;
             try {
               // Read before posting, as `commentOnce` does: a crash after a post leaves the key in the thread.
-              const sent = await slack.repliedKeys({
+              await postOnce(slack, {
                 channel: slackThread.channel,
                 threadTs: slackThread.ts,
+                text: reply.message,
+                key,
               });
-              if (!sent.includes(key)) {
-                await slack.postMessage({
-                  channel: slackThread.channel,
-                  threadTs: slackThread.ts,
-                  text: reply.message,
-                  key,
-                });
-              }
-              settled = true;
+              sent = true;
             } catch (error) {
-              // The outcome is recorded either way; the thread misses this one reply.
               runtime.report(error instanceof Error ? error : new Error(String(error)));
+              const attempts = reply.attempts ?? 0;
+              // Tried again later, so an outage of Slack does not cost the person this one reply.
+              if (attempts < MAX_REPLY_ATTEMPTS) {
+                return runtime.sleepUntil(
+                  runtime.now() + SLACK_RETRY_MS * (attempts + 1),
+                  { ...reply, attempts: attempts + 1 },
+                  context,
+                );
+              }
             }
-            if (settled) {
+            if (sent) {
               // Recorded at once, so a rerun of this phase skips the read.
               return runtime.commit(async (tx) => {
                 const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
@@ -1592,6 +1601,23 @@ export async function explainSlack(
 
 const MAX_SLACK_SEEN = 500;
 
+const onThread = (item: WorkItem, channel: string, threadTs: string): boolean =>
+  [item.slackThread, ...(item.slackThreads ?? [])].some(
+    (thread) => thread?.channel === channel && thread.threadTs === threadTs,
+  );
+
+/** Records a Slack thread as the item's own, so later messages in it are requests to the item. */
+function attachThread(item: WorkItem, channel: string, threadTs: string): void {
+  if (onThread(item, channel, threadTs)) return;
+  if (item.slackThread === undefined) item.slackThread = { channel, threadTs };
+  else
+    item.slackThreads = [...(item.slackThreads ?? []), { channel, threadTs }].slice(
+      -MAX_SLACK_THREADS,
+    );
+}
+
+const MAX_SLACK_THREADS = 20;
+
 /** Whether an open work item owns this Slack thread, so a plain message in it is a request. */
 export function ownsSlackThread(
   harness: Harness,
@@ -1602,10 +1628,7 @@ export function ownsSlackThread(
   return harness.commit(
     async (tx) =>
       Object.values((await tx.doc(WorkItems)).items).some(
-        (item) =>
-          item.status !== "closed" &&
-          item.slackThread?.channel === channel &&
-          item.slackThread.threadTs === threadTs,
+        (item) => item.status !== "closed" && onThread(item, channel, threadTs),
       ),
     context,
   );
@@ -1649,9 +1672,7 @@ export async function dispatchSlack(
     if (input.keys.some((key) => state.slackSeen?.includes(key) === true)) return "duplicate";
     const owner = Object.values(state.items).find(
       (candidate) =>
-        candidate.status !== "closed" &&
-        candidate.slackThread?.channel === input.channel &&
-        candidate.slackThread.threadTs === input.threadTs,
+        candidate.status !== "closed" && onThread(candidate, input.channel, input.threadTs),
     );
     if (owner === undefined && !input.mayStart) return "no work item";
     state.slackSeen = [...(state.slackSeen ?? []), ...input.keys].slice(-MAX_SLACK_SEEN);
@@ -1688,8 +1709,9 @@ export async function dispatchSlack(
         };
       }
       ({ item, opened } = await openItem(tx, state, deps, config, spec));
-      if (opened) item.slackThread = { channel: input.channel, threadTs: input.threadTs };
     }
+    // A thread that names an issue an item already works joins that item.
+    attachThread(item, input.channel, input.threadTs);
     if (config.dryRun) {
       item.pending.push(job);
       return "dry-run";
@@ -1986,6 +2008,9 @@ export function createRepositoryExtension(options: {
         githubLogin?: string;
         proposal?: string;
       };
+      if (issue !== undefined && proposal !== undefined) {
+        throw new Error("give an issue number or a proposal reference, not both");
+      }
       const deps = need();
       const file = await hub().readFile(CONFIG_PATH);
       if (file === null) throw new Error(`the repository has no ${CONFIG_PATH}`);
@@ -2053,7 +2078,7 @@ export function createRepositoryExtension(options: {
             ...(job.grant === undefined ? {} : { grant: job.grant }),
           });
           if (fromSlack !== undefined) {
-            if (opened) item.slackThread = { channel: fromSlack.channel, threadTs: fromSlack.ts };
+            attachThread(item, fromSlack.channel, fromSlack.ts);
             delete state.proposals![proposal!];
           }
           if (config.dryRun) {
