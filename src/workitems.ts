@@ -1006,20 +1006,28 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             reply.posted !== true &&
             item.slackReplied?.includes(key) !== true
           ) {
-            let posted = false;
+            let settled = false;
             try {
-              await slack.postMessage({
+              // Read before posting, as `commentOnce` does: a crash after a post leaves the key in the thread.
+              const sent = await slack.repliedKeys({
                 channel: slackThread.channel,
                 threadTs: slackThread.ts,
-                text: reply.message,
               });
-              posted = true;
+              if (!sent.includes(key)) {
+                await slack.postMessage({
+                  channel: slackThread.channel,
+                  threadTs: slackThread.ts,
+                  text: reply.message,
+                  key,
+                });
+              }
+              settled = true;
             } catch (error) {
               // The outcome is recorded either way; the thread misses this one reply.
               runtime.report(error instanceof Error ? error : new Error(String(error)));
             }
-            if (posted) {
-              // Recorded at once, so a rerun of this phase finds the reply sent.
+            if (settled) {
+              // Recorded at once, so a rerun of this phase skips the read.
               return runtime.commit(async (tx) => {
                 const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
                 if (current !== undefined) {
@@ -1491,6 +1499,7 @@ export async function explainSlack(
         channel: input.channel,
         threadTs: input.threadTs,
         text: `<@${input.user}> I can't take this request: ${why}`,
+        key: `explain:${input.channel}:${input.user}:${input.reason}`,
       });
     },
     context,

@@ -149,10 +149,18 @@ class FakeGitHub implements GitHubPort {
 
 /** Slack as the bot sees it: the messages it posted, in order. */
 class FakeSlack implements SlackPort {
-  readonly posts: Array<{ channel: string; threadTs: string; text: string }> = [];
+  readonly posts: Array<{ channel: string; threadTs: string; text: string; key: string }> = [];
+  /** Slack threads as a read sees them: the keys of the replies already in each. */
+  readonly threads: Array<{ channel: string; threadTs: string; key: string }> = [];
   postMessage: SlackPort["postMessage"] = async (args) => {
     this.posts.push(args);
+    this.threads.push({ channel: args.channel, threadTs: args.threadTs, key: args.key });
     return `${this.posts.length}.0`;
+  };
+  repliedKeys: SlackPort["repliedKeys"] = async ({ channel, threadTs }) => {
+    return this.threads
+      .filter((entry) => entry.channel === channel && entry.threadTs === threadTs)
+      .map((entry) => entry.key);
   };
 }
 
@@ -1827,7 +1835,9 @@ describe("Slack as a source of requests", () => {
         grant: { source: "slack", by: "alice", strength: "explicit", allowedBy: "allow" },
         slackThread: { channel: "C1", threadTs: "100.1" },
       });
-      expect(w.slack.posts).toEqual([{ channel: "C1", threadTs: "100.1", text: PR }]);
+      expect(w.slack.posts).toEqual([
+        { channel: "C1", threadTs: "100.1", text: PR, key: "slack-C1-100.1" },
+      ]);
       expect(w.github.comments.size).toBe(0);
       expect(w.github.pulls.has("superagent/chat-1")).toBe(true);
     } finally {
@@ -1891,6 +1901,38 @@ describe("Slack as a source of requests", () => {
         "slack-C1-100.1",
         "slack-C1-100.9",
       ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("carries a key on its first post and posts nothing when the thread already holds it", async () => {
+    const w = world();
+    const first = await open(fixer, w);
+    try {
+      await first.slackEvent(mention());
+      await settle(first.harness, "c1");
+      expect(w.slack.posts).toEqual([
+        {
+          channel: "C1",
+          threadTs: "100.1",
+          text: PR,
+          key: "slack-C1-100.1",
+        },
+      ]);
+    } finally {
+      await first.harness.close(context);
+    }
+
+    // The state a crash right after the post leaves: the thread has the reply, the item has no record of it.
+    const again = world();
+    again.slack.threads.push({ channel: "C1", threadTs: "100.1", key: "slack-C1-100.1" });
+    const { harness, slackEvent } = await open(fixer, again);
+    try {
+      await slackEvent(mention());
+      await settle(harness, "c1");
+      expect(again.slack.posts).toHaveLength(0);
+      expect((await item(harness, "c1"))?.slackReplied).toEqual(["slack-C1-100.1"]);
     } finally {
       await harness.close(context);
     }

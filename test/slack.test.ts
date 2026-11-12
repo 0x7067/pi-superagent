@@ -143,10 +143,10 @@ describe("parseSlackEvent", () => {
   });
 });
 
-describe("slackClient", () => {
-  const reply = (body: unknown, status = 200) =>
-    new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+const reply = (body: unknown, status = 200) =>
+  new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
 
+describe("slackClient", () => {
   it("posts the reply with the bearer token and returns its ts", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const client = slackClient({
@@ -156,7 +156,12 @@ describe("slackClient", () => {
         return reply({ ok: true, ts: "11.2" });
       },
     });
-    const ts = await client.postMessage({ channel: "C1", threadTs: "10.5", text: "done" });
+    const ts = await client.postMessage({
+      channel: "C1",
+      threadTs: "10.5",
+      text: "done",
+      key: "k1",
+    });
     expect(ts).toBe("11.2");
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe("https://slack.com/api/chat.postMessage");
@@ -166,6 +171,7 @@ describe("slackClient", () => {
       channel: "C1",
       thread_ts: "10.5",
       text: "done",
+      metadata: { event_type: "superagent_reply", event_payload: { key: "k1" } },
     });
   });
 
@@ -175,7 +181,7 @@ describe("slackClient", () => {
       fetch: async () => reply({ ok: false, error: "channel_not_found" }),
     });
     await expect(
-      client.postMessage({ channel: "C1", threadTs: "10.5", text: "done" }),
+      client.postMessage({ channel: "C1", threadTs: "10.5", text: "done", key: "k1" }),
     ).rejects.toThrow(/channel_not_found/);
   });
 
@@ -185,7 +191,7 @@ describe("slackClient", () => {
       fetch: async () => reply("server broke", 500),
     });
     await expect(
-      client.postMessage({ channel: "C1", threadTs: "10.5", text: "done" }),
+      client.postMessage({ channel: "C1", threadTs: "10.5", text: "done", key: "k1" }),
     ).rejects.toThrow(/500/);
   });
 
@@ -195,7 +201,7 @@ describe("slackClient", () => {
       fetch: async () => reply("x".repeat(1000), 500),
     });
     const error = await client
-      .postMessage({ channel: "C1", threadTs: "10.5", text: "done" })
+      .postMessage({ channel: "C1", threadTs: "10.5", text: "done", key: "k1" })
       .catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message.length).toBeLessThan(300);
@@ -211,8 +217,51 @@ describe("slackClient", () => {
         return reply({ ok: true, ts: "1.1" });
       },
     });
-    await client.postMessage({ channel: "C1", threadTs: "1.1", text: "x" });
+    await client.postMessage({ channel: "C1", threadTs: "1.1", text: "x", key: "k1" });
     expect(urls).toEqual(["https://slack.example/api/chat.postMessage"]);
+  });
+});
+
+describe("reading the keys of replies already posted", () => {
+  const page = (messages: unknown[], next = "") =>
+    reply({ ok: true, messages, response_metadata: { next_cursor: next } });
+  const sent = (key: string) => ({
+    text: "x",
+    metadata: { event_type: "superagent_reply", event_payload: { key } },
+  });
+
+  it("follows the cursor across pages and keeps only the agent's replies", async () => {
+    const queries: string[] = [];
+    const client = slackClient({
+      token: "xoxb-1",
+      fetch: async (url, init) => {
+        const query = new URL(String(url));
+        queries.push(query.search);
+        expect(query.pathname).toBe("/api/conversations.replies");
+        expect(init?.method).toBe("GET");
+        return query.searchParams.get("cursor") === null
+          ? page([{ text: "root" }, sent("a"), { metadata: { event_type: "other" } }], "next-1")
+          : page([sent("b")]);
+      },
+    });
+    expect(await client.repliedKeys({ channel: "C1", threadTs: "10.5" })).toEqual(["a", "b"]);
+    expect(queries).toHaveLength(2);
+    expect(queries[0]).toContain("include_all_metadata=true");
+    expect(queries[0]).toContain("channel=C1");
+    expect(queries[1]).toContain("cursor=next-1");
+  });
+
+  it("throws on ok false, on an HTTP error and on an answer without messages", async () => {
+    const read = (answer: Response) =>
+      slackClient({ token: "xoxb-1", fetch: async () => answer }).repliedKeys({
+        channel: "C1",
+        threadTs: "10.5",
+      });
+    await expect(read(reply({ ok: false, error: "thread_not_found" }))).rejects.toThrow(
+      /thread_not_found/,
+    );
+    await expect(read(reply("down", 503))).rejects.toThrow(/503/);
+    await expect(read(reply({ ok: true }))).rejects.toThrow(/no messages/);
   });
 });
 
