@@ -23,6 +23,8 @@ import {
   closeWorkItem,
   dispatchFeedback,
   dispatchWorkItem,
+  explainEnded,
+  explainNotAllowed,
   type Feedback,
   type NewIssue,
   proposedPlan,
@@ -988,6 +990,68 @@ describe("GitHub work items", () => {
       expect([...w.github.pulls.keys()]).toEqual(["superagent/7", "superagent/8"]);
     } finally {
       release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("tells a teammate once why a request was refused, and a stranger nothing", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const yes = async () => true;
+      const no = async () => false;
+      const refuse = (author: string, writer: () => Promise<boolean>, thread = 7, pull?: number) =>
+        explainNotAllowed(harness, w.github, { thread, author, writer, pull }, context);
+
+      await refuse("Dana", yes);
+      expect(w.github.visible(7).slice(1)).toEqual([
+        "@Dana I can't take this request: only people listed under `allow` in `.pi/superagent.yml` can ask me for work. A maintainer can add you.",
+      ]);
+      await refuse("Dana", yes);
+      await refuse("dana", yes);
+      expect(w.github.visible(7)).toHaveLength(2);
+
+      await explainNotAllowed(
+        harness,
+        w.github,
+        { thread: 7, author: "lint[bot]", bot: true, writer: yes },
+        context,
+      );
+      await refuse("mallory", no);
+      expect(w.github.visible(7)).toHaveLength(2);
+      // A pull request no work item owns is not the agent's thread.
+      await refuse("erin", yes, 55, 55);
+      expect(w.github.comments.get(55)).toBeUndefined();
+      await refuse("erin", yes, 1, 1);
+      expect(w.github.visible(1)).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("tells an allowed person once that the work item of a pull request ended", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const ended = (pull: number, author = "alice") =>
+        explainEnded(harness, w.github, { pull, author }, context);
+
+      await ended(1);
+      expect(w.github.comments.get(1)).toBeUndefined();
+      await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
+      await ended(1);
+      await ended(1);
+      expect(w.github.visible(1)).toEqual([
+        "@alice I didn't pick this up: the work item for #7 ended when the issue was closed. Mention me on #7 to continue.",
+      ]);
+      await explainEnded(harness, w.github, { pull: 1, author: "lint[bot]", bot: true }, context);
+      await ended(99);
+      expect(w.github.comments.get(99)).toBeUndefined();
+    } finally {
       await harness.close(context);
     }
   });

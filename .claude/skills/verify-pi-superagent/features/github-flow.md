@@ -22,4 +22,6 @@ Pass:
 5. Redelivering a delivery answers `duplicate` and adds no comment.
 6. Closing the issue answers `closed`.
 
+7. A write collaborator not on the allow list who mentions the bot gets one reply saying why (a second mention adds none); an author without write access gets nothing.
+
 With `allowWriters: true` in `.pi/superagent.yml`, check 4 needs an author without write access.

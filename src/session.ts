@@ -20,13 +20,15 @@ import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, openrouterModel } from "./chat.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
-import { decide } from "./github/decide.ts";
+import { decide, mentions } from "./github/decide.ts";
 import { REPO_SESSION_ID, REPO_SESSION_PREFIX, type GitHubEvent } from "./github/webhook.ts";
 import { sessionIndex, sessionTitle } from "./session-index.ts";
 import {
   closeWorkItem,
   dispatchFeedback,
   dispatchWorkItem,
+  explainEnded,
+  explainNotAllowed,
   type Feedback,
   proposeWorkItem,
   WORK_ITEMS_KIND,
@@ -428,9 +430,29 @@ export class Session extends DurableObject<Env> {
           feedback,
           BACKGROUND_CONTEXT,
         );
+        if (
+          result === "no work item" &&
+          !feedback.bot &&
+          (event.kind === "feedback" || !mentions(feedback.body, config.mention))
+        ) {
+          await explainEnded(this.#harness, github, feedback, BACKGROUND_CONTEXT);
+        }
         if (result !== "no work item" || event.kind === "feedback") return { result };
-      } else if (event.kind === "feedback") {
-        return { result: `ignored: author ${feedback.author} not in allow list` };
+      } else {
+        await explainNotAllowed(
+          this.#harness,
+          github,
+          {
+            thread: feedback.pull,
+            author: feedback.author,
+            pull: feedback.pull,
+            writer: () => hasWriteAccess(feedback.author),
+          },
+          BACKGROUND_CONTEXT,
+        );
+        if (event.kind === "feedback") {
+          return { result: `ignored: author ${feedback.author} not in allow list` };
+        }
       }
     }
     if (event.kind === "feedback") return { result: "ignored: no work item" };
@@ -443,6 +465,23 @@ export class Session extends DurableObject<Env> {
         ? await hasWriteAccess(event.trigger.author)
         : false;
     const decision = decide({ ...event.trigger, writer }, config);
+    if (
+      !decision.act &&
+      decision.reason === `author ${event.trigger.author} not in allow list` &&
+      mentions(event.trigger.body, config.mention)
+    ) {
+      await explainNotAllowed(
+        this.#harness,
+        github,
+        {
+          thread: event.trigger.issue,
+          author: event.trigger.author,
+          bot: event.trigger.bot === true,
+          writer: () => hasWriteAccess(event.trigger.author),
+        },
+        BACKGROUND_CONTEXT,
+      );
+    }
     if (!decision.act) return { result: `skipped: ${decision.reason}` };
     const result = await dispatchWorkItem(
       this.#harness,
