@@ -32,14 +32,17 @@ import {
   explainNotAllowed,
   type Feedback,
   type NewIssue,
+  admitPrompt,
   proposedPlan,
   proposeWorkItem,
-  recordPromptIdentity,
+  PromptIdentitiesDoc,
   unverified,
   workItemSummaries,
   WorkItems,
 } from "../src/workitems.ts";
 import type { Grant } from "../src/grant.ts";
+import { InvalidClientCommand, parseClientCommand } from "../src/protocol.ts";
+import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
 import { uniqueName } from "./names.ts";
@@ -1543,24 +1546,17 @@ describe("the grant an item keeps", () => {
       new MemoryStorage(),
       true,
     );
-    /** A person's prompt: its verified identity (when it has one) is bound to this request, as the session does. */
+    /** A person's prompt, admitted and bound the way the session does it. */
     const submit = async (requestId: string, payload: object, by: string | null = IDENTITY) => {
-      if (by !== null) {
-        await opened.harness.commit(
-          (tx) => recordPromptIdentity(tx, ROOT_CONVERSATION_ID, requestId, by),
-          context,
-        );
-      }
       const main = await opened.harness.root(context);
-      return main.submit(
-        {
-          type: "input",
-          content: `[Pedro]\n${JSON.stringify(payload)}`,
-          requestId,
-          whenBusy: "followUp",
-        },
+      const id = await admitPrompt(
+        opened.harness,
+        main,
+        { content: `[Pedro]\n${JSON.stringify(payload)}`, requestId },
+        by ?? undefined,
         context,
       );
+      return (await opened.harness.submission(id, context))!;
     };
     const tell = async (requestId: string, payload: object, by: string | null = IDENTITY) => {
       await (await submit(requestId, payload, by)).wait(context);
@@ -1672,6 +1668,70 @@ describe("the grant an item keeps", () => {
       await tell("steer", { id: "c1" });
       const pending = (await item(harness, "c1"))!.pending;
       expect(pending.at(-1)!.grant).toEqual(CHAT);
+      expect((await item(harness, "c1"))!.grant).toEqual(CHAT);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  const claim = (requestId: string) =>
+    JSON.stringify({ type: "prompt.submit", requestId, conversationId: 1, content: "Hi" });
+
+  it("refuses a person's prompt that uses an id the host makes, and still runs the host's submission", async () => {
+    const { harness, wake, tell } = await chat();
+    try {
+      const ids = Object.values(HOST_REQUEST_PREFIX).map((prefix) => `${prefix}7`);
+      for (const id of ids) {
+        expect(() => parseClientCommand(claim(id))).toThrow(InvalidClientCommand);
+      }
+      await tell("typed", { title: "Typed" });
+      await wake(`${HOST_REQUEST_PREFIX.subagentReport}7`);
+      await wake(`${HOST_REQUEST_PREFIX.schedule}7`);
+      // The refused claims bound nothing, so both host turns ran with no person.
+      for (const key of ["c2", "c3"]) {
+        expect((await item(harness, key))!.grant).toBeUndefined();
+      }
+      const bound = await harness.snapshot(PromptIdentitiesDoc, context);
+      expect(bound?.entries.map(({ key }) => key)).toEqual(["1:typed"]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps the first identity when a different verified connection retries the request", async () => {
+    const { harness, tell } = await chat();
+    try {
+      await tell("same", { title: "Once" }, "a@example.com");
+      await tell("same", { title: "Once" }, "b@example.com");
+      const bound = await harness.snapshot(PromptIdentitiesDoc, context);
+      expect(bound?.entries).toEqual([{ key: "1:same", identity: "a@example.com" }]);
+      expect((await item(harness, "c1"))!.grant).toEqual({ ...CHAT, by: "a@example.com" });
+      expect(await item(harness, "c2")).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("binds nothing when a verified connection retries an unverified request", async () => {
+    const { harness, tell } = await chat();
+    try {
+      await tell("plain", { title: "Plain" }, null);
+      await tell("plain", { title: "Plain" }, IDENTITY);
+      const bound = await harness.snapshot(PromptIdentitiesDoc, context);
+      expect(bound?.entries).toEqual([]);
+      expect((await item(harness, "c1"))!.grant).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("loads stored work item state that still has the old person field", async () => {
+    const { harness, tell } = await chat();
+    try {
+      await harness.commit(async (tx) => {
+        Object.assign(await tx.doc(WorkItems), { person: "old@example.com" });
+      }, context);
+      await tell("after", {});
       expect((await item(harness, "c1"))!.grant).toEqual(CHAT);
     } finally {
       await harness.close(context);

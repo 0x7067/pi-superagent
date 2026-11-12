@@ -12,6 +12,7 @@ import {
   type ToolRegistration,
   UserEntry,
 } from "@earendil-works/pi-durable";
+import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 export const SEARCH_CONVERSATIONS_TOOL_NAME = "search_conversations";
 export const SEARCH_HISTORY_TOOL_NAME = "search_history";
@@ -185,7 +186,7 @@ export const searchHistoryTool: ToolRegistration = {
           `Answer this question using search_conversations: ${question}\n\n` +
           "Try a few relevant terms. Reply briefly, cite conversation IDs, and say so if nothing relevant was found.",
         // The task ID is stable across reruns, so a rerun gets back this submission.
-        requestId: `search-history:${api.taskId}`,
+        requestId: `${HOST_REQUEST_PREFIX.searchHistory}${api.taskId}`,
       },
       context,
     );

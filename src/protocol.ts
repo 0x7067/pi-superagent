@@ -1,4 +1,5 @@
 import { type Grant, parseGrant } from "./grant.ts";
+import { isHostRequestId } from "./request-ids.ts";
 import { assertValidOp, type Op } from "@earendil-works/chord/delta";
 import type {
   BlockedReason,
@@ -484,6 +485,9 @@ export function parseClientCommand(message: string): ClientCommand {
       }
       if (value.content.length > MAX_PROMPT_CHARACTERS) {
         throw new InvalidClientCommand(`content cannot exceed ${MAX_PROMPT_CHARACTERS} characters`);
+      }
+      if (isHostRequestId(requestId)) {
+        throw new InvalidClientCommand("requestId is reserved for the host");
       }
       return {
         type: value.type,

@@ -26,6 +26,7 @@ import { decide, mentions } from "./github/decide.ts";
 import { REPO_SESSION_ID, REPO_SESSION_PREFIX, type GitHubEvent } from "./github/webhook.ts";
 import { sessionIndex, sessionTitle } from "./session-index.ts";
 import {
+  admitPrompt,
   closeWorkItem,
   dispatchFeedback,
   dispatchWorkItem,
@@ -33,7 +34,6 @@ import {
   explainNotAllowed,
   type Feedback,
   proposeWorkItem,
-  recordPromptIdentity,
   WORK_ITEMS_KIND,
   WorkItems,
   workItemSummaries,
@@ -744,26 +744,20 @@ export class Session extends DurableObject<Env> {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
-        // Bound before the submission is admitted: its turn can start the moment it is.
-        await this.#recordPrompter(
-          connectionState(socket)?.identity,
-          conversation.id,
-          command.requestId,
-        );
         // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
         // still woken. An early alarm is harmless; a missing one strands the turn.
         await this.#arm({ ...this.#harness.wake(), active: true });
-        const submission = await conversation.submit(
+        const submissionId = await admitPrompt(
+          this.#harness,
+          conversation,
           {
-            type: "input",
             content: attributedPrompt(
               connectionState(socket)?.username ?? "Guest",
               command.content,
             ),
             requestId: command.requestId,
-            // Queue behind a running turn instead of rejecting; the inbox places it after the current answer.
-            whenBusy: "followUp",
           },
+          connectionState(socket)?.identity,
           BACKGROUND_CONTEXT,
         );
         this.#send(socket, {
@@ -772,24 +766,11 @@ export class Session extends DurableObject<Env> {
           requestId: command.requestId,
           ok: true,
           conversationId: conversation.id,
-          submissionId: submission.id,
+          submissionId,
         });
         return;
       }
     }
-  }
-
-  /** Binds the connection's verified identity to this submission, so the turn that answers it knows who asked. */
-  async #recordPrompter(
-    identity: string | undefined,
-    conversationId: ConversationId,
-    requestId: string,
-  ): Promise<void> {
-    if (identity === undefined) return;
-    await this.#harness.commit(
-      (tx) => recordPromptIdentity(tx, conversationId, requestId, identity),
-      BACKGROUND_CONTEXT,
-    );
   }
 
   /** Keeps the session list current: this session was used now, and its first prompt names it. */

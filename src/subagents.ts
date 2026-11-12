@@ -21,6 +21,7 @@ import {
 } from "@earendil-works/pi-durable/tools";
 import { guardExtension } from "./guard.ts";
 import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
+import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 export const REPORT_TOOL_NAME = "report_to_parent";
 
@@ -357,7 +358,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
                     type: "input",
                     content: task.input.message,
                     whenBusy: "followUp",
-                    requestId: `subagent-run:${task.id}`,
+                    requestId: `${HOST_REQUEST_PREFIX.subagentRun}${task.id}`,
                   },
                   context,
                 )
@@ -482,7 +483,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
       }, context);
 
       if (delivery !== undefined) {
-        const requestId = `subagent-report:${api.taskId}`;
+        const requestId = `${HOST_REQUEST_PREFIX.subagentReport}${api.taskId}`;
         if (delivery.wake) {
           await wake(api, parent.conversationId, delivery.report, requestId, context);
         } else {
@@ -626,7 +627,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
           type: "input",
           content: message,
           whenBusy: "steer",
-          requestId: `subagent-message:${api.taskId}`,
+          requestId: `${HOST_REQUEST_PREFIX.subagentMessage}${api.taskId}`,
         },
         context,
       );

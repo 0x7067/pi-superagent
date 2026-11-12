@@ -21,6 +21,7 @@ import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
 import { MAX_CLIENT_FRAME_CHARACTERS, queuedInputs } from "../src/protocol.ts";
+import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
 import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
 
@@ -274,7 +275,19 @@ describe("chat application", () => {
         (message) => message.type === "command.result" && message.requestId === requestId,
       );
     }
-    verified.socket.close(1000, "test complete");
+    // A host id is refused as an invalid command, and the connection is closed.
+    const refused = verified.messages.nextMatching<{ type: string; error?: { code: string } }>(
+      (message) => message.type === "error",
+    );
+    verified.socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: `${HOST_REQUEST_PREFIX.subagentReport}7`,
+        conversationId: 1,
+        content: "Hi",
+      }),
+    );
+    expect((await refused).error?.code).toBe("invalid_command");
     anonymous.socket.close(1000, "test complete");
 
     const recorded = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>

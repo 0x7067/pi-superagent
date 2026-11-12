@@ -2,6 +2,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import {
   AssistantEntry,
+  type Conversation,
   type ConversationId,
   configure,
   defineDoc,
@@ -12,6 +13,7 @@ import {
   LiveDoc,
   ROOT_CONVERSATION_ID,
   section,
+  type SubmissionId,
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
@@ -37,6 +39,7 @@ import {
   truncate,
   wake,
 } from "./subagents.ts";
+import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 export type { WorkStatus };
 
@@ -183,6 +186,34 @@ export async function recordPromptIdentity(
   const key = identityKey(conversationId, requestId);
   if (state.entries.some((entry) => entry.key === key)) return;
   state.entries = [...state.entries, { key, identity }].slice(-MAX_PROMPT_IDENTITIES);
+}
+
+/**
+ * Admits a person's prompt and binds its verified identity in one commit, so no turn runs between the two. A request
+ * the conversation already has is not admitted again and binds nothing: an unbound submission stays unbound.
+ */
+export async function admitPrompt(
+  harness: Harness,
+  conversation: Conversation,
+  prompt: { readonly content: string; readonly requestId: string },
+  identity: string | undefined,
+  context: Context,
+): Promise<SubmissionId> {
+  harness.resume();
+  return harness.commit(async (tx) => {
+    const fresh = (await tx.submissionByRequest(conversation.id, prompt.requestId)) === undefined;
+    const id = await conversation.submit(tx, {
+      type: "input",
+      content: prompt.content,
+      requestId: prompt.requestId,
+      // Queue behind a running turn instead of rejecting; the inbox places it after the current answer.
+      whenBusy: "followUp",
+    });
+    if (fresh && identity !== undefined) {
+      await recordPromptIdentity(tx, conversation.id, prompt.requestId, identity);
+    }
+    return id;
+  }, context);
 }
 
 /**
@@ -660,7 +691,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   : followUpPrompt(item, job),
               whenBusy: "followUp",
               // One submission per comment, however often this phase reruns.
-              requestId: `work-item:${jobKey(job)}`,
+              requestId: `${HOST_REQUEST_PREFIX.workItem}${jobKey(job)}`,
             },
             context,
           )
@@ -794,7 +825,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                     content: evidencePrompt(item, number),
                     whenBusy: "followUp",
                     // One evidence turn per pushed commit, however often this phase reruns.
-                    requestId: `work-item-evidence:${itemKey(item)}:${head}`,
+                    requestId: `${HOST_REQUEST_PREFIX.workItemEvidence}${itemKey(item)}:${head}`,
                   },
                   context,
                 )
@@ -1025,7 +1056,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                     type: "input",
                     content: `Issue #${issue}: ${title}\n\n${truncate(body, 4000)}`,
                     whenBusy: "followUp",
-                    requestId: `triage:${issue}`,
+                    requestId: `${HOST_REQUEST_PREFIX.triage}${issue}`,
                   },
                   context,
                 )
