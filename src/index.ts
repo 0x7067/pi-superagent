@@ -1,4 +1,4 @@
-import { authorize } from "./auth.ts";
+import { authorize, withVerifiedIdentity } from "./auth.ts";
 import { parseEvent, REPO_SESSION_ID, repoSessionName, verifySignature } from "./github/webhook.ts";
 import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
@@ -51,6 +51,7 @@ export default {
     // Every chat route spends model credits: only Cloudflare Access users and the admin token get through.
     const authorization = await authorize(request, env);
     if (!authorization.ok) return json({ error: authorization.reason }, 401);
+    const verified = withVerifiedIdentity(request, authorization);
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
       if (request.method === "GET") {
@@ -95,11 +96,11 @@ export default {
       if (sessionMatch[1] !== REPO_SESSION_ID) {
         // Opening a session lists it, so one made before the list existed appears once it is used again.
         await sessionIndex(env).touch(sessionMatch[1], Date.now());
-        return env.SESSIONS.getByName(sessionMatch[1]).fetch(request);
+        return env.SESSIONS.getByName(sessionMatch[1]).fetch(verified);
       }
       if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
       await sessionIndex(env).touch(REPO_SESSION_ID, Date.now(), repoSessionTitle(env.GITHUB_REPO));
-      return env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(request);
+      return env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(verified);
     }
 
     return json({ error: "Not found" }, 404);

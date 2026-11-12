@@ -105,6 +105,8 @@ export type WorkItem = {
   handled: number[];
   /** Requests waiting for the worker, oldest first. */
   pending: Job[];
+  /** Why the request that opened this item was accepted. Written once, when the item is created. */
+  grant?: Grant;
 };
 
 export type WorkItemsState = {
@@ -112,6 +114,8 @@ export type WorkItemsState = {
   items: Record<string, WorkItem>;
   /** Numbers the chat's work items and requests. */
   chatSequence?: number;
+  /** The verified identity of the person who last prompted the root conversation. */
+  person?: string;
   /** GitHub login by lowercase display name, for people who ask in the chat. */
   logins?: Record<string, string>;
   /** Issues the agent assessed and could take, by issue number. Recorded only: nothing starts from here. */
@@ -166,6 +170,7 @@ export const workItemSummaries = (
         repo: item.repo,
         status: item.status,
         ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
+        ...(item.grant === undefined ? {} : { grant: item.grant }),
       }))
       .sort(
         (left, right) =>
@@ -1057,7 +1062,7 @@ async function openItem(
   state: WorkItemsState,
   deps: Pick<WorkItemDeps, "workerModel" | "sessionKey">,
   placement: Placement,
-  spec: { key: string; issue?: number; title: string; branch: string },
+  spec: { key: string; issue?: number; title: string; branch: string; grant?: Grant },
 ): Promise<{ item: WorkItem; opened: boolean }> {
   state.maxConcurrent = placement.maxConcurrent;
   // Work on the issue has been asked for: it is no longer only proposed.
@@ -1098,6 +1103,7 @@ async function openItem(
     // A reopened issue keeps the comments its closed work item took.
     handled: [...(existing?.handled ?? [])],
     pending: [],
+    ...(spec.grant === undefined ? {} : { grant: spec.grant }),
   };
   // Later changes must go through the document's draft, not the object just stored in it.
   return { item: state.items[spec.key]!, opened: true };
@@ -1146,6 +1152,7 @@ export async function dispatchWorkItem(
       issue: trigger.issue,
       title: trigger.title,
       branch: `superagent/${trigger.issue}`,
+      grant,
     });
     item.handled.push(trigger.commentId);
     const job: Job = {
@@ -1527,12 +1534,19 @@ export function createRepositoryExtension(options: {
     },
   };
 
+  /** What lets a chat request in: the Access identity of the person who last prompted. None is recorded before that. */
+  const chatGrant = (state: WorkItemsState, strength: Grant["strength"]): Grant | undefined =>
+    state.person === undefined || state.person === ""
+      ? undefined
+      : { source: "chat", by: state.person, strength, allowedBy: "access" };
+
   /** A request from the chat, numbered so a rerun of the call that made it is recognized. */
   const chatJob = (
     state: WorkItemsState,
     request: string,
     person: string,
     taskId: unknown,
+    grant: Grant | undefined,
   ): Job => {
     const login = state.logins?.[person.toLowerCase()];
     return {
@@ -1540,6 +1554,7 @@ export function createRepositoryExtension(options: {
       request,
       author: person,
       ...(login === undefined || login === "" ? {} : { login }),
+      ...(grant === undefined ? {} : { grant }),
     };
   };
 
@@ -1597,8 +1612,16 @@ export function createRepositoryExtension(options: {
           if (state.logins?.[person] === undefined) {
             return `Not started. Ask ${requestedBy} for their GitHub login once, then call again with githubLogin.`;
           }
-          const job = chatJob(state, request, requestedBy.trim(), api.taskId);
           const key = issue === undefined ? undefined : String(issue);
+          // Read before `openItem` deletes the proposal.
+          const proposed = key !== undefined && state.proposals?.[key] !== undefined;
+          const job = chatJob(
+            state,
+            request,
+            requestedBy.trim(),
+            api.taskId,
+            chatGrant(state, proposed ? "inferred" : "explicit"),
+          );
           const known = Object.values(state.items).find((item) =>
             item.pending.some((pending) => pending.id === job.id),
           );
@@ -1611,7 +1634,10 @@ export function createRepositoryExtension(options: {
           } else {
             spec = { key, issue: issue!, title: heading, branch: `superagent/${key}` };
           }
-          const { item, opened } = await openItem(tx, state, deps, config, spec);
+          const { item, opened } = await openItem(tx, state, deps, config, {
+            ...spec,
+            ...(job.grant === undefined ? {} : { grant: job.grant }),
+          });
           if (config.dryRun) {
             item.pending.push(job);
             return `Recorded ${itemName(item)} only: ${CONFIG_PATH} has dryRun on, so no worker runs.`;
@@ -1648,7 +1674,13 @@ export function createRepositoryExtension(options: {
           if (item.status === "closed") {
             return `${itemName(item)} is closed. Start new work with work_item_start.`;
           }
-          const job = chatJob(state, message, requestedBy.trim(), api.taskId);
+          const job = chatJob(
+            state,
+            message,
+            requestedBy.trim(),
+            api.taskId,
+            chatGrant(state, "explicit"),
+          );
           if (!item.pending.some((pending) => pending.id === job.id)) {
             await enqueue(tx, state, options.promote, item, job);
           }

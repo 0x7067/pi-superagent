@@ -31,6 +31,7 @@ const workItems: readonly WorkItemSummary[] = [
     repo: REPO,
     status: "needs-human",
     prUrl: `https://github.com/${REPO}/pull/44`,
+    grant: { source: "github", by: "alice", strength: "explicit", allowedBy: "allow" },
   },
   {
     id: "38",
@@ -63,6 +64,7 @@ const workItems: readonly WorkItemSummary[] = [
     title: "Document the Linux sandbox",
     repo: REPO,
     status: "queued",
+    grant: { source: "chat", by: "dana@example.com", strength: "inferred", allowedBy: "access" },
   },
   {
     id: "22",

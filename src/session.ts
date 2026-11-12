@@ -16,11 +16,12 @@ import {
   type WatchHandle,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, openrouterModel } from "./chat.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
-import type { Grant } from "./grant.ts";
+import { githubGrant } from "./grant.ts";
 import { decide, mentions } from "./github/decide.ts";
 import { REPO_SESSION_ID, REPO_SESSION_PREFIX, type GitHubEvent } from "./github/webhook.ts";
 import { sessionIndex, sessionTitle } from "./session-index.ts";
@@ -102,6 +103,8 @@ const ConversationCommandReceipts = defineDocFamily<
 
 type SessionConnectionState = {
   readonly username: string;
+  /** Who the Worker verified for this connection; absent when it verified nobody. */
+  readonly identity?: string;
   readonly conversationId?: number;
   readonly typing?: true;
 };
@@ -117,6 +120,7 @@ const isSessionConnectionState = (value: unknown): value is SessionConnectionSta
   const state = value as Record<string, unknown>;
   return (
     typeof state.username === "string" &&
+    (state.identity === undefined || typeof state.identity === "string") &&
     (state.conversationId === undefined ||
       (typeof state.conversationId === "number" &&
         Number.isSafeInteger(state.conversationId) &&
@@ -327,7 +331,11 @@ export class Session extends DurableObject<Env> {
     const connectionId = new URL(request.url).searchParams.get("_pk") || crypto.randomUUID();
 
     this.ctx.acceptWebSocket(server);
-    setConnectionState(server, { username: usernameForConnection(connectionId, request) });
+    const identity = request.headers.get(IDENTITY_HEADER);
+    setConnectionState(server, {
+      username: usernameForConnection(connectionId, request),
+      ...(identity === null || identity === "" ? {} : { identity }),
+    });
     try {
       await this.#connect(server);
     } catch (error) {
@@ -439,12 +447,7 @@ export class Session extends DurableObject<Env> {
           this.#agent.workItems,
           {
             ...feedback,
-            grant: {
-              source: "github",
-              by: feedback.author,
-              strength: "explicit",
-              allowedBy: admitted,
-            },
+            grant: githubGrant(feedback.author, admitted),
           },
           BACKGROUND_CONTEXT,
         );
@@ -505,13 +508,7 @@ export class Session extends DurableObject<Env> {
       );
     }
     if (!decision.act) return { result: `skipped: ${decision.reason}` };
-    const grant: Grant = {
-      source: "github",
-      by: event.trigger.author,
-      strength: "explicit",
-      allowedBy: decision.allowedBy,
-      ...(decision.label === undefined ? {} : { label: decision.label }),
-    };
+    const grant = githubGrant(event.trigger.author, decision.allowedBy, decision.label);
     const result = await dispatchWorkItem(
       this.#harness,
       this.#agent.workItems,
@@ -742,6 +739,7 @@ export class Session extends DurableObject<Env> {
       }
       case "prompt.submit": {
         this.#setTyping(socket, false);
+        await this.#recordPerson(connectionState(socket)?.identity, command.conversationId);
         await this.#listPrompt(command.content);
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
@@ -773,6 +771,15 @@ export class Session extends DurableObject<Env> {
         return;
       }
     }
+  }
+
+  /** Remembers who last prompted the root conversation, so work they start carries their verified identity. */
+  async #recordPerson(identity: string | undefined, conversationId: number): Promise<void> {
+    if (identity === undefined || conversationId !== ROOT_CONVERSATION_ID) return;
+    await this.#harness.commit(async (tx) => {
+      const state = await tx.doc(WorkItems);
+      if (state.person !== identity) state.person = identity;
+    }, BACKGROUND_CONTEXT);
   }
 
   /** Keeps the session list current: this session was used now, and its first prompt names it. */
@@ -840,7 +847,9 @@ export class Session extends DurableObject<Env> {
     this.#setTyping(socket, false);
     await this.#stopView(socket);
     const username = connectionState(socket)?.username ?? "Guest";
-    setConnectionState(socket, { username });
+    const identity = connectionState(socket)?.identity;
+    const identified = identity === undefined ? {} : { identity };
+    setConnectionState(socket, { username, ...identified });
     const conversation = await this.#requireConversation(conversationId);
     // A window over the transcript and the conversation's built-in documents: the run, the streamed answer, tool
     // progress, the queue, the agent, and usage. The client pages older entries with `conversation.entries`.
@@ -848,6 +857,7 @@ export class Session extends DurableObject<Env> {
     this.#views.set(socket, view);
     setConnectionState(socket, {
       username,
+      ...identified,
       conversationId,
       ...(restoreTyping ? { typing: true } : {}),
     });
@@ -919,6 +929,7 @@ export class Session extends DurableObject<Env> {
     if (socket.readyState === WebSocket.READY_STATE_OPEN) {
       setConnectionState(socket, {
         username: state.username,
+        ...(state.identity === undefined ? {} : { identity: state.identity }),
         conversationId,
         ...(typing ? { typing: true } : {}),
       });

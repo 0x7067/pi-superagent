@@ -1473,3 +1473,138 @@ describe("the grant a job carries", () => {
     }
   });
 });
+
+describe("the grant an item keeps", () => {
+  const BOT: Grant = { source: "github", by: "bob", strength: "explicit", allowedBy: "writer" };
+  const IDENTITY = "dana@example.com";
+  const CHAT: Grant = {
+    source: "chat",
+    by: IDENTITY,
+    strength: "explicit",
+    allowedBy: "access",
+  };
+
+  it("keeps the opening grant after the first job has run and a later request with another grant", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect((await item(harness))!.grant).toEqual(GRANT);
+      await dispatch(trigger({ commentId: 101, author: "bob" }), config(), BOT);
+      await settle(harness);
+      expect((await item(harness))!.grant).toEqual(GRANT);
+      expect(workItemSummaries(await harness.snapshot(WorkItems, context))[0]!.grant).toEqual(
+        GRANT,
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  /** Plays the person's prompts as the model's tool calls; each prompt is `[Pedro]\n<json of the call>`. */
+  const chat = async (person: string | null = IDENTITY) => {
+    const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\ndryRun: true\n',
+    );
+    w.github.issues.set(7, "Typo in README");
+    const opened = await open(
+      ({ role, text }) => {
+        if (role === "user" && text.startsWith("[Pedro]\n")) {
+          const args: unknown = JSON.parse(text.slice("[Pedro]\n".length));
+          if (typeof args === "object" && args !== null && "id" in args) {
+            return call("work_item_message", { requestedBy: "Pedro", message: "Go on.", id: "c1" });
+          }
+          return call("work_item_start", {
+            requestedBy: "Somebody else",
+            request: "Do it.",
+            githubLogin: "pedro-gh",
+            ...(typeof args === "object" && args !== null && "issue" in args
+              ? { issue: 7 }
+              : { title: "Add a flag" }),
+          });
+        }
+        return say("Noted.");
+      },
+      w,
+      new MemoryStorage(),
+      true,
+    );
+    if (person !== null) {
+      await opened.harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).person = person;
+      }, context);
+    }
+    const tell = async (requestId: string, payload: object) => {
+      const main = await opened.harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: `[Pedro]\n${JSON.stringify(payload)}`, requestId },
+          context,
+        )
+      ).wait(context);
+      await drain(opened.harness);
+    };
+    return { ...opened, tell };
+  };
+
+  it("stamps a chat start with the recorded identity, whatever the model names", async () => {
+    const { harness, tell } = await chat();
+    try {
+      await tell("start", {});
+      const started = await item(harness, "c1");
+      expect(started!.grant).toEqual(CHAT);
+      expect(started!.pending[0]!.grant).toEqual(CHAT);
+      expect(started!.pending[0]!.author).toBe("Somebody else");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("marks a start on a proposed issue as inferred", async () => {
+    const { harness, tell } = await chat();
+    try {
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).proposals = {
+          7: { issue: 7, title: "Typo in README", plan: "fix it" },
+        };
+      }, context);
+      await tell("start", { issue: 7 });
+      expect((await item(harness, 7))!.grant).toEqual({ ...CHAT, strength: "inferred" });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("starts work without a grant when no person identity is recorded", async () => {
+    const { harness, tell } = await chat(null);
+    try {
+      await tell("start", {});
+      const started = await item(harness, "c1");
+      expect(started).toBeDefined();
+      expect(started!.grant).toBeUndefined();
+      expect(started!.pending[0]!.grant).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives a follow-up from the chat a chat grant", async () => {
+    const { harness, tell } = await chat();
+    try {
+      await tell("start", {});
+      // A running item queues the follow-up without starting it, so the Job can be read.
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).items.c1!.status = "running";
+      }, context);
+      await tell("steer", { id: "c1" });
+      const pending = (await item(harness, "c1"))!.pending;
+      expect(pending.at(-1)!.grant).toEqual(CHAT);
+      expect((await item(harness, "c1"))!.grant).toEqual(CHAT);
+    } finally {
+      await harness.close(context);
+    }
+  });
+});

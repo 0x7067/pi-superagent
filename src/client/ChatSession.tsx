@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { grantSentence } from "../grant.ts";
 import {
   MAX_PROMPT_CHARACTERS,
   type ConversationSummary,
@@ -407,6 +408,12 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
                 <>
                   {" · "}
                   <a href={activeWorkItem.prUrl}>Pull request</a>
+                </>
+              )}
+              {activeWorkItem.grant === undefined ? null : (
+                <>
+                  <br />
+                  <span className="work-item-grant">{grantSentence(activeWorkItem.grant)}</span>
                 </>
               )}
             </p>
