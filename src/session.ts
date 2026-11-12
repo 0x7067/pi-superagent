@@ -25,7 +25,9 @@ import { REPO_SESSION_ID, REPO_SESSION_PREFIX, type GitHubEvent } from "./github
 import { sessionIndex, sessionTitle } from "./session-index.ts";
 import {
   closeWorkItem,
+  dispatchFeedback,
   dispatchWorkItem,
+  type Feedback,
   WORK_ITEMS_KIND,
   WorkItems,
   workItemSummaries,
@@ -371,6 +373,39 @@ export class Session extends DurableObject<Env> {
     if (config.repo.toLowerCase() !== event.repo.toLowerCase()) {
       return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
     }
+    const allowed = (author: string): boolean => config.allow.includes(author.toLowerCase());
+    const own = (author: string): boolean =>
+      author.toLowerCase() === config.mention.slice(1).toLowerCase();
+    // What an allowed person or an automated reviewer writes on a work item's pull request goes to its worker,
+    // mention or not: the thread is the work item's own.
+    const feedback: Feedback | undefined =
+      event.kind === "feedback"
+        ? event.feedback
+        : event.trigger.pullRequest === true
+          ? {
+              pull: event.trigger.issue,
+              id: `comment-${event.trigger.commentId}`,
+              commentId: event.trigger.commentId,
+              author: event.trigger.author,
+              body: event.trigger.body,
+              bot: event.trigger.bot === true,
+            }
+          : undefined;
+    if (feedback !== undefined) {
+      if (own(feedback.author)) return { result: "ignored: own comment" };
+      if (feedback.bot || allowed(feedback.author)) {
+        const result = await dispatchFeedback(
+          this.#harness,
+          this.#agent.workItems,
+          feedback,
+          BACKGROUND_CONTEXT,
+        );
+        if (result !== "no work item" || event.kind === "feedback") return { result };
+      } else if (event.kind === "feedback") {
+        return { result: `ignored: author ${feedback.author} not in allow list` };
+      }
+    }
+    if (event.kind === "feedback") return { result: "ignored: no work item" };
     const decision = decide(event.trigger, config);
     if (!decision.act) return { result: `skipped: ${decision.reason}` };
     const result = await dispatchWorkItem(

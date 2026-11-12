@@ -35,6 +35,13 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   `work_item_drop` stops an item and closes its pull request with the reason. Requests made in the chat are
   answered in the chat: nothing is written on an issue. The agent asks a person's GitHub login once, to name them on
   the pull request.
+- **Draft until proven.** A pull request opens as a draft. The work item then waits for the checks of its head
+  commit, asleep between looks: green marks it ready for review and only then tells the person; red sends the
+  failure back to the worker. A repository with no checks is ready after 90 seconds without one.
+- **Feedback.** What a person on the allow list writes on a work item's pull request (a comment, a review, a line
+  comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
+  automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
+  starts the rounds over. People merge: the agent never merges under its own account.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
   ports. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
   [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet
@@ -129,7 +136,8 @@ Then put Cloudflare Access in front of the agent Worker:
    ```
 
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
-   webhook secret, and the events Issue comments, Issues and Pull requests.
+   webhook secret, and the events Issue comments, Issues, Pull requests, Pull request reviews and Pull request
+   review comments.
 4. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
    let `/api/github/webhook` through; the signature is its authentication.
 
