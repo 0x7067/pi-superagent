@@ -298,6 +298,7 @@ test "a signed-in person joins under their own name without being asked"
   request POST "/test/mode" {"reset": true, "identity": "ada"}
   tap "session-s-alpha"
   clock until state live.status == "live" within 15000
+  clock +1
   expect tree missing "name-screen"
   request GET "/test/username/ada"
   expect state username == "ada"
@@ -779,3 +780,18 @@ test "a failed sessions request says so and can be tried again"
   clock data
   expect tree missing "list-error"
   expect text "session-s-alpha" == "Alpha work"
+
+test "a stored name opens the session with no identity request"
+  request POST "/test/mode" {"reset": true, "identity": ""}
+  reload
+  clock data
+  tap "session-s-alpha"
+  clock data
+  type "name-input" "Kim Lee"
+  tap "name-save"
+  clock until state live.status == "live" within 15000
+  request GET "/test/received/identity/1"
+  reload
+  clock until state live.status == "live" within 15000
+  request GET "/test/received/identity/1"
+  request POST "/test/mode" {"reset": true}

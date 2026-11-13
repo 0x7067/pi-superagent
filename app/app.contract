@@ -201,7 +201,8 @@ component App
   derive needsToken = not pending(list) and list.unauthorized
   derive needsSignin = not pending(list) and list.signin
   derive blocked = needsToken or needsSignin
-  resource identity = loadIdentity(token) when openId != "" and not blocked as shape Identity else empty()
+  // The stored name is read when the identity is asked for, after `with`: a launch with one makes no request.
+  resource identity = loadIdentity(token) with username when openId != "" and not blocked as shape Identity else empty()
   derive who = username != "" ? username : identity.name
   derive askName = openId != "" and username == "" and not blocked and not pending(identity) and identity.name == ""
   // The instant of this launch tells which entries are of today; it never changes while the app runs, and it is passed after `with` so a launch does not count it among what identifies the session.
@@ -228,8 +229,9 @@ component App
   task leaving key=openId
     change(syncOpen)
   // A person Cloudflare Access signed in keeps that name, as the React client's saveUsername(identity) does.
-  task adopt when identity.name != "" key=identity.name
-    change(adoptIdentity)
+  // A timer rather than `change`: the stored name is an input of `identity`, and a change task may not write its own trigger's.
+  task adopt when identity.name != "" and username == "" key=identity.name
+    after(1, adoptIdentity)
   // Typing stops after a pause, as in the React client.
   task typingPause when typingOn key=message
     after(1500, stopTyping)

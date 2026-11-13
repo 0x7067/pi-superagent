@@ -196,7 +196,9 @@ const createToken = async (): Promise<Result<"createToken">> => {
 };
 
 /** The display name of the person Cloudflare Access signed in, when there is one (the React client's fetchIdentity). */
-const loadIdentity = async (token: string): Promise<Result<"loadIdentity">> => {
+const loadIdentity = async (token: string, stored: string): Promise<Result<"loadIdentity">> => {
+  // A stored name is used as it is: the session opens at once and nothing is asked of the server.
+  if (stored !== "") return { name: "" };
   try {
     const response = await fetch(`${AGENT}/api/identity`, {
       headers: authorized(token),
@@ -652,7 +654,7 @@ const follow = (
 const sources: Sources = {
   listSessions: ([token]) => listSessions(token),
   createSession: ([token]) => createSession(token),
-  loadIdentity: ([token]) => loadIdentity(token),
+  loadIdentity: ([token, stored]) => loadIdentity(token, stored),
   retryList: () => ack(true),
   // A socket that stayed open for 5 s starts the backoff over (partysocket's minUptime); one that dropped sooner does not.
   confirmOpen: ([id, attempt]) => {
