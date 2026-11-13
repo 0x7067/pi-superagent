@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Finds or installs the Exact checkout that app/ builds with, and prints its path.
-//   EXACT unset: clones github.com/expo/exact into .exact/ at the commit in app/EXACT_COMMIT, runs its setup, and
-//                prints .exact/. A checkout already at that commit is reused (setup runs again; it is idempotent).
+//   EXACT unset: fetches only the commit in app/EXACT_COMMIT of github.com/expo/exact into .exact/ (no history), runs
+//                Exact's setup, writes .exact/.setup-complete last, and prints .exact/. A checkout at that commit with
+//                the marker is reused untouched; a partial or wrong-commit one is redone.
 //   EXACT set:   only verifies that the checkout's HEAD is that commit, and prints EXACT.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,10 +16,17 @@ const fail = (message) => {
   process.exit(1);
 };
 const run = (command, args, options = {}) => {
-  const result = spawnSync(command, args, { stdio: "inherit", ...options });
+  // stdin closed so nothing can wait on a prompt; stdout joins stderr so progress shows even when stdout is captured.
+  const result = spawnSync(command, args, {
+    stdio: ["ignore", 2, 2],
+    ...options,
+    env: { ...process.env, EXACT_FEEDBACK: "0", GIT_TERMINAL_PROMPT: "0", ...options.env },
+  });
   if (result.status !== 0) fail(`${command} ${args.join(" ")} failed`);
 };
 const head = (dir) => {
+  // Without its own .git, git would walk up and report this repository's HEAD.
+  if (!existsSync(resolve(dir, ".git"))) return "";
   const result = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" });
   return result.status === 0 ? result.stdout.trim() : "";
 };
@@ -37,18 +45,31 @@ if (given !== undefined && given !== "") {
 }
 
 const dir = resolve(root, ".exact");
-if (!existsSync(resolve(dir, ".git"))) {
-  run("git", ["clone", "--quiet", "https://github.com/expo/exact", dir]);
+const marker = resolve(dir, ".setup-complete");
+const complete = () =>
+  head(dir) === pin && existsSync(marker) && readFileSync(marker, "utf8").trim() === pin;
+
+if (complete()) {
+  console.error(`exact-setup: ${dir} is ready at ${pin.slice(0, 12)}`);
+  console.log(dir);
+  process.exit(0);
 }
+
+// Everything below prints to stderr, so a caller reading stdout gets only the path at the end.
 if (head(dir) !== pin) {
-  // A shallow or partial clone may lack the commit: fetch it by name.
-  if (spawnSync("git", ["-C", dir, "cat-file", "-e", `${pin}^{commit}`]).status !== 0) {
-    run("git", ["-C", dir, "fetch", "--quiet", "origin", pin]);
-  }
-  run("git", ["-C", dir, "-c", "advice.detachedHead=false", "checkout", "--quiet", pin]);
+  // Missing, partial (an interrupted fetch has no HEAD) or at another commit: start the checkout over.
+  console.error(`exact-setup: fetching expo/exact at ${pin.slice(0, 12)} (one commit, no history)`);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  run("git", ["init", "--quiet", dir]);
+  run("git", ["-C", dir, "remote", "add", "origin", "https://github.com/expo/exact"]);
+  run("git", ["-C", dir, "fetch", "--depth", "1", "--progress", "origin", pin]);
+  run("git", ["-C", dir, "-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"]);
+  if (head(dir) !== pin) fail(`fetched commit is not ${pin}`);
 }
-run("bun", ["scripts/exact.mjs", "setup"], {
-  cwd: dir,
-  env: { ...process.env, EXACT_FEEDBACK: "0" },
-});
+// Exact's own setup installs Rust, wasm tools and Chromium; it is idempotent, so an interrupted run is redone.
+console.error("exact-setup: running Exact's setup (Rust, wasm tools, Chromium; minutes on a cold machine)");
+run("bun", ["scripts/exact.mjs", "setup"], { cwd: dir });
+writeFileSync(marker, `${pin}\n`);
+console.error("exact-setup: done");
 console.log(dir);
