@@ -23,6 +23,8 @@
 // needs-human item runs and the proposals are gone ("first" sends the first list again).
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
+// Activity: s-activity holds a nested task graph of nine tasks in session.snapshot, every state and blocked reason among
+// them. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph" sends the graph again).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 const PORT = Number(process.env.PORT ?? 4801);
@@ -373,12 +375,67 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     : []),
 ];
 
+const task = (id: number, conversationId: number, fields: object): unknown => ({
+  id,
+  kind: `kind-${id}`,
+  conversationId,
+  background: false,
+  abortRequested: false,
+  conversations: [],
+  ...fields,
+});
+/** Nine tasks: 1 owns 2 and 3; 3 owns conversation 4, so 4 nests under it; 4 owns 5 and 6; 6 owns 7 and 8; 9 stands alone. */
+const activityGraph = (): unknown => ({
+  tasks: Object.fromEntries(
+    [
+      task(1, 1, { conversations: [2], state: { status: "running", phase: "turn" } }),
+      task(2, 2, { owner: 1, background: true, state: { status: "pending", phase: "queued" } }),
+      task(3, 3, {
+        owner: 1,
+        conversations: [4],
+        state: { status: "sleeping", phase: "backoff", until: 1_700_003_600_000 },
+      }),
+      task(4, 4, { state: { status: "waiting", phase: "wait", on: [5, 6], policy: "failFast" } }),
+      task(5, 5, {
+        owner: 4,
+        abortRequested: true,
+        blocked: "missing_task",
+        state: { status: "completing", outcome: "failed" },
+      }),
+      task(6, 6, {
+        owner: 4,
+        conversations: [7, 8],
+        state: { status: "waiting", phase: "wait", on: [7], policy: "allSettled" },
+      }),
+      task(7, 7, { owner: 6, blocked: "task_too_old", state: { status: "pending", phase: "go" } }),
+      task(8, 8, {
+        owner: 6,
+        blocked: "migration_failed",
+        state: { status: "running", phase: "go" },
+      }),
+      task(9, 1, { state: { status: "running", phase: "tick" } }),
+    ].map((each) => [String((each as { id: number }).id), each]),
+  ),
+});
+
+/** Appends one entry to the view the socket holds of a conversation, as the server's operations do. */
+const append = (socket: Socket, conversationId: number, entry: unknown): void => {
+  const at = socket.data.entries.get(conversationId) ?? 0;
+  socket.data.entries.set(conversationId, at + 1);
+  send(socket, {
+    type: "conversation.ops",
+    conversationId,
+    ops: [["p", ["entries"], at, 0, [entry]]],
+  });
+};
+
 const connect = (socket: Socket): void => {
   send(socket, {
     type: "session.snapshot",
     session: {
       conversations: conversationsOf(socket.data.id),
       ...(socket.data.id === "s-work" ? { workItems: workItems("first") } : {}),
+      ...(socket.data.id === "s-activity" ? { activity: activityGraph() } : {}),
     },
   });
   send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
@@ -506,6 +563,13 @@ const server = Bun.serve<Data>({
       return request.json().then((body: { phase: "first" | "later" }) => {
         for (const socket of sockets)
           send(socket, { type: "session.work-items", workItems: workItems(body.phase) });
+        return json({ ok: true });
+      });
+    }
+    if (url.pathname === "/test/activity" && request.method === "POST") {
+      return request.json().then((body: { tasks: "none" | "graph" }) => {
+        const activity = body.tasks === "none" ? { tasks: {} } : activityGraph();
+        for (const socket of sockets) send(socket, { type: "session.activity", activity });
         return json({ ok: true });
       });
     }

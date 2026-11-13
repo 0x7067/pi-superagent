@@ -3,6 +3,7 @@
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
+import { buildActivity } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
 import {
   initialSessionState,
@@ -70,6 +71,8 @@ type Runtime = {
   selectedConversation: number;
   /** The instant the times of entries are told against: the launch's, as the contract's clock gives it. */
   launched: number;
+  /** The zone, in minutes east of UTC, that times the activity panel tells are in. */
+  utcOffset: number;
 };
 const runtimes = new Map<string, Runtime>();
 
@@ -199,7 +202,7 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number, launched: number): Runtime => ({
+const newRuntime = (conversation: number, launched: number, utcOffset: number): Runtime => ({
   state: initialSessionState,
   views: new Map(),
   windows: new Map(),
@@ -216,6 +219,7 @@ const newRuntime = (conversation: number, launched: number): Runtime => ({
   conversationOpened: false,
   selectedConversation: conversation,
   launched,
+  utcOffset,
 });
 
 const windowOf = (runtime: Runtime, conversationId: number): TranscriptWindow => {
@@ -424,6 +428,10 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemIssueUrl: "",
   itemPrUrl: "",
   itemGrant: "",
+  activityLoaded: false,
+  activityCount: 0,
+  activityCountLabel: "0 active tasks",
+  activityTasks: [],
 });
 
 /**
@@ -481,6 +489,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const items = itemsByConversation(state.workItems);
   const activeItem = items.get(state.activeConversationId ?? 0);
   const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
+  const activity = buildActivity(state.activity, { utcOffset: runtime.utcOffset });
   return {
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
@@ -527,6 +536,21 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemIssueUrl: detail?.issueUrl ?? "",
     itemPrUrl: detail?.prUrl ?? "",
     itemGrant: detail?.grant ?? "",
+    activityLoaded: activity.loaded,
+    activityCount: activity.count,
+    activityCountLabel: activity.countLabel,
+    activityTasks: activity.rows.map((row) => ({
+      id: row.id,
+      depth: row.depth,
+      kind: row.kind,
+      status: row.status,
+      blocked: row.blocked,
+      conversationId: row.conversationId,
+      owner: row.owner === undefined ? "" : ` · Owner task #${row.owner}`,
+      background: row.background,
+      aborting: row.aborting,
+      owns: [...row.owns],
+    })),
   };
 };
 
@@ -538,13 +562,14 @@ const follow = (
   username: string,
   attempt: number,
   deepLink: string,
+  utcOffset: number,
   launched: number,
 ): Promise<Result<"follow">> => {
   // The conversation a link names is opened with the session's first snapshot, when the React client accepts it.
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, launched);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, launched, utcOffset);
     runtimes.set(id, runtime);
   }
   const current = runtime;
@@ -607,8 +632,8 @@ const sources: Sources = {
   createSession: ([token]) => createSession(token),
   loadIdentity: ([token]) => loadIdentity(token),
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
-  follow: ([id, token, username, attempt, deepLink, launched]) =>
-    follow(id, token, username, attempt, deepLink, launched),
+  follow: ([id, token, username, attempt, deepLink, utcOffset, launched]) =>
+    follow(id, token, username, attempt, deepLink, utcOffset, launched),
   // Answers once the server acknowledges the prompt (command.result), as usePiSession's submitPrompt does.
   submitPrompt: ([id, conversationId, content]) => {
     const runtime = runtimes.get(id);
