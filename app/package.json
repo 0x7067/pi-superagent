@@ -2,8 +2,9 @@
   "name": "app",
   "private": true,
   "scripts": {
-    "build": "bun exact.mjs web-build --out dist",
-    "start": "bun exact.mjs serve dist"
+    "build": "node ../scripts/exact-build.mjs build",
+    "test": "node ../scripts/exact-build.mjs test",
+    "start": "EXACT_FEEDBACK=0 bun exact.mjs serve dist"
   },
   "dependencies": {}
 }

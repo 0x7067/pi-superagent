@@ -14,7 +14,11 @@
     "preview": "vite preview",
     "test": "vitest --run",
     "lint": "oxlint --deny-warnings",
-    "test:repeat": "vitest run --repeats 20"
+    "test:repeat": "vitest run --repeats 20",
+    "app:build": "node scripts/exact-build.mjs build",
+    "app:test": "node scripts/exact-build.mjs test",
+    "app:dev": "node scripts/exact-build.mjs dev",
+    "app:agent": "node scripts/exact-build.mjs agent"
   },
   "dependencies": {
     "@cloudflare/computer": "0.11.1",
