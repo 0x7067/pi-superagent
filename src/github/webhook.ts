@@ -17,6 +17,15 @@ const encoder = new TextEncoder();
 const hex = (bytes: ArrayBuffer): string =>
   [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 
+/** Whether two strings are equal; hashing both sides keeps the comparison's time independent of where they differ. */
+export async function sameText(expected: string, received: string): Promise<boolean> {
+  const left = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(expected)));
+  const right = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(received)));
+  let difference = 0;
+  for (let index = 0; index < left.length; index++) difference |= left[index]! ^ right[index]!;
+  return difference === 0;
+}
+
 /** Checks `X-Hub-Signature-256` against the delivery's raw body. */
 export async function verifySignature(
   body: string,
@@ -32,15 +41,7 @@ export async function verifySignature(
     ["sign"],
   );
   const expected = `sha256=${hex(await crypto.subtle.sign("HMAC", key, encoder.encode(body)))}`;
-  // Hash both sides so the comparison's time does not depend on where they differ.
-  const [left, right] = await Promise.all(
-    [expected, signature].map((value) => crypto.subtle.digest("SHA-256", encoder.encode(value))),
-  );
-  const a = new Uint8Array(left!);
-  const b = new Uint8Array(right!);
-  let difference = 0;
-  for (let index = 0; index < a.length; index++) difference |= a[index]! ^ b[index]!;
-  return difference === 0;
+  return sameText(expected, signature);
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

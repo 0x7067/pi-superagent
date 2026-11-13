@@ -53,7 +53,7 @@ export type AgentConfig = {
   /** Minimum time between progress reports delivered per subagent. */
   readonly progressThrottleMs?: number;
   /** The GitHub side of work items; without it the session opens none. */
-  readonly workItems?: Pick<WorkItemDeps, "github" | "git">;
+  readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack">;
   /** This is the session of the served repository: its main agent follows the work items. */
   readonly repository?: boolean;
   /** `owner/name` of the served repository, for the `gh` of a work item's worker. */

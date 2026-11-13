@@ -99,6 +99,9 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 | `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. Only the clone and push the harness runs receive it. |
 | `GITHUB_WEBHOOK_SECRET`            | secret | Verifies GitHub's deliveries to `/api/github/webhook`.                                                         |
 | `GITHUB_REPO`, `GITHUB_BOT_LOGIN`  | var    | The one repository this deployment serves (`owner/name`) and the bot's login.                                  |
+| `SLACK_SIGNING_SECRET`             | secret | Verifies Slack's events to `/api/slack/events`.                                                                |
+| `SLACK_BOT_TOKEN`                  | secret | The Slack bot's token; without it Slack events are ignored.                                                    |
+| `SLACK_API_URL`                    | var    | Optional base URL standing in for `https://slack.com/api`, for tests and stand-in endpoints.                   |
 | `MAIN_MODEL`, `WORKER_MODEL`       | var    | OpenRouter model ids of the main agent and of subagents and workers. Both think at level `high`.               |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                            |
 
@@ -111,6 +114,35 @@ and a person approved, and what let them in. It is written once, when the item o
 as one line. A config change leaves running work alone; each new comment, review or message is checked against the
 current config. A start from the web chat records the Cloudflare Access email, or `admin token`, of the person
 whose message asked for it. Work the agent starts from a schedule or a subagent report records no person.
+
+## Slack
+
+Slack is a second source of requests. Mentioning the bot in a channel starts a work item, or continues the one that
+owns the thread. A mention that names an issue (`@bot take #12`) works that issue on `superagent/12`, as an issue
+comment would; any other mention starts work without an issue. The thread gets one reply when a person must act or a
+result is ready, with the same text a GitHub comment would carry; no GitHub comment is posted for it.
+
+Who may ask is decided as on GitHub, by `allow` (or `allowWriters`) in `.pi/superagent.yml`. Map each Slack user id to
+a GitHub login under `slack.users`:
+
+```yaml
+slack:
+  users:
+    U012ABCDEF: octocat
+```
+
+A mention from someone unmapped or not allowed gets one explanation in its thread. Only mentions, and replies in a
+thread a work item owns, count; other channel messages and direct messages are ignored.
+
+With `triage: true` in `.pi/superagent.yml`, a top-level channel message from an allowed, mapped person that mentions
+nobody and sits in no working thread is assessed like a new issue: a yes appears under Proposed in the web UI, with
+Start, and nothing is posted to Slack. Starting it opens a work item that owns that thread, and the thread gets the
+one reply when the result is ready.
+
+Set the app's Events request URL to `https://<worker>/api/slack/events` (Cloudflare Access must let that path
+through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, `message.channels` and
+`message.groups`, and give the bot the scopes `app_mentions:read`, `channels:history`, `groups:history` and
+`chat:write`.
 
 ## Run it locally
 

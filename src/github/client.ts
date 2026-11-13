@@ -23,6 +23,8 @@ export interface GitHubPort {
   markReady(number: number): Promise<void>;
   /** Title of an issue or pull request; `null` when it does not exist. */
   issueTitle(number: number): Promise<string | null>;
+  /** An issue or pull request as a mention names it; `null` when the number does not exist. */
+  issue(number: number): Promise<IssueInfo | null>;
   /** Closes a pull request, leaving the reason as a comment. Closing a closed one changes nothing. */
   closePullRequest(number: number, reason: string): Promise<void>;
   /** A pull request as it stands now, with the checks of its head commit; `null` when it does not exist. */
@@ -32,6 +34,13 @@ export interface GitHubPort {
   /** Whether `login` has write access: admin or write permission, which GitHub also reports for maintainers. */
   canWrite(login: string): Promise<boolean>;
 }
+
+export type IssueInfo = {
+  readonly title: string;
+  readonly labels: readonly string[];
+  /** The number is a pull request, which is not an issue to work on. */
+  readonly pullRequest: boolean;
+};
 
 export type PullRequest = {
   readonly title: string;
@@ -185,6 +194,31 @@ export function githubClient(options: {
       const response = await call(`/issues/${number}`);
       if (response.status === 404) return null;
       return ((await (await ok(response, `read #${number}`)).json()) as { title: string }).title;
+    },
+    issue: async (number) => {
+      const response = await call(`/issues/${number}`);
+      if (response.status === 404) return null;
+      const found: unknown = await (await ok(response, `read #${number}`)).json();
+      if (typeof found !== "object" || found === null)
+        throw new Error(`read #${number}: not an issue`);
+      const title: unknown = Reflect.get(found, "title");
+      const labels: unknown = Reflect.get(found, "labels");
+      if (typeof title !== "string") throw new Error(`read #${number}: no title`);
+      return {
+        title,
+        labels: Array.isArray(labels)
+          ? labels.flatMap((label: unknown) => {
+              const name: unknown =
+                typeof label === "string"
+                  ? label
+                  : typeof label === "object" && label !== null
+                    ? Reflect.get(label, "name")
+                    : undefined;
+              return typeof name === "string" ? [name] : [];
+            })
+          : [],
+        pullRequest: Reflect.get(found, "pull_request") !== undefined,
+      };
     },
     closePullRequest: async (number, reason) => {
       const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);

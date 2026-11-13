@@ -20,6 +20,9 @@ import { IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, openrouterModel } from "./chat.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
+import { slackClient, type SlackPort } from "./slack/client.ts";
+import { handleSlack } from "./slack/handle.ts";
+import type { SlackEvent } from "./slack/events.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import { githubGrant } from "./grant.ts";
 import { decide, mentions } from "./github/decide.ts";
@@ -217,6 +220,7 @@ export class Session extends DurableObject<Env> {
     const linux = linuxSandboxes(this.env.LINUX_SANDBOX);
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
     const github = this.#github();
+    const slack = this.#slack();
     // Only the served repository's session has work items for its main agent to follow.
     const repository =
       github !== undefined && this.ctx.id.name?.startsWith(REPO_SESSION_PREFIX) === true;
@@ -234,6 +238,7 @@ export class Session extends DurableObject<Env> {
         : {
             workItems: {
               github,
+              ...(slack === undefined ? {} : { slack }),
               // GitHub accepts any username with a token as the password.
               git: { username: this.env.GITHUB_BOT_LOGIN, token: this.env.GITHUB_TOKEN },
             },
@@ -357,6 +362,49 @@ export class Session extends DurableObject<Env> {
     return repo === "" || token === undefined || token === ""
       ? undefined
       : githubClient({ repo, token });
+  }
+
+  /** The Slack client of the bot; `undefined` while no bot token is configured. */
+  #slack(): SlackPort | undefined {
+    const { SLACK_BOT_TOKEN: token, SLACK_API_URL: apiUrl } = this.env;
+    return token === undefined || token === ""
+      ? undefined
+      : slackClient({ token, ...(apiUrl === undefined || apiUrl === "" ? {} : { apiUrl }) });
+  }
+
+  /**
+   * A verified Slack event for this session's repository. A mention starts or continues work, judged by the same
+   * allow list as GitHub; a plain message counts only in a thread a work item owns.
+   */
+  async slack(event: SlackEvent): Promise<{ readonly result: string }> {
+    const github = this.#github();
+    const slack = this.#slack();
+    const deps = this.#agent.workItemDeps;
+    if (slack === undefined) return { result: "ignored: slack not configured" };
+    if (github === undefined || deps === undefined) return { result: "github not configured" };
+    if (event.kind !== "mention" && event.kind !== "message") {
+      return { result: "ignored: nothing to do" };
+    }
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const text = await github.readFile(CONFIG_PATH);
+    if (text === null) return { result: `ignored: no ${CONFIG_PATH}` };
+    const config = parseConfig(text);
+    if (config.repo.toLowerCase() !== this.env.GITHUB_REPO.toLowerCase()) {
+      return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
+    }
+    const result = await handleSlack(
+      {
+        harness: this.#harness,
+        workItems: this.#agent.workItems,
+        deps,
+        config,
+        github,
+        slack,
+        event,
+      },
+      BACKGROUND_CONTEXT,
+    );
+    return { result };
   }
 
   /**
