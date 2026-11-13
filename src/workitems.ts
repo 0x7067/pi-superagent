@@ -2,6 +2,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import {
   AssistantEntry,
+  type Conversation,
   type ConversationId,
   configure,
   defineDoc,
@@ -9,8 +10,10 @@ import {
   defineTask,
   type Extension,
   type Harness,
+  LiveDoc,
   ROOT_CONVERSATION_ID,
   section,
+  type SubmissionId,
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
@@ -20,6 +23,7 @@ import type { WorkItemSummary, WorkStatus } from "./protocol.ts";
 import type { SuperagentConfig } from "./github/config.ts";
 import { stripMention, type Trigger } from "./github/decide.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
+import type { Grant } from "./grant.ts";
 import { guardExtension } from "./guard.ts";
 import type { SandboxKind, SandboxPort, SandboxProvider } from "./sandbox/port.ts";
 import {
@@ -35,6 +39,7 @@ import {
   truncate,
   wake,
 } from "./subagents.ts";
+import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 export type { WorkStatus };
 
@@ -55,6 +60,8 @@ export type Job = {
   replyTo?: number;
   /** The pull request a review asked on: an answer goes there, and a fix needs no answer. */
   replyOn?: number;
+  /** Why the request was accepted. Absent on Jobs stored before grants existed. */
+  readonly grant?: Grant;
 };
 
 /** What a request is known by across reruns. */
@@ -102,6 +109,8 @@ export type WorkItem = {
   handled: number[];
   /** Requests waiting for the worker, oldest first. */
   pending: Job[];
+  /** Why the request that opened this item was accepted. Written once, when the item is created. */
+  grant?: Grant;
 };
 
 export type WorkItemsState = {
@@ -147,6 +156,87 @@ export const WorkItems = defineDoc<WorkItemsState>({
   checkpointWhen: () => false,
 });
 
+/** The verified identity behind each person's submission, so a tool reads who asked in the turn it is part of. */
+export type PromptIdentities = {
+  /** Newest last; `key` is `<conversation id>:<request id>`. */
+  entries: Array<{ key: string; identity: string }>;
+};
+
+/** The person submissions the session has seen. Scheduled instructions and subagent reports are never in it. */
+export const PromptIdentitiesDoc = defineDoc<PromptIdentities>({
+  kind: "app.prompt-identities",
+  version: 1,
+  scope: "session",
+  initial: () => ({ entries: [] }),
+  checkpointWhen: () => false,
+});
+
+const MAX_PROMPT_IDENTITIES = 200;
+const identityKey = (conversationId: ConversationId, requestId: string): string =>
+  `${conversationId}:${requestId}`;
+
+/** Binds a verified identity to the submission with `requestId`. The first binding of a request stays. */
+export async function recordPromptIdentity(
+  tx: Tx,
+  conversationId: ConversationId,
+  requestId: string,
+  identity: string,
+): Promise<void> {
+  const state = await tx.doc(PromptIdentitiesDoc);
+  const key = identityKey(conversationId, requestId);
+  if (state.entries.some((entry) => entry.key === key)) return;
+  state.entries = [...state.entries, { key, identity }].slice(-MAX_PROMPT_IDENTITIES);
+}
+
+/**
+ * Admits a person's prompt and binds its verified identity in one commit, so no turn runs between the two. A request
+ * the conversation already has is not admitted again and binds nothing: an unbound submission stays unbound.
+ */
+export async function admitPrompt(
+  harness: Harness,
+  conversation: Conversation,
+  prompt: { readonly content: string; readonly requestId: string },
+  identity: string | undefined,
+  context: Context,
+): Promise<SubmissionId> {
+  harness.resume();
+  return harness.commit(async (tx) => {
+    const fresh = (await tx.submissionByRequest(conversation.id, prompt.requestId)) === undefined;
+    const id = await conversation.submit(tx, {
+      type: "input",
+      content: prompt.content,
+      requestId: prompt.requestId,
+      // Queue behind a running turn instead of rejecting; the inbox places it after the current answer.
+      whenBusy: "followUp",
+    });
+    if (fresh && identity !== undefined) {
+      await recordPromptIdentity(tx, conversation.id, prompt.requestId, identity);
+    }
+    return id;
+  }, context);
+}
+
+/**
+ * The person whose message the calling turn is processing: the identity bound to every submission of the conversation's
+ * current run. None when the run has no submission, any of them is not a person's, or they are different people.
+ */
+async function personOfTurn(tx: Tx, conversationId: ConversationId): Promise<string | undefined> {
+  const inputs = (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? [];
+  if (inputs.length === 0) return undefined;
+  const { entries } = await tx.doc(PromptIdentitiesDoc);
+  const identities = new Set<string | undefined>();
+  for (const id of inputs) {
+    const requestId = (await tx.submission(id))?.requestId;
+    identities.add(
+      requestId === undefined
+        ? undefined
+        : entries.find((entry) => entry.key === identityKey(conversationId, requestId))?.identity,
+    );
+  }
+  const [only] = identities;
+  return identities.size === 1 ? only : undefined;
+}
+
 /** The work items as the chat lists them, by issue number, and after them the issues the agent proposes to take. */
 export const workItemSummaries = (
   state: Pick<WorkItemsState, "items" | "proposals" | "triage"> | undefined,
@@ -163,6 +253,7 @@ export const workItemSummaries = (
         repo: item.repo,
         status: item.status,
         ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
+        ...(item.grant === undefined ? {} : { grant: item.grant }),
       }))
       .sort(
         (left, right) =>
@@ -600,7 +691,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   : followUpPrompt(item, job),
               whenBusy: "followUp",
               // One submission per comment, however often this phase reruns.
-              requestId: `work-item:${jobKey(job)}`,
+              requestId: `${HOST_REQUEST_PREFIX.workItem}${jobKey(job)}`,
             },
             context,
           )
@@ -734,7 +825,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                     content: evidencePrompt(item, number),
                     whenBusy: "followUp",
                     // One evidence turn per pushed commit, however often this phase reruns.
-                    requestId: `work-item-evidence:${itemKey(item)}:${head}`,
+                    requestId: `${HOST_REQUEST_PREFIX.workItemEvidence}${itemKey(item)}:${head}`,
                   },
                   context,
                 )
@@ -934,7 +1025,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           runtime,
           ROOT_CONVERSATION_ID,
           report,
-          `work-item-report:${key ?? commentId}`,
+          `${HOST_REQUEST_PREFIX.workItemReport}${key ?? commentId}`,
           context,
         );
         await runtime.commit(() => done, context);
@@ -965,7 +1056,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                     type: "input",
                     content: `Issue #${issue}: ${title}\n\n${truncate(body, 4000)}`,
                     whenBusy: "followUp",
-                    requestId: `triage:${issue}`,
+                    requestId: `${HOST_REQUEST_PREFIX.triage}${issue}`,
                   },
                   context,
                 )
@@ -1054,7 +1145,7 @@ async function openItem(
   state: WorkItemsState,
   deps: Pick<WorkItemDeps, "workerModel" | "sessionKey">,
   placement: Placement,
-  spec: { key: string; issue?: number; title: string; branch: string },
+  spec: { key: string; issue?: number; title: string; branch: string; grant?: Grant },
 ): Promise<{ item: WorkItem; opened: boolean }> {
   state.maxConcurrent = placement.maxConcurrent;
   // Work on the issue has been asked for: it is no longer only proposed.
@@ -1095,6 +1186,7 @@ async function openItem(
     // A reopened issue keeps the comments its closed work item took.
     handled: [...(existing?.handled ?? [])],
     pending: [],
+    ...(spec.grant === undefined ? {} : { grant: spec.grant }),
   };
   // Later changes must go through the document's draft, not the object just stored in it.
   return { item: state.items[spec.key]!, opened: true };
@@ -1126,6 +1218,7 @@ export async function dispatchWorkItem(
   deps: Pick<WorkItemDeps, "workerModel" | "sessionKey">,
   config: SuperagentConfig,
   trigger: Trigger,
+  grant: Grant,
   context: Context,
 ): Promise<DispatchResult> {
   // Work item tasks belong to the root conversation; make sure it exists.
@@ -1142,12 +1235,14 @@ export async function dispatchWorkItem(
       issue: trigger.issue,
       title: trigger.title,
       branch: `superagent/${trigger.issue}`,
+      grant,
     });
     item.handled.push(trigger.commentId);
     const job: Job = {
       commentId: trigger.commentId,
       request: stripMention(trigger.body, config.mention) || trigger.title,
       author: trigger.author,
+      grant,
     };
     if (config.dryRun) {
       item.pending.push(job);
@@ -1183,6 +1278,8 @@ export type Feedback = {
   readonly body: string;
   /** Written by an automated reviewer: counted in rounds, as a failing check is. */
   readonly bot: boolean;
+  /** Why the feedback was admitted; copied onto the Job it creates. */
+  readonly grant?: Grant;
 };
 
 export type FeedbackResult = "continued" | "duplicate" | "no work item" | "round limit" | "held";
@@ -1221,6 +1318,7 @@ export async function dispatchFeedback(
       replyOn: feedback.pull,
       ...(feedback.commentId === undefined ? {} : { replyTo: feedback.commentId }),
       ...(feedback.bot ? { auto: true } : {}),
+      ...(feedback.grant === undefined ? {} : { grant: feedback.grant }),
     });
     return "continued";
   }, context);
@@ -1519,12 +1617,23 @@ export function createRepositoryExtension(options: {
     },
   };
 
+  /** What lets a chat request in: the Access identity of the person whose message the turn answers, if any. */
+  const chatGrant = async (
+    tx: Tx,
+    api: ToolApi,
+    strength: Grant["strength"],
+  ): Promise<Grant | undefined> => {
+    const by = await personOfTurn(tx, api.conversationId);
+    return by === undefined ? undefined : { source: "chat", by, strength, allowedBy: "access" };
+  };
+
   /** A request from the chat, numbered so a rerun of the call that made it is recognized. */
   const chatJob = (
     state: WorkItemsState,
     request: string,
     person: string,
     taskId: unknown,
+    grant: Grant | undefined,
   ): Job => {
     const login = state.logins?.[person.toLowerCase()];
     return {
@@ -1532,6 +1641,7 @@ export function createRepositoryExtension(options: {
       request,
       author: person,
       ...(login === undefined || login === "" ? {} : { login }),
+      ...(grant === undefined ? {} : { grant }),
     };
   };
 
@@ -1589,8 +1699,16 @@ export function createRepositoryExtension(options: {
           if (state.logins?.[person] === undefined) {
             return `Not started. Ask ${requestedBy} for their GitHub login once, then call again with githubLogin.`;
           }
-          const job = chatJob(state, request, requestedBy.trim(), api.taskId);
           const key = issue === undefined ? undefined : String(issue);
+          // Read before `openItem` deletes the proposal.
+          const proposed = key !== undefined && state.proposals?.[key] !== undefined;
+          const job = chatJob(
+            state,
+            request,
+            requestedBy.trim(),
+            api.taskId,
+            await chatGrant(tx, api, proposed ? "inferred" : "explicit"),
+          );
           const known = Object.values(state.items).find((item) =>
             item.pending.some((pending) => pending.id === job.id),
           );
@@ -1603,7 +1721,10 @@ export function createRepositoryExtension(options: {
           } else {
             spec = { key, issue: issue!, title: heading, branch: `superagent/${key}` };
           }
-          const { item, opened } = await openItem(tx, state, deps, config, spec);
+          const { item, opened } = await openItem(tx, state, deps, config, {
+            ...spec,
+            ...(job.grant === undefined ? {} : { grant: job.grant }),
+          });
           if (config.dryRun) {
             item.pending.push(job);
             return `Recorded ${itemName(item)} only: ${CONFIG_PATH} has dryRun on, so no worker runs.`;
@@ -1640,7 +1761,13 @@ export function createRepositoryExtension(options: {
           if (item.status === "closed") {
             return `${itemName(item)} is closed. Start new work with work_item_start.`;
           }
-          const job = chatJob(state, message, requestedBy.trim(), api.taskId);
+          const job = chatJob(
+            state,
+            message,
+            requestedBy.trim(),
+            api.taskId,
+            await chatGrant(tx, api, "explicit"),
+          );
           if (!item.pending.some((pending) => pending.id === job.id)) {
             await enqueue(tx, state, options.promote, item, job);
           }

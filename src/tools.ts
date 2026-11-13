@@ -8,6 +8,7 @@ import {
   ScheduleDeliveries,
 } from "./schedule.ts";
 import { MAX_PROMPT_CHARACTERS } from "./protocol.ts";
+import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 const WEATHER_CONDITIONS = ["sunny", "partly cloudy", "overcast", "light rain"] as const;
 
@@ -210,7 +211,7 @@ export const scheduleTool: ToolRegistration = {
           timezone: source.recurrence.timezone,
         };
         const scheduled: ScheduledInstruction = {
-          id: `schedule:${api.taskId}`,
+          id: `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`,
           conversationId: api.conversationId,
           instruction: source.instruction,
           runAt: nextRecurrenceRunAt(source.runAt, sourceRecurrence, now),
@@ -227,7 +228,7 @@ export const scheduleTool: ToolRegistration = {
     } else {
       const recurrence = validateRecurrence(args.recurrence);
       const requested: ScheduledInstruction = {
-        id: `schedule:${api.taskId}`,
+        id: `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`,
         conversationId: api.conversationId,
         instruction: args.instruction,
         runAt: resolveRunAt(args, now),

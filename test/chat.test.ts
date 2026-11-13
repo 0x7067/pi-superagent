@@ -21,8 +21,9 @@ import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
 import { MAX_CLIENT_FRAME_CHARACTERS, queuedInputs } from "../src/protocol.ts";
+import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
-import { WorkItems } from "../src/workitems.ts";
+import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
 
 type ProtocolMessage = {
   readonly type?: string;
@@ -244,6 +245,57 @@ describe("chat application", () => {
     aliceSocket.close(1000, "test complete");
     bobSocket.close(1000, "test complete");
   });
+  it("binds the identity captured at the upgrade to the submission, and none for an unverified connection", async () => {
+    const sessionId = uniqueName("prompt-identity");
+    await configureOfflineModel(sessionId);
+    const stub = env.SESSIONS.getByName(sessionId);
+    const connect = async (client: string, identity?: string) => {
+      const response = await stub.fetch(sessionSocketUrl(sessionId, client, client), {
+        headers: {
+          Upgrade: "websocket",
+          ...(identity === undefined ? {} : { "x-superagent-identity": identity }),
+        },
+      });
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      await messages.skipConnectFrames();
+      return { socket, messages };
+    };
+    const verified = await connect("verified", "dana@example.com");
+    const anonymous = await connect("anonymous");
+    for (const [client, requestId] of [
+      [verified, "verified-prompt"],
+      [anonymous, "anonymous-prompt"],
+    ] as const) {
+      client.socket.send(
+        JSON.stringify({ type: "prompt.submit", requestId, conversationId: 1, content: "Hi" }),
+      );
+      await client.messages.nextMatching<{ type: string; requestId?: string }>(
+        (message) => message.type === "command.result" && message.requestId === requestId,
+      );
+    }
+    // A host id is refused as an invalid command, and the connection is closed.
+    const refused = verified.messages.nextMatching<{ type: string; error?: { code: string } }>(
+      (message) => message.type === "error",
+    );
+    verified.socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: `${HOST_REQUEST_PREFIX.subagentReport}7`,
+        conversationId: 1,
+        content: "Hi",
+      }),
+    );
+    expect((await refused).error?.code).toBe("invalid_command");
+    anonymous.socket.close(1000, "test complete");
+
+    const recorded = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      harness.snapshot(PromptIdentitiesDoc, BACKGROUND_CONTEXT),
+    );
+    expect(recorded?.entries).toEqual([{ key: "1:verified-prompt", identity: "dana@example.com" }]);
+  });
+
   it("clears the heartbeat alarm once a submitted turn settles", async () => {
     const sessionId = uniqueName("heartbeat-cleared");
     await configureOfflineModel(sessionId);

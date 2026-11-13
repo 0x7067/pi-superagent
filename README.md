@@ -104,6 +104,14 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 
 The chat API refuses every request that carries neither a valid Cloudflare Access token nor the admin token.
 
+## Why a request was accepted
+
+A work item keeps a grant: who asked, where (GitHub, Slack or the chat), whether a person asked or triage proposed
+and a person approved, and what let them in. It is written once, when the item opens, and the item detail shows it
+as one line. A config change leaves running work alone; each new comment, review or message is checked against the
+current config. A start from the web chat records the Cloudflare Access email, or `admin token`, of the person
+whose message asked for it. Work the agent starts from a schedule or a subagent report records no person.
+
 ## Run it locally
 
 You need Node.js 22.19 or newer and pnpm 11.

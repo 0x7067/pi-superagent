@@ -1,3 +1,4 @@
+import { type Grant, parseGrant } from "./grant.ts";
 import { assertValidOp, type Op } from "@earendil-works/chord/delta";
 import type {
   BlockedReason,
@@ -117,6 +118,8 @@ export interface WorkItemSummary {
   readonly repo: string;
   readonly status: WorkStatus;
   readonly prUrl?: string;
+  /** Why the request that opened the item was accepted. */
+  readonly grant?: Grant;
   /** For a proposed item: what the agent would do. */
   readonly plan?: string;
 }
@@ -416,10 +419,12 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       typeof item.repo !== "string" ||
       !isWorkStatus(item.status) ||
       (item.prUrl !== undefined && typeof item.prUrl !== "string") ||
-      (item.plan !== undefined && typeof item.plan !== "string")
+      (item.plan !== undefined && typeof item.plan !== "string") ||
+      (item.grant !== undefined && parseGrant(item.grant) === undefined)
     ) {
       throw new Error("Work item is invalid");
     }
+    const grant = parseGrant(item.grant);
     return {
       id: item.id,
       conversationId: requireId(item.conversationId, "workItem.conversationId"),
@@ -429,6 +434,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       status: item.status,
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.plan === undefined ? {} : { plan: item.plan }),
+      ...(grant === undefined ? {} : { grant }),
     };
   });
 };
@@ -456,6 +462,8 @@ export function parseClientCommand(message: string): ClientCommand {
   }
 
   const requestId = requireRequestId(value.requestId);
+  // The host's own ids all contain a colon, so a client's id can never be one of them.
+  if (requestId.includes(":")) throw new InvalidClientCommand("requestId may not contain a colon");
   switch (value.type) {
     case "conversation.open":
       return {

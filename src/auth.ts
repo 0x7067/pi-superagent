@@ -142,3 +142,20 @@ export async function authorize(
   }
   return { ok: false, reason: "authentication required" };
 }
+
+/** The header that carries the verified identity to the session. */
+export const IDENTITY_HEADER = "x-superagent-identity";
+
+/**
+ * A copy of the request for the session: any client-sent identity header is dropped, then the verified one is set:
+ * the Access email, or `admin token` when the token authorized it.
+ */
+export function withVerifiedIdentity(request: Request, authorization: Authorization): Request {
+  const headers = new Headers(request.headers);
+  headers.delete(IDENTITY_HEADER);
+  if (authorization.ok) {
+    const identity = authorization.via === "token" ? "admin token" : authorization.email;
+    if (identity !== undefined) headers.set(IDENTITY_HEADER, identity);
+  }
+  return new Request(request, { headers });
+}

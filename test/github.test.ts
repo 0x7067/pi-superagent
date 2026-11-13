@@ -76,6 +76,7 @@ describe("superagent.yml", () => {
     expect(decide(trigger({ author: "0x7067", body: "@0x7067-bot go" }), parsed)).toEqual({
       act: true,
       reason: "mentioned by allowed user",
+      allowedBy: "allow",
     });
   });
 
@@ -99,14 +100,17 @@ describe("superagent.yml", () => {
 
 describe("who may dispatch work", () => {
   it.each([
-    [trigger(), { act: true, reason: "mentioned by allowed user" }],
-    [trigger({ author: "Alice" }), { act: true, reason: "mentioned by allowed user" }],
+    [trigger(), { act: true, reason: "mentioned by allowed user", allowedBy: "allow" }],
+    [
+      trigger({ author: "Alice" }),
+      { act: true, reason: "mentioned by allowed user", allowedBy: "allow" },
+    ],
     [trigger({ author: "mallory" }), { act: false, reason: "author mallory not in allow list" }],
     [trigger({ author: "widget-bot" }), { act: false, reason: "own comment" }],
     [trigger({ body: "looks good to me" }), { act: false, reason: "no mention" }],
     [
       trigger({ body: "looks good", labels: ["agent-ok"] }),
-      { act: true, reason: "rule: label agent-ok" },
+      { act: true, reason: "rule: label agent-ok", allowedBy: "allow", label: "agent-ok" },
     ],
     [
       trigger({ author: "mallory", body: "do it", labels: ["agent-ok"] }),
@@ -115,6 +119,26 @@ describe("who may dispatch work", () => {
     [trigger({ labels: ["no-agent", "agent-ok"] }), { act: false, reason: "ignored by rule" }],
   ])("decides %#", (input, decision) => {
     expect(decide(input, config)).toEqual(decision);
+  });
+
+  it("records who let an accepted request in, and no grant for a rejected one", () => {
+    const writers = parseConfig(
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\nallowWriters: true\n',
+    );
+    expect(decide(trigger({ author: "mallory", writer: true }), writers)).toEqual({
+      act: true,
+      reason: "mentioned by allowed user",
+      allowedBy: "writer",
+    });
+    const labelled = decide(trigger({ body: "looks good", labels: ["agent-ok"] }), config);
+    expect(labelled).toMatchObject({ act: true, allowedBy: "allow", label: "agent-ok" });
+    const mentioned = decide(trigger({ labels: ["agent-ok"] }), config);
+    expect(mentioned).toEqual({
+      act: true,
+      reason: "mentioned by allowed user",
+      allowedBy: "allow",
+    });
+    expect(decide(trigger({ author: "mallory" }), config)).not.toHaveProperty("allowedBy");
   });
 
   it("matches the mention as a whole login and strips it from the request", () => {
@@ -134,7 +158,7 @@ describe("write access may dispatch work", () => {
     [
       trigger({ author: "mallory", writer: true }),
       withWriters,
-      { act: true, reason: "mentioned by allowed user" },
+      { act: true, reason: "mentioned by allowed user", allowedBy: "writer" },
     ],
     [
       trigger({ author: "mallory", writer: false }),
