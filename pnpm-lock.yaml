@@ -23,6 +23,15 @@ importers:
       '@earendil-works/pi-schema':
         specifier: 1.5.2
         version: 1.5.2
+      '@fontsource/b612':
+        specifier: 5.3.0
+        version: 5.3.0
+      '@fontsource/b612-mono':
+        specifier: 5.3.0
+        version: 5.3.0
+      '@fontsource/doto':
+        specifier: 5.3.0
+        version: 5.3.0
       '@nimbus-sh/config':
         specifier: 0.3.3
         version: 0.3.3
@@ -513,6 +522,15 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@fontsource/b612-mono@5.3.0':
+    resolution: {integrity: sha512-G0Ihm+ekqqP5PZJ1zrx6GbeS2q4GDmYnM01zrNrPARRg64GoG0D2pTf+FsbDWvbg/9tVWFRmFIz8xYLjgFrUpg==}
+
+  '@fontsource/b612@5.3.0':
+    resolution: {integrity: sha512-2AQPrSFDI9K00w/lPlgfcqve+ZPdRSCttvVUxcmv+UrnwwaKLMym+/uXmM7+dgPCVBIV9omoXUabFoyBFpc1Vg==}
+
+  '@fontsource/doto@5.3.0':
+    resolution: {integrity: sha512-LTsUEUijHxf/0XmRGF8CiS8GyMuSKQSfX5XzzFYjTzWZSG8yPi0p+OV1D3Z4Ra7AfTYZ+Wzra1waw+j/bJBBCw==}
 
   '@google/genai@2.21.0':
     resolution: {integrity: sha512-+PDtco2/Z0ONdzCGekCoCT+O1VJS9xJQNN4XzQpXG/t3El/SWWMkCWlFRO1KmivOHPa4Q0VjUYu1HBKCZ/v33Q==}
@@ -3066,6 +3084,12 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.2':
     optional: true
+
+  '@fontsource/b612-mono@5.3.0': {}
+
+  '@fontsource/b612@5.3.0': {}
+
+  '@fontsource/doto@5.3.0': {}
 
   '@google/genai@2.21.0(supports-color@10.2.2)':
     dependencies:
