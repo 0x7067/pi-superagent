@@ -167,6 +167,8 @@ component App
   state typingIn = 0
   state createError = ""
   state activityOpen = false
+  // The token just minted is shown until the landing is left; mintHidden says it was.
+  state mintHidden = false
   resource list = listSessions(token) as shape SessionList else empty()
   mutation created as shape Created refreshes list then afterCreate
   mutation named as shape Name then afterName
@@ -181,7 +183,7 @@ component App
   mutation left as shape Ack
   derive openId = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => e.params.id, case none => "" }
   derive deepLink = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => searchParam(e, "conversation"), case none => "" }
-  derive deviceToken = match minted { case some(r) => r.token, case none => "" }
+  derive deviceToken = mintHidden ? "" : match minted { case some(r) => r.token, case none => "" }
   derive mintError = match minted { case some(r) => r.error, case none => "" }
   derive needsToken = not pending(list) and list.unauthorized
   resource identity = loadIdentity(token) when openId != "" and not needsToken as shape Identity else empty()
@@ -216,6 +218,8 @@ component App
     if previousOpen != "" and previousOpen != openId
       send left = leave(previousOpen)
     previousOpen = openId
+    if openId != ""
+      mintHidden = true
     message = ""
     typingOn = false
   action editTokenDraft(v: string)
@@ -301,6 +305,7 @@ component App
       send gapAsked = fillGap(openId, live.active, after)
   action createToken
     if not pending(minted)
+      mintHidden = false
       send minted = createToken()
 
   view

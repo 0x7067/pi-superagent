@@ -653,3 +653,19 @@ test "the activity panel says it is loading while the session has sent no graph"
   tap "activity-toggle"
   expect text "activity-loading" == "Loading activity…"
   expect text "activity-count" == "0 active tasks"
+
+test "a device token is gone once the landing is left, and a new one replaces it"
+  clock data
+  tap "create-token"
+  clock data
+  expect text "device-token" == "pst_minted"
+  tap "session-s-alpha"
+  clock until state live.status == "live" within 15000
+  back
+  clock data
+  expect tree missing "device-token"
+  expect tree missing "device-token-box"
+  tap "create-token"
+  clock data
+  expect text "device-token" == "pst_minted"
+  expect state token == ""
