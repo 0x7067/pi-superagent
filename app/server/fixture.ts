@@ -1,8 +1,16 @@
 // The fixture backend `bun exact.mjs test web` runs: fixed sessions and fixed session sockets speaking the session
 // protocol (src/protocol.ts), no real network. The tests steer it through /test/*:
-//   POST /test/mode {"auth": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string, "reset": bool}
+//   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
+//                    "sessions": string, "socket": string, "reset": bool}
 //        reset: back to the defaults, and forget what clients sent.
 //        auth: demand a device token, as the Worker does when Cloudflare Access is absent.
+//        cookie: behind Cloudflare Access: demand the cookie "CF_Authorization" on every API request and socket, and refuse a
+//          bearer token or ?token= (the Worker never reads one there). The Exact web test harness serves the page from
+//          another origin than this fixture, and a page's fetch sends no cookie across origins, so the page cannot carry one.
+//        sessions: how GET /api/sessions answers: "ok", "redirect" (302 to the Access sign-in, as when the cookie expired)
+//          or "broken" (500).
+//        socket: how a session socket is taken: "ok", "flap" (accepted, then closed at once) or "stall" (the handshake
+//          never completes).
 //        identity: the name GET /api/identity answers with, "kim" at first ("" answers 404).
 //        offline: close every socket and refuse new ones until it is false.
 //        deaf: ignore every command a client sends (a drop before the server read it) until it is false.
@@ -13,7 +21,10 @@
 //   GET  /test/sockets/<n>                  200 only while exactly n sockets are open, else 409.
 //   GET  /test/typing/<true|false>          200 only when the last presence.typing frame a client sent says so.
 //   GET  /test/username/<name>              200 only when a socket was opened with ?username=<name>.
-//   GET  /test/received/<type>/<n>          200 only when exactly n commands of that type were read since the reset.
+//   GET  /test/received/<type>/<n>          200 only when exactly n commands of that type were read since the reset; the type
+//                                           "identity" counts the GET /api/identity requests.
+//   GET  /test/credentials/<n>              200 only when exactly n API requests or sockets carried a bearer token (an
+//                                           Authorization header or ?token=) since the reset.
 // Sessions with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
@@ -30,13 +41,23 @@
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
-const defaults = { auth: false, identity: "kim", offline: false, deaf: false, tokens: "ok" };
+const defaults = {
+  auth: false,
+  cookie: false,
+  identity: "kim",
+  offline: false,
+  deaf: false,
+  tokens: "ok",
+  sessions: "ok",
+  socket: "ok",
+};
 const mode = { ...defaults };
 let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
 let lastPrompt: string | undefined;
 let lastOpened: number | undefined;
 const received = new Map<string, number>();
+let credentials = 0;
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
 const connections = new Map<string, number>();
 
@@ -513,6 +534,9 @@ const server = Bun.serve<Data>({
         .then(
           (body: {
             auth?: boolean;
+            cookie?: boolean;
+            sessions?: string;
+            socket?: string;
             identity?: string;
             offline?: boolean;
             deaf?: boolean;
@@ -527,7 +551,11 @@ const server = Bun.serve<Data>({
               lastPrompt = undefined;
               lastOpened = undefined;
               connections.clear();
+              credentials = 0;
             }
+            if (body.cookie !== undefined) mode.cookie = body.cookie;
+            if (body.sessions !== undefined) mode.sessions = body.sessions;
+            if (body.socket !== undefined) mode.socket = body.socket;
             if (body.deaf !== undefined) mode.deaf = body.deaf;
             if (body.tokens !== undefined) mode.tokens = body.tokens;
             if (body.auth !== undefined) mode.auth = body.auth;
@@ -588,6 +616,11 @@ const server = Bun.serve<Data>({
       const holds = (received.get(count[1]!) ?? 0) === Number(count[2]);
       return json({ holds }, holds ? 200 : 409);
     }
+    const credentialed = /^\/test\/credentials\/(\d+)$/.exec(url.pathname);
+    if (credentialed !== null && request.method === "GET") {
+      const holds = credentials === Number(credentialed[1]);
+      return json({ holds }, holds ? 200 : 409);
+    }
     const check = /^\/test\/(sockets|typing|username)\/(.+)$/.exec(url.pathname);
     if (check !== null && request.method === "GET") {
       const [, what, value] = check;
@@ -602,6 +635,11 @@ const server = Bun.serve<Data>({
     const bearer =
       request.headers.get("authorization") === `Bearer ${TOKEN}` ||
       url.searchParams.get("token") === TOKEN;
+    const carried = request.headers.has("authorization") || url.searchParams.has("token");
+    if (url.pathname.startsWith("/api/") && carried) credentials += 1;
+    const signedIn = (request.headers.get("cookie") ?? "").includes("CF_Authorization=");
+    if (url.pathname.startsWith("/api/") && mode.cookie && (!signedIn || carried))
+      return json({ error: "unauthorized" }, 401);
     if (url.pathname.startsWith("/api/") && mode.auth && !bearer)
       return json({ error: "unauthorized" }, 401);
     if (url.pathname === "/api/tokens" && request.method === "POST") {
@@ -611,13 +649,21 @@ const server = Bun.serve<Data>({
         return json({ error: "Only a signed-in person can create a device token" }, 403);
       return json({ token: "pst_minted", expiresAt: 1_900_000_000 });
     }
-    if (url.pathname === "/api/identity")
+    if (url.pathname === "/api/identity") {
+      received.set("identity", (received.get("identity") ?? 0) + 1);
       return mode.identity === ""
         ? json({ error: "No signed-in identity" }, 404)
         : json({ username: mode.identity });
+    }
     if (url.pathname === "/api/sessions") {
       if (request.method === "POST")
         return json({ sessionId: "s-new", url: "/sessions/s-new" }, 201);
+      if (mode.sessions === "redirect")
+        return new Response(null, {
+          status: 302,
+          headers: { ...cors, location: "/cdn-cgi/access/login" },
+        });
+      if (mode.sessions === "broken") return json({ error: "broken" }, 500);
       return json({
         sessions: [
           { id: "s-alpha", title: "Alpha work", activeAt: 2000, url: "/sessions/s-alpha" },
@@ -628,6 +674,7 @@ const server = Bun.serve<Data>({
     const match = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname);
     if (match !== null) {
       if (mode.offline) return json({ error: "offline" }, 503);
+      if (mode.socket === "stall") return new Promise<Response>(() => {});
       const username = url.searchParams.get("username") ?? "";
       const connection = (connections.get(match[1]!) ?? 0) + 1;
       connections.set(match[1]!, connection);
@@ -643,6 +690,10 @@ const server = Bun.serve<Data>({
   },
   websocket: {
     open(socket) {
+      if (mode.socket === "flap") {
+        socket.close(1001, "going away");
+        return;
+      }
       sockets.add(socket);
       usernames.add(socket.data.username);
       connect(socket);
