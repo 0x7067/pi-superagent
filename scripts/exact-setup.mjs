@@ -6,7 +6,8 @@
 //   EXACT set:   only verifies that the checkout's HEAD is that commit, and prints EXACT.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { homedir } from "node:os";
+import { delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -15,12 +16,16 @@ const fail = (message) => {
   console.error(`exact-setup: ${message}`);
   process.exit(1);
 };
+// rustup's own cargo and rustc come first: a version manager's shim (mise) ignores the RUSTUP_TOOLCHAIN that Exact
+// sets to pick its nightly, and Exact's setup then fails to find the nightly's sources.
+const cargoBin = resolve(process.env.CARGO_HOME ?? resolve(homedir(), ".cargo"), "bin");
+const toolPath = [cargoBin, process.env.PATH ?? ""].join(delimiter);
 const run = (command, args, options = {}) => {
   // stdin closed so nothing can wait on a prompt; stdout joins stderr so progress shows even when stdout is captured.
   const result = spawnSync(command, args, {
     stdio: ["ignore", 2, 2],
     ...options,
-    env: { ...process.env, EXACT_FEEDBACK: "0", GIT_TERMINAL_PROMPT: "0", ...options.env },
+    env: { ...process.env, PATH: toolPath, EXACT_FEEDBACK: "0", GIT_TERMINAL_PROMPT: "0", ...options.env },
   });
   if (result.status !== 0) fail(`${command} ${args.join(" ")} failed`);
 };
