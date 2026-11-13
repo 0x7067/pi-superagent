@@ -25,12 +25,44 @@ shape Ack
 shape Name
   name: string
 
-// gapBefore is the `after` of the gap of missing entries right before this message, or 0 when none lies there.
+// One tool call of an assistant entry (or a result shown alone), as src/client/transcript-rows.ts builds it. status is
+// waiting, running, completed, failed or missing, statusLabel its words; args, details and nested are pretty JSON, or ""
+// when there is none (hasArgs is false for a result without its request); paragraphs is the output.
+shape Execution
+  callId: string
+  name: string
+  status: string
+  statusLabel: string
+  time: string
+  timeIso: string
+  hasArgs: bool
+  args: string
+  paragraphs: string[]
+  details: string
+  nested: string
+  diagnostics: Diagnostic[]
+
+shape Diagnostic
+  severity: string
+  message: string
+
+// One entry of the transcript. label is its title ("" for a tool result shown alone, which has no message of its own),
+// detail is "Tool request" for an assistant entry that only calls tools, paragraphs is text split on blank lines, and
+// executions are its tool calls with their results. gapBefore is the `after` of the gap of missing entries right
+// before this message, or 0 when none lies there.
 shape Message
   id: number
   role: string
+  label: string
+  detail: string
   text: string
+  paragraphs: string[]
+  executions: Execution[]
   gapBefore: number
+
+shape Time
+  epochAtZero: number
+  utcOffset: number
 
 shape Minted
   ok: bool
@@ -103,7 +135,9 @@ component App
   resource identity = loadIdentity(token) when openId != "" and not needsToken as shape Identity else empty()
   derive who = username != "" ? username : identity.name
   derive askName = openId != "" and username == "" and not needsToken and not pending(identity) and identity.name == ""
-  resource live = follow(openId, token, who, attempt, deepLink) when openId != "" and who != "" and not pending(list) and not list.unauthorized as shape Live else empty()
+  // The instant of this launch tells which entries are of today; it never changes while the app runs, and it is passed after `with` so a launch does not count it among what identifies the session.
+  resource time = exactTime() as shape Time
+  resource live = follow(openId, token, who, attempt, deepLink) with time.epochAtZero when openId != "" and who != "" and not pending(list) and not list.unauthorized and not pending(time) as shape Live else empty()
   derive connection = openId == "" ? "" : (live.status == "" ? "connecting" : live.status)
   derive canSend = live.status == "live" and live.active != 0
 
@@ -277,9 +311,31 @@ component App
                         if m.gapBefore != 0
                           button press=fillGap(m.gapBefore) buttonStyle="bordered" testId=`gap-${m.gapBefore}`
                             text "Load missing messages"
-                        column gap=2 testId=`message-${m.id}`
-                          text m.role color="-exact-secondary-label" testId=`role-${m.id}`
-                          text m.text testId=`text-${m.id}`
+                        if m.label != ""
+                          column gap=2 testId=`message-${m.id}`
+                            row gap=8
+                              text m.label color="-exact-secondary-label" testId=`role-${m.id}`
+                              if m.detail != ""
+                                text m.detail color="-exact-secondary-label" testId=`detail-${m.id}`
+                            for p, i in m.paragraphs key=i
+                              text p testId=`text-${m.id}-${i}`
+                        if m.executions.length > 0
+                          column gap=8 testId=`tools-${m.id}`
+                            for x, i in m.executions key=x.callId
+                              column gap=2 testId=`tool-${m.id}-${i}`
+                                row gap=8
+                                  text x.name font-weight=600 testId=`tool-name-${m.id}-${i}`
+                                  text x.statusLabel color="-exact-secondary-label" testId=`tool-status-${m.id}-${i}`
+                                if x.hasArgs
+                                  Part(tid=`part-${m.id}-${i}-args`, title="Arguments", body=x.args)
+                                for q, j in x.paragraphs key=j
+                                  text q testId=`tool-out-${m.id}-${i}-${j}`
+                                if x.details != ""
+                                  Part(tid=`part-${m.id}-${i}-details`, title="Details", body=x.details)
+                                if x.nested != ""
+                                  Part(tid=`part-${m.id}-${i}-nested`, title="Nested tool calls", body=x.nested)
+                                for d, j in x.diagnostics key=j
+                                  text `${d.severity}: ${d.message}` testId=`tool-diag-${m.id}-${i}-${j}`
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="bordered" testId=`gap-${live.gapEnd}`
                         text "Load missing messages"
@@ -300,3 +356,19 @@ component App
                     textarea value=message input=editMessage rows=2 placeholder="Send a message…" aria-label="Message" disabled=(not canSend or pending(submitted)) flex=1 min-width=0 testId="composer"
                     button press=post disabled=(not canSend or message.trim() == "" or pending(submitted)) buttonStyle="filled" testId="send"
                       text (pending(submitted) ? "Sending…" : "Send")
+
+// A part that is collapsed until opened, as the React client's <details>: a button, and its body while open.
+component Part
+  props
+    tid: string
+    title: string
+    body: string
+  state open = false
+  action toggle
+    open = not open
+  view
+    column gap=2
+      button press=toggle aria-expanded=open buttonStyle="bordered" testId=tid
+        text title
+      if open
+        text body white-space="pre-wrap" font-family="monospace" testId=`${tid}-body`

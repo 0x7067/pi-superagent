@@ -16,22 +16,22 @@ test "creating a session opens it"
   clock until state live.status == "live" within 15000
   expect tree missing "connection"
   clock until state live.entries.0.text == "The new session is ready." within 15000
-  expect text "text-2" == "The new session is ready."
+  expect text "text-2-0" == "The new session is ready."
 
 test "a session shows its transcript from a snapshot and one streamed event"
   at "/sessions/s-alpha"
   clock until state live.entries.2.text == "Streamed reply." within 15000
-  expect text "text-2" == "Hello agent"
-  expect text "role-2" == "user"
-  expect text "text-3" == "Hello, I am here."
-  expect text "text-4" == "Streamed reply."
+  expect text "text-2-0" == "Hello agent"
+  expect text "role-2" == "User"
+  expect text "text-3-0" == "Hello, I am here."
+  expect text "text-4-0" == "Streamed reply."
   expect tree missing "connection"
 
 test "the connection reads offline when the socket closes, and the transcript stays"
   at "/sessions/s-closing"
   clock until state live.status == "offline" within 15000
   expect text "connection" == "offline"
-  expect text "text-3" == "Hello, I am here."
+  expect text "text-3-0" == "Hello, I am here."
 
 test "a refused request asks for a device token and keeps the one entered"
   request POST "/test/mode" {"reset": true, "identity": "kim", "auth": true}
@@ -58,10 +58,10 @@ test "streamed partial text shows first, then the committed message replaces it"
   at "/sessions/s-stream"
   clock until state live.liveText == "Working on it" within 15000
   expect text "live-text" == "Working on it"
-  expect text "text-2" == "Run the work"
+  expect text "text-2-0" == "Run the work"
   request POST "/test/finish"
   clock until state live.entries.1.text == "Work finished." within 15000
-  expect text "text-4" == "Work finished."
+  expect text "text-4-0" == "Work finished."
   expect tree missing "live-message"
 
 test "a failed run shows the reason the reducer gives"
@@ -79,8 +79,8 @@ test "a submitted prompt is sent, shown as the user's message, and clears the co
   expect enabled "send"
   tap "send"
   clock until state live.entries.3.text == "Please review the change" within 15000
-  expect text "role-101" == "user"
-  expect text "text-101" == "Please review the change"
+  expect text "role-101" == "User"
+  expect text "text-101-0" == "Please review the change"
   expect text "composer" == ""
   expect disabled "send"
 
@@ -109,7 +109,7 @@ test "offline disables sending, and reconnecting restores it"
   clock until state live.status == "live" within 15000
   expect tree missing "connection"
   expect enabled "composer"
-  expect text "text-3" == "Hello, I am here."
+  expect text "text-3-0" == "Hello, I am here."
   request POST "/test/mode" {"reset": true}
 
 test "a server that stays down is tried again at a growing pace, up to a ceiling, and the pace starts over once it answers"
@@ -166,13 +166,13 @@ test "a prompt the server had not read when the connection dropped is sent again
 test "earlier messages load on request, until the conversation's start"
   at "/sessions/s-history"
   clock until state live.earlier == true within 15000
-  expect text "text-21" == "Answer 21"
+  expect text "text-21-0" == "Answer 21"
   expect state live.entries.length == 2
   tap "earlier"
   clock until state live.earlier == false within 15000
   expect state live.entries.length == 20
-  expect text "text-2" == "Question 2"
-  expect text "text-19" == "Answer 19"
+  expect text "text-2-0" == "Question 2"
+  expect text "text-19-0" == "Answer 19"
   expect tree missing "earlier"
 
 test "a gap left by a reconnect shows where it is, and fills when asked"
@@ -191,7 +191,7 @@ test "a gap left by a reconnect shows where it is, and fills when asked"
   clock until state live.gaps == 0 within 15000
   expect tree missing "gap-3"
   expect state live.entries.length == 20
-  expect text "text-10" == "Question 10"
+  expect text "text-10-0" == "Question 10"
   request POST "/test/mode" {"reset": true}
 
 test "a device token is created on the landing and shown once"
@@ -244,28 +244,28 @@ test "opening a conversation and creating one switch the transcript"
   at "/sessions/s-multi"
   clock until state live.status == "live" within 15000
   expect state live.active == 1
-  expect text "text-2" == "Hello agent"
+  expect text "text-2-0" == "Hello agent"
   tap "conversation-2"
   clock until state live.active == 2 within 15000
-  expect text "text-2" == "Question in the second conversation"
+  expect text "text-2-0" == "Question in the second conversation"
   tap "new-conversation"
   clock until state live.active == 3 within 15000
   expect tree has "empty"
   expect tree has "conversation-3"
   tap "conversation-1"
   clock until state live.active == 1 within 15000
-  expect text "text-2" == "Hello agent"
+  expect text "text-2-0" == "Hello agent"
 
 test "a link to a conversation opens it"
   at "/sessions/s-multi?conversation=2"
   clock until state live.active == 2 within 15000
-  expect text "text-3" == "Answer in the second conversation"
+  expect text "text-3-0" == "Answer in the second conversation"
 
 test "a link naming a conversation the client does not accept opens the main one"
   at "/sessions/s-multi?conversation=2abc"
   clock until state live.status == "live" within 15000
   expect state live.active == 1
-  expect text "text-2" == "Hello agent"
+  expect text "text-2-0" == "Hello agent"
 
 test "a person who is not signed in is asked for a name, which is kept"
   clock data
@@ -312,3 +312,80 @@ test "leaving a session closes its socket"
   clock data
   clock +2000
   request GET "/test/sockets/0"
+
+test "a request shows its text, then each call with the result it was answered by, once"
+  at "/sessions/s-tools"
+  clock until state live.entries.4.id == 8 within 15000
+  expect state live.entries.length == 5
+  expect tree missing "message-4"
+  expect tree missing "message-6"
+  expect text "role-3" == "Assistant"
+  expect text "text-3-0" == "Let me look."
+  expect tree missing "detail-3"
+  expect text "tool-name-3-0" == "read"
+  expect text "tool-status-3-0" == "Completed"
+  expect text "tool-out-3-0-0" == "Build passed."
+  expect text "tool-out-3-0-1" == "All 12 suites green."
+
+test "arguments, details and nested calls are collapsed until opened"
+  at "/sessions/s-tools"
+  clock until state live.entries.4.id == 8 within 15000
+  expect tree has "part-3-0-args"
+  expect tree has "part-3-0-details"
+  expect tree has "part-3-0-nested"
+  expect tree missing "part-3-0-args-body"
+  expect tree missing "part-3-0-details-body"
+  expect tree missing "part-3-0-nested-body"
+  tap "part-3-0-args"
+  expect state live.entries.1.executions.0.args == "{\n  \"path\": \"build.log\"\n}"
+  expect tree has "part-3-0-args-body"
+  expect tree missing "part-3-0-details-body"
+  tap "part-3-0-details"
+  expect tree has "part-3-0-details-body"
+  tap "part-3-0-nested"
+  expect tree has "part-3-0-nested-body"
+  tap "part-3-0-args"
+  expect tree missing "part-3-0-args-body"
+  expect tree has "part-3-0-details-body"
+  expect tree missing "part-5-0-details"
+  expect tree missing "part-5-0-nested"
+
+test "a request without text says it is a tool request, and a failed call shows its diagnostics"
+  at "/sessions/s-tools"
+  clock until state live.entries.4.id == 8 within 15000
+  expect text "role-5" == "Assistant"
+  expect text "detail-5" == "Tool request"
+  expect tree missing "text-5-0"
+  expect text "tool-name-5-0" == "deploy"
+  expect text "tool-status-5-0" == "Failed"
+  expect text "tool-out-5-0-0" == "Deploy refused"
+  expect text "tool-diag-5-0-0" == "Warn: Quota exceeded"
+
+test "a call with no result and no run to answer it reads No result"
+  at "/sessions/s-tools"
+  clock until state live.entries.4.id == 8 within 15000
+  expect text "detail-7" == "Tool request"
+  expect text "tool-name-7-0" == "lint"
+  expect text "tool-status-7-0" == "No result"
+  expect tree missing "tool-out-7-0-0"
+
+test "a result without its request shows alone, with no arguments"
+  at "/sessions/s-tools"
+  clock until state live.entries.4.id == 8 within 15000
+  expect tree missing "role-8"
+  expect text "tool-name-8-0" == "notify"
+  expect text "tool-status-8-0" == "Completed"
+  expect text "tool-out-8-0-0" == "Sent."
+  expect tree missing "part-8-0-args"
+
+test "live tool progress shows a call running, one done and one waiting while a run is active"
+  at "/sessions/s-toolrun"
+  clock until state live.responding == true within 15000
+  expect text "detail-3" == "Tool request"
+  expect text "tool-status-3-0" == "Running"
+  expect text "tool-out-3-0-0" == "compiling"
+  expect text "tool-status-3-1" == "Waiting"
+  expect text "tool-status-3-2" == "Completed"
+  expect text "tool-out-3-2-0" == "contents"
+  expect tree has "part-3-0-details"
+  expect tree missing "part-3-1-details"

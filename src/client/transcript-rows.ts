@@ -1,0 +1,298 @@
+// What a transcript draws of its entries, as plain rows: the labels, the tool executions with their results, the
+// times, the paragraphs. Portable (no React, no Node), so the Exact app shares it; src/client/Transcript.tsx is the
+// behavior it follows. A row carries no markup: the view decides how to lay it out.
+import type {
+  ToolProgress,
+  TranscriptEntry,
+  TranscriptToolCall,
+  TranscriptToolResult,
+} from "./session-state.ts";
+
+export type ToolDisplayStatus = "waiting" | "running" | "completed" | "failed" | "missing";
+
+export const TOOL_STATUS_LABEL: Readonly<Record<ToolDisplayStatus, string>> = {
+  waiting: "Waiting",
+  running: "Running",
+  completed: "Completed",
+  failed: "Failed",
+  missing: "No result",
+};
+
+const ROLE_LABEL: Readonly<Record<TranscriptEntry["role"], string>> = {
+  user: "User",
+  assistant: "Assistant",
+  system: "System",
+  tool: "Tool",
+  scheduled: "Scheduled",
+  compaction: "Context summary",
+  reset: "Context reset",
+  event: "Event",
+};
+
+export const roleLabel = (role: TranscriptEntry["role"]): string => ROLE_LABEL[role];
+
+/** A diagnostic as drawn: its severity capitalized, then its message ("Warn: Output truncated"). */
+export interface DiagnosticRow {
+  readonly severity: string;
+  readonly message: string;
+}
+
+export interface ExecutionRow {
+  readonly callId: string;
+  readonly name: string;
+  readonly status: ToolDisplayStatus;
+  readonly statusLabel: string;
+  /** The result's time as drawn, or "" while there is no result. */
+  readonly time: string;
+  readonly timeIso: string;
+  /** False for a result shown without its request: there are no arguments to show. */
+  readonly hasArgs: boolean;
+  /** The arguments as pretty JSON, "" when there are none to show. */
+  readonly args: string;
+  readonly paragraphs: readonly string[];
+  /** The details as pretty JSON, "" when there are none. */
+  readonly details: string;
+  /** The nested tool calls as pretty JSON, "" when there are none. */
+  readonly nested: string;
+  readonly diagnostics: readonly DiagnosticRow[];
+}
+
+export interface TranscriptRow {
+  /** The entry this row stands for, which a gap's position is told by. */
+  readonly id: number;
+  readonly role: TranscriptEntry["role"];
+  /** The title; "" for a tool result without its request, which has no message of its own. */
+  readonly label: string;
+  /** "Tool request" for an assistant entry that only calls tools, else "". */
+  readonly detail: string;
+  readonly time: string;
+  readonly timeIso: string;
+  readonly canFork: boolean;
+  readonly text: string;
+  /** The text split on blank lines; empty for a tool request or a lone result. */
+  readonly paragraphs: readonly string[];
+  readonly diagnostics: readonly DiagnosticRow[];
+  readonly executions: readonly ExecutionRow[];
+}
+
+/** Text as paragraphs: a blank line (two newlines or more) starts a new one. */
+export const splitParagraphs = (text: string): string[] => text.split(/\n{2,}/);
+
+const capitalize = (value: string): string =>
+  value.length === 0 ? value : value[0]!.toUpperCase() + value.slice(1);
+
+export const diagnosticRows = (
+  diagnostics: readonly { readonly severity: string; readonly message: string }[] | undefined,
+): DiagnosticRow[] =>
+  (diagnostics ?? []).map(({ severity, message }) => ({
+    severity: capitalize(severity),
+    message,
+  }));
+
+const dayOf = (timestamp: number, locale: string | undefined, timeZone: string | undefined) =>
+  new Date(timestamp).toLocaleDateString(locale, {
+    timeZone,
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+  });
+
+/**
+ * An entry's time as drawn: the time alone for today, else the month and day with it. `now` is the caller's clock
+ * (milliseconds); `locale` and `timeZone` are the viewer's unless given.
+ */
+export function formatMessageTime(
+  timestamp: number,
+  now: number,
+  locale?: string,
+  timeZone?: string,
+): string {
+  const isToday = dayOf(timestamp, locale, timeZone) === dayOf(now, locale, timeZone);
+  return new Date(timestamp).toLocaleString(locale, {
+    timeZone,
+    ...(isToday ? {} : { month: "short", day: "numeric" }),
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+/**
+ * Which request each result answers, by call ID: the first request still waiting for that call. The results so
+ * grouped are shown under their request, not again where they sit in the transcript.
+ */
+export function correlateToolResults(entries: readonly TranscriptEntry[]): {
+  readonly resultsByRequest: ReadonlyMap<number, ReadonlyMap<string, TranscriptEntry>>;
+  readonly groupedResultIds: ReadonlySet<number>;
+} {
+  const pending = new Map<string, number[]>();
+  const resultsByRequest = new Map<number, Map<string, TranscriptEntry>>();
+  const groupedResultIds = new Set<number>();
+
+  for (const entry of entries) {
+    for (const call of entry.toolCalls ?? []) {
+      const requests = pending.get(call.callId) ?? [];
+      requests.push(entry.id);
+      pending.set(call.callId, requests);
+    }
+    if (entry.toolResult === undefined) continue;
+
+    const requests = pending.get(entry.toolResult.callId);
+    const requestId = requests?.shift();
+    if (requestId === undefined) continue;
+    const results = resultsByRequest.get(requestId) ?? new Map<string, TranscriptEntry>();
+    results.set(entry.toolResult.callId, entry);
+    resultsByRequest.set(requestId, results);
+    groupedResultIds.add(entry.id);
+    if (requests?.length === 0) pending.delete(entry.toolResult.callId);
+  }
+
+  return { resultsByRequest, groupedResultIds };
+}
+
+/** A call's status: its committed result first, then the live progress, else whether a run could still answer it. */
+export function toolStatus(
+  committed: TranscriptToolResult | undefined,
+  progress: ToolProgress | undefined,
+  runActive: boolean,
+): ToolDisplayStatus {
+  if (committed !== undefined) return committed.isError ? "failed" : "completed";
+  if (progress?.status === "running") return "running";
+  if (progress?.status === "done") return "completed";
+  return runActive ? "waiting" : "missing";
+}
+
+const pretty = (value: unknown): string => JSON.stringify(value, null, 2) ?? "";
+
+const timeOf = (
+  timestamp: number | undefined,
+  now: number,
+  locale: string | undefined,
+  timeZone: string | undefined,
+): { time: string; timeIso: string } =>
+  timestamp === undefined
+    ? { time: "", timeIso: "" }
+    : {
+        time: formatMessageTime(timestamp, now, locale, timeZone),
+        timeIso: new Date(timestamp).toISOString(),
+      };
+
+/** How the rows are drawn: the clock, and the viewer's locale and time zone unless given. */
+export interface RowOptions {
+  readonly now: number;
+  readonly locale?: string;
+  readonly timeZone?: string;
+}
+
+function executionRow(
+  call: TranscriptToolCall,
+  progress: ToolProgress | undefined,
+  result: TranscriptEntry | undefined,
+  runActive: boolean,
+  showArguments: boolean,
+  options: RowOptions,
+): ExecutionRow {
+  const committed = result?.toolResult;
+  const status = toolStatus(committed, progress, runActive);
+  const output = result?.text ?? progress?.output;
+  const details = committed?.details ?? progress?.details;
+  return {
+    callId: call.callId,
+    name: call.name,
+    status,
+    statusLabel: TOOL_STATUS_LABEL[status],
+    ...timeOf(result?.timestamp, options.now, options.locale, options.timeZone),
+    hasArgs: showArguments,
+    args: showArguments ? pretty(call.args) : "",
+    paragraphs: output === undefined || output.length === 0 ? [] : splitParagraphs(output),
+    details: details === undefined ? "" : pretty(details),
+    nested: committed?.nestedCalls === undefined ? "" : pretty(committed.nestedCalls),
+    diagnostics: diagnosticRows(result?.diagnostics ?? progress?.diagnostics),
+  };
+}
+
+/**
+ * The rows a transcript draws, in order. An assistant entry with tool calls shows its text, or a "Tool request"
+ * line when it has none, then one execution per call; the results it is answered by are folded into those and not
+ * rows of their own. A result with no request in the entries is a row of its own, without arguments.
+ */
+export function transcriptRows(
+  entries: readonly TranscriptEntry[],
+  tools: readonly ToolProgress[],
+  runActive: boolean,
+  options: RowOptions,
+): TranscriptRow[] {
+  const { resultsByRequest, groupedResultIds } = correlateToolResults(entries);
+  const progress = new Map(tools.map((tool) => [tool.callId, tool]));
+  const rows: TranscriptRow[] = [];
+
+  for (const entry of entries) {
+    if (groupedResultIds.has(entry.id)) continue;
+    const time = timeOf(entry.timestamp, options.now, options.locale, options.timeZone);
+    const base = {
+      id: entry.id,
+      role: entry.role,
+      canFork: entry.canFork,
+      ...time,
+    };
+
+    if (entry.toolCalls !== undefined && entry.toolCalls.length > 0) {
+      const results = resultsByRequest.get(entry.id);
+      const request = entry.text.length === 0;
+      rows.push({
+        ...base,
+        label: roleLabel(entry.role),
+        detail: request ? "Tool request" : "",
+        text: entry.text,
+        paragraphs: request ? [] : splitParagraphs(entry.text),
+        diagnostics: request ? [] : diagnosticRows(entry.diagnostics),
+        executions: entry.toolCalls.map((call) =>
+          executionRow(
+            call,
+            progress.get(call.callId),
+            results?.get(call.callId),
+            runActive,
+            true,
+            options,
+          ),
+        ),
+      });
+      continue;
+    }
+
+    if (entry.toolResult !== undefined) {
+      rows.push({
+        ...base,
+        label: "",
+        detail: "",
+        // The result's own time is its execution's, not a message title's.
+        timeIso: "",
+        time: "",
+        text: "",
+        paragraphs: [],
+        diagnostics: [],
+        executions: [
+          executionRow(
+            { callId: entry.toolResult.callId, name: entry.toolResult.name, args: {} },
+            undefined,
+            entry,
+            false,
+            false,
+            options,
+          ),
+        ],
+      });
+      continue;
+    }
+
+    rows.push({
+      ...base,
+      label: roleLabel(entry.role),
+      detail: "",
+      text: entry.text,
+      paragraphs: splitParagraphs(entry.text),
+      diagnostics: diagnosticRows(entry.diagnostics),
+      executions: [],
+    });
+  }
+  return rows;
+}

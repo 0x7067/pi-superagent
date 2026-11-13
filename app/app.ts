@@ -11,6 +11,7 @@ import {
   type SessionAction,
   type SessionState,
 } from "./shared/client/session-state.ts";
+import { transcriptRows } from "./shared/client/transcript-rows.ts";
 import { TranscriptWindow, type TranscriptGap } from "./shared/client/transcript-window.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
@@ -59,6 +60,8 @@ type Runtime = {
   failureMessage: string;
   conversationOpened: boolean;
   selectedConversation: number;
+  /** The instant the times of entries are told against: the launch's, as the contract's clock gives it. */
+  launched: number;
 };
 const runtimes = new Map<string, Runtime>();
 
@@ -188,7 +191,7 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number): Runtime => ({
+const newRuntime = (conversation: number, launched: number): Runtime => ({
   state: initialSessionState,
   views: new Map(),
   windows: new Map(),
@@ -204,6 +207,7 @@ const newRuntime = (conversation: number): Runtime => ({
   failureMessage: DEFAULT_FAILURE,
   conversationOpened: false,
   selectedConversation: conversation,
+  launched,
 });
 
 const windowOf = (runtime: Runtime, conversationId: number): TranscriptWindow => {
@@ -414,20 +418,38 @@ const emptyLive = (status: string): Result<"follow"> => ({
   typing: "",
 });
 
-/** The messages the workspace draws, each with the gap right before it (the gap's `after`, else 0). */
+/**
+ * The messages the workspace draws, each with the gap right before it (the gap's `after`, else 0). `now` is the
+ * clock the rows' times are told against.
+ */
 const messagesOf = (
-  entries: ConversationSnapshot["entries"],
-  gaps: ConversationSnapshot["gaps"],
+  active: ConversationSnapshot | undefined,
+  now: number,
 ): { messages: Result<"follow">["entries"]; gapEnd: number } => {
+  const gaps = active?.gaps ?? [];
+  const rows = transcriptRows(active?.entries ?? [], active?.tools ?? [], active?.live != null, {
+    now,
+  });
   const messages: Result<"follow">["entries"] = [];
   let next = 0;
-  for (const entry of entries) {
-    // Tool results and tool-only assistant turns are the next slice's; the reducer keeps them in `entries`.
-    if (entry.role === "tool" || entry.text === "") continue;
+  for (const row of rows) {
     const gap = gaps[next];
-    const gapBefore = gap !== undefined && gap.after < entry.id ? gap.after : 0;
+    const gapBefore = gap !== undefined && gap.after < row.id ? gap.after : 0;
     if (gapBefore !== 0) next += 1;
-    messages.push({ id: entry.id, role: entry.role, text: entry.text, gapBefore });
+    messages.push({
+      id: row.id,
+      role: row.role,
+      label: row.label,
+      detail: row.detail,
+      text: row.text,
+      paragraphs: [...row.paragraphs],
+      executions: row.executions.map((execution) => ({
+        ...execution,
+        paragraphs: [...execution.paragraphs],
+        diagnostics: [...execution.diagnostics],
+      })),
+      gapBefore,
+    });
   }
   // A gap past the last shown message, as after a reconnect whose window was empty.
   return { messages, gapEnd: gaps[next]?.after ?? 0 };
@@ -440,7 +462,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     state.activeConversationId === undefined
       ? undefined
       : state.snapshots[state.activeConversationId];
-  const { messages, gapEnd } = messagesOf(active?.entries ?? [], active?.gaps ?? []);
+  const { messages, gapEnd } = messagesOf(active, runtime.launched);
   return {
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
@@ -475,12 +497,13 @@ const follow = (
   username: string,
   attempt: number,
   deepLink: string,
+  launched: number,
 ): Promise<Result<"follow">> => {
   // The conversation a link names is opened with the session's first snapshot, when the React client accepts it.
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, launched);
     runtimes.set(id, runtime);
   }
   const current = runtime;
@@ -543,8 +566,8 @@ const sources: Sources = {
   createSession: ([token]) => createSession(token),
   loadIdentity: ([token]) => loadIdentity(token),
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
-  follow: ([id, token, username, attempt, deepLink]) =>
-    follow(id, token, username, attempt, deepLink),
+  follow: ([id, token, username, attempt, deepLink, launched]) =>
+    follow(id, token, username, attempt, deepLink, launched),
   // Answers once the server acknowledges the prompt (command.result), as usePiSession's submitPrompt does.
   submitPrompt: ([id, conversationId, content]) => {
     const runtime = runtimes.get(id);

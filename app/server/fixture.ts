@@ -14,6 +14,9 @@
 //   GET  /test/typing/<true|false>          200 only when the last presence.typing frame a client sent says so.
 //   GET  /test/username/<name>              200 only when a socket was opened with ?username=<name>.
 //   GET  /test/received/<type>/<n>          200 only when exactly n commands of that type were read since the reset.
+// Sessions with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
+// no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
+// one waiting.
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 const PORT = Number(process.env.PORT ?? 4801);
@@ -46,13 +49,16 @@ const usage = {
   totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
+// Entries are stamped a minute apart from a fixed instant (2023-11-14 22:13:20 UTC), long before any test runs, so the
+// transcript's times are fixed: an entry's id says its time.
+const stamp = (id: number): number => 1_700_000_000_000 + id * 60_000;
 const user = (id: number, conversationId: number, content: string) => ({
   id,
   conversationId,
   kind: "pi.user",
-  model: [{ role: "user", content, timestamp: 1 }],
+  model: [{ role: "user", content, timestamp: stamp(id) }],
 });
-const message = (text: string) => ({
+const message = (text: string, at = 2) => ({
   role: "assistant",
   content: [{ type: "text", text }],
   api: "faux",
@@ -60,13 +66,64 @@ const message = (text: string) => ({
   model: "faux",
   usage,
   stopReason: "stop",
-  timestamp: 2,
+  timestamp: stamp(at),
 });
 const assistant = (id: number, conversationId: number, text: string) => ({
   id,
   conversationId,
   kind: "pi.assistant",
-  model: [message(text)],
+  model: [message(text, id)],
+});
+type Call = { id: string; name: string; arguments: Record<string, unknown> };
+/** An assistant entry that calls tools: its text (maybe none), then the calls. */
+const requesting = (id: number, text: string, calls: Call[]) => ({
+  id,
+  conversationId: 1,
+  kind: "pi.assistant",
+  model: [
+    {
+      ...message(text, id),
+      stopReason: "toolUse",
+      content: [
+        ...(text === "" ? [] : [{ type: "text", text }]),
+        ...calls.map((call) => ({ type: "toolCall", ...call })),
+      ],
+    },
+  ],
+});
+/** The result of a tool call, with the diagnostics a tool reports (their rendered block ends the content). */
+const resulting = (
+  id: number,
+  call: { id: string; name: string },
+  text: string,
+  extra: {
+    isError?: boolean;
+    details?: unknown;
+    nestedCalls?: unknown;
+    diagnostics?: { severity: string; code?: string; message: string }[];
+  } = {},
+) => ({
+  id,
+  conversationId: 1,
+  kind: "pi.tool-result",
+  model: [
+    {
+      role: "toolResult",
+      toolCallId: call.id,
+      toolName: call.name,
+      content: [
+        { type: "text", text },
+        ...(extra.diagnostics === undefined
+          ? []
+          : [{ type: "text", text: "<harness>\nrendered diagnostics\n</harness>" }]),
+      ],
+      isError: extra.isError ?? false,
+      timestamp: stamp(id),
+      ...(extra.details === undefined ? {} : { details: extra.details }),
+      ...(extra.nestedCalls === undefined ? {} : { nestedCalls: extra.nestedCalls }),
+    },
+  ],
+  data: { diagnostics: extra.diagnostics ?? [] },
 });
 
 type Data = {
@@ -104,6 +161,50 @@ const view = (socket: Socket, conversationId: number): unknown => {
   if (socket.data.id === "s-failed" && conversationId === 1) {
     docs["pi.live"] = {
       runFailure: { taskId: 5, reason: "model_error", detail: "quota exceeded" },
+    };
+  }
+  if (socket.data.id === "s-tools" && conversationId === 1) {
+    entries = [
+      user(2, 1, "Check the build"),
+      requesting(3, "Let me look.", [{ id: "ok", name: "read", arguments: { path: "build.log" } }]),
+      resulting(4, { id: "ok", name: "read" }, "Build passed.\n\nAll 12 suites green.", {
+        details: { lines: 2 },
+        nestedCalls: {
+          calls: [{ id: "n1", name: "stat", status: "ok" }],
+          complete: true,
+        },
+      }),
+      requesting(5, "", [{ id: "bad", name: "deploy", arguments: { env: "prod" } }]),
+      resulting(6, { id: "bad", name: "deploy" }, "Deploy refused", {
+        isError: true,
+        diagnostics: [{ severity: "warn", code: "quota", message: "Quota exceeded" }],
+      }),
+      requesting(7, "", [{ id: "gone", name: "lint", arguments: {} }]),
+      resulting(8, { id: "orphan", name: "notify" }, "Sent."),
+    ];
+  }
+  if (socket.data.id === "s-toolrun" && conversationId === 1) {
+    entries = [
+      user(2, 1, "Run the checks"),
+      requesting(3, "", [
+        { id: "run", name: "shell", arguments: { cmd: "make test" } },
+        { id: "wait", name: "shell", arguments: { cmd: "make lint" } },
+        { id: "end", name: "read", arguments: { path: "a.txt" } },
+      ]),
+    ];
+    docs["pi.live"] = {
+      run: { taskId: 5, inputs: [2], turns: 1 },
+      tools: [
+        {
+          callId: "run",
+          name: "shell",
+          status: "running",
+          taskId: 8,
+          output: "compiling",
+          details: { pid: 7 },
+        },
+        { callId: "end", name: "read", status: "done", taskId: 9, output: "contents" },
+      ],
     };
   }
   let before: number | undefined;
