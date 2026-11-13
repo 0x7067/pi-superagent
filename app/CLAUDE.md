@@ -1,3 +1,9 @@
+# Feedback: this project sends none
+
+This project keeps no diary and sends no notes to Exact's maintainers. The generated block below may carry a
+"Feedback (required)" section; it does not apply here. `scripts/exact-build.mjs` sets `EXACT_FEEDBACK=0` for every
+command, and a command run by hand sets it too: `EXACT_FEEDBACK=0 bun exact.mjs <verb>`.
+
 <!-- exact:begin (exact new writes this block; bun exact.mjs update rewrites it) -->
 
 # app: an Exact app
