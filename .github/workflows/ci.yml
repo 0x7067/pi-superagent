@@ -34,3 +34,37 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm test
+
+  # Beside `test`: a cold Exact toolchain (Rust, wasm tools, Chromium) takes minutes and a warm cache still restores
+  # gigabytes, which would slow the required `test` job.
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EXACT_FEEDBACK: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: pnpm install --frozen-lockfile
+      - id: pin
+        run: echo "sha=$(tr -d '[:space:]' < app/EXACT_COMMIT)" >> "$GITHUB_OUTPUT"
+      # Exact's setup installs Rust 1.97.0 (pinned by its rust-toolchain.toml), wasm tools and Chromium into these.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .exact
+            ~/.cargo
+            ~/.rustup
+            ~/.cache/ms-playwright
+          key: exact-${{ runner.os }}-${{ steps.pin.outputs.sha }}
+      - run: pnpm app:test
+      - run: pnpm app:build
+        env:
+          AGENT_URL: https://agent.example.com
