@@ -14,17 +14,17 @@ command that drives it and what a pass looks like.
 Verification runs on its own Worker, `pi-superagent-verify`, never on production (`pi-superagent`). `wrangler.jsonc`
 has an `env.verify` block: the copy gets its own Durable Objects and its own container application
 (`pi-superagent-linuxsandbox-verify`), no Cloudflare Access in front, and the `NIMBUS` service binding to the existing
-`pi-superagent-nimbus` Worker (the copy only calls it). Every deploy and secret command below carries the verify
-target; leave it off and you hit production.
+`pi-superagent-nimbus` Worker (the copy only calls it). Every secret command below carries the verify target; leave it
+off and you hit production.
 
 1. Keep the copy's secrets in a mode 600 file outside the repo, fresh per copy: `ADMIN_TOKEN=$(openssl rand -hex 24)`
    and `PERSON_TOKEN_SECRET=$(openssl rand -hex 32)`, plus `OPENROUTER_API_KEY` and `NIMBUS_JWT_SECRET` from `.dev.vars`.
    Never put production's `ADMIN_TOKEN` or `PERSON_TOKEN_SECRET` on the copy.
 2. Deploy the sandbox Worker once if it is missing: `CLOUDFLARE_ACCOUNT_ID=… NIMBUS_JWT_SECRET=… nimbus/deploy.sh`.
    Copy the `NIMBUS_RUNTIME_CATALOG_SHA256` it prints into `nimbus/wrangler.jsonc` and run `npx wrangler deploy` there.
-3. Build and deploy the copy. The Vite build resolves the environment, so it takes `CLOUDFLARE_ENV`:
-   `CLOUDFLARE_ENV=verify pnpm build && pnpm exec wrangler deploy` (the first deploy builds the container image and
-   takes a few minutes). `wrangler` prints `Deployed pi-superagent-verify` and the URL.
+3. Build and deploy the copy with `pnpm run deploy:verify` (the first deploy builds the container image and takes a few
+   minutes). `wrangler` prints `Deployed pi-superagent-verify` and the URL. The build fixes the deploy target, so
+   `wrangler deploy --env verify` after a plain build deploys to production; no other deploy command is used.
 4. Load the secrets on the copy by name: `pnpm exec wrangler secret bulk <secrets-file> --name pi-superagent-verify`.
    Read the `Worker "pi-superagent-verify"` line it prints.
 5. Export `AGENT_URL=https://pi-superagent-verify.<account-subdomain>.workers.dev` and `ADMIN_TOKEN` (from the file).

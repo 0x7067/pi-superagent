@@ -70,9 +70,9 @@
       "enabled": true,
     },
   },
-  // The verification copy (see .claude/skills/verify-pi-superagent): `wrangler deploy --env verify` makes the Worker
+  // The verification copy (see .claude/skills/verify-pi-superagent): `pnpm run deploy:verify` makes the Worker
   // pi-superagent-verify with its own Durable Objects and its own container application
-  // (pi-superagent-verify-linuxsandbox). Environments inherit no bindings, so every one is repeated; the service
+  // (pi-superagent-linuxsandbox-verify). Environments inherit no bindings, so every one is repeated; the service
   // binding only reads the production Nimbus Worker. No Cloudflare Access sits in front of the copy.
   "env": {
     "verify": {
