@@ -180,6 +180,13 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
 
   useEffect(() => () => stopTyping(), [activeConversationId, isConnected]);
 
+  // Keep the active strip in view in a scrolling bay.
+  useEffect(() => {
+    document
+      .querySelector('.conversation-list [aria-current="page"]')
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeConversationId, session.conversations.length]);
+
   useLayoutEffect(() => {
     const transcript = transcriptRef.current;
     if (transcript === null) return;
@@ -323,64 +330,68 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
           </p>
         )}
 
-        <nav className="conversation-navigation" aria-labelledby="conversations-heading">
-          <div className="conversation-navigation-header">
-            <h2 id="conversations-heading">Conversations</h2>
-            <button type="button" onClick={session.createConversation} disabled={!isConnected}>
-              New conversation
-            </button>
-          </div>
-          <div className="conversation-list" tabIndex={0}>
-            {session.conversations.length === 0 ? (
-              <p className="conversation-list-empty">No conversations yet.</p>
-            ) : (
+        <div className="conversation-bay">
+          <nav className="conversation-navigation" aria-labelledby="conversations-heading">
+            <div className="conversation-navigation-header">
+              <h2 id="conversations-heading">Conversations</h2>
+              <button type="button" onClick={session.createConversation} disabled={!isConnected}>
+                New conversation
+              </button>
+            </div>
+            <div className="conversation-list" tabIndex={0}>
+              {session.conversations.length === 0 ? (
+                <p className="conversation-list-empty">No conversations yet.</p>
+              ) : (
+                <ul>
+                  {session.conversations.map((conversation) => (
+                    <li key={conversation.id}>
+                      <a
+                        href={`?conversation=${conversation.id}`}
+                        aria-current={conversation.id === activeConversationId ? "page" : undefined}
+                        onClick={(event) => followConversationLink(event, conversation.id)}
+                      >
+                        <span className="strip-callsign">
+                          {workItems.get(conversation.id)?.id ?? conversation.id}
+                        </span>{" "}
+                        <span className="strip-title">
+                          {workItems.get(conversation.id)?.title ??
+                            conversationLabel(conversation, undefined, workItems.size > 0)}
+                        </span>{" "}
+                        <WorkItemStatus workItem={workItems.get(conversation.id)} />
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </nav>
+          {proposals.length === 0 ? null : (
+            <section className="proposals" aria-labelledby="proposals-heading">
+              <h2 id="proposals-heading">Proposed</h2>
               <ul>
-                {session.conversations.map((conversation) => (
-                  <li key={conversation.id}>
-                    <a
-                      href={`?conversation=${conversation.id}`}
-                      aria-current={conversation.id === activeConversationId ? "page" : undefined}
-                      onClick={(event) => followConversationLink(event, conversation.id)}
+                {proposals.map((proposal) => (
+                  <li key={proposal.id}>
+                    <strong>
+                      #{proposal.issue} {proposal.title}
+                    </strong>
+                    <p>{proposal.plan}</p>
+                    <button
+                      type="button"
+                      disabled={!isConnected || proposal.issue === undefined}
+                      onClick={() =>
+                        proposal.issue === undefined
+                          ? undefined
+                          : void startProposal(proposal.issue)
+                      }
                     >
-                      <span className="strip-callsign">
-                        {workItems.get(conversation.id)?.id ?? conversation.id}
-                      </span>{" "}
-                      <span className="strip-title">
-                        {workItems.get(conversation.id)?.title ??
-                          conversationLabel(conversation, undefined, workItems.size > 0)}
-                      </span>{" "}
-                      <WorkItemStatus workItem={workItems.get(conversation.id)} />
-                    </a>
+                      Start
+                    </button>
                   </li>
                 ))}
               </ul>
-            )}
-          </div>
-        </nav>
-        {proposals.length === 0 ? null : (
-          <section className="proposals" aria-labelledby="proposals-heading">
-            <h2 id="proposals-heading">Proposed</h2>
-            <ul>
-              {proposals.map((proposal) => (
-                <li key={proposal.id}>
-                  <strong>
-                    #{proposal.issue} {proposal.title}
-                  </strong>
-                  <p>{proposal.plan}</p>
-                  <button
-                    type="button"
-                    disabled={!isConnected || proposal.issue === undefined}
-                    onClick={() =>
-                      proposal.issue === undefined ? undefined : void startProposal(proposal.issue)
-                    }
-                  >
-                    Start
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+            </section>
+          )}
+        </div>
       </aside>
 
       <main className="conversation-view">

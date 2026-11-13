@@ -150,15 +150,18 @@ function LandingPage() {
       <section aria-labelledby="sessions-heading">
         <h2 id="sessions-heading">Sessions</h2>
         {sessions === undefined ? (
-          <p>Loading sessions…</p>
+          <p className="session-list-empty">Loading sessions…</p>
         ) : sessions.length === 0 ? (
-          <p>No sessions yet.</p>
+          <p className="session-list-empty">No sessions yet.</p>
         ) : (
           <ul className="session-list">
             {sessions.map((session) => (
               <li key={session.id}>
-                <a href={session.url}>{session.title ?? "Untitled session"}</a>
-                <small>Last used {new Date(session.activeAt).toLocaleString()}</small>
+                <a href={session.url}>
+                  <span className="strip-callsign">{session.id.slice(0, 4)}</span>{" "}
+                  <span className="strip-title">{session.title ?? "Untitled session"}</span>{" "}
+                  <small>Last used {new Date(session.activeAt).toLocaleString()}</small>
+                </a>
               </li>
             ))}
           </ul>
