@@ -78,8 +78,9 @@ jobs:
       - run: pnpm app:build
         env:
           AGENT_URL: https://agent.example.com
-      # A separate save step, so a failed test run still saves the toolchains it installed.
-      - if: always() && steps.exact-cache.outputs.cache-hit != 'true'
+      # Saved only after the tests and the build pass: a cache key is written once, so a partial cache from a
+      # cancelled or failed run would keep every later run cold.
+      - if: steps.exact-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
