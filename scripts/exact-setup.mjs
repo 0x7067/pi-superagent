@@ -5,7 +5,7 @@
 //                the marker is reused untouched; a partial or wrong-commit one is redone.
 //   EXACT set:   only verifies that the checkout's HEAD is that commit, and prints EXACT.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,11 +65,17 @@ if (head(dir) !== pin) {
   // Missing, partial (an interrupted fetch has no HEAD) or at another commit: start the checkout over.
   console.error(`exact-setup: fetching expo/exact at ${pin.slice(0, 12)} (one commit, no history)`);
   rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  run("git", ["init", "--quiet", dir]);
-  run("git", ["-C", dir, "remote", "add", "origin", "https://github.com/expo/exact"]);
-  run("git", ["-C", dir, "fetch", "--depth", "1", "--progress", "origin", pin]);
-  run("git", ["-C", dir, "-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"]);
+  // Fetch into a staging directory of its own and move it into place when complete, so a git process orphaned by a
+  // killed earlier run can never write into this run's checkout.
+  for (const entry of readdirSync(root))
+    if (entry.startsWith(".exact.tmp-")) rmSync(resolve(root, entry), { recursive: true, force: true });
+  const stage = resolve(root, `.exact.tmp-${process.pid}`);
+  mkdirSync(stage);
+  run("git", ["init", "--quiet", stage]);
+  run("git", ["-C", stage, "remote", "add", "origin", "https://github.com/expo/exact"]);
+  run("git", ["-C", stage, "fetch", "--depth", "1", "--progress", "origin", pin]);
+  run("git", ["-C", stage, "-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"]);
+  renameSync(stage, dir);
   if (head(dir) !== pin) fail(`fetched commit is not ${pin}`);
 }
 // Exact's own setup installs Rust, wasm tools and Chromium; it is idempotent, so an interrupted run is redone.
