@@ -389,3 +389,80 @@ test "live tool progress shows a call running, one done and one waiting while a 
   expect text "tool-out-3-2-0" == "contents"
   expect tree has "part-3-0-details"
   expect tree missing "part-3-1-details"
+
+test "every kind of entry carries its label and its words, with blank lines splitting paragraphs"
+  at "/sessions/s-kinds"
+  clock until state live.entries.8.id == 10 within 15000
+  expect state live.entries.length == 9
+  expect text "role-2" == "User"
+  expect text "text-2-0" == "First paragraph"
+  expect text "text-2-1" == "Second paragraph"
+  expect text "role-3" == "Assistant"
+  expect text "role-4" == "System"
+  expect text "text-4-0" == "Rules"
+  expect text "text-4-1" == "Be brief"
+  expect text "role-5" == "Scheduled"
+  expect text "text-5-0" == "Water the plants"
+  expect text "role-6" == "Context summary"
+  expect text "text-6-0" == "Earlier work."
+  expect text "role-7" == "Context reset"
+  expect text "text-7-0" == "Context reset"
+  expect text "role-8" == "Event"
+  expect text "text-8-0" == "{\"a\":1}"
+  expect text "role-9" == "Event"
+  expect text "text-9-0" == "app.bare"
+  expect text "role-10" == "Assistant"
+  expect text "text-10-0" == "The model failed"
+
+test "an entry's time is that of its first message, and an entry with none shows none"
+  at "/sessions/s-kinds"
+  clock until state live.entries.8.id == 10 within 15000
+  expect state live.entries.0.timeIso == "2023-11-14T22:15:20.000Z"
+  expect state live.entries.2.timeIso == "2023-11-14T22:17:20.000Z"
+  expect tree has "time-2"
+  expect tree has "time-4"
+  expect state live.entries.5.timeIso == ""
+  expect tree missing "time-7"
+  expect tree missing "time-8"
+
+test "only a user's and an assistant's entries can be forked from"
+  at "/sessions/s-kinds"
+  clock until state live.entries.8.id == 10 within 15000
+  expect state live.entries.0.canFork == true
+  expect state live.entries.1.canFork == true
+  expect state live.entries.2.canFork == false
+  expect state live.entries.3.canFork == false
+  expect state live.entries.4.canFork == false
+  expect state live.entries.5.canFork == false
+  expect state live.entries.8.canFork == true
+
+test "a tool result shows the time it was made"
+  at "/sessions/s-tools"
+  clock until state live.entries.4.id == 8 within 15000
+  expect state live.entries.1.executions.0.timeIso == "2023-11-14T22:17:20.000Z"
+  expect tree has "tool-time-3-0"
+  expect tree missing "tool-time-7-0"
+  expect tree has "tool-time-8-0"
+
+test "a tool result's diagnostics list its severity and message"
+  at "/sessions/s-tools"
+  clock until state live.entries.4.id == 8 within 15000
+  expect state live.entries.2.executions.0.diagnostics.0.severity == "Warn"
+  expect state live.entries.2.executions.0.diagnostics.0.message == "Quota exceeded"
+
+test "messages queued during a run are listed after the transcript, without passive writes"
+  at "/sessions/s-queue"
+  clock until state live.queued.length == 2 within 15000
+  expect text "queued-title-7" == "User"
+  expect text "queued-state-7" == "Queued"
+  expect text "queued-text-7-0" == "And tell me when #38 is ready."
+  expect text "queued-text-7-1" == "Thanks"
+  expect text "queued-text-8-0" == "Faster\n[Image]"
+  expect tree missing "queued-title-9"
+
+test "a running turn shows the Assistant title and the retry in progress"
+  at "/sessions/s-queue"
+  clock until state live.retrying == "rate limited" within 15000
+  expect text "live-title" == "Assistant"
+  expect text "live-text" == "Thinking"
+  expect text "live-retry" == "Retrying: rate limited"

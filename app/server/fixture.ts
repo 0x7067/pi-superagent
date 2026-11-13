@@ -17,6 +17,7 @@
 // Sessions with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
+// Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 const PORT = Number(process.env.PORT ?? 4801);
@@ -204,6 +205,70 @@ const view = (socket: Socket, conversationId: number): unknown => {
           details: { pid: 7 },
         },
         { callId: "end", name: "read", status: "done", taskId: 9, output: "contents" },
+      ],
+    };
+  }
+  if (socket.data.id === "s-kinds" && conversationId === 1) {
+    entries = [
+      user(2, 1, "First paragraph\n\nSecond paragraph"),
+      assistant(3, 1, "Hello."),
+      {
+        id: 4,
+        conversationId: 1,
+        kind: "pi.system",
+        model: [
+          {
+            role: "system",
+            content: "Rules",
+            sections: { notes: "Be brief" },
+            timestamp: stamp(4),
+          },
+        ],
+      },
+      user(5, 1, "Scheduled instruction due now: Water the plants"),
+      {
+        id: 6,
+        conversationId: 1,
+        kind: "pi.compaction",
+        head: 6,
+        model: [
+          { role: "user", content: "<summary>\nEarlier work.\n</summary>", timestamp: stamp(6) },
+        ],
+        data: { reason: "threshold" },
+      },
+      { id: 7, conversationId: 1, kind: "pi.reset", head: 7 },
+      { id: 8, conversationId: 1, kind: "app.custom", data: { a: 1 } },
+      { id: 9, conversationId: 1, kind: "app.bare" },
+      {
+        id: 10,
+        conversationId: 1,
+        kind: "pi.assistant",
+        model: [
+          {
+            ...message("", 10),
+            content: [],
+            stopReason: "error",
+            errorMessage: "The model failed",
+          },
+        ],
+      },
+    ];
+  }
+  if (socket.data.id === "s-queue" && conversationId === 1) {
+    entries = [user(2, 1, "Run the work")];
+    docs["pi.live"] = {
+      run: { taskId: 5, inputs: [2], turns: 0 },
+      generation: {
+        attempt: 2,
+        message: message("Thinking"),
+        retry: { at: stamp(3), error: "rate limited" },
+      },
+    };
+    docs["pi.inbox"] = {
+      items: [
+        { id: 7, mode: "followUp", content: "And tell me when #38 is ready.\n\nThanks" },
+        { id: 8, mode: "steer", content: [{ type: "text", text: "Faster" }, { type: "image" }] },
+        { id: 9, mode: "write", content: "context only" },
       ],
     };
   }

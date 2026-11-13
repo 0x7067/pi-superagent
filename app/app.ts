@@ -11,7 +11,7 @@ import {
   type SessionAction,
   type SessionState,
 } from "./shared/client/session-state.ts";
-import { transcriptRows } from "./shared/client/transcript-rows.ts";
+import { splitParagraphs, transcriptRows } from "./shared/client/transcript-rows.ts";
 import { TranscriptWindow, type TranscriptGap } from "./shared/client/transcript-window.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
@@ -410,6 +410,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   earlier: false,
   gaps: 0,
   gapEnd: 0,
+  queued: [],
   responding: false,
   liveText: "",
   retrying: "",
@@ -448,6 +449,10 @@ const messagesOf = (
         paragraphs: [...execution.paragraphs],
         diagnostics: [...execution.diagnostics],
       })),
+      time: row.time,
+      timeIso: row.timeIso,
+      canFork: row.canFork,
+      diagnostics: [...row.diagnostics],
       gapBefore,
     });
   }
@@ -477,6 +482,10 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     earlier: active?.earlier ?? false,
     gaps: active?.gaps.length ?? 0,
     gapEnd,
+    queued: (active?.queued ?? []).map(({ submissionId, text }) => ({
+      id: submissionId,
+      paragraphs: splitParagraphs(text),
+    })),
     responding: active?.live != null,
     liveText: active?.live?.text ?? "",
     retrying: active?.live?.retry?.error ?? "",
