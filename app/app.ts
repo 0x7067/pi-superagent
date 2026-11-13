@@ -65,7 +65,7 @@ type Runtime = {
   generation: number;
   open: boolean;
   lost: boolean;
-  /** Consecutive attempts that did not stay up, for the backoff; an open socket resets it. */
+  /** Consecutive attempts that did not stay up, for the backoff; a socket that stayed open for 5 s resets it. */
   failures: number;
   /** The attempt whose failure `failures` already counts, since a failed socket reports an error and a close. */
   countedAttempt: number;
@@ -591,8 +591,6 @@ const follow = (
         current.socket = socket;
         current.open = true;
         current.lost = false;
-        current.failures = 0;
-        current.countedAttempt = -1;
         current.conversationOpened = false;
         dispatch(current, { type: "connection", status: "connected" });
         dispatch(current, { type: "clear-error" });
@@ -637,6 +635,23 @@ const sources: Sources = {
   listSessions: ([token]) => listSessions(token),
   createSession: ([token]) => createSession(token),
   loadIdentity: ([token]) => loadIdentity(token),
+  // A socket that stayed open for 5 s starts the backoff over (partysocket's minUptime); one that dropped sooner does not.
+  confirmOpen: ([id, attempt]) => {
+    const runtime = runtimes.get(id);
+    if (runtime !== undefined && runtime.open && runtime.generation === attempt)
+      runtime.failures = 0;
+    return ack(true);
+  },
+  // An attempt that neither opened nor failed in 4 s counts as a failure; the client then drops its stream.
+  abandon: ([id, attempt]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return { retryMs: retryDelay(0) };
+    if (runtime.countedAttempt !== attempt) {
+      runtime.failures += 1;
+      runtime.countedAttempt = attempt;
+    }
+    return { retryMs: retryDelay(runtime.failures) };
+  },
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
   follow: ([id, token, username, attempt, deepLink, utcOffset, launched]) =>
     follow(id, token, username, attempt, deepLink, utcOffset, launched),

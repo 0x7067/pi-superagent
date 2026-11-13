@@ -112,7 +112,7 @@ test "offline disables sending, and reconnecting restores it"
   expect text "text-3-0" == "Hello, I am here."
   request POST "/test/mode" {"reset": true}
 
-test "a server that stays down is tried again at a growing pace, up to a ceiling, and the pace starts over once it answers"
+test "a server that stays down is tried again at a growing pace, up to a ceiling, and the pace starts over once a socket has stayed up"
   at "/sessions/s-alpha"
   clock until state live.status == "live" within 15000
   expect state live.retryMs == 1000
@@ -140,7 +140,11 @@ test "a server that stays down is tried again at a growing pace, up to a ceiling
   request POST "/test/mode" {"offline": false}
   clock +10000
   clock until state live.status == "live" within 15000
-  expect state live.retryMs == 1000
+  clock +5000
+  clock data
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  expect state live.retryMs == 1300
   request POST "/test/mode" {"reset": true}
 
 test "a prompt the server had not read when the connection dropped is sent again, once, after reconnecting"
@@ -669,3 +673,63 @@ test "a device token is gone once the landing is left, and a new one replaces it
   clock data
   expect text "device-token" == "pst_minted"
   expect state token == ""
+
+test "a server that accepts and closes at once is tried again at a growing pace"
+  clock data
+  request POST "/test/mode" {"reset": true, "socket": "flap"}
+  tap "session-s-alpha"
+  clock until state live.retryMs == 1300 within 15000
+  clock +2000
+  clock until state live.retryMs == 1690 within 15000
+  clock +2000
+  clock until state live.retryMs == 2197 within 15000
+  request POST "/test/mode" {"reset": true}
+
+test "a socket that stayed up 5 seconds starts the pace over when it drops"
+  at "/sessions/s-alpha"
+  clock until state live.status == "live" within 15000
+  request POST "/test/mode" {"offline": true}
+  clock until state live.retryMs == 1300 within 15000
+  clock +2000
+  clock until state live.retryMs == 1690 within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  clock +5000
+  clock data
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  expect state live.retryMs == 1300
+  request POST "/test/mode" {"reset": true}
+
+test "an attempt that neither opens nor fails within 4 seconds is counted as failed, and the next one waits longer"
+  clock data
+  request POST "/test/mode" {"reset": true, "socket": "stall"}
+  tap "session-s-alpha"
+  clock data
+  clock +3000
+  expect text "connection" == "connecting"
+  expect state stallMs == 0
+  clock +1500
+  clock data
+  expect text "connection" == "offline"
+  expect state stallMs == 1300
+  clock +2000
+  clock +4500
+  clock data
+  expect state stallMs == 1690
+  expect text "connection" == "offline"
+  request POST "/test/mode" {"reset": true}
+
+test "an attempt after a lost connection that nothing answers is given up too"
+  at "/sessions/s-alpha"
+  clock until state live.status == "live" within 15000
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false, "socket": "stall"}
+  clock +2000
+  clock data
+  clock +4500
+  clock data
+  expect state stallMs == 1690
+  request POST "/test/mode" {"reset": true}

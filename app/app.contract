@@ -74,6 +74,10 @@ shape Time
   epochAtZero: number
   utcOffset: number
 
+// How long to wait before the next attempt after one was given up.
+shape Stall
+  retryMs: number
+
 shape Minted
   ok: bool
   token: string
@@ -169,6 +173,9 @@ component App
   state activityOpen = false
   // The token just minted is shown until the landing is left; mintHidden says it was.
   state mintHidden = false
+  // An attempt that neither opened nor failed was given up: stalled says so, and stallMs is how long to wait for the next.
+  state stalled = false
+  state stallMs = 0
   resource list = listSessions(token) as shape SessionList else empty()
   mutation created as shape Created refreshes list then afterCreate
   mutation named as shape Name then afterName
@@ -181,6 +188,8 @@ component App
   // The device token is shown once, from this answer alone: it is never copied into state that is kept.
   mutation minted as shape Minted
   mutation left as shape Ack
+  mutation confirmed as shape Ack
+  mutation abandoned as shape Stall then afterAbandon
   derive openId = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => e.params.id, case none => "" }
   derive deepLink = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => searchParam(e, "conversation"), case none => "" }
   derive deviceToken = mintHidden ? "" : match minted { case some(r) => r.token, case none => "" }
@@ -192,12 +201,23 @@ component App
   // The instant of this launch tells which entries are of today; it never changes while the app runs, and it is passed after `with` so a launch does not count it among what identifies the session.
   resource time = exactTime() as shape Time
   resource live = follow(openId, token, who, attempt, deepLink, time.utcOffset) with time.epochAtZero when openId != "" and who != "" and not pending(list) and not list.unauthorized and not pending(time) as shape Live else empty()
-  derive connection = openId == "" ? "" : (live.status == "" ? "connecting" : live.status)
+  derive waiting = live.status == "" or live.status == "connecting"
+  // Offline, or an attempt given up that nothing has answered since.
+  derive down = openId != "" and (live.status == "offline" or (stalled and waiting))
+  derive connection = openId == "" ? "" : (down ? "offline" : (live.status == "" ? "connecting" : live.status))
+  derive trying = openId != "" and who != "" and not pending(list) and not needsToken and not pending(time) and not stalled and (waiting or pending(live))
   derive canSend = live.status == "live" and live.active != 0
 
   // A lost connection is tried again at the pace the client gives (it backs off), a tick at a time.
-  task reconnect when openId != "" and live.status == "offline" key=attempt
+  task reconnect when down and (not pending(live) or stalled) key=attempt
     every(1000, retry)
+  // An attempt that has neither opened nor failed after 4 s is given up and counted as a failure, as the React client's
+  // socket does (partysocket's connectionTimeout).
+  task handshake when trying key=attempt
+    after(4000, giveUp)
+  // A socket that stayed open for 5 s is a success; one that closes sooner does not start the backoff over (minUptime).
+  task steady when live.status == "live" key=attempt
+    after(5000, confirmOpen)
   // The runtime of a session left is released.
   task leaving key=openId
     change(syncOpen)
@@ -211,9 +231,18 @@ component App
   action retry
     let next = waited + 1
     waited = next
-    if next * 1000 >= live.retryMs
+    if next * 1000 >= (stalled ? stallMs : live.retryMs)
       attempt = attempt + 1
       waited = 0
+      stalled = false
+  action giveUp
+    send abandoned = abandon(openId, attempt)
+  action afterAbandon
+    stallMs = match abandoned { case some(r) => r.retryMs, case none => 0 }
+    stalled = true
+    waited = 0
+  action confirmOpen
+    send confirmed = confirmOpen(openId, attempt)
   action syncOpen
     if previousOpen != "" and previousOpen != openId
       send left = leave(previousOpen)
