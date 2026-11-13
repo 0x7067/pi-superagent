@@ -346,11 +346,8 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
                         {workItems.get(conversation.id)?.id ?? conversation.id}
                       </span>{" "}
                       <span className="strip-title">
-                        {conversationLabel(
-                          conversation,
-                          workItems.get(conversation.id),
-                          workItems.size > 0,
-                        )}
+                        {workItems.get(conversation.id)?.title ??
+                          conversationLabel(conversation, undefined, workItems.size > 0)}
                       </span>{" "}
                       <WorkItemStatus workItem={workItems.get(conversation.id)} />
                     </a>
