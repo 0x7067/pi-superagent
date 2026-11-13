@@ -123,4 +123,51 @@ describe("TranscriptWindow", () => {
     expect(window.earlierRequest()).toBeUndefined();
     expect(window.gaps).toEqual([]);
   });
+  describe("against ConversationTranscript, after a merge changed the transcript", () => {
+    const pair = () => {
+      const real = new ConversationTranscript(
+        async (query) => {
+          const { minEntryId, maxEntryId, order } = query;
+          return serve({
+            ...(minEntryId === undefined ? {} : { minEntryId }),
+            ...(maxEntryId === undefined ? {} : { maxEntryId }),
+            order: order ?? "descending",
+          }) as never;
+        },
+        { pageSize: PAGE },
+      );
+      return { real, mine: new TranscriptWindow() };
+    };
+
+    it("fills a gap that a merge shrank since it was shown, as fillGap does", async () => {
+      const { real, mine } = pair();
+      for (const each of [view([2, 3]), view([12, 13], 11)]) {
+        mine.merge(each);
+        real.merge(each);
+      }
+      const stale = mine.gaps[0]!;
+      const shrink = view([5, 6], 4);
+      mine.merge(shrink);
+      real.merge(shrink);
+      const step = mine.gapRequest(stale)!;
+      const viaReal = await real.fillGap(stale, BACKGROUND_CONTEXT);
+      const viaMine = mine.addGap(stale, serve(step.request));
+      expect(shown(viaMine?.items ?? [])).toEqual(shown(viaReal.items));
+    });
+
+    it("pages earlier entries by the bound requested, not the one held at the response", async () => {
+      const { real, mine } = pair();
+      const first = view([12, 13], 11);
+      mine.merge(first);
+      real.merge(first);
+      const request = mine.earlierRequest()!;
+      const loading = real.loadEarlier(BACKGROUND_CONTEXT);
+      const lower = view([4, 5], 3);
+      mine.merge(lower);
+      real.merge(lower);
+      const viaReal = await loading;
+      const viaMine = mine.addEarlier(serve(request), request);
+      expect(shown(viaMine?.items ?? [])).toEqual(shown(viaReal.items));
+    });
+  });
 });

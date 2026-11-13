@@ -65,11 +65,14 @@ export class TranscriptWindow {
       : { maxEntryId: this.#low, order: "descending" };
   }
 
-  /** Take the page `earlierRequest()` asked for (newest first). */
-  addEarlier(page: EntryPage): TranscriptView | undefined {
+  /**
+   * Take the page `earlierRequest()` asked for (newest first). Pass that request: the page continues from the bound it
+   * asked at, which a merge may have lowered since. Without it, the bound held now is used.
+   */
+  addEarlier(page: EntryPage, request?: EntryRequest): TranscriptView | undefined {
     const view = this.#last;
-    if (view === undefined || this.#low === Number.NEGATIVE_INFINITY) return undefined;
-    const low = this.#low;
+    const low = request?.maxEntryId ?? this.#low;
+    if (view === undefined || low === Number.NEGATIVE_INFINITY) return undefined;
     const items = [...page.items].reverse();
     const oldest = items[0];
     // No next page, or an empty one: the transcript starts here.
@@ -81,7 +84,7 @@ export class TranscriptWindow {
 
   /** The gap that `gap` is now (it shrinks as pages arrive), and what loads its next page; undefined when it is gone. */
   gapRequest(gap: TranscriptGap): { gap: TranscriptGap; request: EntryRequest } | undefined {
-    const current = this.#gaps.find((each) => each.after === gap.after && each.upTo === gap.upTo);
+    const current = this.#currentGap(gap);
     return current === undefined
       ? undefined
       : {
@@ -97,7 +100,7 @@ export class TranscriptWindow {
   /** Take the page that `gapRequest(gap)` asked for (oldest first). */
   addGap(gap: TranscriptGap, page: EntryPage): TranscriptView | undefined {
     const view = this.#last;
-    const current = this.#gaps.find((each) => each.after === gap.after && each.upTo === gap.upTo);
+    const current = this.#currentGap(gap);
     if (view === undefined || current === undefined) return undefined;
     const newest = page.items.at(-1);
     // No next page, or an empty one: nothing else is missing.
@@ -105,6 +108,14 @@ export class TranscriptWindow {
       this.#cover(current.after, current.upTo - 1, page.items);
     else this.#cover(current.after, newest.id, page.items);
     return this.#result(view);
+  }
+
+  /** `gap` itself, or else the first gap that overlaps it (one that shrank or split since it was shown). */
+  #currentGap(gap: TranscriptGap): TranscriptGap | undefined {
+    return (
+      this.#gaps.find((each) => each.after === gap.after && each.upTo === gap.upTo) ??
+      this.#gaps.find((each) => each.after < gap.upTo && gap.after < each.upTo)
+    );
   }
 
   /** Record that every entry with an ID in (`lo`, `hi`] is known, `added` being those entries in ID order. */
