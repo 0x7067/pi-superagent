@@ -1,8 +1,9 @@
 // The session workspace's data: the sessions API, and each session's socket read through the React client's own
 // reducer (../src/client/session-state.ts, mounted as ./shared), command outbox and protocol.
 import { applyImmutable } from "@earendil-works/chord/delta";
-import type { ConversationView, TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
+import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
+import { conversationFromLink } from "./shared/client/conversation-link.ts";
 import {
   initialSessionState,
   sessionReducer,
@@ -10,8 +11,10 @@ import {
   type SessionAction,
   type SessionState,
 } from "./shared/client/session-state.ts";
+import { TranscriptWindow, type TranscriptGap } from "./shared/client/transcript-window.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
+  MAX_ENTRY_PAGE,
   MAX_PROMPT_CHARACTERS,
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
@@ -26,20 +29,32 @@ const AGENT: string = import.meta.env.AGENT_URL ?? "";
 const SOCKET: string = import.meta.env.AGENT_SOCKET_URL ?? "";
 export const grants = `net.fetch ${AGENT}\nnet.websocket ${SOCKET}`;
 
+/** A `conversation.entries` command waiting for its result: the earlier page or the gap it fills. */
+type PendingPage = { readonly conversationId: number } & (
+  | { readonly kind: "earlier" }
+  | { readonly kind: "gap"; readonly gap: TranscriptGap }
+);
+
 // A session's runtime outlives its sockets, as the React hook's state outlives PartySocket's reconnects, and is
 // released when the session is left (`leave`).
 type Runtime = {
   state: SessionState;
   /** A conversation's view as last received, to apply operations to. */
   views: Map<number, ConversationView>;
+  /** What the client holds of each conversation: the entries received or paged in, and the gaps between. */
+  windows: Map<number, TranscriptWindow>;
+  /** Pages asked for and not yet answered, by request ID. */
+  pages: Map<string, PendingPage>;
   outbox: CommandOutbox;
   socket: StreamSocket | undefined;
   /** The attempt whose socket is current; frames of an older one are ignored. */
   generation: number;
   open: boolean;
   lost: boolean;
-  /** Consecutive attempts that did not stay up, for the backoff. */
+  /** Consecutive attempts that did not stay up, for the backoff; an open socket resets it. */
   failures: number;
+  /** The attempt whose failure `failures` already counts, since a failed socket reports an error and a close. */
+  countedAttempt: number;
   terminal: boolean;
   failureMessage: string;
   conversationOpened: boolean;
@@ -51,7 +66,11 @@ const DEFAULT_FAILURE = "The session connection failed.";
 const terminalProtocolClose = (code: number): boolean => code === 1002 || code === 1009;
 
 // PartySocket's reconnect delay grows by 1.3 from 1 s to a 10 s ceiling; this one is without its random start.
-const retryDelay = (failures: number): number => Math.min(10_000, 1_000 * 1.3 ** failures);
+const retryDelay = (failures: number): number =>
+  Math.round(Math.min(10_000, 1_000 * 1.3 ** failures));
+
+// Entries asked for per page of earlier history or of a gap, as the React client's transcript does (its default).
+const PAGE_SIZE = Math.min(50, MAX_ENTRY_PAGE);
 
 const authorized = (token: string): Record<string, string> =>
   token === "" ? {} : { authorization: `Bearer ${token}` };
@@ -114,6 +133,32 @@ const createSession = async (token: string): Promise<Result<"createSession">> =>
     : { ok: true, id, error: "" };
 };
 
+/** A device token for a client that cannot sign in through Access, as the React client's DeviceToken asks for it. */
+const createToken = async (): Promise<Result<"createToken">> => {
+  const generic = "Could not create a device token.";
+  try {
+    const response = await fetch(`${AGENT}/api/tokens`, { method: "POST", redirect: "error" });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      // The server says why in `error`: a token is not enabled, or only a signed-in person may create one.
+      const message =
+        typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
+      return {
+        ok: false,
+        token: "",
+        error: typeof message === "string" && message !== "" ? message : generic,
+      };
+    }
+    const token =
+      typeof body === "object" && body !== null && "token" in body ? body.token : undefined;
+    return typeof token === "string" && token !== ""
+      ? { ok: true, token, error: "" }
+      : { ok: false, token: "", error: generic };
+  } catch {
+    return { ok: false, token: "", error: generic };
+  }
+};
+
 /** The display name of the person Cloudflare Access signed in, when there is one (the React client's fetchIdentity). */
 const loadIdentity = async (token: string): Promise<Result<"loadIdentity">> => {
   try {
@@ -146,33 +191,38 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
 const newRuntime = (conversation: number): Runtime => ({
   state: initialSessionState,
   views: new Map(),
+  windows: new Map(),
+  pages: new Map(),
   outbox: new CommandOutbox(),
   socket: undefined,
   generation: 0,
   open: false,
   lost: false,
   failures: 0,
+  countedAttempt: -1,
   terminal: false,
   failureMessage: DEFAULT_FAILURE,
   conversationOpened: false,
   selectedConversation: conversation,
 });
 
-/**
- * The reducer's input for a conversation: the view's window as the client's transcript. pi-durable's
- * ConversationTranscript, which also pages in earlier entries and gaps, is only exported by the package's barrel,
- * which Exact cannot load, so a window that starts after the transcript's start shows an `earlier` marker and
- * nothing is paged in yet (the next slice's seam: conversation.entries through the outbox).
- */
-const transcriptView = (view: ConversationView): TranscriptView => {
-  const items: TranscriptItem[] = view.entries.map((entry) => ({ kind: "entry", entry }));
-  if (view.before !== undefined) items.unshift({ kind: "earlier" });
-  return { conversation: view.conversation, docs: view.docs, items };
+const windowOf = (runtime: Runtime, conversationId: number): TranscriptWindow => {
+  let window = runtime.windows.get(conversationId);
+  if (window === undefined) {
+    window = new TranscriptWindow();
+    runtime.windows.set(conversationId, window);
+  }
+  return window;
 };
 
+/** The reducer's input for a conversation: the client's whole transcript, which keeps what left the view's window. */
 const showView = (runtime: Runtime, conversationId: number, view: ConversationView): void => {
   runtime.views.set(conversationId, view);
-  dispatch(runtime, { type: "view", conversationId, view: transcriptView(view) });
+  dispatch(runtime, {
+    type: "view",
+    conversationId,
+    view: windowOf(runtime, conversationId).merge(view),
+  });
 };
 
 const sendFrame = (runtime: Runtime, command: ClientCommand): boolean => {
@@ -195,6 +245,33 @@ const sendRetriable = (
   if (sendFrame(runtime, command)) return true;
   runtime.outbox.cancel(command.requestId);
   return false;
+};
+
+/** Asks for a page of a conversation's entries unless the same one is already asked for. */
+const requestPage = (
+  runtime: Runtime,
+  pending: PendingPage,
+  range: { minEntryId?: number; maxEntryId?: number; order: "ascending" | "descending" },
+): boolean => {
+  const asked = [...runtime.pages.values()].some(
+    (each) =>
+      each.conversationId === pending.conversationId &&
+      each.kind === pending.kind &&
+      (each.kind !== "gap" || (pending.kind === "gap" && each.gap.after === pending.gap.after)),
+  );
+  if (asked) return true;
+  const requestId = crypto.randomUUID();
+  const sent = sendFrame(runtime, {
+    type: "conversation.entries",
+    requestId,
+    conversationId: pending.conversationId,
+    ...(range.minEntryId === undefined ? {} : { minEntryId: range.minEntryId }),
+    ...(range.maxEntryId === undefined ? {} : { maxEntryId: range.maxEntryId }),
+    order: range.order,
+    limit: PAGE_SIZE,
+  });
+  if (sent) runtime.pages.set(requestId, pending);
+  return sent;
 };
 
 /** One frame of the session socket, as usePiSession's message listener handles it. */
@@ -224,8 +301,22 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
       showView(runtime, parsed.conversationId, applyImmutable(view, parsed.ops));
     return;
   }
-  // Pages of earlier entries are the next slice's.
-  if (parsed.type === "command.result" && parsed.command === "conversation.entries") return;
+  if (parsed.type === "command.result" && parsed.command === "conversation.entries") {
+    const pending = runtime.pages.get(parsed.requestId);
+    runtime.pages.delete(parsed.requestId);
+    if (pending === undefined) return;
+    if (!parsed.ok) {
+      dispatch(runtime, { type: "error", message: parsed.error.message });
+      return;
+    }
+    const window = runtime.windows.get(pending.conversationId);
+    const page = parsed.page ?? { items: [] };
+    const view =
+      pending.kind === "earlier" ? window?.addEarlier(page) : window?.addGap(pending.gap, page);
+    if (view !== undefined)
+      dispatch(runtime, { type: "view", conversationId: pending.conversationId, view });
+    return;
+  }
   if (
     parsed.type === "error" &&
     (parsed.error.code === "invalid_message" ||
@@ -314,6 +405,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   entries: [],
   earlier: false,
   gaps: 0,
+  gapEnd: 0,
   responding: false,
   liveText: "",
   retrying: "",
@@ -322,6 +414,25 @@ const emptyLive = (status: string): Result<"follow"> => ({
   typing: "",
 });
 
+/** The messages the workspace draws, each with the gap right before it (the gap's `after`, else 0). */
+const messagesOf = (
+  entries: ConversationSnapshot["entries"],
+  gaps: ConversationSnapshot["gaps"],
+): { messages: Result<"follow">["entries"]; gapEnd: number } => {
+  const messages: Result<"follow">["entries"] = [];
+  let next = 0;
+  for (const entry of entries) {
+    // Tool results and tool-only assistant turns are the next slice's; the reducer keeps them in `entries`.
+    if (entry.role === "tool" || entry.text === "") continue;
+    const gap = gaps[next];
+    const gapBefore = gap !== undefined && gap.after < entry.id ? gap.after : 0;
+    if (gapBefore !== 0) next += 1;
+    messages.push({ id: entry.id, role: entry.role, text: entry.text, gapBefore });
+  }
+  // A gap past the last shown message, as after a reconnect whose window was empty.
+  return { messages, gapEnd: gaps[next]?.after ?? 0 };
+};
+
 const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   if (runtime === undefined) return emptyLive("connecting");
   const state = runtime.state;
@@ -329,6 +440,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     state.activeConversationId === undefined
       ? undefined
       : state.snapshots[state.activeConversationId];
+  const { messages, gapEnd } = messagesOf(active?.entries ?? [], active?.gaps ?? []);
   return {
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
@@ -339,14 +451,10 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     })),
     active: state.activeConversationId ?? 0,
     loaded: active !== undefined,
-    // Tool results and tool-only assistant turns are the next slice's; the reducer keeps them in `entries`.
-    entries: (active?.entries ?? []).flatMap((entry) =>
-      entry.role === "tool" || entry.text === ""
-        ? []
-        : [{ id: entry.id, role: entry.role, text: entry.text }],
-    ),
+    entries: messages,
     earlier: active?.earlier ?? false,
     gaps: active?.gaps.length ?? 0,
+    gapEnd,
     responding: active?.live != null,
     liveText: active?.live?.text ?? "",
     retrying: active?.live?.retry?.error ?? "",
@@ -368,11 +476,11 @@ const follow = (
   attempt: number,
   deepLink: string,
 ): Promise<Result<"follow">> => {
-  // The conversation a link names is opened with the session's first snapshot, when it is a whole number.
-  const linked = /^\d+$/.test(deepLink) ? Number(deepLink) : 0;
+  // The conversation a link names is opened with the session's first snapshot, when the React client accepts it.
+  const linked = conversationFromLink(deepLink === "" ? null : deepLink);
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked > 0 ? linked : ROOT_CONVERSATION_ID);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID);
     runtimes.set(id, runtime);
   }
   const current = runtime;
@@ -389,6 +497,7 @@ const follow = (
         current.open = true;
         current.lost = false;
         current.failures = 0;
+        current.countedAttempt = -1;
         current.conversationOpened = false;
         dispatch(current, { type: "connection", status: "connected" });
         dispatch(current, { type: "clear-error" });
@@ -400,8 +509,8 @@ const follow = (
         return snapshotOf(current);
       }
       if (event.type === "close" || event.type === "error") {
-        const wasOpen = current.open;
         current.open = false;
+        current.pages.clear();
         if (event.type === "close" && terminalProtocolClose(event.code ?? 0)) {
           current.terminal = true;
           const reason = event.reason ?? "";
@@ -414,7 +523,11 @@ const follow = (
           dispatch(current, { type: "connection", status: "failed" });
           dispatch(current, { type: "error", message: current.failureMessage });
         } else {
-          if (!current.lost || wasOpen) current.failures += 1;
+          // Every failed attempt counts once, whether it opened or not, so the delay grows to its ceiling.
+          if (current.countedAttempt !== attempt) {
+            current.failures += 1;
+            current.countedAttempt = attempt;
+          }
           current.lost = true;
           dispatch(current, { type: "connection", status: "connecting" });
         }
@@ -496,6 +609,25 @@ const sources: Sources = {
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
+  loadEarlier: ([id, conversationId]) => {
+    const runtime = runtimes.get(id);
+    const range = runtime?.windows.get(conversationId)?.earlierRequest();
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    if (range === undefined) return ack(true);
+    const sent = requestPage(runtime, { kind: "earlier", conversationId }, range);
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  fillGap: ([id, conversationId, after]) => {
+    const runtime = runtimes.get(id);
+    const window = runtime?.windows.get(conversationId);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const gap = window?.gaps.find((each) => each.after === after);
+    const step = gap === undefined ? undefined : window?.gapRequest(gap);
+    if (step === undefined) return ack(true);
+    const sent = requestPage(runtime, { kind: "gap", conversationId, gap: step.gap }, step.request);
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  createToken: () => createToken(),
   // Leaving a session releases its runtime; Exact closes the socket itself when the stream is let go.
   leave: ([id]) => {
     const runtime = runtimes.get(id);

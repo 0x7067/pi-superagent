@@ -15,6 +15,8 @@ test "creating a session opens it"
   expect state openId == "s-new"
   clock until state live.status == "live" within 15000
   expect tree missing "connection"
+  clock until state live.entries.0.text == "The new session is ready." within 15000
+  expect text "text-2" == "The new session is ready."
 
 test "a session shows its transcript from a snapshot and one streamed event"
   at "/sessions/s-alpha"
@@ -110,6 +112,123 @@ test "offline disables sending, and reconnecting restores it"
   expect text "text-3" == "Hello, I am here."
   request POST "/test/mode" {"reset": true}
 
+test "a server that stays down is tried again at a growing pace, up to a ceiling, and the pace starts over once it answers"
+  at "/sessions/s-alpha"
+  clock until state live.status == "live" within 15000
+  expect state live.retryMs == 1000
+  request POST "/test/mode" {"offline": true}
+  clock until state live.retryMs == 1300 within 15000
+  clock +2000
+  clock until state live.retryMs == 1690 within 15000
+  clock +2000
+  clock until state live.retryMs == 2197 within 15000
+  clock +3000
+  clock until state live.retryMs == 2856 within 15000
+  clock +3000
+  clock until state live.retryMs == 3713 within 15000
+  clock +4000
+  clock until state live.retryMs == 4827 within 15000
+  clock +5000
+  clock until state live.retryMs == 6275 within 15000
+  clock +7000
+  clock until state live.retryMs == 8157 within 15000
+  clock +9000
+  clock until state live.retryMs == 10000 within 15000
+  clock +10000
+  expect state live.retryMs == 10000
+  expect text "connection" == "offline"
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  expect state live.retryMs == 1000
+  request POST "/test/mode" {"reset": true}
+
+test "a prompt the server had not read when the connection dropped is sent again, once, after reconnecting"
+  at "/sessions/s-alpha"
+  clock until state live.entries.2.text == "Streamed reply." within 15000
+  request POST "/test/mode" {"reset": true, "deaf": true}
+  type "composer" "Please review the change"
+  tap "send"
+  clock data
+  expect disabled "send"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request GET "/test/received/prompt.submit/0"
+  request POST "/test/mode" {"offline": false, "deaf": false}
+  clock +2000
+  clock until state live.entries.3.text == "Please review the change" within 15000
+  expect text "composer" == ""
+  request GET "/test/received/prompt.submit/1"
+  clock +3000
+  request GET "/test/received/prompt.submit/1"
+  request POST "/test/mode" {"reset": true}
+
+test "earlier messages load on request, until the conversation's start"
+  at "/sessions/s-history"
+  clock until state live.earlier == true within 15000
+  expect text "text-21" == "Answer 21"
+  expect state live.entries.length == 2
+  tap "earlier"
+  clock until state live.earlier == false within 15000
+  expect state live.entries.length == 20
+  expect text "text-2" == "Question 2"
+  expect text "text-19" == "Answer 19"
+  expect tree missing "earlier"
+
+test "a gap left by a reconnect shows where it is, and fills when asked"
+  at "/sessions/s-gap"
+  clock until state live.entries.1.text == "Answer 3" within 15000
+  expect state live.gaps == 0
+  expect tree missing "gap-3"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +2000
+  clock until state live.gaps == 1 within 15000
+  expect state live.entries.length == 4
+  expect tree has "gap-3"
+  tap "gap-3"
+  clock until state live.gaps == 0 within 15000
+  expect tree missing "gap-3"
+  expect state live.entries.length == 20
+  expect text "text-10" == "Question 10"
+  request POST "/test/mode" {"reset": true}
+
+test "a device token is created on the landing and shown once"
+  clock data
+  expect tree missing "device-token"
+  tap "create-token"
+  clock data
+  expect text "device-token" == "pst_minted"
+  expect text "device-token-hint" == "Paste this into the app. It expires in 90 days."
+  expect tree missing "token-error"
+  reload
+  clock data
+  expect tree missing "device-token"
+  expect state token == ""
+
+test "a refused device token shows the server's own reason"
+  clock data
+  request POST "/test/mode" {"tokens": "forbidden"}
+  tap "create-token"
+  clock data
+  expect text "token-error" == "Only a signed-in person can create a device token"
+  expect tree missing "device-token"
+  request POST "/test/mode" {"tokens": "disabled"}
+  tap "create-token"
+  clock data
+  expect text "token-error" == "Device tokens are not enabled"
+  expect tree missing "device-token"
+  request POST "/test/mode" {"reset": true}
+
+test "a refusal without a reason shows the generic line"
+  clock data
+  request POST "/test/mode" {"tokens": "broken"}
+  tap "create-token"
+  clock data
+  expect text "token-error" == "Could not create a device token."
+  request POST "/test/mode" {"reset": true}
+
 test "another person typing shows who"
   at "/sessions/s-alpha"
   clock until state live.status == "live" within 15000
@@ -142,6 +261,12 @@ test "a link to a conversation opens it"
   clock until state live.active == 2 within 15000
   expect text "text-3" == "Answer in the second conversation"
 
+test "a link naming a conversation the client does not accept opens the main one"
+  at "/sessions/s-multi?conversation=2abc"
+  clock until state live.status == "live" within 15000
+  expect state live.active == 1
+  expect text "text-2" == "Hello agent"
+
 test "a person who is not signed in is asked for a name, which is kept"
   clock data
   request POST "/test/mode" {"reset": true, "identity": ""}
@@ -171,6 +296,12 @@ test "a signed-in person joins under their own name without being asked"
   clock until state live.status == "live" within 15000
   expect tree missing "name-screen"
   request GET "/test/username/ada"
+  expect state username == "ada"
+  request POST "/test/mode" {"identity": ""}
+  reload
+  clock until state live.status == "live" within 15000
+  expect tree missing "name-screen"
+  expect state username == "ada"
   request POST "/test/mode" {"reset": true}
 
 test "leaving a session closes its socket"

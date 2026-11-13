@@ -25,17 +25,26 @@ shape Ack
 shape Name
   name: string
 
+// gapBefore is the `after` of the gap of missing entries right before this message, or 0 when none lies there.
 shape Message
   id: number
   role: string
   text: string
+  gapBefore: number
+
+shape Minted
+  ok: bool
+  token: string
+  error: string
 
 shape Conversation
   id: number
   label: string
 
 // What the reducer holds of one session, as the workspace draws it. status is connecting, live, offline or failed;
-// retryMs is how long the client waits before its next attempt while offline.
+// retryMs is how long the client waits before its next attempt while offline: it grows with each failed attempt to a
+// ceiling and starts over once a socket opens. earlier says older entries can be loaded; gaps counts the ranges of
+// missing entries between loaded ones, gapEnd is the `after` of one that lies past the last message, or 0.
 shape Live
   status: string
   retryMs: number
@@ -46,6 +55,7 @@ shape Live
   entries: Message[]
   earlier: bool
   gaps: number
+  gapEnd: number
   responding: bool
   liveText: string
   retrying: string
@@ -80,11 +90,17 @@ component App
   mutation typed as shape Ack queue
   mutation opened as shape Ack
   mutation made as shape Ack
+  mutation earlierAsked as shape Ack
+  mutation gapAsked as shape Ack
+  // The device token is shown once, from this answer alone: it is never copied into state that is kept.
+  mutation minted as shape Minted
   mutation left as shape Ack
   derive openId = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => e.params.id, case none => "" }
   derive deepLink = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => searchParam(e, "conversation"), case none => "" }
+  derive deviceToken = match minted { case some(r) => r.token, case none => "" }
+  derive mintError = match minted { case some(r) => r.error, case none => "" }
   derive needsToken = not pending(list) and list.unauthorized
-  resource identity = loadIdentity(token) when openId != "" and username == "" and not needsToken as shape Identity else empty()
+  resource identity = loadIdentity(token) when openId != "" and not needsToken as shape Identity else empty()
   derive who = username != "" ? username : identity.name
   derive askName = openId != "" and username == "" and not needsToken and not pending(identity) and identity.name == ""
   resource live = follow(openId, token, who, attempt, deepLink) when openId != "" and who != "" and not pending(list) and not list.unauthorized as shape Live else empty()
@@ -97,6 +113,9 @@ component App
   // The runtime of a session left is released.
   task leaving key=openId
     change(syncOpen)
+  // A person Cloudflare Access signed in keeps that name, as the React client's saveUsername(identity) does.
+  task adopt when identity.name != "" key=identity.name
+    change(adoptIdentity)
   // Typing stops after a pause, as in the React client.
   task typingPause when typingOn key=message
     after(1500, stopTyping)
@@ -121,6 +140,9 @@ component App
     if tokenDraft.trim() != ""
       token = tokenDraft.trim()
       tokenDraft = ""
+  action adoptIdentity
+    if username == "" and identity.name != ""
+      username = identity.name
   action saveName
     send named = normalizeName(nameDraft)
   action afterName
@@ -173,6 +195,15 @@ component App
   action newConversation
     if canSend
       send made = createConversation(openId)
+  action loadEarlier
+    if canSend
+      send earlierAsked = loadEarlier(openId, live.active)
+  action fillGap(after: number)
+    if canSend
+      send gapAsked = fillGap(openId, live.active, after)
+  action createToken
+    if not pending(minted)
+      send minted = createToken()
 
   view
     main testId="root" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%"
@@ -200,6 +231,14 @@ component App
                   for s in list.sessions key=s.id
                     link href=path("session", s.id) testId=`session-${s.id}`
                       text s.title
+                  button press=createToken disabled=pending(minted) buttonStyle="bordered" testId="create-token"
+                    text "Create device token"
+                  if mintError != ""
+                    text mintError role="alert" color="-exact-system-red" testId="token-error"
+                  if deviceToken != ""
+                    column gap=4 testId="device-token-box"
+                      input value=deviceToken readonly=true aria-label="Device token" testId="device-token"
+                      text "Paste this into the app. It expires in 90 days." testId="device-token-hint"
           if e.name == "session"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"
               header display="flex" align-items="center"
@@ -229,15 +268,21 @@ component App
                     if live.status != "" and not live.loaded
                       text "Loading conversation…" testId="loading"
                     if live.earlier
-                      text "Earlier messages are not shown." testId="earlier"
-                    if live.gaps > 0
-                      text "Some messages in between are not shown." testId="gaps"
+                      button press=loadEarlier buttonStyle="bordered" testId="earlier"
+                        text "Load earlier messages"
                     if live.loaded and live.entries.length == 0 and not live.responding
                       text "Send a message to begin." testId="empty"
                     for m in live.entries key=m.id
-                      column gap=2 testId=`message-${m.id}`
-                        text m.role color="-exact-secondary-label" testId=`role-${m.id}`
-                        text m.text testId=`text-${m.id}`
+                      column gap=12
+                        if m.gapBefore != 0
+                          button press=fillGap(m.gapBefore) buttonStyle="bordered" testId=`gap-${m.gapBefore}`
+                            text "Load missing messages"
+                        column gap=2 testId=`message-${m.id}`
+                          text m.role color="-exact-secondary-label" testId=`role-${m.id}`
+                          text m.text testId=`text-${m.id}`
+                    if live.gapEnd != 0
+                      button press=fillGap(live.gapEnd) buttonStyle="bordered" testId=`gap-${live.gapEnd}`
+                        text "Load missing messages"
                     if live.responding
                       column gap=2 testId="live-message"
                         text "assistant" color="-exact-secondary-label"

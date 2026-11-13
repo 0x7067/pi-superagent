@@ -1,22 +1,31 @@
 // The fixture backend `bun exact.mjs test web` runs: fixed sessions and fixed session sockets speaking the session
 // protocol (src/protocol.ts), no real network. The tests steer it through /test/*:
-//   POST /test/mode {"auth": bool, "identity": string, "offline": bool, "reset": bool}
+//   POST /test/mode {"auth": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string, "reset": bool}
 //        reset: back to the defaults, and forget what clients sent.
 //        auth: demand a device token, as the Worker does when Cloudflare Access is absent.
 //        identity: the name GET /api/identity answers with, "kim" at first ("" answers 404).
 //        offline: close every socket and refuse new ones until it is false.
+//        deaf: ignore every command a client sends (a drop before the server read it) until it is false.
+//        tokens: what POST /api/tokens answers: "ok" (a token), "forbidden" (403) or "disabled" (404), as the Worker does,
+//          or "broken" (500 with no JSON body).
 //   POST /test/typing {"usernames": [...]}  another person's typing, to every open socket.
 //   POST /test/finish                       the streamed answer of session s-stream is committed.
 //   GET  /test/sockets/<n>                  200 only while exactly n sockets are open, else 409.
 //   GET  /test/typing/<true|false>          200 only when the last presence.typing frame a client sent says so.
 //   GET  /test/username/<name>              200 only when a socket was opened with ?username=<name>.
+//   GET  /test/received/<type>/<n>          200 only when exactly n commands of that type were read since the reset.
+// Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
+// two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
-const defaults = { auth: false, identity: "kim", offline: false };
+const defaults = { auth: false, identity: "kim", offline: false, deaf: false, tokens: "ok" };
 const mode = { ...defaults };
 let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
+const received = new Map<string, number>();
+// How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
+const connections = new Map<string, number>();
 
 const cors = {
   "access-control-allow-origin": "*",
@@ -60,7 +69,13 @@ const assistant = (id: number, conversationId: number, text: string) => ({
   model: [message(text)],
 });
 
-type Data = { id: string; username: string; entries: Map<number, number>; next: number };
+type Data = {
+  id: string;
+  username: string;
+  entries: Map<number, number>;
+  next: number;
+  connection: number;
+};
 type Socket = Bun.ServerWebSocket<Data>;
 const sockets = new Set<Socket>();
 const send = (socket: Socket, value: unknown): void => socket.send(JSON.stringify(value));
@@ -68,14 +83,16 @@ const send = (socket: Socket, value: unknown): void => socket.send(JSON.stringif
 /** A conversation's view as a socket sends it on connect or when the conversation is opened. */
 const view = (socket: Socket, conversationId: number): unknown => {
   let entries: unknown[] =
-    conversationId === 2
-      ? [
-          user(2, 2, "Question in the second conversation"),
-          assistant(3, 2, "Answer in the second conversation"),
-        ]
-      : conversationId > 2
-        ? []
-        : [user(2, 1, "Hello agent"), assistant(3, 1, "Hello, I am here.")];
+    socket.data.id === "s-new"
+      ? []
+      : conversationId === 2
+        ? [
+            user(2, 2, "Question in the second conversation"),
+            assistant(3, 2, "Answer in the second conversation"),
+          ]
+        : conversationId > 2
+          ? []
+          : [user(2, 1, "Hello agent"), assistant(3, 1, "Hello, I am here.")];
   const docs: Record<string, unknown> = {};
   if (socket.data.id === "s-stream" && conversationId === 1) {
     entries = [user(2, 1, "Run the work")];
@@ -89,9 +106,29 @@ const view = (socket: Socket, conversationId: number): unknown => {
       runFailure: { taskId: 5, reason: "model_error", detail: "quota exceeded" },
     };
   }
+  let before: number | undefined;
+  if (socket.data.id === "s-history" && conversationId === 1) {
+    entries = range(20, 21);
+    before = 19;
+  }
+  if (socket.data.id === "s-gap" && conversationId === 1) {
+    entries = socket.data.connection === 1 ? range(2, 3) : range(20, 21);
+    before = socket.data.connection === 1 ? undefined : 19;
+  }
   socket.data.entries.set(conversationId, entries.length);
-  return { conversation: { id: conversationId }, entries, docs };
+  return {
+    conversation: { id: conversationId },
+    entries,
+    ...(before === undefined ? {} : { before }),
+    docs,
+  };
 };
+
+/** The entries of session s-history and s-gap, whose older ones a client pages in: 2 to 21, alternating. */
+const stored = (id: number): unknown =>
+  id % 2 === 0 ? user(id, 1, `Question ${id}`) : assistant(id, 1, `Answer ${id}`);
+const range = (from: number, to: number): unknown[] =>
+  Array.from({ length: to - from + 1 }, (_, index) => stored(from + index));
 
 const conversationsOf = (id: string): { id: number }[] =>
   id === "s-multi" ? [{ id: 1 }, { id: 2 }] : [{ id: 1 }];
@@ -115,6 +152,8 @@ const connect = (socket: Socket): void => {
   send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
   // Session s-alpha streams one more answer once connected.
   if (socket.data.id === "s-alpha") append(socket, 1, assistant(4, 1, "Streamed reply."));
+  // A session made through the API says something of its own.
+  if (socket.data.id === "s-new") append(socket, 1, assistant(2, 1, "The new session is ready."));
   // The session `s-closing` loses its connection once it has said its piece.
   if (socket.data.id === "s-closing") setTimeout(() => socket.close(1001, "going away"), 200);
 };
@@ -125,8 +164,22 @@ const handle = (socket: Socket, raw: string): void => {
     lastTyping = command.typing === true;
     return;
   }
+  if (mode.deaf) return;
+  received.set(command.type, (received.get(command.type) ?? 0) + 1);
   const result = { type: "command.result", command: command.type, requestId: command.requestId };
-  if (command.type === "conversation.open") {
+  if (command.type === "conversation.entries") {
+    // A page of the stored entries 2 to 21 in the range asked for, as many as the limit allows.
+    const from = Math.max(2, command.minEntryId ?? 2);
+    const to = Math.min(21, command.maxEntryId ?? 21);
+    const all = from > to ? [] : range(from, to);
+    const ordered = command.order === "ascending" ? all : all.reverse();
+    const items = ordered.slice(0, command.limit);
+    send(socket, {
+      ...result,
+      ok: true,
+      page: { items, ...(ordered.length > items.length ? { next: { more: true } } : {}) },
+    });
+  } else if (command.type === "conversation.open") {
     send(socket, {
       type: "conversation.view",
       conversationId: command.conversationId,
@@ -166,18 +219,31 @@ const server = Bun.serve<Data>({
     if (url.pathname === "/test/mode" && request.method === "POST") {
       return request
         .json()
-        .then((body: { auth?: boolean; identity?: string; offline?: boolean; reset?: boolean }) => {
-          if (body.reset === true) {
-            Object.assign(mode, defaults);
-            lastTyping = undefined;
-            usernames.clear();
-          }
-          if (body.auth !== undefined) mode.auth = body.auth;
-          if (body.identity !== undefined) mode.identity = body.identity;
-          if (body.offline !== undefined) mode.offline = body.offline;
-          if (mode.offline) for (const socket of sockets) socket.close(1001, "going away");
-          return json({ ok: true });
-        });
+        .then(
+          (body: {
+            auth?: boolean;
+            identity?: string;
+            offline?: boolean;
+            deaf?: boolean;
+            tokens?: string;
+            reset?: boolean;
+          }) => {
+            if (body.reset === true) {
+              Object.assign(mode, defaults);
+              lastTyping = undefined;
+              usernames.clear();
+              received.clear();
+              connections.clear();
+            }
+            if (body.deaf !== undefined) mode.deaf = body.deaf;
+            if (body.tokens !== undefined) mode.tokens = body.tokens;
+            if (body.auth !== undefined) mode.auth = body.auth;
+            if (body.identity !== undefined) mode.identity = body.identity;
+            if (body.offline !== undefined) mode.offline = body.offline;
+            if (mode.offline) for (const socket of sockets) socket.close(1001, "going away");
+            return json({ ok: true });
+          },
+        );
     }
     if (url.pathname === "/test/typing" && request.method === "POST") {
       return request.json().then((body: { usernames: string[] }) => {
@@ -200,6 +266,11 @@ const server = Bun.serve<Data>({
       }
       return json({ ok: true });
     }
+    const count = /^\/test\/received\/([^/]+)\/(\d+)$/.exec(url.pathname);
+    if (count !== null && request.method === "GET") {
+      const holds = (received.get(count[1]!) ?? 0) === Number(count[2]);
+      return json({ holds }, holds ? 200 : 409);
+    }
     const check = /^\/test\/(sockets|typing|username)\/(.+)$/.exec(url.pathname);
     if (check !== null && request.method === "GET") {
       const [, what, value] = check;
@@ -216,6 +287,13 @@ const server = Bun.serve<Data>({
       url.searchParams.get("token") === TOKEN;
     if (url.pathname.startsWith("/api/") && mode.auth && !bearer)
       return json({ error: "unauthorized" }, 401);
+    if (url.pathname === "/api/tokens" && request.method === "POST") {
+      if (mode.tokens === "disabled") return json({ error: "Device tokens are not enabled" }, 404);
+      if (mode.tokens === "broken") return new Response("oops", { status: 500, headers: cors });
+      if (mode.tokens === "forbidden")
+        return json({ error: "Only a signed-in person can create a device token" }, 403);
+      return json({ token: "pst_minted", expiresAt: 1_900_000_000 });
+    }
     if (url.pathname === "/api/identity")
       return mode.identity === ""
         ? json({ error: "No signed-in identity" }, 404)
@@ -234,7 +312,13 @@ const server = Bun.serve<Data>({
     if (match !== null) {
       if (mode.offline) return json({ error: "offline" }, 503);
       const username = url.searchParams.get("username") ?? "";
-      if (srv.upgrade(request, { data: { id: match[1]!, username, entries: new Map(), next: 0 } }))
+      const connection = (connections.get(match[1]!) ?? 0) + 1;
+      connections.set(match[1]!, connection);
+      if (
+        srv.upgrade(request, {
+          data: { id: match[1]!, username, entries: new Map(), next: 0, connection },
+        })
+      )
         return undefined;
       return json({ error: "WebSocket upgrade required" }, 426);
     }
