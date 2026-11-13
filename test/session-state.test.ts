@@ -1,5 +1,11 @@
 import { applyImmutable } from "@earendil-works/chord/delta";
-import { ConversationTranscript, type ConversationView } from "@earendil-works/pi-durable";
+import {
+  CompactionEntry,
+  ConversationTranscript,
+  type ConversationView,
+  ResetEntry,
+  ToolResultEntry,
+} from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import {
   initialSessionState,
@@ -200,6 +206,44 @@ describe("session state", () => {
         text: "Continue from the handoff.",
         canFork: false,
       }),
+    ]);
+  });
+
+  it("recognizes the entry kinds pi-durable defines", () => {
+    const state = show(
+      initialSessionState,
+      viewOf([
+        {
+          id: 2,
+          conversationId: 1,
+          kind: CompactionEntry.kind,
+          head: 2,
+          model: [{ role: "user", content: "<summary>\nEarlier work.\n</summary>", timestamp: 1 }],
+          data: { reason: "threshold" },
+        },
+        { id: 3, conversationId: 1, kind: ResetEntry.kind, head: 3 },
+        {
+          id: 4,
+          conversationId: 1,
+          kind: ToolResultEntry.kind,
+          model: [
+            {
+              role: "toolResult",
+              toolCallId: "call-1",
+              toolName: "get_weather",
+              content: [{ type: "text", text: "Sunny" }],
+              isError: false,
+              timestamp: 1,
+            },
+          ],
+          data: { diagnostics: [] },
+        },
+      ]),
+    );
+    expect(state.snapshots[1]?.entries).toEqual([
+      expect.objectContaining({ role: "compaction", text: "Earlier work." }),
+      expect.objectContaining({ role: "reset", text: "Context reset" }),
+      expect.objectContaining({ role: "tool", text: "Sunny" }),
     ]);
   });
 
