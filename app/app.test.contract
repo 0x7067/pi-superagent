@@ -733,3 +733,15 @@ test "an attempt after a lost connection that nothing answers is given up too"
   clock data
   expect state stallMs == 1690
   request POST "/test/mode" {"reset": true}
+
+test "leaving a session that is retrying starts no new attempt"
+  at "/sessions/s-alpha"
+  clock until state live.status == "live" within 15000
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  back
+  clock data
+  clock +20000
+  request GET "/test/sockets/0"
+  request POST "/test/mode" {"reset": true}
