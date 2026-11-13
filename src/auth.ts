@@ -4,6 +4,8 @@ export type AuthEnv = {
   readonly AUTH?: string;
   /** Bearer token for scripts and service calls. */
   readonly ADMIN_TOKEN?: string;
+  /** Signs device tokens that let a non-browser client act as a named person; empty disables them. */
+  readonly PERSON_TOKEN_SECRET?: string;
   /** Cloudflare Access team domain, such as `example.cloudflareaccess.com`. */
   readonly ACCESS_TEAM_DOMAIN?: string;
   /** Audience tag of the Access application in front of this Worker. */
@@ -16,7 +18,7 @@ export type Fetch = typeof fetch;
 export type Authorization =
   | {
       readonly ok: true;
-      readonly via: "off" | "token" | "access";
+      readonly via: "off" | "token" | "access" | "person";
       /** Who Cloudflare Access signed in; a service token has none. */
       readonly email?: string;
     }
@@ -55,6 +57,86 @@ const parseJson = (bytes: Uint8Array): Record<string, unknown> | undefined => {
     return undefined;
   }
 };
+
+/** Marks a device token; a presented value is tried as one only when it carries this prefix. */
+const PERSON_TOKEN_PREFIX = "pst_";
+
+/** How long a device token stays valid after it is issued: 90 days. */
+export const PERSON_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
+
+const base64UrlEncode = (bytes: Uint8Array): string =>
+  btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+
+const personKey = (secret: string, usage: "sign" | "verify"): Promise<CryptoKey> =>
+  crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
+    usage,
+  ]);
+
+/**
+ * Issues a device token naming `email`, valid until `PERSON_TOKEN_TTL_SECONDS` after `nowSeconds`. The secret must not
+ * be empty: WebCrypto refuses an empty HMAC key.
+ */
+export async function issuePersonToken(
+  secret: string,
+  email: string,
+  nowSeconds: number,
+): Promise<{ token: string; expiresAt: number }> {
+  const expiresAt = nowSeconds + PERSON_TOKEN_TTL_SECONDS;
+  const payload = base64UrlEncode(encoder.encode(JSON.stringify({ email, exp: expiresAt })));
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    await personKey(secret, "sign"),
+    encoder.encode(payload),
+  );
+  return {
+    token: `${PERSON_TOKEN_PREFIX}${payload}.${base64UrlEncode(new Uint8Array(mac))}`,
+    expiresAt,
+  };
+}
+
+/**
+ * The person a device token names, or `null` when it is not a valid, unexpired token signed with `secret`. An empty
+ * secret admits nothing.
+ */
+export async function verifyPersonToken(
+  secret: string,
+  token: string,
+  nowSeconds: number,
+): Promise<{ email: string } | null> {
+  if (secret === "" || !token.startsWith(PERSON_TOKEN_PREFIX)) return null;
+  const parts = token.slice(PERSON_TOKEN_PREFIX.length).split(".");
+  if (parts.length !== 2) return null;
+  const payload = parts[0]!;
+  let mac: Uint8Array<ArrayBuffer>;
+  try {
+    mac = base64Url(parts[1]!);
+  } catch {
+    return null;
+  }
+  // The signature covers the encoded payload, so nothing in the payload is trusted before it verifies.
+  const signed = await crypto.subtle.verify(
+    "HMAC",
+    await personKey(secret, "verify"),
+    mac,
+    encoder.encode(payload),
+  );
+  if (!signed) return null;
+
+  let claims: Record<string, unknown> | undefined;
+  try {
+    claims = parseJson(base64Url(payload));
+  } catch {
+    return null;
+  }
+  if (claims === undefined || Object.keys(claims).length !== 2) return null;
+  const { email, exp } = claims;
+  if (typeof email !== "string" || email === "") return null;
+  if (typeof exp !== "number" || !Number.isFinite(exp)) return null;
+  return exp > nowSeconds ? { email } : null;
+}
 
 /** Verifies the JWT Cloudflare Access adds to every request it lets through. */
 export async function verifyAccessJwt(
@@ -113,8 +195,8 @@ export async function verifyAccessJwt(
 }
 
 /**
- * Who may call the chat API: a request Cloudflare Access let through, or one carrying the admin token. With neither
- * configured every request is refused, so a deployment that forgot its secrets is closed.
+ * Who may call the chat API: a request Cloudflare Access let through, or one carrying the admin token or a device
+ * token. With none configured every request is refused, so a deployment that forgot its secrets is closed.
  */
 export async function authorize(
   request: Request,
@@ -128,6 +210,11 @@ export async function authorize(
   const presented = bearer ?? new URL(request.url).searchParams.get("token") ?? undefined;
   if (presented !== undefined && env.ADMIN_TOKEN !== undefined && env.ADMIN_TOKEN !== "") {
     if (await sameSecret(presented, env.ADMIN_TOKEN)) return { ok: true, via: "token" };
+  }
+  if (presented !== undefined) {
+    const nowSeconds = Math.floor((options.now ?? Date.now()) / 1000);
+    const person = await verifyPersonToken(env.PERSON_TOKEN_SECRET ?? "", presented, nowSeconds);
+    if (person !== null) return { ok: true, via: "person", email: person.email };
   }
 
   const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
@@ -148,7 +235,7 @@ export const IDENTITY_HEADER = "x-superagent-identity";
 
 /**
  * A copy of the request for the session: any client-sent identity header is dropped, then the verified one is set:
- * the Access email, or `admin token` when the token authorized it.
+ * the email of the Access or device token, or `admin token` when the admin token authorized it.
  */
 export function withVerifiedIdentity(request: Request, authorization: Authorization): Request {
   const headers = new Headers(request.headers);

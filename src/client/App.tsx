@@ -146,6 +146,7 @@ function LandingPage() {
           </button>
         </form>
         {error === undefined ? null : <p role="alert">{error}</p>}
+        <DeviceToken />
       </section>
       <section aria-labelledby="sessions-heading">
         <h2 id="sessions-heading">Sessions</h2>
@@ -165,6 +166,45 @@ function LandingPage() {
         )}
       </section>
     </main>
+  );
+}
+
+/** Mints a device token for a client that cannot sign in through Access. Nothing shows until the button is pressed. */
+function DeviceToken() {
+  const [token, setToken] = useState<string>();
+  const [error, setError] = useState<string>();
+
+  const create = async (): Promise<void> => {
+    setError(undefined);
+    try {
+      const response = await fetch("/api/tokens", { method: "POST" });
+      if (!response.ok) throw new Error(`Token creation failed (${response.status})`);
+      const result: { readonly token?: unknown } = await response.json();
+      if (typeof result.token !== "string") throw new Error("The server returned no token");
+      setToken(result.token);
+    } catch {
+      setError("Could not create a device token.");
+    }
+  };
+
+  return (
+    <>
+      <button type="button" className="secondary" onClick={() => void create()}>
+        Create device token
+      </button>
+      {error === undefined ? null : <p role="alert">{error}</p>}
+      {token === undefined ? null : (
+        <div className="device-token">
+          <input
+            aria-label="Device token"
+            readOnly
+            value={token}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+          <p>Paste this into the app. It expires in 90 days.</p>
+        </div>
+      )}
+    </>
   );
 }
 

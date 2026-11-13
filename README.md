@@ -96,6 +96,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 | `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter.                                                                               |
 | `NIMBUS_JWT_SECRET`                | secret | Signs sandbox tokens; the same value is the Nimbus Worker's `JWT_SECRET`.                                      |
 | `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                    |
+| `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                               |
 | `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. Only the clone and push the harness runs receive it. |
 | `GITHUB_WEBHOOK_SECRET`            | secret | Verifies GitHub's deliveries to `/api/github/webhook`.                                                         |
 | `GITHUB_REPO`, `GITHUB_BOT_LOGIN`  | var    | The one repository this deployment serves (`owner/name`) and the bot's login.                                  |
@@ -105,7 +106,9 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 | `MAIN_MODEL`, `WORKER_MODEL`       | var    | OpenRouter model ids of the main agent and of subagents and workers. Both think at level `high`.               |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                            |
 
-The chat API refuses every request that carries neither a valid Cloudflare Access token nor the admin token.
+The chat API refuses every request that carries neither a valid Cloudflare Access token, a device token nor the admin token.
+
+A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access, press **Create device token** on the landing page, and paste the token into the client. A token expires 90 days after it is issued, and a device token cannot create another one. Rotating `PERSON_TOKEN_SECRET` revokes every device token at once.
 
 ## Why a request was accepted
 

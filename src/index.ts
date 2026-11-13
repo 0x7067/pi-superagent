@@ -1,4 +1,4 @@
-import { authorize, withVerifiedIdentity } from "./auth.ts";
+import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
 import { parseEvent, REPO_SESSION_ID, repoSessionName, verifySignature } from "./github/webhook.ts";
 import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
 import { sessionIndex } from "./session-index.ts";
@@ -123,6 +123,26 @@ export default {
       const username = normalizeUsername(authorization.email?.split("@")[0] ?? "");
       if (username === "") return json({ error: "No signed-in identity" }, 404);
       return json({ username }, 200);
+    }
+
+    // Mints a device token for a client that cannot sign in through Access. Only an Access sign-in may mint one, so a
+    // device token cannot renew itself.
+    if (url.pathname === "/api/tokens") {
+      if (request.method !== "POST") {
+        return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
+      }
+      if (env.PERSON_TOKEN_SECRET === undefined || env.PERSON_TOKEN_SECRET === "") {
+        return json({ error: "Device tokens are not enabled" }, 404);
+      }
+      if (authorization.via !== "access" || authorization.email === undefined) {
+        return json({ error: "Only a signed-in person can create a device token" }, 403);
+      }
+      const issued = await issuePersonToken(
+        env.PERSON_TOKEN_SECRET,
+        authorization.email,
+        Math.floor(Date.now() / 1000),
+      );
+      return json(issued, 200, { "Cache-Control": "no-store" });
     }
 
     const sessionMatch = sessionSocketRoute.exec(url.pathname);

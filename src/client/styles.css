@@ -534,3 +534,13 @@ body:has(.session-workspace) {
   margin: 0.25rem 0;
   font-size: 0.9em;
 }
+
+/* A device token is shown once, selectable in full, so it can be copied in one go. */
+.device-token input {
+  width: 100%;
+  font-family: monospace;
+}
+
+button.secondary {
+  background: none;
+}
