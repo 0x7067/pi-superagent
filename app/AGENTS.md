@@ -20,11 +20,4 @@ name their platform in app.json on first use and build in a generated workspace;
 `bun ../.exact/scripts/exact.mjs setup --check` names what a native build lacks.
 
 Generated, so don't edit: `exact.mjs` and this block.
-
-## Feedback (required)
-
-When a doc was wrong or missing, a workaround was needed, something took several tries or a
-command confused you, record it: `bun exact.mjs feedback note "<what happened>"`. It attaches
-exact2's commit and the last exit code, never output or code. `bun exact.mjs feedback status` says
-whether notes are sent and whether to keep a diary; under `never`, skip all of this.
 <!-- exact:end -->
