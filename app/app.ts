@@ -13,7 +13,11 @@ import {
   type SessionState,
 } from "./shared/client/session-state.ts";
 import { splitParagraphs, transcriptRows } from "./shared/client/transcript-rows.ts";
-import { TranscriptWindow, type TranscriptGap } from "./shared/client/transcript-window.ts";
+import {
+  TranscriptWindow,
+  type EntryRequest,
+  type TranscriptGap,
+} from "./shared/client/transcript-window.ts";
 import {
   WORK_STATUS_LABEL,
   conversationLabel,
@@ -41,7 +45,7 @@ export const grants = `net.fetch ${AGENT}\nnet.websocket ${SOCKET}`;
 
 /** A `conversation.entries` command waiting for its result: the earlier page or the gap it fills. */
 type PendingPage = { readonly conversationId: number } & (
-  | { readonly kind: "earlier" }
+  | { readonly kind: "earlier"; readonly request: EntryRequest }
   | { readonly kind: "gap"; readonly gap: TranscriptGap }
 );
 
@@ -328,7 +332,9 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     const window = runtime.windows.get(pending.conversationId);
     const page = parsed.page ?? { items: [] };
     const view =
-      pending.kind === "earlier" ? window?.addEarlier(page) : window?.addGap(pending.gap, page);
+      pending.kind === "earlier"
+        ? window?.addEarlier(page, pending.request)
+        : window?.addGap(pending.gap, page);
     if (view !== undefined)
       dispatch(runtime, { type: "view", conversationId: pending.conversationId, view });
     return;
@@ -703,7 +709,7 @@ const sources: Sources = {
     const range = runtime?.windows.get(conversationId)?.earlierRequest();
     if (runtime === undefined) return ack(false, "The session is not connected");
     if (range === undefined) return ack(true);
-    const sent = requestPage(runtime, { kind: "earlier", conversationId }, range);
+    const sent = requestPage(runtime, { kind: "earlier", conversationId, request: range }, range);
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   fillGap: ([id, conversationId, after]) => {
