@@ -1,5 +1,6 @@
-// pi-superagent: the sessions list, one session followed live, and the device-token sign-in.
-// app.ts answers what it asks for: the sessions API, and the session socket through the shared reducer.
+// pi-superagent: the sessions list, one session's workspace, and the device-token sign-in.
+// app.ts answers what it asks for: the sessions API, and the session socket through the shared reducer
+// (../src/client/session-state.ts). A healthy connection takes no space; only what waits for a person shows.
 shape Session
   id: string
   title: string
@@ -14,15 +15,43 @@ shape Created
   id: string
   error: string
 
+shape Identity
+  name: string
+
+shape Ack
+  ok: bool
+  error: string
+
+shape Name
+  name: string
+
 shape Message
   id: number
   role: string
   text: string
 
+shape Conversation
+  id: number
+  label: string
+
+// What the reducer holds of one session, as the workspace draws it. status is connecting, live, offline or failed;
+// retryMs is how long the client waits before its next attempt while offline.
 shape Live
   status: string
+  retryMs: number
   error: string
+  conversations: Conversation[]
+  active: number
+  loaded: bool
   entries: Message[]
+  earlier: bool
+  gaps: number
+  responding: bool
+  liveText: string
+  retrying: string
+  compacting: string
+  failure: string
+  typing: string
 
 routes nav
   sessions "/"
@@ -31,28 +60,74 @@ routes nav
 component App
   // The device token: kept across launches, sent as a bearer header and in the socket's query.
   state token = "" persist
-  state draft = ""
+  // The name others in a session see: kept across launches, or the signed-in one.
+  state username = "" persist
+  state tokenDraft = ""
+  state nameDraft = ""
+  state nameError = ""
+  state message = ""
+  state sending = ""
   state attempt = 0
+  state waited = 0
+  state previousOpen = ""
+  state typingOn = false
+  state typingIn = 0
   state createError = ""
   resource list = listSessions(token) as shape SessionList else empty()
   mutation created as shape Created refreshes list then afterCreate
+  mutation named as shape Name then afterName
+  mutation submitted as shape Ack then afterSubmit
+  mutation typed as shape Ack queue
+  mutation opened as shape Ack
+  mutation made as shape Ack
+  mutation left as shape Ack
   derive openId = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => e.params.id, case none => "" }
+  derive deepLink = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => searchParam(e, "conversation"), case none => "" }
   derive needsToken = not pending(list) and list.unauthorized
-  resource live = follow(openId, token, attempt) when openId != "" and not pending(list) and not list.unauthorized as shape Live else empty()
+  resource identity = loadIdentity(token) when openId != "" and username == "" and not needsToken as shape Identity else empty()
+  derive who = username != "" ? username : identity.name
+  derive askName = openId != "" and username == "" and not needsToken and not pending(identity) and identity.name == ""
+  resource live = follow(openId, token, who, attempt, deepLink) when openId != "" and who != "" and not pending(list) and not list.unauthorized as shape Live else empty()
   derive connection = openId == "" ? "" : (live.status == "" ? "connecting" : live.status)
+  derive canSend = live.status == "live" and live.active != 0
 
-  task reconnect mount
-    every(5000, retry)
+  // A lost connection is tried again at the pace the client gives (it backs off), a tick at a time.
+  task reconnect when openId != "" and live.status == "offline" key=attempt
+    every(1000, retry)
+  // The runtime of a session left is released.
+  task leaving key=openId
+    change(syncOpen)
+  // Typing stops after a pause, as in the React client.
+  task typingPause when typingOn key=message
+    after(1500, stopTyping)
 
   action retry
-    if openId != "" and live.status == "offline"
+    let next = waited + 1
+    waited = next
+    if next * 1000 >= live.retryMs
       attempt = attempt + 1
-  action editDraft(v: string)
-    draft = v
+      waited = 0
+  action syncOpen
+    if previousOpen != "" and previousOpen != openId
+      send left = leave(previousOpen)
+    previousOpen = openId
+    message = ""
+    typingOn = false
+  action editTokenDraft(v: string)
+    tokenDraft = v
+  action editNameDraft(v: string)
+    nameDraft = v
   action saveToken
-    if draft.trim() != ""
-      token = draft.trim()
-      draft = ""
+    if tokenDraft.trim() != ""
+      token = tokenDraft.trim()
+      tokenDraft = ""
+  action saveName
+    send named = normalizeName(nameDraft)
+  action afterName
+    nameError = match named { case some(r) => r.name == "" ? "Enter a display name" : "", case none => "" }
+    if match named { case some(r) => r.name != "", case none => false }
+      username = match named { case some(r) => r.name, case none => "" }
+      nameDraft = ""
   action create
     if not pending(created)
       send created = createSession(token)
@@ -62,6 +137,42 @@ component App
       nav = go(nav, path("session", match created { case some(r) => r.id, case none => "" }))
   action follow(url: string)
     nav = go(nav, url)
+  action stopTyping
+    if typingOn
+      send typed = setTyping(openId, typingIn, false)
+      typingOn = false
+  action editMessage(v: string)
+    message = v
+    if canSend
+      if v == ""
+        if typingOn
+          send typed = setTyping(openId, typingIn, false)
+          typingOn = false
+      else
+        if not typingOn or typingIn != live.active
+          send typed = setTyping(openId, live.active, true)
+          typingOn = true
+          typingIn = live.active
+  action post
+    if canSend and message.trim() != "" and not pending(submitted)
+      if typingOn
+        send typed = setTyping(openId, typingIn, false)
+        typingOn = false
+      sending = message
+      send submitted = submitPrompt(openId, live.active, message.trim())
+  action afterSubmit
+    if match submitted { case some(r) => r.ok, case none => false }
+      if message == sending
+        message = ""
+  action switchTo(id: number)
+    if canSend and id != live.active
+      if typingOn
+        send typed = setTyping(openId, typingIn, false)
+        typingOn = false
+      send opened = openConversation(openId, id)
+  action newConversation
+    if canSend
+      send made = createConversation(openId)
 
   view
     main testId="root" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%"
@@ -69,7 +180,7 @@ component App
         column position="absolute" inset=0 display="flex" flex-direction="column" padding=16 gap=12 testId="token-screen"
           text "Sign in" role="heading" aria-level=1
           text (token == "" ? "Paste a device token to continue." : "That token was refused. Paste a new one.") testId="token-hint"
-          input value=draft input=editDraft submit=saveToken placeholder="Device token" type="password" testId="token-input"
+          input value=tokenDraft input=editTokenDraft submit=saveToken placeholder="Device token" type="password" testId="token-input"
           button press=saveToken buttonStyle="filled" testId="token-save"
             text "Save"
       else
@@ -93,12 +204,54 @@ component App
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"
               header display="flex" align-items="center"
                 text "Session" role="heading" aria-level=1 flex=1
-                text connection testId="connection"
-              scroll id="transcript" flex=1 min-height=0 padding=16
-                column gap=12
-                  if live.error != ""
-                    text live.error color="-exact-system-red" testId="live-error"
-                  for m in live.entries key=m.id
-                    column gap=2 testId=`message-${m.id}`
-                      text m.role color="-exact-secondary-label" testId=`role-${m.id}`
-                      text m.text testId=`text-${m.id}`
+                if connection != "live" and not askName
+                  text connection testId="connection"
+                button press=newConversation disabled=(not canSend) aria-label="New conversation" testId="new-conversation"
+                  image "symbol:add"
+              if askName
+                column display="flex" flex-direction="column" padding=16 gap=12 testId="name-screen"
+                  text "Choose the name others in this session see you as." testId="name-hint"
+                  input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" testId="name-input"
+                  if nameError != ""
+                    text nameError color="-exact-system-red" testId="name-error"
+                  button press=saveName buttonStyle="filled" testId="name-save"
+                    text "Join"
+              else
+                if live.conversations.length > 1
+                  row gap=8 flex-wrap="wrap" padding="0 16px" testId="conversations"
+                    for c in live.conversations key=c.id
+                      button press=switchTo(c.id) buttonStyle=(c.id == live.active ? "filled" : "bordered") testId=`conversation-${c.id}`
+                        text c.label
+                scroll id="transcript" flex=1 min-height=0 padding=16
+                  column gap=12
+                    if live.error != ""
+                      text live.error color="-exact-system-red" testId="live-error"
+                    if live.status != "" and not live.loaded
+                      text "Loading conversation…" testId="loading"
+                    if live.earlier
+                      text "Earlier messages are not shown." testId="earlier"
+                    if live.gaps > 0
+                      text "Some messages in between are not shown." testId="gaps"
+                    if live.loaded and live.entries.length == 0 and not live.responding
+                      text "Send a message to begin." testId="empty"
+                    for m in live.entries key=m.id
+                      column gap=2 testId=`message-${m.id}`
+                        text m.role color="-exact-secondary-label" testId=`role-${m.id}`
+                        text m.text testId=`text-${m.id}`
+                    if live.responding
+                      column gap=2 testId="live-message"
+                        text "assistant" color="-exact-secondary-label"
+                        text (live.liveText == "" ? "Responding…" : live.liveText) testId="live-text"
+                        if live.retrying != ""
+                          text `Retrying: ${live.retrying}` testId="live-retry"
+                    if live.compacting != ""
+                      text live.compacting testId="compacting"
+                    if live.failure != ""
+                      text live.failure role="alert" color="-exact-system-red" testId="failure"
+                column padding=16 gap=4
+                  if live.typing != ""
+                    text live.typing testId="typing"
+                  row gap=8 align-items="flex-end"
+                    textarea value=message input=editMessage rows=2 placeholder="Send a message…" aria-label="Message" disabled=(not canSend or pending(submitted)) flex=1 min-width=0 testId="composer"
+                    button press=post disabled=(not canSend or message.trim() == "" or pending(submitted)) buttonStyle="filled" testId="send"
+                      text (pending(submitted) ? "Sending…" : "Send")

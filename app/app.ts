@@ -1,20 +1,57 @@
-// The transcript is read from the protocol's views directly (parseServerEventEnvelope, view operations), not through
-// ../src/client/session-state.ts: Exact refuses that module's dependency chain (pi-durable -> chord, pi-ai), whose
-// guarded `Buffer` and `process` uses its portability check cannot see. See the gate report; this file swaps to the
-// shared reducer once that import builds.
+// The session workspace's data: the sessions API, and each session's socket read through the React client's own
+// reducer (../src/client/session-state.ts, mounted as ./shared), command outbox and protocol.
 import { applyImmutable } from "@earendil-works/chord/delta";
-import { parseServerEventEnvelope } from "./shared/protocol.ts";
-import type { Answer, Result, Sources } from "./app.contract.d.ts";
+import type { ConversationView, TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
+import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
+import {
+  initialSessionState,
+  sessionReducer,
+  type ConversationSnapshot,
+  type SessionAction,
+  type SessionState,
+} from "./shared/client/session-state.ts";
+import { normalizeUsername } from "./shared/identity.ts";
+import {
+  MAX_PROMPT_CHARACTERS,
+  ROOT_CONVERSATION_ID,
+  parseServerEventEnvelope,
+  type ClientCommand,
+  type ConversationSummary,
+} from "./shared/protocol.ts";
+import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
 
-// The agent Worker's origin is a build-time setting (app.json "env"); the local fixture server is the default.
-const AGENT: string = import.meta.env.AGENT_URL ?? "http://127.0.0.1:4801";
-// The grants hold the build's origin for fetch. A WebSocket origin cannot be derived from it in a grant, which the
-// build reads without running, so sockets are granted by scheme; the URL below is still built from AGENT alone.
-export const grants = `net.fetch ${AGENT}\nnet.websocket wss:\nnet.websocket ws:`;
+// The agent Worker's origin is the build's one setting for people (AGENT_URL); the socket's origin is derived from it
+// by scripts/exact-build.mjs, because a grant is read at build time and cannot compute one from the other.
+const AGENT: string = import.meta.env.AGENT_URL ?? "";
+const SOCKET: string = import.meta.env.AGENT_SOCKET_URL ?? "";
+export const grants = `net.fetch ${AGENT}\nnet.websocket ${SOCKET}`;
 
-type Entry = { id: number; role: string; text: string };
-type Runtime = { view: unknown; entries: Entry[]; error: string; status: string };
+// A session's runtime outlives its sockets, as the React hook's state outlives PartySocket's reconnects, and is
+// released when the session is left (`leave`).
+type Runtime = {
+  state: SessionState;
+  /** A conversation's view as last received, to apply operations to. */
+  views: Map<number, ConversationView>;
+  outbox: CommandOutbox;
+  socket: StreamSocket | undefined;
+  /** The attempt whose socket is current; frames of an older one are ignored. */
+  generation: number;
+  open: boolean;
+  lost: boolean;
+  /** Consecutive attempts that did not stay up, for the backoff. */
+  failures: number;
+  terminal: boolean;
+  failureMessage: string;
+  conversationOpened: boolean;
+  selectedConversation: number;
+};
 const runtimes = new Map<string, Runtime>();
+
+const DEFAULT_FAILURE = "The session connection failed.";
+const terminalProtocolClose = (code: number): boolean => code === 1002 || code === 1009;
+
+// PartySocket's reconnect delay grows by 1.3 from 1 s to a 10 s ceiling; this one is without its random start.
+const retryDelay = (failures: number): number => Math.min(10_000, 1_000 * 1.3 ** failures);
 
 const authorized = (token: string): Record<string, string> =>
   token === "" ? {} : { authorization: `Bearer ${token}` };
@@ -41,6 +78,7 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
     typeof body === "object" && body !== null && "sessions" in body && Array.isArray(body.sessions)
       ? body.sessions
       : [];
+  // The agent lists sessions by last use, newest first, and the list keeps that order.
   const sessions = listed.flatMap((value: unknown) =>
     typeof value === "object" && value !== null && "id" in value && typeof value.id === "string"
       ? [
@@ -76,85 +114,397 @@ const createSession = async (token: string): Promise<Result<"createSession">> =>
     : { ok: true, id, error: "" };
 };
 
-const textOf = (content: unknown): string =>
-  typeof content === "string"
-    ? content
-    : Array.isArray(content)
-      ? content
-          .map((part) =>
-            typeof part === "object" &&
-            part !== null &&
-            "text" in part &&
-            typeof part.text === "string"
-              ? part.text
-              : "",
-          )
-          .filter(Boolean)
-          .join("\n")
-      : "";
+/** The display name of the person Cloudflare Access signed in, when there is one (the React client's fetchIdentity). */
+const loadIdentity = async (token: string): Promise<Result<"loadIdentity">> => {
+  try {
+    const response = await fetch(`${AGENT}/api/identity`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    if (!response.ok) return { name: "" };
+    const body: unknown = await response.json();
+    return {
+      name:
+        typeof body === "object" &&
+        body !== null &&
+        "username" in body &&
+        typeof body.username === "string"
+          ? normalizeUsername(body.username)
+          : "",
+    };
+  } catch {
+    return { name: "" };
+  }
+};
 
-const entriesOf = (view: { entries: unknown[] }): Entry[] =>
-  view.entries.flatMap((entry: any) => {
-    const message = entry?.model?.[0];
-    return message &&
-      (message.role === "user" || message.role === "assistant") &&
-      typeof entry.id === "number"
-      ? [{ id: entry.id, role: message.role as string, text: textOf(message.content) }]
-      : [];
-  });
+// ---- A session's state, through the reducer.
 
-const live = (runtime: Runtime | undefined, status: string): Result<"follow"> => ({
-  status,
-  error: runtime?.error ?? "",
-  entries: runtime?.entries ?? [],
+const dispatch = (runtime: Runtime, action: SessionAction): void => {
+  runtime.state = sessionReducer(runtime.state, action);
+};
+
+const newRuntime = (conversation: number): Runtime => ({
+  state: initialSessionState,
+  views: new Map(),
+  outbox: new CommandOutbox(),
+  socket: undefined,
+  generation: 0,
+  open: false,
+  lost: false,
+  failures: 0,
+  terminal: false,
+  failureMessage: DEFAULT_FAILURE,
+  conversationOpened: false,
+  selectedConversation: conversation,
 });
 
-const apply = (runtime: Runtime, data: string): void => {
-  const event = parseServerEventEnvelope(data);
-  if (event.type === "conversation.view" && event.conversationId === 1) {
-    runtime.view = event.view;
-  } else if (
-    event.type === "conversation.ops" &&
-    event.conversationId === 1 &&
-    runtime.view !== undefined
+/**
+ * The reducer's input for a conversation: the view's window as the client's transcript. pi-durable's
+ * ConversationTranscript, which also pages in earlier entries and gaps, is only exported by the package's barrel,
+ * which Exact cannot load, so a window that starts after the transcript's start shows an `earlier` marker and
+ * nothing is paged in yet (the next slice's seam: conversation.entries through the outbox).
+ */
+const transcriptView = (view: ConversationView): TranscriptView => {
+  const items: TranscriptItem[] = view.entries.map((entry) => ({ kind: "entry", entry }));
+  if (view.before !== undefined) items.unshift({ kind: "earlier" });
+  return { conversation: view.conversation, docs: view.docs, items };
+};
+
+const showView = (runtime: Runtime, conversationId: number, view: ConversationView): void => {
+  runtime.views.set(conversationId, view);
+  dispatch(runtime, { type: "view", conversationId, view: transcriptView(view) });
+};
+
+const sendFrame = (runtime: Runtime, command: ClientCommand): boolean => {
+  const socket = runtime.socket;
+  if (socket === undefined || !runtime.open) {
+    dispatch(runtime, { type: "error", message: "The session is not connected" });
+    return false;
+  }
+  dispatch(runtime, { type: "clear-error" });
+  socket.send(JSON.stringify(command));
+  return true;
+};
+
+const sendRetriable = (
+  runtime: Runtime,
+  command: RetriableCommand,
+  complete?: (accepted: boolean) => void,
+): boolean => {
+  runtime.outbox.enqueue(command, complete);
+  if (sendFrame(runtime, command)) return true;
+  runtime.outbox.cancel(command.requestId);
+  return false;
+};
+
+/** One frame of the session socket, as usePiSession's message listener handles it. */
+const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void => {
+  if (typeof data !== "string") {
+    runtime.terminal = true;
+    runtime.failureMessage = "Server sent a binary protocol frame.";
+    socket.close(3000, "Binary protocol frame");
+    return;
+  }
+  let parsed;
+  try {
+    parsed = parseServerEventEnvelope(data);
+  } catch {
+    runtime.terminal = true;
+    runtime.failureMessage = "Server sent an invalid protocol frame.";
+    socket.close(3000, "Invalid protocol frame");
+    return;
+  }
+  if (parsed.type === "conversation.view") {
+    showView(runtime, parsed.conversationId, parsed.view);
+    return;
+  }
+  if (parsed.type === "conversation.ops") {
+    const view = runtime.views.get(parsed.conversationId);
+    if (view !== undefined)
+      showView(runtime, parsed.conversationId, applyImmutable(view, parsed.ops));
+    return;
+  }
+  // Pages of earlier entries are the next slice's.
+  if (parsed.type === "command.result" && parsed.command === "conversation.entries") return;
+  if (
+    parsed.type === "error" &&
+    (parsed.error.code === "invalid_message" ||
+      parsed.error.code === "invalid_command" ||
+      parsed.error.code === "frame_too_large")
   ) {
-    runtime.view = applyImmutable(runtime.view as never, event.ops);
-  } else return;
-  runtime.entries = entriesOf(runtime.view as { entries: unknown[] });
+    runtime.terminal = true;
+    runtime.failureMessage = parsed.error.message;
+  }
+  dispatch(runtime, { type: "event", event: parsed });
+  if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
+    runtime.conversationOpened = true;
+    const desired = runtime.selectedConversation;
+    const conversations = parsed.session.conversations;
+    const conversationId = conversations.some(({ id }) => id === desired)
+      ? desired
+      : (conversations.find(({ id }) => id === ROOT_CONVERSATION_ID)?.id ?? conversations[0]?.id);
+    if (conversationId !== undefined) {
+      runtime.selectedConversation = conversationId;
+      if (conversationId !== ROOT_CONVERSATION_ID) {
+        dispatch(runtime, { type: "select", conversationId });
+        socket.send(
+          JSON.stringify({
+            type: "conversation.open",
+            requestId: crypto.randomUUID(),
+            conversationId,
+          } satisfies ClientCommand),
+        );
+      }
+    }
+    // Restore the previous watch first; replayed create commands then leave the newest conversation watched.
+    runtime.outbox.replay((command) => socket.send(JSON.stringify(command)));
+  }
+  if (parsed.type === "command.result") {
+    const acknowledged = runtime.outbox.acknowledge(parsed);
+    if (
+      acknowledged !== undefined &&
+      parsed.ok &&
+      parsed.conversationId !== undefined &&
+      acknowledged.type === "conversation.create"
+    ) {
+      runtime.selectedConversation = parsed.conversationId;
+    }
+  }
+};
+
+// ---- What the contract draws.
+
+const typingLabel = (usernames: readonly string[]): string => {
+  if (usernames.length === 1) return `${usernames[0]} is typing…`;
+  if (usernames.length === 2) return `${usernames[0]}, ${usernames[1]} are typing…`;
+  return usernames.length > 2 ? "Many are typing…" : "";
+};
+
+// The workspace's labels; work items name conversations in the next slice.
+const conversationLabel = ({ id, parent, owner }: ConversationSummary): string => {
+  if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
+  if (owner !== undefined) return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
+  if (parent !== undefined) return `Fork (id: ${id}, from: ${parent.at})`;
+  return `Conversation (id: ${id})`;
+};
+
+const compactionLabel = (compactions: ConversationSnapshot["compactions"]): string =>
+  compactions.length === 0
+    ? ""
+    : compactions.some(({ blocking }) => blocking)
+      ? "Compacting context before responding…"
+      : "Compacting context in the background…";
+
+const connectionOf = (runtime: Runtime): string =>
+  runtime.terminal
+    ? "failed"
+    : runtime.state.status === "connected"
+      ? "live"
+      : runtime.lost
+        ? "offline"
+        : "connecting";
+
+const emptyLive = (status: string): Result<"follow"> => ({
+  status,
+  retryMs: 0,
+  error: "",
+  conversations: [],
+  active: 0,
+  loaded: false,
+  entries: [],
+  earlier: false,
+  gaps: 0,
+  responding: false,
+  liveText: "",
+  retrying: "",
+  compacting: "",
+  failure: "",
+  typing: "",
+});
+
+const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
+  if (runtime === undefined) return emptyLive("connecting");
+  const state = runtime.state;
+  const active =
+    state.activeConversationId === undefined
+      ? undefined
+      : state.snapshots[state.activeConversationId];
+  return {
+    status: connectionOf(runtime),
+    retryMs: retryDelay(runtime.failures),
+    error: state.error ?? "",
+    conversations: state.conversations.map((conversation) => ({
+      id: conversation.id,
+      label: conversationLabel(conversation),
+    })),
+    active: state.activeConversationId ?? 0,
+    loaded: active !== undefined,
+    // Tool results and tool-only assistant turns are the next slice's; the reducer keeps them in `entries`.
+    entries: (active?.entries ?? []).flatMap((entry) =>
+      entry.role === "tool" || entry.text === ""
+        ? []
+        : [{ id: entry.id, role: entry.role, text: entry.text }],
+    ),
+    earlier: active?.earlier ?? false,
+    gaps: active?.gaps.length ?? 0,
+    responding: active?.live != null,
+    liveText: active?.live?.text ?? "",
+    retrying: active?.live?.retry?.error ?? "",
+    compacting: compactionLabel(active?.compactions ?? []),
+    failure:
+      active?.failure === undefined
+        ? ""
+        : `${active.failure.kind} failed: ${active.failure.message}`,
+    typing: typingLabel(active?.typing ?? []),
+  };
+};
+
+const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
+
+const follow = (
+  id: string,
+  token: string,
+  username: string,
+  attempt: number,
+  deepLink: string,
+): Promise<Result<"follow">> => {
+  // The conversation a link names is opened with the session's first snapshot, when it is a whole number.
+  const linked = /^\d+$/.test(deepLink) ? Number(deepLink) : 0;
+  let runtime = runtimes.get(id);
+  if (runtime === undefined) {
+    runtime = newRuntime(linked > 0 ? linked : ROOT_CONVERSATION_ID);
+    runtimes.set(id, runtime);
+  }
+  const current = runtime;
+  const query = new URLSearchParams({ username });
+  // The browser's socket cannot set headers, so the device token rides in the query.
+  if (token !== "") query.set("token", token);
+  // A WebSocket is a fetch of a ws: URL with exactStream, opened synchronously.
+  return fetch(`${SOCKET}/api/sessions/${encodeURIComponent(id)}?${query.toString()}`, {
+    exactStream(event, socket) {
+      if (event.type === "open") {
+        // A newer attempt supersedes an older one.
+        current.generation = attempt;
+        current.socket = socket;
+        current.open = true;
+        current.lost = false;
+        current.failures = 0;
+        current.conversationOpened = false;
+        dispatch(current, { type: "connection", status: "connected" });
+        dispatch(current, { type: "clear-error" });
+        return snapshotOf(current);
+      }
+      if (attempt < current.generation) return snapshotOf(current);
+      if (event.type === "message" && socket !== undefined) {
+        receive(current, socket, event.data);
+        return snapshotOf(current);
+      }
+      if (event.type === "close" || event.type === "error") {
+        const wasOpen = current.open;
+        current.open = false;
+        if (event.type === "close" && terminalProtocolClose(event.code ?? 0)) {
+          current.terminal = true;
+          const reason = event.reason ?? "";
+          if (current.failureMessage === DEFAULT_FAILURE && reason.length > 0) {
+            current.failureMessage = reason;
+          }
+        }
+        if (current.terminal) {
+          current.outbox.clear();
+          dispatch(current, { type: "connection", status: "failed" });
+          dispatch(current, { type: "error", message: current.failureMessage });
+        } else {
+          if (!current.lost || wasOpen) current.failures += 1;
+          current.lost = true;
+          dispatch(current, { type: "connection", status: "connecting" });
+        }
+        return snapshotOf(current);
+      }
+      return snapshotOf(current);
+    },
+  });
 };
 
 const sources: Sources = {
   listSessions: ([token]) => listSessions(token),
   createSession: ([token]) => createSession(token),
-  // A WebSocket is a fetch of a ws: URL with exactStream, opened synchronously. The browser's socket cannot set
-  // headers, so the device token rides in the query.
-  follow: ([id, token, attempt]) =>
-    fetch(
-      `${AGENT.replace(/^http/, "ws")}/api/sessions/${encodeURIComponent(id)}${token === "" ? "" : `?token=${encodeURIComponent(token)}`}`,
-      {
-        exactStream(event) {
-          if (event.type === "open") {
-            const runtime: Runtime = { view: undefined, entries: [], error: "", status: "live" };
-            runtimes.set(`${id}:${attempt}`, runtime);
-            return live(runtime, "live");
-          }
-          const runtime = runtimes.get(`${id}:${attempt}`);
-          if (event.type === "message" && typeof event.data === "string" && runtime !== undefined) {
-            try {
-              apply(runtime, event.data);
-            } catch {
-              runtime.error = "The server sent a frame this client cannot read.";
-            }
-            return live(runtime, "live");
-          }
-          if (event.type === "close" || event.type === "error") {
-            if (runtime !== undefined) runtime.status = "offline";
-            return live(runtime, "offline");
-          }
-          return live(runtime, runtime?.status ?? "connecting");
+  loadIdentity: ([token]) => loadIdentity(token),
+  normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
+  follow: ([id, token, username, attempt, deepLink]) =>
+    follow(id, token, username, attempt, deepLink),
+  // Answers once the server acknowledges the prompt (command.result), as usePiSession's submitPrompt does.
+  submitPrompt: ([id, conversationId, content]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    if (content.trim().length === 0) {
+      dispatch(runtime, { type: "error", message: "A prompt must contain text" });
+      return ack(false, "A prompt must contain text");
+    }
+    if (content.length > MAX_PROMPT_CHARACTERS) {
+      const message = `A prompt cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`;
+      dispatch(runtime, { type: "error", message });
+      return ack(false, message);
+    }
+    if (runtime.outbox.has("prompt.submit"))
+      return ack(false, "A prompt submission is already pending");
+    return new Promise((resolve) => {
+      const accepted = (ok: boolean): void =>
+        resolve(ack(ok, ok ? "" : (runtime.state.error ?? "")));
+      sendRetriable(
+        runtime,
+        {
+          type: "prompt.submit",
+          requestId: crypto.randomUUID(),
+          conversationId,
+          content,
         },
-      },
-    ),
+        accepted,
+      );
+    });
+  },
+  setTyping: ([id, conversationId, typing]) => {
+    const runtime = runtimes.get(id);
+    if (runtime?.socket !== undefined && runtime.open) {
+      runtime.socket.send(
+        JSON.stringify({
+          type: "presence.typing",
+          conversationId,
+          typing,
+        } satisfies ClientCommand),
+      );
+    }
+    return ack(true);
+  },
+  openConversation: ([id, conversationId]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    runtime.selectedConversation = conversationId;
+    dispatch(runtime, { type: "select", conversationId });
+    const sent = sendFrame(runtime, {
+      type: "conversation.open",
+      requestId: crypto.randomUUID(),
+      conversationId,
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  createConversation: ([id]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const sent = sendRetriable(runtime, {
+      type: "conversation.create",
+      requestId: crypto.randomUUID(),
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  // Leaving a session releases its runtime; Exact closes the socket itself when the stream is let go.
+  leave: ([id]) => {
+    const runtime = runtimes.get(id);
+    if (runtime !== undefined) {
+      runtime.outbox.clear();
+      runtimes.delete(id);
+    }
+    return ack(true);
+  },
 };
 
 export const answer: Answer = (source, args, store, storage, native) =>

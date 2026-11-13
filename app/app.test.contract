@@ -1,5 +1,10 @@
-test "the landing lists the sessions, most recent first"
+// Each test starts from empty app storage. The fixture server (server/fixture.ts) signs the person in as kim; a test
+// that changes it, or reads what a client sent, puts it back to its defaults (reset) first or at its end.
+
+test "the landing lists the sessions, the most recently used first"
   clock data
+  expect state list.sessions.0.id == "s-alpha"
+  expect state list.sessions.1.id == "s-beta"
   expect text "session-s-alpha" == "Alpha work"
   expect text "session-s-beta" == "Beta work"
   expect tree missing "token-screen"
@@ -8,26 +13,26 @@ test "creating a session opens it"
   tap "create"
   clock data
   expect state openId == "s-new"
-  expect tree has "connection"
+  clock until state live.status == "live" within 15000
+  expect tree missing "connection"
 
 test "a session shows its transcript from a snapshot and one streamed event"
   at "/sessions/s-alpha"
-  clock until state live.status == "live" within 15000
   clock until state live.entries.2.text == "Streamed reply." within 15000
   expect text "text-2" == "Hello agent"
   expect text "role-2" == "user"
   expect text "text-3" == "Hello, I am here."
   expect text "text-4" == "Streamed reply."
-  expect text "connection" == "live"
+  expect tree missing "connection"
 
-test "the connection reads offline when the socket closes"
+test "the connection reads offline when the socket closes, and the transcript stays"
   at "/sessions/s-closing"
   clock until state live.status == "offline" within 15000
   expect text "connection" == "offline"
   expect text "text-3" == "Hello, I am here."
 
 test "a refused request asks for a device token and keeps the one entered"
-  request POST "/test/mode" {"auth": true}
+  request POST "/test/mode" {"reset": true, "identity": "kim", "auth": true}
   reload
   clock data
   expect tree has "token-screen"
@@ -46,3 +51,133 @@ test "a refused request asks for a device token and keeps the one entered"
   tap "session-s-alpha"
   clock until state live.entries.2.text == "Streamed reply." within 15000
   request POST "/test/mode" {"auth": false}
+
+test "streamed partial text shows first, then the committed message replaces it"
+  at "/sessions/s-stream"
+  clock until state live.liveText == "Working on it" within 15000
+  expect text "live-text" == "Working on it"
+  expect text "text-2" == "Run the work"
+  request POST "/test/finish"
+  clock until state live.entries.1.text == "Work finished." within 15000
+  expect text "text-4" == "Work finished."
+  expect tree missing "live-message"
+
+test "a failed run shows the reason the reducer gives"
+  at "/sessions/s-failed"
+  clock until state live.failure == "Run failed: The model request failed: quota exceeded" within 15000
+  expect text "failure" == "Run failed: The model request failed: quota exceeded"
+
+test "a submitted prompt is sent, shown as the user's message, and clears the composer"
+  at "/sessions/s-alpha"
+  clock until state live.entries.2.text == "Streamed reply." within 15000
+  expect disabled "send"
+  request POST "/test/mode" {"reset": true}
+  type "composer" "Please review the change"
+  request GET "/test/typing/true"
+  expect enabled "send"
+  tap "send"
+  clock until state live.entries.3.text == "Please review the change" within 15000
+  expect text "role-101" == "user"
+  expect text "text-101" == "Please review the change"
+  expect text "composer" == ""
+  expect disabled "send"
+
+test "a command the server refuses shows its error and keeps the draft"
+  at "/sessions/s-alpha"
+  clock until state live.status == "live" within 15000
+  type "composer" "fail"
+  tap "send"
+  clock until state live.error == "The agent is busy." within 15000
+  expect text "live-error" == "The agent is busy."
+  expect text "composer" == "fail"
+
+test "offline disables sending, and reconnecting restores it"
+  at "/sessions/s-alpha"
+  clock until state live.status == "live" within 15000
+  expect tree missing "connection"
+  expect enabled "composer"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  expect text "connection" == "offline"
+  expect disabled "composer"
+  expect disabled "send"
+  expect disabled "new-conversation"
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  expect tree missing "connection"
+  expect enabled "composer"
+  expect text "text-3" == "Hello, I am here."
+  request POST "/test/mode" {"reset": true}
+
+test "another person typing shows who"
+  at "/sessions/s-alpha"
+  clock until state live.status == "live" within 15000
+  expect tree missing "typing"
+  request POST "/test/typing" {"usernames": ["ada"]}
+  clock until state live.typing == "ada is typing…" within 15000
+  expect text "typing" == "ada is typing…"
+  request POST "/test/typing" {"usernames": []}
+  clock until state live.typing == "" within 15000
+  expect tree missing "typing"
+
+test "opening a conversation and creating one switch the transcript"
+  at "/sessions/s-multi"
+  clock until state live.status == "live" within 15000
+  expect state live.active == 1
+  expect text "text-2" == "Hello agent"
+  tap "conversation-2"
+  clock until state live.active == 2 within 15000
+  expect text "text-2" == "Question in the second conversation"
+  tap "new-conversation"
+  clock until state live.active == 3 within 15000
+  expect tree has "empty"
+  expect tree has "conversation-3"
+  tap "conversation-1"
+  clock until state live.active == 1 within 15000
+  expect text "text-2" == "Hello agent"
+
+test "a link to a conversation opens it"
+  at "/sessions/s-multi?conversation=2"
+  clock until state live.active == 2 within 15000
+  expect text "text-3" == "Answer in the second conversation"
+
+test "a person who is not signed in is asked for a name, which is kept"
+  clock data
+  request POST "/test/mode" {"reset": true, "identity": ""}
+  tap "session-s-alpha"
+  clock data
+  expect tree has "name-screen"
+  expect tree missing "composer"
+  tap "name-save"
+  clock data
+  expect text "name-error" == "Enter a display name"
+  type "name-input" "  Kim   Lee "
+  tap "name-save"
+  clock until state live.status == "live" within 15000
+  expect tree missing "name-screen"
+  expect state username == "Kim Lee"
+  request GET "/test/username/Kim%20Lee"
+  reload
+  clock until state live.status == "live" within 15000
+  expect tree missing "name-screen"
+  expect state username == "Kim Lee"
+  request POST "/test/mode" {"reset": true}
+
+test "a signed-in person joins under their own name without being asked"
+  clock data
+  request POST "/test/mode" {"reset": true, "identity": "ada"}
+  tap "session-s-alpha"
+  clock until state live.status == "live" within 15000
+  expect tree missing "name-screen"
+  request GET "/test/username/ada"
+  request POST "/test/mode" {"reset": true}
+
+test "leaving a session closes its socket"
+  at "/sessions/s-alpha"
+  clock until state live.status == "live" within 15000
+  request GET "/test/sockets/1"
+  back
+  clock data
+  clock +2000
+  request GET "/test/sockets/0"
