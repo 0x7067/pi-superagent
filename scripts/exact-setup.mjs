@@ -5,7 +5,15 @@
 //                the marker is reused untouched; a partial or wrong-commit one is redone.
 //   EXACT set:   only verifies that the checkout's HEAD is that commit, and prints EXACT.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +33,13 @@ const run = (command, args, options = {}) => {
   const result = spawnSync(command, args, {
     stdio: ["ignore", 2, 2],
     ...options,
-    env: { ...process.env, PATH: toolPath, EXACT_FEEDBACK: "0", GIT_TERMINAL_PROMPT: "0", ...options.env },
+    env: {
+      ...process.env,
+      PATH: toolPath,
+      EXACT_FEEDBACK: "0",
+      GIT_TERMINAL_PROMPT: "0",
+      ...options.env,
+    },
   });
   if (result.status !== 0) fail(`${command} ${args.join(" ")} failed`);
 };
@@ -68,7 +82,8 @@ if (head(dir) !== pin) {
   // Fetch into a staging directory of its own and move it into place when complete, so a git process orphaned by a
   // killed earlier run can never write into this run's checkout.
   for (const entry of readdirSync(root))
-    if (entry.startsWith(".exact.tmp-")) rmSync(resolve(root, entry), { recursive: true, force: true });
+    if (entry.startsWith(".exact.tmp-"))
+      rmSync(resolve(root, entry), { recursive: true, force: true });
   const stage = resolve(root, `.exact.tmp-${process.pid}`);
   mkdirSync(stage);
   run("git", ["init", "--quiet", stage]);
@@ -79,7 +94,9 @@ if (head(dir) !== pin) {
   if (head(dir) !== pin) fail(`fetched commit is not ${pin}`);
 }
 // Exact's own setup installs Rust, wasm tools and Chromium; it is idempotent, so an interrupted run is redone.
-console.error("exact-setup: running Exact's setup (Rust, wasm tools, Chromium; minutes on a cold machine)");
+console.error(
+  "exact-setup: running Exact's setup (Rust, wasm tools, Chromium; minutes on a cold machine)",
+);
 run("bun", ["scripts/exact.mjs", "setup"], { cwd: dir });
 writeFileSync(marker, `${pin}\n`);
 console.error("exact-setup: done");
