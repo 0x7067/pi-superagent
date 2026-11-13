@@ -1,0 +1,32 @@
+{
+  "$schema": "../.exact/scripts/app.schema.json",
+  "name": "pi-superagent",
+  "short_name": "pi-superagent",
+  "id": "sh.pi-superagent.app",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "id": "sh.pi-superagent.app",
+    "name": "pi-superagent"
+  },
+  "host": {
+    "web": {}
+  },
+  "deploy": {
+    "store": {
+      "web": "0"
+    }
+  },
+  "env": ["AGENT_URL"],
+  "commands": {
+    "server": ["bun", "server/fixture.ts"]
+  },
+  "server": {
+    "database": false
+  },
+  "typescript": {
+    "sources": {
+      "shared": "../src"
+    }
+  }
+}

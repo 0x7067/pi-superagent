@@ -1,0 +1,48 @@
+test "the landing lists the sessions, most recent first"
+  clock data
+  expect text "session-s-alpha" == "Alpha work"
+  expect text "session-s-beta" == "Beta work"
+  expect tree missing "token-screen"
+
+test "creating a session opens it"
+  tap "create"
+  clock data
+  expect state openId == "s-new"
+  expect tree has "connection"
+
+test "a session shows its transcript from a snapshot and one streamed event"
+  at "/sessions/s-alpha"
+  clock until state live.status == "live" within 15000
+  clock until state live.entries.2.text == "Streamed reply." within 15000
+  expect text "text-2" == "Hello agent"
+  expect text "role-2" == "user"
+  expect text "text-3" == "Hello, I am here."
+  expect text "text-4" == "Streamed reply."
+  expect text "connection" == "live"
+
+test "the connection reads offline when the socket closes"
+  at "/sessions/s-closing"
+  clock until state live.status == "offline" within 15000
+  expect text "connection" == "offline"
+  expect text "text-3" == "Hello, I am here."
+
+test "a refused request asks for a device token and keeps the one entered"
+  request POST "/test/mode" {"auth": true}
+  reload
+  clock data
+  expect tree has "token-screen"
+  type "token-input" "pst_wrong"
+  tap "token-save"
+  clock data
+  expect text "token-hint" == "That token was refused. Paste a new one."
+  type "token-input" "pst_fixture"
+  tap "token-save"
+  clock data
+  expect text "session-s-alpha" == "Alpha work"
+  reload
+  clock data
+  expect text "session-s-beta" == "Beta work"
+  expect state token == "pst_fixture"
+  tap "session-s-alpha"
+  clock until state live.entries.2.text == "Streamed reply." within 15000
+  request POST "/test/mode" {"auth": false}

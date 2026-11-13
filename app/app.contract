@@ -1,0 +1,104 @@
+// pi-superagent: the sessions list, one session followed live, and the device-token sign-in.
+// app.ts answers what it asks for: the sessions API, and the session socket through the shared reducer.
+shape Session
+  id: string
+  title: string
+
+shape SessionList
+  unauthorized: bool
+  error: string
+  sessions: Session[]
+
+shape Created
+  ok: bool
+  id: string
+  error: string
+
+shape Message
+  id: number
+  role: string
+  text: string
+
+shape Live
+  status: string
+  error: string
+  entries: Message[]
+
+routes nav
+  sessions "/"
+    session "/sessions/:id"
+
+component App
+  // The device token: kept across launches, sent as a bearer header and in the socket's query.
+  state token = "" persist
+  state draft = ""
+  state attempt = 0
+  state createError = ""
+  resource list = listSessions(token) as shape SessionList else empty()
+  mutation created as shape Created refreshes list then afterCreate
+  derive openId = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => e.params.id, case none => "" }
+  derive needsToken = not pending(list) and list.unauthorized
+  resource live = follow(openId, token, attempt) when openId != "" and not pending(list) and not list.unauthorized as shape Live else empty()
+  derive connection = openId == "" ? "" : (live.status == "" ? "connecting" : live.status)
+
+  task reconnect mount
+    every(5000, retry)
+
+  action retry
+    if openId != "" and live.status == "offline"
+      attempt = attempt + 1
+  action editDraft(v: string)
+    draft = v
+  action saveToken
+    if draft.trim() != ""
+      token = draft.trim()
+      draft = ""
+  action create
+    if not pending(created)
+      send created = createSession(token)
+  action afterCreate
+    createError = match created { case some(r) => r.error, case none => "" }
+    if match created { case some(r) => r.ok, case none => false }
+      nav = go(nav, path("session", match created { case some(r) => r.id, case none => "" }))
+  action follow(url: string)
+    nav = go(nav, url)
+
+  view
+    main testId="root" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%"
+      if needsToken
+        column position="absolute" inset=0 display="flex" flex-direction="column" padding=16 gap=12 testId="token-screen"
+          text "Sign in" role="heading" aria-level=1
+          text (token == "" ? "Paste a device token to continue." : "That token was refused. Paste a new one.") testId="token-hint"
+          input value=draft input=editDraft submit=saveToken placeholder="Device token" type="password" testId="token-input"
+          button press=saveToken buttonStyle="filled" testId="token-save"
+            text "Save"
+      else
+        for e in stack(nav) key=e.id
+          if e.name == "sessions"
+            column navigationKey=`${e.id}` navigationScroll="session-list" position="absolute" inset=0 display="flex" flex-direction="column"
+              header display="flex" align-items="center"
+                text "Sessions" role="heading" aria-level=1 flex=1
+                button press=create aria-label="New session" testId="create"
+                  image "symbol:add"
+              scroll id="session-list" flex=1 min-height=0 padding=16
+                column gap=12
+                  if createError != ""
+                    text createError color="-exact-system-red" testId="create-error"
+                  if list.error != ""
+                    text list.error color="-exact-system-red" testId="list-error"
+                  for s in list.sessions key=s.id
+                    link href=path("session", s.id) testId=`session-${s.id}`
+                      text s.title
+          if e.name == "session"
+            column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"
+              header display="flex" align-items="center"
+                text "Session" role="heading" aria-level=1 flex=1
+                text connection testId="connection"
+              scroll id="transcript" flex=1 min-height=0 padding=16
+                column gap=12
+                  if live.error != ""
+                    text live.error color="-exact-system-red" testId="live-error"
+                  for m in live.entries key=m.id
+                    column gap=2 testId=`message-${m.id}`
+                      text m.role color="-exact-secondary-label" testId=`role-${m.id}`
+                      text m.text testId=`text-${m.id}`
