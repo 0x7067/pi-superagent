@@ -98,19 +98,37 @@ const titleOf = (session: { id: string; title?: unknown }): string =>
     ? session.title
     : `Session ${session.id.slice(0, 8)}`;
 
+/** A request that was answered by a redirect: a browser gives a `manual` one as an opaque redirect, with status 0. */
+const redirected = (response: Response): boolean =>
+  response.status === 0 || (response.status >= 300 && response.status < 400);
+
 const listSessions = async (token: string): Promise<Result<"listSessions">> => {
-  const response = await fetch(`${AGENT}/api/sessions`, {
-    headers: authorized(token),
-    redirect: "error",
+  // A failed or redirected list is never an empty one: the person is told, and gets a way on.
+  const failure = (signin: boolean): Result<"listSessions"> => ({
+    unauthorized: false,
+    signin,
+    error: signin ? "" : "Could not load sessions.",
+    sessions: [],
   });
-  if (response.status === 401) return { unauthorized: true, error: "", sessions: [] };
-  if (!response.ok)
-    return {
-      unauthorized: false,
-      error: `The session list failed (${response.status}).`,
-      sessions: [],
-    };
-  const body: unknown = await response.json();
+  let response: Response;
+  try {
+    // A redirect is not followed: Cloudflare Access answers one when the cookie expired, and the bearer token is not sent on.
+    response = await fetch(`${AGENT}/api/sessions`, {
+      headers: authorized(token),
+      redirect: "manual",
+    });
+  } catch {
+    return failure(false);
+  }
+  if (redirected(response)) return failure(true);
+  if (response.status === 401) return { ...failure(false), unauthorized: true, error: "" };
+  if (!response.ok) return failure(false);
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return failure(false);
+  }
   const listed =
     typeof body === "object" && body !== null && "sessions" in body && Array.isArray(body.sessions)
       ? body.sessions
@@ -126,7 +144,7 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
         ]
       : [],
   );
-  return { unauthorized: false, error: "", sessions };
+  return { unauthorized: false, signin: false, error: "", sessions };
 };
 
 const createSession = async (token: string): Promise<Result<"createSession">> => {
@@ -635,6 +653,7 @@ const sources: Sources = {
   listSessions: ([token]) => listSessions(token),
   createSession: ([token]) => createSession(token),
   loadIdentity: ([token]) => loadIdentity(token),
+  retryList: () => ack(true),
   // A socket that stayed open for 5 s starts the backoff over (partysocket's minUptime); one that dropped sooner does not.
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);

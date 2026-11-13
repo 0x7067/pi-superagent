@@ -5,8 +5,11 @@ shape Session
   id: string
   title: string
 
+// unauthorized is a 401: the device token is missing or refused. signin is a redirect, which Cloudflare Access answers
+// when the cookie has expired: the sign-in could not be confirmed. error is any other failure, in words ("" when none).
 shape SessionList
   unauthorized: bool
+  signin: bool
   error: string
   sessions: Session[]
 
@@ -177,6 +180,7 @@ component App
   state stalled = false
   state stallMs = 0
   resource list = listSessions(token) as shape SessionList else empty()
+  mutation again as shape Ack refreshes list
   mutation created as shape Created refreshes list then afterCreate
   mutation named as shape Name then afterName
   mutation submitted as shape Ack then afterSubmit
@@ -195,17 +199,19 @@ component App
   derive deviceToken = mintHidden ? "" : match minted { case some(r) => r.token, case none => "" }
   derive mintError = match minted { case some(r) => r.error, case none => "" }
   derive needsToken = not pending(list) and list.unauthorized
-  resource identity = loadIdentity(token) when openId != "" and not needsToken as shape Identity else empty()
+  derive needsSignin = not pending(list) and list.signin
+  derive blocked = needsToken or needsSignin
+  resource identity = loadIdentity(token) when openId != "" and not blocked as shape Identity else empty()
   derive who = username != "" ? username : identity.name
-  derive askName = openId != "" and username == "" and not needsToken and not pending(identity) and identity.name == ""
+  derive askName = openId != "" and username == "" and not blocked and not pending(identity) and identity.name == ""
   // The instant of this launch tells which entries are of today; it never changes while the app runs, and it is passed after `with` so a launch does not count it among what identifies the session.
   resource time = exactTime() as shape Time
-  resource live = follow(openId, token, who, attempt, deepLink, time.utcOffset) with time.epochAtZero when openId != "" and who != "" and not pending(list) and not list.unauthorized and not pending(time) as shape Live else empty()
+  resource live = follow(openId, token, who, attempt, deepLink, time.utcOffset) with time.epochAtZero when openId != "" and who != "" and not pending(list) and not list.unauthorized and not list.signin and not pending(time) as shape Live else empty()
   derive waiting = live.status == "" or live.status == "connecting"
   // Offline, or an attempt given up that nothing has answered since.
   derive down = openId != "" and (live.status == "offline" or (stalled and waiting))
   derive connection = openId == "" ? "" : (down ? "offline" : (live.status == "" ? "connecting" : live.status))
-  derive trying = openId != "" and who != "" and not pending(list) and not needsToken and not pending(time) and not stalled and (waiting or pending(live))
+  derive trying = openId != "" and who != "" and not pending(list) and not blocked and not pending(time) and not stalled and (waiting or pending(live))
   derive canSend = live.status == "live" and live.active != 0
 
   // A lost connection is tried again at the pace the client gives (it backs off), a tick at a time.
@@ -243,6 +249,10 @@ component App
     waited = 0
   action confirmOpen
     send confirmed = confirmOpen(openId, attempt)
+  action reloadPage
+    reload()
+  action retryList
+    send again = retryList()
   action syncOpen
     if previousOpen != "" and previousOpen != openId
       send left = leave(previousOpen)
@@ -339,10 +349,14 @@ component App
 
   view
     main testId="root" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%"
-      if needsToken
+      if blocked
         column position="absolute" inset=0 display="flex" flex-direction="column" padding=16 gap=12 testId="token-screen"
           text "Sign in" role="heading" aria-level=1
-          text (token == "" ? "Paste a device token to continue." : "That token was refused. Paste a new one.") testId="token-hint"
+          if needsSignin
+            text "Your sign-in could not be confirmed." testId="signin-hint"
+            button press=reloadPage buttonStyle="bordered" testId="signin-reload"
+              text "Reload"
+          text (needsSignin ? "Or paste a device token." : (token == "" ? "Paste a device token to continue." : "That token was refused. Paste a new one.")) testId="token-hint"
           input value=tokenDraft input=editTokenDraft submit=saveToken placeholder="Device token" type="password" testId="token-input"
           button press=saveToken buttonStyle="filled" testId="token-save"
             text "Save"
@@ -360,6 +374,8 @@ component App
                     text createError color="-exact-system-red" testId="create-error"
                   if list.error != ""
                     text list.error color="-exact-system-red" testId="list-error"
+                    button press=retryList buttonStyle="bordered" testId="list-retry"
+                      text "Retry"
                   for s in list.sessions key=s.id
                     link href=path("session", s.id) testId=`session-${s.id}`
                       text s.title

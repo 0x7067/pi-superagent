@@ -753,3 +753,29 @@ test "with no token stored the sessions request and the socket carry no bearer t
   clock until state live.status == "live" within 15000
   expect state token == ""
   request GET "/test/credentials/0"
+
+test "an Access redirect on the sessions request says the sign-in could not be confirmed, and offers a reload and a device token"
+  request POST "/test/mode" {"reset": true, "sessions": "redirect"}
+  reload
+  clock data
+  expect text "signin-hint" == "Your sign-in could not be confirmed."
+  expect tree has "signin-reload"
+  expect tree has "token-input"
+  expect tree missing "session-s-alpha"
+  request POST "/test/mode" {"sessions": "ok"}
+  tap "signin-reload"
+  clock data
+  expect text "session-s-alpha" == "Alpha work"
+  expect tree missing "signin-hint"
+
+test "a failed sessions request says so and can be tried again"
+  request POST "/test/mode" {"reset": true, "sessions": "broken"}
+  reload
+  clock data
+  expect text "list-error" == "Could not load sessions."
+  expect tree missing "session-s-alpha"
+  request POST "/test/mode" {"sessions": "ok"}
+  tap "list-retry"
+  clock data
+  expect tree missing "list-error"
+  expect text "session-s-alpha" == "Alpha work"
