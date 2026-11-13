@@ -55,16 +55,40 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - id: pin
         run: echo "sha=$(tr -d '[:space:]' < app/EXACT_COMMIT)" >> "$GITHUB_OUTPUT"
-      # Exact's setup installs Rust 1.97.0 (pinned by its rust-toolchain.toml), wasm tools and Chromium into these.
-      - uses: actions/cache@v4
+      # The cache archive is written next to the toolchains on the runner's disk, and the first run ran out of space
+      # saving it ("No space left on device"). These preinstalled toolchains are not used here.
+      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+      # Exact's setup installs Rust 1.97.0 (pinned by its rust-toolchain.toml), the wasm tools and Chromium into these;
+      # the web tests build their wasm modules into ~/.cache/exact. Incremental build state is large and not worth
+      # saving; cargo rebuilds only what changed without it.
+      - id: exact-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             .exact
+            !.exact/target/debug/incremental
             ~/.cargo
+            !~/.cargo/registry/src
             ~/.rustup
+            !~/.rustup/toolchains/stable-*
             ~/.cache/ms-playwright
+            ~/.cache/exact
           key: exact-${{ runner.os }}-${{ steps.pin.outputs.sha }}
       - run: pnpm app:test
       - run: pnpm app:build
         env:
           AGENT_URL: https://agent.example.com
+      # A separate save step, so a failed test run still saves the toolchains it installed.
+      - if: always() && steps.exact-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .exact
+            !.exact/target/debug/incremental
+            ~/.cargo
+            !~/.cargo/registry/src
+            ~/.rustup
+            !~/.rustup/toolchains/stable-*
+            ~/.cache/ms-playwright
+            ~/.cache/exact
+          key: exact-${{ runner.os }}-${{ steps.pin.outputs.sha }}
