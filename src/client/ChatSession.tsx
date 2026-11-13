@@ -105,6 +105,7 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
       .filter((item) => item.status !== "proposed")
       .map((item) => [item.conversationId, item]),
   );
+  const needsYou = session.workItems.filter((item) => item.status === "needs-human");
   const startProposal = async (issue: number): Promise<void> => {
     if (ROOT_CONVERSATION_ID !== session.activeConversationId) {
       session.openConversation(ROOT_CONVERSATION_ID);
@@ -302,9 +303,18 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
           <p className="participant-name">
             Joining as <strong>{username}</strong>
           </p>
-          <p className="connection-status" role="status">
+          <p className="connection-status" role="status" data-state={session.status}>
             {statusLabel[session.status]}
           </p>
+          {needsYou.length === 0 ? null : (
+            <a
+              className="master-caution"
+              href={`?conversation=${needsYou[0].conversationId}`}
+              onClick={(event) => followConversationLink(event, needsYou[0].conversationId)}
+            >
+              Needs you <b>{String(needsYou.length).padStart(2, "0")}</b>
+            </a>
+          )}
         </header>
 
         {session.error === undefined ? null : (
@@ -332,13 +342,18 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
                       aria-current={conversation.id === activeConversationId ? "page" : undefined}
                       onClick={(event) => followConversationLink(event, conversation.id)}
                     >
-                      {conversationLabel(
-                        conversation,
-                        workItems.get(conversation.id),
-                        workItems.size > 0,
-                      )}
+                      <span className="strip-callsign">
+                        {workItems.get(conversation.id)?.id ?? conversation.id}
+                      </span>{" "}
+                      <span className="strip-title">
+                        {conversationLabel(
+                          conversation,
+                          workItems.get(conversation.id),
+                          workItems.size > 0,
+                        )}
+                      </span>{" "}
+                      <WorkItemStatus workItem={workItems.get(conversation.id)} />
                     </a>
-                    <WorkItemStatus workItem={workItems.get(conversation.id)} />
                   </li>
                 ))}
               </ul>
