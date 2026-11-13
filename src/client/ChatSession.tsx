@@ -106,11 +106,16 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
       .filter((item) => item.status !== "proposed")
       .map((item) => [item.conversationId, item]),
   );
-  const startProposal = async (issue: number): Promise<void> => {
+  const startProposal = async (proposal: { id: string; issue?: number }): Promise<void> => {
     if (ROOT_CONVERSATION_ID !== session.activeConversationId) {
       session.openConversation(ROOT_CONVERSATION_ID);
     }
-    await session.submitPrompt(ROOT_CONVERSATION_ID, `Start work on issue #${issue}.`);
+    await session.submitPrompt(
+      ROOT_CONVERSATION_ID,
+      proposal.issue === undefined
+        ? `Start the work proposed from Slack, reference ${proposal.id}.`
+        : `Start work on issue #${proposal.issue}.`,
+    );
   };
   const activeWorkItem =
     activeConversationId === undefined ? undefined : workItems.get(activeConversationId);
@@ -353,15 +358,13 @@ export function ChatSession({ sessionId, username, useSession = usePiSession }: 
               {proposals.map((proposal) => (
                 <li key={proposal.id}>
                   <strong>
-                    #{proposal.issue} {proposal.title}
+                    {proposal.issue === undefined ? "Slack" : `#${proposal.issue}`} {proposal.title}
                   </strong>
                   <p>{proposal.plan}</p>
                   <button
                     type="button"
-                    disabled={!isConnected || proposal.issue === undefined}
-                    onClick={() =>
-                      proposal.issue === undefined ? undefined : void startProposal(proposal.issue)
-                    }
+                    disabled={!isConnected}
+                    onClick={() => void startProposal(proposal)}
                   >
                     Start
                   </button>

@@ -30,12 +30,26 @@ export type SuperagentConfig = {
   readonly sandbox: SandboxKind;
   /** Assess each new issue and record, without acting or writing anywhere, whether the agent could take it. */
   readonly triage: boolean;
+  /** Slack as a second message source; absent when the file has no `slack` key. */
+  readonly slack?: { readonly users: Readonly<Record<string, string>> };
 };
 
 export class ConfigError extends Error {}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Maps Slack user ids to lowercase GitHub logins; entries whose login is not text are dropped. */
+const slackConfig = (value: unknown): { readonly users: Readonly<Record<string, string>> } => {
+  const users = isRecord(value) && isRecord(value.users) ? value.users : {};
+  return {
+    users: Object.fromEntries(
+      Object.entries(users).flatMap(([id, login]) =>
+        typeof login === "string" && login.trim() !== "" ? [[id, login.trim().toLowerCase()]] : [],
+      ),
+    ),
+  };
+};
 
 /** Validates the parsed file; every later use trusts the result. */
 export function normalizeConfig(raw: unknown): SuperagentConfig {
@@ -80,7 +94,14 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     dryRun: config.dryRun === true || config.dryRun === "true",
     sandbox,
     triage: config.triage === true || config.triage === "true",
+    ...(config.slack === undefined ? {} : { slack: slackConfig(config.slack) }),
   };
+}
+
+/** The GitHub login the team mapped to a Slack user id; `undefined` when it is not mapped. */
+export function slackLogin(config: SuperagentConfig, slackUser: string): string | undefined {
+  const users = config.slack?.users;
+  return users !== undefined && Object.hasOwn(users, slackUser) ? users[slackUser] : undefined;
 }
 
 export function parseConfig(text: string): SuperagentConfig {
