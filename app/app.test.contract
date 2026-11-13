@@ -466,3 +466,94 @@ test "a running turn shows the Assistant title and the retry in progress"
   expect text "live-title" == "Assistant"
   expect text "live-text" == "Thinking"
   expect text "live-retry" == "Retrying: rate limited"
+
+test "work items name the conversations by issue and title, with a badge for each status"
+  at "/sessions/s-work"
+  clock until state live.conversations.length == 7 within 15000
+  expect state live.conversations.0.label == "Chat"
+  expect state live.conversations.1.label == "#12 Fix login"
+  expect state live.conversations.2.label == "#13 Add search"
+  expect state live.conversations.3.label == "#14 Write docs"
+  expect state live.conversations.4.label == "#15 Billing bug"
+  expect state live.conversations.5.label == "Tidy the chat"
+  expect state live.conversations.6.label == "#16 Old idea"
+  expect tree missing "status-1"
+  expect text "status-2" == "Running"
+  expect text "status-3" == "Queued"
+  expect text "status-4" == "Done"
+  expect text "status-5" == "Needs you"
+  expect text "status-6" == "Failed"
+  expect text "status-7" == "Closed"
+
+test "a session with no work items takes no space for them and keeps its labels"
+  at "/sessions/s-multi"
+  clock until state live.status == "live" within 15000
+  expect state live.conversations.0.label == "Main conversation (id: 1)"
+  expect tree missing "attention"
+  expect tree missing "proposals"
+  expect tree missing "item-status"
+  expect tree missing "status-1"
+
+test "the active work item's detail line links its issue and pull request and tells its grant"
+  at "/sessions/s-work?conversation=2"
+  clock until state live.active == 2 within 15000
+  expect text "item-status" == "Running"
+  expect text "item-issue" == "Issue #12"
+  expect state live.itemIssueUrl == "https://github.com/acme/web/issues/12"
+  expect text "item-pr" == "Pull request"
+  expect state live.itemPrUrl == "https://github.com/acme/web/pull/40"
+  expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
+  tap "conversation-3"
+  clock until state live.active == 3 within 15000
+  expect text "item-status" == "Queued"
+  expect tree missing "item-pr"
+  expect tree missing "item-grant"
+  tap "conversation-6"
+  clock until state live.active == 6 within 15000
+  expect text "item-status" == "Failed"
+  expect tree missing "item-issue"
+  tap "conversation-1"
+  clock until state live.active == 1 within 15000
+  expect tree missing "item-status"
+
+test "what needs a person comes first: the item that needs them, then the proposals"
+  at "/sessions/s-work"
+  clock until state live.conversations.length == 7 within 15000
+  expect state live.attention.length == 1
+  expect text "attention-5" == "#15 Billing bug"
+  expect text "proposals-heading" == "Proposed"
+  expect text "proposal-title-17" == "#17 Rate limit"
+  expect text "proposal-plan-17" == "Add a limiter to the API."
+  expect text "proposal-title-s-1" == "Slack Slack idea"
+  expect text "proposal-plan-s-1" == "Look into the report."
+  tap "attention-5"
+  clock until state live.active == 5 within 15000
+  expect text "item-grant" == "Proposed by triage, approved by ada on Slack"
+
+test "starting a proposal opens the main conversation and asks it to start the work"
+  at "/sessions/s-work?conversation=3"
+  clock until state live.active == 3 within 15000
+  tap "start-17"
+  clock until state live.active == 1 within 15000
+  request GET "/test/opened/1"
+  clock until state live.entries.length == 3 within 15000
+  request GET "/test/prompt/1/Start%20work%20on%20issue%20%2317."
+  tap "start-s-1"
+  clock until state live.entries.length == 4 within 15000
+  request GET "/test/prompt/1/Start%20the%20work%20proposed%20from%20Slack%2C%20reference%20s-1."
+
+test "a work item update moves what needed a person away, and a lost connection disables Start"
+  at "/sessions/s-work"
+  clock until state live.attention.length == 1 within 15000
+  request POST "/test/work" {"phase": "later"}
+  clock until state live.attention.length == 0 within 15000
+  expect tree missing "attention"
+  expect tree missing "proposals"
+  expect text "status-5" == "Running"
+  request POST "/test/work" {"phase": "first"}
+  clock until state live.proposals.length == 2 within 15000
+  expect enabled "start-17"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  expect disabled "start-17"
+  request POST "/test/mode" {"reset": true}

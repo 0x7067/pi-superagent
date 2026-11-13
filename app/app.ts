@@ -13,6 +13,15 @@ import {
 } from "./shared/client/session-state.ts";
 import { splitParagraphs, transcriptRows } from "./shared/client/transcript-rows.ts";
 import { TranscriptWindow, type TranscriptGap } from "./shared/client/transcript-window.ts";
+import {
+  WORK_STATUS_LABEL,
+  conversationLabel,
+  itemsByConversation,
+  proposalHeading,
+  proposalsOf,
+  startPrompt,
+  workItemDetail,
+} from "./shared/client/work-items.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
   MAX_ENTRY_PAGE,
@@ -20,7 +29,6 @@ import {
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
   type ClientCommand,
-  type ConversationSummary,
 } from "./shared/protocol.ts";
 import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
 
@@ -375,14 +383,6 @@ const typingLabel = (usernames: readonly string[]): string => {
   return usernames.length > 2 ? "Many are typing…" : "";
 };
 
-// The workspace's labels; work items name conversations in the next slice.
-const conversationLabel = ({ id, parent, owner }: ConversationSummary): string => {
-  if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
-  if (owner !== undefined) return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
-  if (parent !== undefined) return `Fork (id: ${id}, from: ${parent.at})`;
-  return `Conversation (id: ${id})`;
-};
-
 const compactionLabel = (compactions: ConversationSnapshot["compactions"]): string =>
   compactions.length === 0
     ? ""
@@ -417,6 +417,13 @@ const emptyLive = (status: string): Result<"follow"> => ({
   compacting: "",
   failure: "",
   typing: "",
+  attention: [],
+  proposals: [],
+  itemStatus: "",
+  itemIssue: "",
+  itemIssueUrl: "",
+  itemPrUrl: "",
+  itemGrant: "",
 });
 
 /**
@@ -460,6 +467,9 @@ const messagesOf = (
   return { messages, gapEnd: gaps[next]?.after ?? 0 };
 };
 
+const statusOf = (item: { status: keyof typeof WORK_STATUS_LABEL } | undefined): string =>
+  item === undefined ? "" : WORK_STATUS_LABEL[item.status];
+
 const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   if (runtime === undefined) return emptyLive("connecting");
   const state = runtime.state;
@@ -468,13 +478,17 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       ? undefined
       : state.snapshots[state.activeConversationId];
   const { messages, gapEnd } = messagesOf(active, runtime.launched);
+  const items = itemsByConversation(state.workItems);
+  const activeItem = items.get(state.activeConversationId ?? 0);
+  const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
   return {
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
     error: state.error ?? "",
     conversations: state.conversations.map((conversation) => ({
       id: conversation.id,
-      label: conversationLabel(conversation),
+      label: conversationLabel(conversation, items.get(conversation.id), items.size > 0),
+      status: statusOf(items.get(conversation.id)),
     })),
     active: state.activeConversationId ?? 0,
     loaded: active !== undefined,
@@ -495,6 +509,24 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
         ? ""
         : `${active.failure.kind} failed: ${active.failure.message}`,
     typing: typingLabel(active?.typing ?? []),
+    // What waits for a person: the items that need them, in the order the session lists them.
+    attention: state.workItems
+      .filter((item) => item.status === "needs-human")
+      .map((item) => ({
+        conversationId: item.conversationId,
+        label: conversationLabel({ id: item.conversationId }, item, true),
+      })),
+    proposals: proposalsOf(state.workItems).map((proposal) => ({
+      id: proposal.id,
+      heading: proposalHeading(proposal),
+      plan: proposal.plan ?? "",
+      prompt: startPrompt(proposal),
+    })),
+    itemStatus: detail?.status ?? "",
+    itemIssue: detail?.issue ?? "",
+    itemIssueUrl: detail?.issueUrl ?? "",
+    itemPrUrl: detail?.prUrl ?? "",
+    itemGrant: detail?.grant ?? "",
   };
 };
 

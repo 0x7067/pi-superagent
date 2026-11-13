@@ -18,6 +18,11 @@
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
+// Work items: s-work holds a main conversation and six work items (queued, running, done, needs-human, failed, closed), two
+// proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends session.work-items in which the
+// needs-human item runs and the proposals are gone ("first" sends the first list again).
+//   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
+//   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 const PORT = Number(process.env.PORT ?? 4801);
@@ -27,6 +32,8 @@ const defaults = { auth: false, identity: "kim", offline: false, deaf: false, to
 const mode = { ...defaults };
 let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
+let lastPrompt: string | undefined;
+let lastOpened: number | undefined;
 const received = new Map<string, number>();
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
 const connections = new Map<string, number>();
@@ -297,23 +304,82 @@ const range = (from: number, to: number): unknown[] =>
   Array.from({ length: to - from + 1 }, (_, index) => stored(from + index));
 
 const conversationsOf = (id: string): { id: number }[] =>
-  id === "s-multi" ? [{ id: 1 }, { id: 2 }] : [{ id: 1 }];
+  id === "s-multi"
+    ? [{ id: 1 }, { id: 2 }]
+    : id === "s-work"
+      ? [1, 2, 3, 4, 5, 6, 7].map((conversation) => ({ id: conversation }))
+      : [{ id: 1 }];
 
-/** Appends one entry to the view the socket holds of a conversation, as the server's operations do. */
-const append = (socket: Socket, conversationId: number, entry: unknown): void => {
-  const at = socket.data.entries.get(conversationId) ?? 0;
-  socket.data.entries.set(conversationId, at + 1);
-  send(socket, {
-    type: "conversation.ops",
-    conversationId,
-    ops: [["p", ["entries"], at, 0, [entry]]],
-  });
-};
+const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
+const workItems = (phase: "first" | "later"): unknown[] => [
+  {
+    id: "12",
+    conversationId: 2,
+    issue: 12,
+    title: "Fix login",
+    repo: "acme/web",
+    status: "running",
+    prUrl: "https://github.com/acme/web/pull/40",
+    grant,
+  },
+  {
+    id: "13",
+    conversationId: 3,
+    issue: 13,
+    title: "Add search",
+    repo: "acme/web",
+    status: "queued",
+  },
+  {
+    id: "14",
+    conversationId: 4,
+    issue: 14,
+    title: "Write docs",
+    repo: "acme/web",
+    status: "done",
+    prUrl: "https://github.com/acme/web/pull/41",
+  },
+  {
+    id: "15",
+    conversationId: 5,
+    issue: 15,
+    title: "Billing bug",
+    repo: "acme/web",
+    status: phase === "first" ? "needs-human" : "running",
+    grant: { source: "slack", by: "ada", strength: "inferred", allowedBy: "allow" },
+  },
+  { id: "c6", conversationId: 6, title: "Tidy the chat", repo: "acme/web", status: "failed" },
+  { id: "16", conversationId: 7, issue: 16, title: "Old idea", repo: "acme/web", status: "closed" },
+  ...(phase === "first"
+    ? [
+        {
+          id: "17",
+          conversationId: 1,
+          issue: 17,
+          title: "Rate limit",
+          repo: "acme/web",
+          status: "proposed",
+          plan: "Add a limiter to the API.",
+        },
+        {
+          id: "s-1",
+          conversationId: 1,
+          title: "Slack idea",
+          repo: "acme/web",
+          status: "proposed",
+          plan: "Look into the report.",
+        },
+      ]
+    : []),
+];
 
 const connect = (socket: Socket): void => {
   send(socket, {
     type: "session.snapshot",
-    session: { conversations: conversationsOf(socket.data.id) },
+    session: {
+      conversations: conversationsOf(socket.data.id),
+      ...(socket.data.id === "s-work" ? { workItems: workItems("first") } : {}),
+    },
   });
   send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
   // Session s-alpha streams one more answer once connected.
@@ -346,6 +412,7 @@ const handle = (socket: Socket, raw: string): void => {
       page: { items, ...(ordered.length > items.length ? { next: { more: true } } : {}) },
     });
   } else if (command.type === "conversation.open") {
+    lastOpened = command.conversationId;
     send(socket, {
       type: "conversation.view",
       conversationId: command.conversationId,
@@ -366,6 +433,7 @@ const handle = (socket: Socket, raw: string): void => {
       });
       return;
     }
+    lastPrompt = `${command.conversationId}/${command.content}`;
     socket.data.next += 1;
     append(
       socket,
@@ -399,6 +467,8 @@ const server = Bun.serve<Data>({
               lastTyping = undefined;
               usernames.clear();
               received.clear();
+              lastPrompt = undefined;
+              lastOpened = undefined;
               connections.clear();
             }
             if (body.deaf !== undefined) mode.deaf = body.deaf;
@@ -431,6 +501,23 @@ const server = Bun.serve<Data>({
         });
       }
       return json({ ok: true });
+    }
+    if (url.pathname === "/test/work" && request.method === "POST") {
+      return request.json().then((body: { phase: "first" | "later" }) => {
+        for (const socket of sockets)
+          send(socket, { type: "session.work-items", workItems: workItems(body.phase) });
+        return json({ ok: true });
+      });
+    }
+    const prompted = /^\/test\/prompt\/(.+)$/.exec(url.pathname);
+    if (prompted !== null && request.method === "GET") {
+      const holds = lastPrompt === decodeURIComponent(prompted[1]!);
+      return json({ holds }, holds ? 200 : 409);
+    }
+    const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);
+    if (opened !== null && request.method === "GET") {
+      const holds = lastOpened === Number(opened[1]);
+      return json({ holds }, holds ? 200 : 409);
     }
     const count = /^\/test\/received\/([^/]+)\/(\d+)$/.exec(url.pathname);
     if (count !== null && request.method === "GET") {
