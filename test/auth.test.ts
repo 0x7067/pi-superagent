@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { authorize, type Fetch } from "../src/auth.ts";
+import { env as bindings } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index.ts";
+import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS, type Fetch } from "../src/auth.ts";
 
 const TEAM = "team.cloudflareaccess.com";
 const AUD = "aud-tag";
@@ -145,5 +147,183 @@ describe("chat API authorization", () => {
       ok: false,
       reason: "authentication required",
     });
+  });
+});
+
+const PERSON_SECRET = "person-secret";
+const NOW_SECONDS = NOW / 1000;
+const refused = { ok: false, reason: "authentication required" };
+
+/** Signs a payload the way a device token does, so a test can shape the claims. */
+async function signedPersonToken(secret: string, claims: object): Promise<string> {
+  const payload = encode(claims);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
+  return `pst_${payload}.${encode(mac)}`;
+}
+
+describe("per-person tokens", () => {
+  it("accepts a device token as a bearer header or a socket query, with its email", async () => {
+    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
+    const env = { PERSON_TOKEN_SECRET: PERSON_SECRET };
+    const alice = { ok: true, via: "person", email: "alice@example.com" };
+    expect(
+      await authorize(request({ Authorization: `Bearer ${token}` }), env, { now: NOW }),
+    ).toEqual(alice);
+    expect(await authorize(request({}, `?token=${token}`), env, { now: NOW })).toEqual(alice);
+  });
+
+  it("refuses a device token from its expiry on, and accepts it the second before", async () => {
+    const { token, expiresAt } = await issuePersonToken(
+      PERSON_SECRET,
+      "alice@example.com",
+      NOW_SECONDS,
+    );
+    const env = { PERSON_TOKEN_SECRET: PERSON_SECRET };
+    const headers = { Authorization: `Bearer ${token}` };
+    expect(expiresAt).toBe(NOW_SECONDS + PERSON_TOKEN_TTL_SECONDS);
+    expect(await authorize(request(headers), env, { now: (expiresAt - 1) * 1000 })).toEqual({
+      ok: true,
+      via: "person",
+      email: "alice@example.com",
+    });
+    expect(await authorize(request(headers), env, { now: expiresAt * 1000 })).toEqual(refused);
+  });
+
+  it("refuses a device token signed with another secret", async () => {
+    const { token } = await issuePersonToken("other-secret", "alice@example.com", NOW_SECONDS);
+    expect(
+      await authorize(
+        request({ Authorization: `Bearer ${token}` }),
+        { PERSON_TOKEN_SECRET: PERSON_SECRET },
+        { now: NOW },
+      ),
+    ).toEqual(refused);
+  });
+
+  it("refuses a device token whose payload was changed under its signature", async () => {
+    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
+    const signature = token.split(".")[1]!;
+    const forged = `pst_${encode({
+      email: "mallory@example.com",
+      exp: NOW_SECONDS + PERSON_TOKEN_TTL_SECONDS,
+    })}.${signature}`;
+    expect(
+      await authorize(
+        request({ Authorization: `Bearer ${forged}` }),
+        { PERSON_TOKEN_SECRET: PERSON_SECRET },
+        { now: NOW },
+      ),
+    ).toEqual(refused);
+  });
+
+  it("refuses malformed device tokens, including a signed payload without an expiry", async () => {
+    const env = { PERSON_TOKEN_SECRET: PERSON_SECRET };
+    const values = [
+      "pst_",
+      "pst_abc",
+      "pst_abc.def",
+      await signedPersonToken(PERSON_SECRET, { email: "alice@example.com" }),
+    ];
+    for (const value of values) {
+      expect(
+        await authorize(request({ Authorization: `Bearer ${value}` }), env, { now: NOW }),
+      ).toEqual(refused);
+    }
+  });
+
+  it("refuses every device token while the secret is empty or missing", async () => {
+    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
+    const headers = { Authorization: `Bearer ${token}` };
+    expect(await authorize(request(headers), { PERSON_TOKEN_SECRET: "" }, { now: NOW })).toEqual(
+      refused,
+    );
+    expect(await authorize(request(headers), {}, { now: NOW })).toEqual(refused);
+  });
+
+  it("still accepts the admin token while person tokens are enabled", async () => {
+    const env = { ADMIN_TOKEN: "s3cret", PERSON_TOKEN_SECRET: PERSON_SECRET };
+    expect(await authorize(request({ Authorization: "Bearer s3cret" }), env, { now: NOW })).toEqual(
+      { ok: true, via: "token" },
+    );
+  });
+});
+
+describe("POST /api/tokens", () => {
+  const served = {
+    ...bindings,
+    AUTH: "",
+    ACCESS_TEAM_DOMAIN: TEAM,
+    ACCESS_AUD: AUD,
+    ADMIN_TOKEN: "s3cret",
+    PERSON_TOKEN_SECRET: PERSON_SECRET,
+  };
+  const mint = (headers: Record<string, string>, env: object = served) =>
+    worker.fetch(
+      new Request("https://agent.example/api/tokens", { method: "POST", headers }),
+      env as Parameters<typeof worker.fetch>[1],
+    );
+
+  /** An Access assertion for `alice@example.com`, with the team's keys served to the Worker. */
+  async function accessCaller(): Promise<Record<string, string>> {
+    const { sign, certs } = await accessIssuer();
+    vi.stubGlobal("fetch", certs);
+    const assertion = await sign({
+      iss: `https://${TEAM}`,
+      aud: [AUD],
+      exp: NOW_SECONDS + 60,
+      email: "alice@example.com",
+    });
+    return { "Cf-Access-Jwt-Assertion": assertion };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("mints a device token for the Access caller, which authorize then accepts", async () => {
+    const response = await mint(await accessCaller());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const body: { token: string; expiresAt: number } = await response.json();
+    expect(body.expiresAt).toBe(NOW_SECONDS + PERSON_TOKEN_TTL_SECONDS);
+    expect(
+      await authorize(
+        request({ Authorization: `Bearer ${body.token}` }),
+        { PERSON_TOKEN_SECRET: PERSON_SECRET },
+        { now: NOW },
+      ),
+    ).toEqual({ ok: true, via: "person", email: "alice@example.com" });
+  });
+
+  it("refuses a device token caller, so a token cannot renew itself", async () => {
+    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
+    const response = await mint({ Authorization: `Bearer ${token}` });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: "Only a signed-in person can create a device token",
+    });
+  });
+
+  it("refuses the admin token caller", async () => {
+    const response = await mint({ Authorization: "Bearer s3cret" });
+    expect(response.status).toBe(403);
+  });
+
+  it("answers 404 while the secret is empty", async () => {
+    const response = await mint(await accessCaller(), { ...served, PERSON_TOKEN_SECRET: "" });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Device tokens are not enabled" });
   });
 });
