@@ -6,7 +6,8 @@ Start an item by an issue comment from an allow-listed author, then one from the
 gh issue comment "$ISSUE" --repo "$GITHUB_REPO" --body "@$BOT_LOGIN please fix this"
 ```
 
-In the chat (Access signed in, or `?token=$ADMIN_TOKEN`), ask the agent to start work on a request of your own.
+In the chat (Access signed in on production; on the verify copy `?token=` with a device token, see
+[device-tokens.md](device-tokens.md)), ask the agent to start work on a request of your own.
 
 Open each item in the web UI (`/sessions/repo`) and read the line under the item's status.
 
