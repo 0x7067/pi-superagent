@@ -745,3 +745,11 @@ test "leaving a session that is retrying starts no new attempt"
   clock +20000
   request GET "/test/sockets/0"
   request POST "/test/mode" {"reset": true}
+
+test "with no token stored the sessions request and the socket carry no bearer token"
+  clock data
+  request POST "/test/mode" {"reset": true}
+  tap "session-s-alpha"
+  clock until state live.status == "live" within 15000
+  expect state token == ""
+  request GET "/test/credentials/0"
