@@ -118,7 +118,8 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
   if (redirected(response)) return failure(true);
   if (response.status === 401) return { ...failure(false), unauthorized: true, error: "" };
   // No repository is served: the Worker lists none (or answers 404), which is not a failure.
-  if (response.status === 404) return { unauthorized: false, signin: false, error: "", sessions: [] };
+  if (response.status === 404)
+    return { unauthorized: false, signin: false, error: "", sessions: [] };
   if (!response.ok) return failure(false);
   let body: unknown;
   try {
@@ -446,14 +447,6 @@ const emptyLive = (status: string): Result<"follow"> => ({
   scheduled: [],
 });
 
-/** How long a tool ran or a turn took, in words: "0.8s", "3.2s", "1m 4s"; "" when it is not known. */
-const spanOf = (ms: number): string => {
-  if (!(ms > 0)) return "";
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  const seconds = Math.round(ms / 1000);
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-};
-
 /** Tools that hand a message to a worker: shown as one quiet line, not as machine work. */
 const RELAY_TOOLS: ReadonlySet<string> = new Set(["work_item_message", "subagent_message"]);
 
@@ -516,22 +509,16 @@ const messagesOf = (
     }
     const relays: string[] = [];
     const tools: Result<"follow">["entries"][number]["tools"] = [];
-    let boundary = row.at;
-    let end = 0;
     for (const execution of row.executions) {
       const { time: _time, ...rest } = execution;
       const args = recordOf(execution.args);
-      if (RELAY_TOOLS.has(execution.name)) {
+      // A relay that failed is a failed tool: it names the tool and shows its error, not a delivery.
+      if (RELAY_TOOLS.has(execution.name) && execution.status !== "failed") {
         const id = typeof args.id === "string" ? args.id : "";
         const item = workItems.find((candidate) => candidate.id === id);
         const target = execution.name === "work_item_message" ? "worker" : "subagent";
         relays.push(item === undefined ? target : `${target} · ${item.title}`);
         continue;
-      }
-      const ms = execution.at !== 0 && boundary !== 0 ? execution.at - boundary : 0;
-      if (execution.at !== 0) {
-        boundary = execution.at;
-        end = execution.at;
       }
       const reason = firstLine(execution.paragraphs[0] ?? execution.diagnostics[0]?.message ?? "");
       tools.push({
@@ -539,7 +526,6 @@ const messagesOf = (
         paragraphs: [...execution.paragraphs],
         diagnostics: [...execution.diagnostics],
         summary: summaryOf(args),
-        span: spanOf(ms),
         reason: execution.status === "failed" ? reason : "",
       });
     }
@@ -560,7 +546,6 @@ const messagesOf = (
       tools,
       relays,
       toolsLabel: tools.length === 0 ? "" : `${running ? "Using" : "Used"} ${tools.length} ${noun}`,
-      toolsSpan: spanOf(end !== 0 && row.at !== 0 ? end - row.at : 0),
       at: row.at,
       showTime,
       timeIso: row.timeIso,
@@ -866,8 +851,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       depth: row.depth,
       kind: row.kind,
       status: row.sleep === undefined ? row.status : "Sleeping until",
-      group:
-        row.sleep !== undefined || row.status.startsWith("Waiting") ? "waiting" : "running",
+      group: row.sleep !== undefined || row.status.startsWith("Waiting") ? "waiting" : "running",
       wakeAt: row.sleep?.until ?? 0,
       after: row.sleep === undefined ? "" : ` · ${row.sleep.phase}`,
       blocked: row.blocked,
@@ -885,6 +869,9 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     })),
   };
 };
+
+/** The error of a location that names no conversation the server could be asked for. */
+const BAD_LINK = "not a conversation";
 
 const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
 
@@ -1037,10 +1024,11 @@ const sources: Sources = {
   },
   // A conversation the location names: its id is the location's text.
   openRoutedConversation: ([id, routed]) => {
-    const conversationId = Number(routed);
+    const conversationId = conversationFromLink(routed);
     const runtime = runtimes.get(id);
-    if (runtime === undefined || !Number.isInteger(conversationId))
-      return ack(false, "The session is not connected");
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    // An id the server would refuse by closing the socket is never sent: the main conversation stays open and the view names it.
+    if (conversationId === undefined) return ack(false, BAD_LINK);
     runtime.selectedConversation = conversationId;
     dispatch(runtime, { type: "select", conversationId });
     const sent = sendFrame(runtime, {

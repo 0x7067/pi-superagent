@@ -16,16 +16,13 @@
       "window": {
         "width": 1100,
         "height": 760,
-        "minWidth": 900,
+        "minWidth": 640,
         "minHeight": 560
       }
     },
     "ios": {
       "minimumOS": "17.0",
-      "deviceFamily": [
-        "iphone",
-        "ipad"
-      ]
+      "deviceFamily": ["iphone", "ipad"]
     }
   },
   "deploy": {
@@ -35,15 +32,9 @@
       "ios": "0"
     }
   },
-  "env": [
-    "AGENT_URL",
-    "AGENT_SOCKET_URL"
-  ],
+  "env": ["AGENT_URL", "AGENT_SOCKET_URL"],
   "commands": {
-    "server": [
-      "bun",
-      "server/fixture.ts"
-    ]
+    "server": ["bun", "server/fixture.ts"]
   },
   "server": {
     "database": false

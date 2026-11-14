@@ -67,8 +67,9 @@ One chat per repository, and what waits for a person comes first. Everything els
 
 - The agent writes plain prose with no name and no box. People are bubbles: the person on the right, teammates on
   the left under their name.
-- Machine work folds to one line ("Used 4 tools, 3.2s"). A failure names the tool and the error in red, with a mark,
-  without opening anything. Open, the line is a timeline: each step with its command and duration.
+- Machine work folds to one line ("Used 4 tools"). A failure names the tool and the error in red, with a mark,
+  without opening anything. Open, the line is a timeline: each step with its command and the first line of its
+  output. A duration appears only when the Worker reports a real one.
 - A message handed to a worker is one quiet line ("Messaged worker, Free the runner's disk").
 
 ### Colour

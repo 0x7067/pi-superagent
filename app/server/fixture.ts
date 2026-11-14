@@ -188,13 +188,13 @@ const send = (socket: Socket, value: unknown): void => socket.send(JSON.stringif
 const view = (socket: Socket, conversationId: number): unknown => {
   let entries: unknown[] =
     conversationId === 2
-        ? [
-            user(2, 2, "Question in the second conversation"),
-            assistant(3, 2, "Answer in the second conversation"),
-          ]
-        : conversationId > 2
-          ? []
-          : [user(2, 1, "Hello agent"), assistant(3, 1, "Hello, I am here.")];
+      ? [
+          user(2, 2, "Question in the second conversation"),
+          assistant(3, 2, "Answer in the second conversation"),
+        ]
+      : conversationId > 2
+        ? []
+        : [user(2, 1, "Hello agent"), assistant(3, 1, "Hello, I am here.")];
   const docs: Record<string, unknown> = {};
   if (socket.data.id === "s-stream" && conversationId === 1) {
     entries = [user(2, 1, "Run the work")];
@@ -307,6 +307,13 @@ const view = (socket: Socket, conversationId: number): unknown => {
         { id: "m1", name: "work_item_message", arguments: { id: "20", message: "Bump it" } },
       ]),
       resulting(5, { id: "m1", name: "work_item_message" }, "Queued."),
+      // A message the tool refused: the subagent had already finished.
+      requesting(6, "Telling the subagent.", [
+        { id: "m2", name: "subagent_message", arguments: { id: "gone", message: "Stop" } },
+      ]),
+      resulting(7, { id: "m2", name: "subagent_message" }, "No running subagent named gone", {
+        isError: true,
+      }),
     ];
   }
   if (socket.data.id === "s-shot" && conversationId === 1) {
@@ -325,11 +332,19 @@ const view = (socket: Socket, conversationId: number): unknown => {
         "**What happened**\n\nThe sandbox image export needs about 9 GB. The runner starts with 14 GB free, and two earlier layers were still cached, so the export step in `deploy.yml` ran out of room.",
       ),
       requesting(7, "", [
-        { id: "m1", name: "work_item_message", arguments: { id: "12", message: "Free the runner's disk" } },
+        {
+          id: "m1",
+          name: "work_item_message",
+          arguments: { id: "12", message: "Free the runner's disk" },
+        },
       ]),
       resulting(8, { id: "m1", name: "work_item_message" }, "Queued."),
       user(9, 1, "[lena]\nI can take the review after lunch."),
-      assistant(10, 1, "The worker has the fix and has opened pull request #35. Issue #17 proposes one more change, and it needs your go-ahead."),
+      assistant(
+        10,
+        1,
+        "The worker has the fix and has opened pull request #35. Issue #17 proposes one more change, and it needs your go-ahead.",
+      ),
     ];
   }
   if (socket.data.id === "s-shot" && conversationId === 2) {
@@ -343,9 +358,15 @@ const view = (socket: Socket, conversationId: number): unknown => {
       ]),
       resulting(4, { id: "w1", name: "shell" }, "overlay 72G 61G 11G 85%"),
       resulting(5, { id: "w2", name: "edit" }, "+9 -1"),
-      resulting(6, { id: "w3", name: "shell" }, "the workflow is disabled on this branch", { isError: true }),
+      resulting(6, { id: "w3", name: "shell" }, "the workflow is disabled on this branch", {
+        isError: true,
+      }),
       resulting(7, { id: "w4", name: "shell" }, "https://github.com/acme/web/pull/35"),
-      assistant(8, 2, "The export now starts with 25 GB free. The pull request is open and its checks pass."),
+      assistant(
+        8,
+        2,
+        "The export now starts with 25 GB free. The pull request is open and its checks pass.",
+      ),
     ];
   }
   if (socket.data.id === "s-dupe" && conversationId === 1) {
@@ -510,16 +531,62 @@ const workItems = (phase: "first" | "later"): unknown[] => [
 ];
 /** s-quiet: one work item that runs, and nothing that waits for a person. */
 const quietItems = (): unknown[] => [
-  { id: "20", conversationId: 2, issue: 20, title: "Bump deps", repo: "acme/web", status: "running" },
+  {
+    id: "20",
+    conversationId: 2,
+    issue: 20,
+    title: "Bump deps",
+    repo: "acme/web",
+    status: "running",
+  },
 ];
 
 /** s-shot: two things wait (a proposal, a pull request), one runs, one is paused, one is done. */
 const shotItems = (): unknown[] => [
-  { id: "12", conversationId: 2, issue: 12, title: "Free the runner's disk", repo: "acme/web", status: "done", prUrl: "https://github.com/acme/web/pull/35", prReady: true },
-  { id: "21", conversationId: 3, issue: 21, title: "Load earlier messages", repo: "acme/web", status: "running" },
-  { id: "22", conversationId: 4, title: "Slack triage rule", repo: "acme/web", status: "queued", held: true },
-  { id: "23", conversationId: 5, issue: 23, title: "Tidy the docs", repo: "acme/web", status: "done", prUrl: "https://github.com/acme/web/pull/30" },
-  { id: "17", conversationId: 1, issue: 17, title: "Add retry to deploy", repo: "acme/web", status: "proposed", plan: "Retry the deploy step once." },
+  {
+    id: "12",
+    conversationId: 2,
+    issue: 12,
+    title: "Free the runner's disk",
+    repo: "acme/web",
+    status: "done",
+    prUrl: "https://github.com/acme/web/pull/35",
+    prReady: true,
+  },
+  {
+    id: "21",
+    conversationId: 3,
+    issue: 21,
+    title: "Load earlier messages",
+    repo: "acme/web",
+    status: "running",
+  },
+  {
+    id: "22",
+    conversationId: 4,
+    title: "Slack triage rule",
+    repo: "acme/web",
+    status: "queued",
+    held: true,
+  },
+  {
+    id: "23",
+    conversationId: 5,
+    issue: 23,
+    title: "Tidy the docs",
+    repo: "acme/web",
+    status: "done",
+    prUrl: "https://github.com/acme/web/pull/30",
+  },
+  {
+    id: "17",
+    conversationId: 1,
+    issue: 17,
+    title: "Add retry to deploy",
+    repo: "acme/web",
+    status: "proposed",
+    plan: "Retry the deploy step once.",
+  },
 ];
 
 /** Two scheduled instructions: one that recurs and one that happens once. */
@@ -831,7 +898,7 @@ const server = Bun.serve<Data>({
       if (mode.sessions === "broken") return json({ error: "broken" }, 500);
       return json({
         sessions: mode.served
-          ? [{ id: "repo", title: "acme/web", activeAt: 2000, url: "/sessions/repo" }]
+          ? [{ id: "repo", title: "acme/web", activeAt: 2000, url: "/chat/1" }]
           : [],
       });
     }

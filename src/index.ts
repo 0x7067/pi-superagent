@@ -3,6 +3,7 @@ import { parseEvent, REPO_SESSION_ID, repoSessionName, verifySignature } from ".
 import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
 import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
+import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 
 export { Session } from "./session.ts";
 export { LinuxSandbox } from "./sandbox/linux.ts";
@@ -107,7 +108,12 @@ export default {
         sessions = (await index.list()).filter(({ id }) => id === REPO_SESSION_ID);
       }
       return json(
-        { sessions: sessions.map((session) => ({ ...session, url: `/sessions/${session.id}` })) },
+        {
+          sessions: sessions.map((session) => ({
+            ...session,
+            url: `/chat/${ROOT_CONVERSATION_ID}`,
+          })),
+        },
         200,
       );
     }

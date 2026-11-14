@@ -287,7 +287,10 @@ export const workItemSummaries = (
         ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
         ...(item.held === true ? { held: true as const } : {}),
         // Only a finished item: a later request starts the worker again, and the pull request waits no more.
-        ...(item.prReady === true && item.status === "done" ? { prReady: true as const } : {}),
+        // An item stored before the field existed has it absent: a finished one with a pull request was waiting for review.
+        ...(item.status === "done" && (item.prReady ?? item.prUrl !== undefined)
+          ? { prReady: true as const }
+          : {}),
         ...(item.grant === undefined ? {} : { grant: item.grant }),
       }))
       .sort(
@@ -807,7 +810,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 checkpoint: {
                   phase: "reply",
                   job,
-                  status: item.prUrl === undefined ? "needs-human" : "done",
+                  status: "needs-human",
                   message: `❓ I need your input:\n\n${summary}`,
                   summary,
                 },
@@ -1120,8 +1123,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // pending would send the item back to `take` with nothing to run.
             current.pending = current.pending.filter((pending) => pending.auto !== true);
           } else delete current.held;
-          if (reply.prReady === true) current.prReady = true;
-          else delete current.prReady;
+          current.prReady = reply.prReady === true;
           if (reply.error === undefined) delete current.error;
           else current.error = reply.error;
           if (reply.summary !== undefined) current.summary = reply.summary;

@@ -322,6 +322,27 @@ test "a device token is gone once the home is left, and a new one replaces it"
   expect state minted == none
   expect state token == ""
 
+test "a device token made beside the wide window's conversation stays until the page is left"
+  at "/"
+  size 1200x800
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock settle
+  clock +5
+  expect state routed == "1"
+  tap "create-token"
+  clock data
+  expect text "device-token" == "pst_minted_1"
+  clock +1
+  clock +1
+  clock +5
+  expect state routed == "1"
+  expect text "device-token" == "pst_minted_1"
+  expect state shownToken == "pst_minted_1"
+
 test "another person typing shows who"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
@@ -394,6 +415,19 @@ test "a link naming a conversation the client does not accept opens the main one
   clock settle
   clock until state live.status == "live" within 15000
   expect state live.active == 1
+  expect text "text-2-0" == "Hello agent"
+
+test "a link naming conversation 0 opens the main one and shows its location"
+  at "/chat/0"
+  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  expect state live.active == 1
+  expect state live.status == "live"
+  expect state routed == "1"
   expect text "text-2-0" == "Hello agent"
 
 test "a person who is not signed in is asked for a name, which is kept"

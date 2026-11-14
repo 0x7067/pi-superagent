@@ -9,3 +9,27 @@ test "an issue of a repository that is no owner/name and a pull request that is 
   expect state live.itemIssueUrl == ""
   expect text "item-pr" == "Pull request"
   expect state live.itemPrUrl == ""
+
+// The Worker once published /sessions/repo, with ?conversation=<id> for a conversation: both still land on /chat/:id.
+test "the old session address lands on the main chat"
+  at "/sessions/repo"
+  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  expect state live.active == 1
+  expect state routed == "1"
+  expect text "text-2-0" == "Hello agent"
+
+test "the old session address with a conversation lands on that conversation"
+  at "/sessions/repo?conversation=2"
+  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
+  reload
+  clock settle
+  clock until state live.active == 2 within 15000
+  clock +1
+  clock +1
+  expect state routed == "2"
+  expect text "text-3-0" == "Answer in the second conversation"

@@ -39,16 +39,16 @@ test "a request shows its text, then one folded line for its calls, which opens 
   tap "fold-3"
   expect tree missing "tool-3-0"
 
-test "a step's duration is the time between the entry and its result"
+test "a step carries the time of its result and no duration, which the entries do not record"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
   reload
   clock settle
   clock until state live.entries.4.id == 8 within 15000
-  expect state live.entries.1.tools.0.span == "1m 0s"
-  expect state live.entries.1.toolsSpan == "1m 0s"
   expect state live.entries.1.tools.0.timeIso == "2023-11-14T22:17:20.000Z"
-  expect state live.entries.3.toolsSpan == ""
+  expect state live.entries.1.toolsLabel == "Used 1 tool"
+  tap "fold-3"
+  expect tree missing "tool-span-3-0"
 
 test "a failed call names its tool and its error in red without opening anything"
   at "/chat/1"
@@ -148,7 +148,7 @@ test "agent prose has no name and no box; people are bubbles, the person on the 
   request POST "/test/mode" {"reset": true, "scenario": "s-people"}
   reload
   clock settle
-  clock until state live.entries.length == 3 within 15000
+  clock until state live.entries.length == 4 within 15000
   expect text "text-2-0" == "Please pass the dependency bump on."
   expect state live.entries.0.mine == true
   expect tree missing "author-2"
@@ -163,11 +163,22 @@ test "a message handed to a worker is one quiet line, and no machine work"
   request POST "/test/mode" {"reset": true, "scenario": "s-people"}
   reload
   clock settle
-  clock until state live.entries.length == 3 within 15000
+  clock until state live.entries.length == 4 within 15000
   expect state live.entries.2.relays.0 == "worker · Bump deps"
   expect tree has "relay-4-0"
   expect tree missing "tools-4"
   expect tree missing "fold-4"
+
+test "a message the relay tool refused shows as a failed tool with its error, not as delivered"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-people"}
+  reload
+  clock settle
+  clock until state live.entries.length == 4 within 15000
+  expect state live.entries.3.relays.length == 0
+  expect tree missing "relay-6-0"
+  expect text "failed-name-6-0" == "subagent_message"
+  expect text "failed-reason-6-0" == "No running subagent named gone"
 
 test "every kind of entry carries its label and its words, with blank lines splitting paragraphs"
   at "/chat/1"

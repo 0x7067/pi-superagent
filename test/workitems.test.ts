@@ -1182,17 +1182,39 @@ describe("GitHub work items", () => {
       await dispatch(trigger({ commentId: 101, body: "@widget-bot please reconsider" }));
       await settle(harness);
 
-      // The status stays `done` while a question waits, as the item has a pull request; only a person's answer moves on.
-      expect(await item(harness)).toMatchObject({ status: "done" });
+      // A question waits for a person, so the item needs them even though it has a pull request.
+      expect(await item(harness)).toMatchObject({ status: "needs-human", prReady: false });
       expect(w.github.visible(7).at(-1)).toBe(
         "❓ I need your input:\n\nWhich spelling do you want: colour or color?",
       );
       const summary = await listed(harness);
       expect(summary).toMatchObject({
-        status: "done",
+        status: "needs-human",
         prUrl: "https://github.com/acme/widgets/pull/1",
       });
       expect(summary!.prReady).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("treats a finished item stored before prReady existed, with a pull request, as ready for review", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+      return say("Done.");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const state = structuredClone(await harness.snapshot(WorkItems, context))!;
+      expect(workItemSummaries(state)[0]).toMatchObject({ status: "done", prReady: true });
+      // The legacy shape: the field was never written.
+      delete state.items[7]!.prReady;
+      expect(workItemSummaries(state)[0]).toMatchObject({ status: "done", prReady: true });
+      delete state.items[7]!.prUrl;
+      expect(workItemSummaries(state)[0]!.prReady).toBeUndefined();
     } finally {
       await harness.close(context);
     }

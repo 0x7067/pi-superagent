@@ -44,7 +44,7 @@ shape Name
 // One tool call of an assistant entry (or a result shown alone), as src/client/transcript-rows.ts builds it. status is
 // waiting, running, completed, failed or missing, statusLabel its words; args, details and nested are pretty JSON, or ""
 // when there is none (hasArgs is false for a result without its request); paragraphs is the output. summary is what the call
-// was asked as one line, span how long it took ("" when unknown), reason the first line of why it failed ("" when it did not).
+// was asked as one line, reason the first line of why it failed ("" when it did not).
 shape Execution
   callId: string
   name: string
@@ -59,7 +59,6 @@ shape Execution
   nested: string
   diagnostics: Diagnostic[]
   summary: string
-  span: string
   reason: string
 
 shape Diagnostic
@@ -74,8 +73,8 @@ shape Queued
 // One entry of the transcript. at is when it was made, in epoch milliseconds, and timeIso as text, 0 and "" for an entry made
 // without a message; the view tells it, so the platform formats it in the viewer's zone; canFork says a fork may start from it. label is its title ("" for a tool result shown alone, which has no message of its own),
 // detail is "Tool request" for an assistant entry that only calls tools, paragraphs is text split on blank lines, and
-// tools are its tool calls with their results (a message handed to a worker is a line of relays instead). toolsLabel and
-// toolsSpan are the folded line's words. author is who a person's message names ("" when it names none) and mine says it
+// tools are its tool calls with their results (a message handed to a worker is a line of relays instead). toolsLabel is
+// the folded line's words. author is who a person's message names ("" when it names none) and mine says it
 // is this client's. gapBefore is the `after` of the gap of missing entries right before this message, or 0 when none lies there.
 shape Message
   id: number
@@ -89,7 +88,6 @@ shape Message
   tools: Execution[]
   relays: string[]
   toolsLabel: string
-  toolsSpan: string
   at: number
   showTime: bool
   timeIso: string
@@ -220,6 +218,9 @@ routes nav
   home "/"
     chat "/chat/:id"
     activity "/activity"
+    // The address the Worker used to publish for the session: /sessions/repo, with ?conversation=<id> for a conversation. It lands on
+    // the matching /chat/:id, the main chat when none is named.
+    session "/sessions/:session"
 
 component App
   // The device token: kept across launches, sent as a bearer header and in the socket's query.
@@ -256,7 +257,7 @@ component App
   mutation named as shape Name then afterName
   mutation submitted as shape Ack then afterSubmit
   mutation typed as shape Ack queue
-  mutation opened as shape Ack
+  mutation opened as shape Ack then afterOpened
   mutation made as shape Ack then afterAsked
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
@@ -266,7 +267,7 @@ component App
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
   derive openId = "repo"
-  derive routed = match stack(nav).filter(e => e.name == "chat").at(-1) { case some(e) => e.params.id, case none => "" }
+  derive routed = match stack(nav).filter(e => e.name == "chat" or e.name == "session").at(-1) { case some(e) => e.name == "chat" ? e.params.id : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation")), case none => "" }
   derive needsToken = not pending(list) and list.unauthorized
   derive needsSignin = not pending(list) and list.signin
   derive blocked = needsToken or needsSignin
@@ -332,8 +333,12 @@ component App
   // A request the server never answered must not hold the location back for long.
   task unexpecting when expecting key=`${live.active}`
     after(5000, stopExpecting)
-  // The device token shown is gone once the landing is left.
-  task leaving when shownToken != "" and top(nav).name != "home" key=`${top(nav).id}`
+  // A session address is rewritten to the conversation it names.
+  task aliasing when top(nav).name == "session" key=`${top(nav).id}`
+    after(1, alias)
+  // The device token shown is gone once the home stops being presented: on a phone when another screen is on top, never while it
+  // is the sidebar of a wide window.
+  task leaving when shownToken != "" and not wide and top(nav).name != "home" key=`${top(nav).id}`
     after(1, clearToken)
   // A person Cloudflare Access signed in keeps that name, as the React client's saveUsername(identity) does.
   // A timer rather than `change`: the stored name is an input of `identity`, and a change task may not write its own trigger's.
@@ -430,6 +435,13 @@ component App
         send typed = setTyping(openId, typingIn, false)
         typingOn = false
       send opened = openRoutedConversation(openId, routed)
+  action alias
+    if top(nav).name == "session"
+      nav = replace(nav, path("chat", routed))
+  // A location that names no conversation the server could be asked for shows the main one, and says so.
+  action afterOpened
+    if match opened { case some(r) => r.error == "not a conversation", case none => false } and live.active != 0
+      nav = replace(nav, path("chat", `${live.active}`))
   action arrive
     expecting = false
     nav = routed == "" ? push(nav, path("chat", `${live.active}`)) : replace(nav, path("chat", `${live.active}`))
@@ -648,7 +660,7 @@ component App
                           if m.role != "assistant" and m.at != 0 and m.showTime
                             Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`)
                       if m.tools.length > 0
-                        Tools(mid=m.id, tools=m.tools, label=m.toolsLabel, span=m.toolsSpan)
+                        Tools(mid=m.id, tools=m.tools, label=m.toolsLabel)
                       for r, k in m.relays key=k
                         row gap=8 align-items="center" justify-content="center" color="text.tertiary" font-size=13 testId=`relay-${m.id}-${k}`
                           Icon(kind="arrow", size=14)
@@ -796,7 +808,6 @@ component Tools
     mid: number
     tools: Execution[]
     label: string
-    span: string
   state open = false
   derive failed = tools.filter(x => x.status == "failed")
   action toggle
@@ -807,9 +818,6 @@ component Tools
         row gap=8 align-items="center" color="text.secondary" font-size=13
           Icon(kind=(open ? "chevron-down" : "chevron-right"), size=12)
           text label
-          if span != ""
-            text "·" color="text.tertiary"
-            text span font-family="Ioskeley Mono" color="text.tertiary"
       if not open
         for x, j in failed key=j
           row gap=8 align-items="center" padding-left=20 font-size=13 color="text.secondary" testId=`failed-${mid}-${j}`
@@ -842,8 +850,6 @@ component Step
           text x.summary font-family="Ioskeley Mono" font-size=13 color="text.secondary" line-clamp=1 flex=1 min-width=0 testId=`tool-summary-${mid}-${i}`
         if x.status != "completed"
           text x.statusLabel font-size=12 color=(x.status == "failed" ? "signal.fail" : "text.tertiary") testId=`tool-status-${mid}-${i}`
-        if x.span != ""
-          text x.span font-family="Ioskeley Mono" font-size=12 color="text.tertiary" testId=`tool-span-${mid}-${i}`
       if argsOpen
         text x.args white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 color="text.secondary" padding-left=22 testId=`part-${mid}-${i}-args-body`
       for q, j in x.paragraphs key=j

@@ -487,7 +487,7 @@ describe("chat application", () => {
 
     const fresh = await list();
     expect(fresh).toHaveLength(1);
-    expect(fresh[0]).toMatchObject({ id: "repo", url: "/sessions/repo" });
+    expect(fresh[0]).toMatchObject({ id: "repo", url: "/chat/1" });
 
     const response = await fetchSession(
       sessionId,
@@ -777,7 +777,7 @@ describe("chat application", () => {
 
     const listed = await worker.fetch(new Request("https://example.com/api/sessions"), served);
     const { sessions } = await listed.json<{ sessions: Array<{ id: string; title?: string }> }>();
-    expect(sessions.find(({ id }) => id === "repo")).toMatchObject({ url: "/sessions/repo" });
+    expect(sessions.find(({ id }) => id === "repo")).toMatchObject({ url: "/chat/1" });
 
     const response = await worker.fetch(
       new Request(sessionSocketUrl("repo", "Alice", "repo-session-client"), {
@@ -849,6 +849,8 @@ describe("chat application", () => {
         repo: "acme/widgets",
         status: "done",
         prUrl: "https://github.com/acme/widgets/pull/8",
+        // Stored without the field, before it existed: a finished item with a pull request waits for review.
+        prReady: true,
       },
     ]);
     socket.close(1000, "test complete");
