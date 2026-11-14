@@ -29,6 +29,7 @@ shape SessionList
 
 shape Viewport
   width: number
+  pointer: string
 
 shape Identity
   name: string
@@ -296,8 +297,9 @@ component App
   derive trying = started and who != "" and not pending(list) and not blocked and not noRepo and not stalled and (waiting or pending(live))
   derive canSend = live.status == "live" and live.active != 0
   // One body size per screen: 17 on a phone, 15 on a window.
-  derive wide = viewport.width >= 900
-  derive body = viewport.width >= 600 ? 15 : 17
+  // A native window that splits reports only the list column as its viewport, so a Mac (a fine pointer, no web page) is wide whatever that reads.
+  derive wide = viewport.width >= 900 or (not onWeb and viewport.pointer == "fine")
+  derive body = wide or viewport.width >= 600 ? 15 : 17
   derive pinned = live.decisions.filter(d => not passed.includes(`|${d.key}|`))
   derive sendable = canSend and message.trim() != "" and not pending(submitted)
 
@@ -529,7 +531,7 @@ component App
       else
         for e in stack(nav) key=e.id
           if e.name == "home"
-            column navigationKey=`${e.id}` navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
+            column navigationKey=`${e.id}` navigationSplit=320 navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
               header display="flex" align-items="center" gap=8 padding="8px 16px"
                 row gap=12 align-items="center" flex=1 min-width=0
                   Mark(size=32)
@@ -541,18 +543,18 @@ component App
                   image "symbol:add"
               if connection != "live"
                 text connectionLabel testId="connection" color="text.secondary" padding="0 20px 8px"
+              if live.needs.length > 0
+                column testId="attention"
+                  row gap=8 align-items="center" min-height=32 padding="0 16px"
+                    Dot()
+                    text "Needs you" role="heading" aria-level=2 font-size=13 font-weight=500 testId="attention-heading"
+                  for n in live.needs key=n.key
+                    link href=path("chat", `${n.conversationId}`) display="flex" align-items="center" gap=8 background-color="surface.well" border-radius=14 margin="0 16px 6px 16px" padding="10px 14px" testId=`need-${n.key}`
+                      column flex=1 min-width=0 gap=2
+                        text n.sentence font-size=(wide ? 13 : 17) font-weight=500 testId=`need-text-${n.key}`
+                        text n.sub font-size=(wide ? 12 : 13) color="text.tertiary" line-clamp=1 testId=`need-sub-${n.key}`
+                      Icon(kind="chevron-right", size=12)
               list id="home-list" appearance="auto" listStyle="plain" flex=1 min-height=0
-                if live.needs.length > 0
-                  section testId="attention"
-                    row gap=8 align-items="center" min-height=32
-                      Dot()
-                      text "Needs you" role="heading" aria-level=2 font-size=13 font-weight=500 testId="attention-heading"
-                    for n in live.needs key=n.key
-                      link href=path("chat", `${n.conversationId}`) background-color="surface.well" border-radius=14 margin="0 16px 6px 16px" padding="10px 14px" testId=`need-${n.key}`
-                        column flex=1 min-width=0 gap=2
-                          text n.sentence font-weight=500 testId=`need-text-${n.key}`
-                          text n.sub font-size=13 color="text.tertiary" line-clamp=1 testId=`need-sub-${n.key}`
-                        Icon(kind="chevron-right", size=12)
                 section testId="conversations"
                   header
                     text "Conversations" role="heading" aria-level=2 font-size=13 font-weight=500 color="text.tertiary"
@@ -591,16 +593,16 @@ component App
                   image "symbol:activity"
                   text `${live.activityCount}`
               if live.itemIssue != "" or live.itemPr or live.itemGrant != ""
-                row gap=8 flex-wrap="wrap" align-items="center" padding="0 16px 8px" font-size=13 color="text.secondary" testId="work-item"
+                row gap=16 flex-wrap="wrap" align-items="center" padding="0 16px" font-size=14 color="text.secondary" testId="work-item"
                   if live.itemIssue != ""
                     if live.itemIssueUrl != ""
-                      link href=live.itemIssueUrl testId="item-issue"
+                      link href=live.itemIssueUrl display="flex" align-items="center" min-height=44 testId="item-issue"
                         text live.itemIssue
                     else
                       text live.itemIssue testId="item-issue"
                   if live.itemPr
                     if live.itemPrUrl != ""
-                      link href=live.itemPrUrl testId="item-pr"
+                      link href=live.itemPrUrl display="flex" align-items="center" min-height=44 testId="item-pr"
                         text "Pull request"
                     else
                       text "Pull request" testId="item-pr"
@@ -675,7 +677,7 @@ component App
                       row gap=6 font-size=12 color="text.tertiary"
                         text "User" testId=`queued-title-${q.id}`
                         text "Queued" testId=`queued-state-${q.id}`
-                  row id="transcript-end" height=(pinned.length > 0 ? 300 : 140)
+                  row id="transcript-end" flex-shrink=0 height=(pinned.length > 0 ? 300 : 140)
               // The decision and the composer float over the transcript as glass: siblings of the scroller, which is what the glass bends.
               column position="absolute" left=0 right=0 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 padding="0 12px" gap=8 align-items="center"
                 for d, i in pinned key=d.key
@@ -745,7 +747,7 @@ component App
                         time datetime=s.nextAt format="date-short" testId=`scheduled-date-${s.id}`
                         time datetime=s.nextAt format="time-short" testId=`scheduled-time-${s.id}`
                   // Tokens and cost appear here and nowhere else.
-                  row gap=16 padding="16px 0 24px" margin-top=16 border-top-width=1 border-top-style="solid" border-top-color="line.hair" font-family="Ioskeley Mono" font-size=13 color="text.secondary" testId="usage"
+                  row gap=16 padding="16px 0 calc(var(--exact-safe-area-inset-bottom) + 24px)" margin-top=16 border-top-width=1 border-top-style="solid" border-top-color="line.hair" font-family="Ioskeley Mono" font-size=13 color="text.secondary" testId="usage"
                     text "This conversation" font-family="Geist" flex=1 color="text.tertiary"
                     text `${live.tokens} tokens` testId="runtime-tokens"
                     text live.cost testId="runtime-cost"

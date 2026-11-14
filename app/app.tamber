@@ -2,7 +2,7 @@ tamber pi-superagent
 
 theme
   AccentColor = light-dark(#0c0c0d, #f2f2f3)
-  surface.page = light-dark(#ffffff, #0e0e0f)
+  surface.page = light-dark(#ffffff, #000000)
   surface.well = light-dark(#f4f4f5, #161618)
   surface.chip = light-dark(#eaeaec, #222225)
   text.primary = light-dark(#101011, #ececed)  pair=surface.page
