@@ -382,6 +382,12 @@ describe("chat application", () => {
       found.matches?.map(({ conversationId, role }) => ({ conversationId, role })),
     ).toContainEqual({ conversationId: 1, role: "user" });
     expect(found.matches?.every(({ snippet }) => /aubergine/i.test(snippet))).toBe(true);
+    // The person's name is told apart from their words.
+    const asked = found.matches?.find(({ role }) => role === "user") as
+      | { author?: string; snippet: string }
+      | undefined;
+    expect(asked?.author).toBe("Alice");
+    expect(asked?.snippet).toBe("Remember the word Aubergine");
 
     socket.send(JSON.stringify({ type: "session.search", requestId: "none", term: "zucchini" }));
     expect((await resultOf("none")).matches).toEqual([]);
@@ -590,9 +596,13 @@ describe("chat application", () => {
     const sessionId = uniqueName("session-list-old");
     await env.SESSION_INDEX.getByName("index").touch("an-earlier-chat", 1_000, "An old chat");
 
+    // A row for the repository's session made before it was named by its repository.
+    await env.SESSION_INDEX.getByName("index").touch("repo", 1_000, "GitHub work on somewhere");
+
     const response = await fetchSession(sessionId, "https://example.com/api/sessions");
-    const { sessions } = await response.json<{ sessions: Array<{ id: string }> }>();
+    const { sessions } = await response.json<{ sessions: Array<{ id: string; title: string }> }>();
     expect(sessions.map(({ id }) => id)).toEqual(["repo"]);
+    expect(sessions[0]?.title).toBe(repoOf(sessionId));
   });
 
   it("lists no session while no repository is served", async () => {

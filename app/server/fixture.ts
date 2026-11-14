@@ -729,7 +729,8 @@ const handle = (socket: Socket, raw: string): void => {
                 conversationId: 1,
                 entryId: 2,
                 role: "user",
-                snippet: "[kim]\nIs the disk fix in?",
+                author: "kim",
+                snippet: "Is the disk fix in?",
               },
               {
                 conversationId: 2,

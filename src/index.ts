@@ -110,8 +110,10 @@ export default {
       }
       return json(
         {
+          // The title is the repository's name whatever the index stored: a row made before that reads otherwise.
           sessions: sessions.map((session) => ({
             ...session,
+            title: repoSessionTitle(env.GITHUB_REPO),
             url: `/chat/${ROOT_CONVERSATION_ID}`,
           })),
         },

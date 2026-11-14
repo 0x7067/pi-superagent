@@ -528,16 +528,13 @@ const foundOf = (
     truncated,
     results: matches.map((match) => {
       const row = named.get(match.conversationId);
-      const spoken = SPEAKER.exec(match.snippet);
-      const snippet = (spoken === null ? match.snippet : match.snippet.slice(spoken[0].length))
-        .replace(/\s+/g, " ")
-        .trim();
+      const snippet = match.snippet.replace(/\s+/g, " ").trim();
       return {
         key: `${match.conversationId}-${match.entryId}`,
         conversationId: match.conversationId,
         title: row?.title ?? `Conversation ${match.conversationId}`,
         kind: row?.kind ?? "chat",
-        who: match.role === "assistant" ? "Agent" : (spoken?.[1] ?? "Person"),
+        who: match.role === "assistant" ? "Agent" : (match.author ?? "Agent's work"),
         snippet,
       };
     }),
@@ -562,6 +559,13 @@ const messagesOf = (
   let next = 0;
   let stretch = "";
   for (const row of rows) {
+    // A hidden row leaves a gap before it to the next row that shows, so "Load missing messages" is still offered.
+    if (
+      row.role === "system" &&
+      row.paragraphs.every((paragraph) => TIME_NOTE.test(paragraph.trim()))
+    ) {
+      continue;
+    }
     const gap = gaps[next];
     const gapBefore = gap !== undefined && gap.after < row.id ? gap.after : 0;
     if (gapBefore !== 0) next += 1;
@@ -569,12 +573,6 @@ const messagesOf = (
     let author = "";
     let role: string = row.role;
     let label = row.label;
-    if (
-      row.role === "system" &&
-      paragraphs.every((paragraph) => TIME_NOTE.test(paragraph.trim()))
-    ) {
-      continue;
-    }
     if (row.role === "user" && paragraphs[0] !== undefined) {
       const spoken = SPEAKER.exec(paragraphs[0]);
       const reported = spoken === null ? HOST_REPORT.exec(paragraphs[0]) : null;
@@ -1172,17 +1170,15 @@ const sources: Sources = {
     const runtime = runtimes.get(id);
     const failed = (error: string): Found => ({ term, error, truncated: false, results: [] });
     if (runtime === undefined) return failed("The session is not connected");
-    if (term.trim() === "") return failed("");
+    // What is searched is what the result names: the term without its outer spaces, at the length the server takes.
+    const asked = term.trim().slice(0, MAX_SEARCH_TERM_CHARACTERS);
+    if (asked === "") return failed("");
     // Only the latest search is waited for.
     failSearches(runtime);
     const requestId = crypto.randomUUID();
     return new Promise<Found>((settle) => {
-      const sent = sendFrame(runtime, {
-        type: "session.search",
-        requestId,
-        term: term.trim().slice(0, MAX_SEARCH_TERM_CHARACTERS),
-      });
-      if (sent) runtime.searches.set(requestId, { term, settle });
+      const sent = sendFrame(runtime, { type: "session.search", requestId, term: asked });
+      if (sent) runtime.searches.set(requestId, { term: asked, settle });
       else settle(failed(runtime.state.error ?? "The session is not connected"));
     });
   },
