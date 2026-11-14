@@ -207,6 +207,16 @@ function accessCookie(header: string | null): string | null {
 }
 
 /**
+ * Whether a browser request came from a page of the origin it is addressed to. A browser names the page's origin on
+ * every WebSocket handshake and every cross-origin request; only a same-origin read may leave it out.
+ */
+function sameOrigin(request: Request): boolean {
+  const origin = request.headers.get("Origin");
+  if (origin === null) return request.headers.get("Upgrade")?.toLowerCase() !== "websocket";
+  return origin === new URL(request.url).origin;
+}
+
+/**
  * Who may call the chat API: a request Cloudflare Access let through, or one carrying the admin token or a device
  * token. With none configured every request is refused, so a deployment that forgot its secrets is closed.
  */
@@ -232,8 +242,13 @@ export async function authorize(
   // Access adds the header to a request it lets through. On a path it is told to bypass (so that a native app's
   // device token reaches the Worker) it adds none, and a browser still sends the sign-in cookie Access gave it: the
   // same signed token, verified the same way.
-  const assertion =
-    request.headers.get("Cf-Access-Jwt-Assertion") ?? accessCookie(request.headers.get("Cookie"));
+  const header = request.headers.get("Cf-Access-Jwt-Assertion");
+  const assertion = header ?? accessCookie(request.headers.get("Cookie"));
+  // A browser attaches the cookie by itself, also to a request another site's page makes. Such a page cannot read a
+  // fetch's answer, but it could hold a WebSocket open, so a cookie counts only from this origin's own pages.
+  if (header === null && assertion !== null && !sameOrigin(request)) {
+    return { ok: false, reason: "cross-origin request" };
+  }
   if (
     assertion !== null &&
     env.ACCESS_TEAM_DOMAIN !== undefined &&
