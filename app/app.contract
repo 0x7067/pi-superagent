@@ -532,7 +532,7 @@ component App
               header display="flex" align-items="center" gap=8 padding="8px 16px"
                 row gap=12 align-items="center" flex=1 min-width=0
                   Mark(size=32)
-                  text repoName role="heading" aria-level=1 font-size=28 font-weight=600 line-height="34px" letter-spacing=-0.9 testId="repo-name"
+                  text repoName role="heading" aria-level=1 font-size=(wide ? 20 : 28) font-weight=600 line-height=(wide ? "26px" : "34px") letter-spacing=-0.6 line-clamp=1 testId="repo-name"
                 button press=openActivity buttonStyle="glass" aria-label="Activity" testId="activity-toggle"
                   image "symbol:activity"
                   text `${live.activityCount}`
@@ -547,7 +547,7 @@ component App
                       Dot()
                       text "Needs you" role="heading" aria-level=2 font-size=13 font-weight=500 testId="attention-heading"
                     for n in live.needs key=n.key
-                      link href=path("chat", `${n.conversationId}`) testId=`need-${n.key}`
+                      link href=path("chat", `${n.conversationId}`) background-color="surface.well" border-radius=14 margin="0 16px 6px 16px" padding="10px 14px" testId=`need-${n.key}`
                         column flex=1 min-width=0 gap=2
                           text n.sentence font-weight=500 testId=`need-text-${n.key}`
                           text n.sub font-size=13 color="text.tertiary" line-clamp=1 testId=`need-sub-${n.key}`
@@ -602,8 +602,8 @@ component App
                       text "Pull request" testId="item-pr"
                   if live.itemGrant != ""
                     text live.itemGrant color="text.tertiary" testId="item-grant"
-              scroll id="transcript" flex=1 min-height=0 padding=`16px 16px ${pinned.length > 0 ? 270 : 150}px 16px`
-                column gap=14 width="100%" max-width="42.5rem" margin="0 auto"
+              scroll id="transcript" flex=1 min-height=0 padding="16px"
+                column gap=14 width="100%" min-height="100%" max-width="42.5rem" margin="0 auto" justify-content="flex-end"
                   if live.error != ""
                     text live.error color="signal.fail" testId="live-error"
                   if live.status != "" and not live.loaded
@@ -622,7 +622,7 @@ component App
                         column gap=4 align-items=(m.mine ? "flex-end" : "flex-start") testId=`message-${m.id}`
                           if not m.mine
                             text m.author font-size=12 color="text.tertiary" padding-left=2 testId=`author-${m.id}`
-                          column gap=6 background-color="surface.chip" border-radius=20 padding="8px 14px" max-width="84%"
+                          column gap=6 background-color=(m.mine ? "fill.ink" : "surface.chip") color=(m.mine ? "ink.on-fill" : "text.primary") border-radius=20 padding="8px 14px" max-width="84%"
                             for p, i in m.paragraphs key=i
                               text p overflow-wrap="break-word" testId=`text-${m.id}-${i}`
                           Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork)
@@ -631,10 +631,13 @@ component App
                           if m.role != "assistant"
                             text m.label font-size=12 font-weight=500 color="text.tertiary" testId=`role-${m.id}`
                           for p, i in m.paragraphs key=i
-                            text p markup=(m.role == "assistant" ? "markdown" : "none") color=(m.role == "assistant" ? "text.primary" : "text.secondary") overflow-wrap="break-word" testId=`text-${m.id}-${i}`
+                            if m.role == "assistant"
+                              text p markup="markdown" color="text.primary" overflow-wrap="break-word" testId=`text-${m.id}-${i}`
+                            else
+                              text p color="text.secondary" overflow-wrap="break-word" testId=`text-${m.id}-${i}`
                           for d, j in m.diagnostics key=j
                             text `${d.severity}: ${d.message}` font-size=13 color="text.secondary" testId=`diag-${m.id}-${j}`
-                          if m.role == "assistant" and m.canFork
+                          if m.role == "assistant" and m.canFork and m.paragraphs.length > 0
                             Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork)
                           if m.role != "assistant" and m.at != 0
                             Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`)
@@ -662,18 +665,18 @@ component App
                     text live.failure role="alert" color="signal.fail" testId="failure"
                   for q in live.queued key=q.id
                     column gap=4 align-items="flex-end" testId=`queued-${q.id}`
-                      column gap=6 background-color="surface.chip" border-radius=20 padding="8px 14px" max-width="84%"
+                      column gap=6 background-color="fill.ink" color="ink.on-fill" border-radius=20 padding="8px 14px" max-width="84%"
                         for p, i in q.paragraphs key=i
                           text p testId=`queued-text-${q.id}-${i}`
                       row gap=6 font-size=12 color="text.tertiary"
                         text "User" testId=`queued-title-${q.id}`
                         text "Queued" testId=`queued-state-${q.id}`
-                  row id="transcript-end" height=1
+                  row id="transcript-end" height=(pinned.length > 0 ? 300 : 140)
               // The decision and the composer float over the transcript as glass: siblings of the scroller, which is what the glass bends.
               column position="absolute" left=0 right=0 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 padding="0 12px" gap=8 align-items="center"
                 for d, i in pinned key=d.key
                   if i == 0
-                    column width="100%" box-sizing="border-box" max-width="44.5rem" padding="14px 16px" gap=4 border-radius=20 backgroundMaterial="glass" testId="decision"
+                    column width="100%" box-sizing="border-box" max-width="44.5rem" padding="14px 16px" gap=4 border-radius=20 border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" testId="decision"
                       row gap=8 align-items="center" font-size=12 font-weight=500 color="text.secondary"
                         Dot()
                         text "Needs you"
@@ -695,7 +698,7 @@ component App
                         if d.kind == "answer"
                           button press=replyNow appearance="none" height=44 padding="0 22px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
                             text d.label
-                column width="100%" box-sizing="border-box" max-width="44.5rem" padding="12px 12px 12px 16px" gap=4 border-radius=20 backgroundMaterial="glass" testId="composer-bar"
+                column width="100%" box-sizing="border-box" max-width="44.5rem" padding="12px 12px 12px 16px" gap=4 border-radius=20 border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" testId="composer-bar"
                   if live.typing != ""
                     text live.typing font-size=12 color="text.secondary" testId="typing"
                   textarea value=message input=editMessage key=composerKey rows=1 field-sizing="content" max-height=140 maxlength=100000 placeholder="Message the agent" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend or pending(submitted)) min-width=0 border-width=0 background-color="transparent" padding="4px 0" testId="composer" id="composer"
@@ -822,7 +825,7 @@ component Tools
               if x.hasArgs
                 Part(tid=`part-${mid}-${i}-args`, title="Arguments", body=x.args)
               for q, j in x.paragraphs key=j
-                text q font-family="Ioskeley Mono" font-size=12 color="text.secondary" padding-left=22 white-space="pre-wrap" testId=`tool-out-${mid}-${i}-${j}`
+                text q font-family="Ioskeley Mono" font-size=12 color=(x.status == "failed" ? "signal.fail" : "text.secondary") padding-left=22 white-space="pre-wrap" testId=`tool-out-${mid}-${i}-${j}`
               if x.details != ""
                 Part(tid=`part-${mid}-${i}-details`, title="Details", body=x.details)
               if x.nested != ""

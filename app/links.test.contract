@@ -3,6 +3,7 @@ test "an issue of a repository that is no owner/name and a pull request that is 
   at "/chat/7"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
+  clock settle
   clock until state live.active == 7 within 15000
   expect text "item-issue" == "Issue #16"
   expect state live.itemIssueUrl == ""

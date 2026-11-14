@@ -5,6 +5,7 @@ test "forking from an entry asks the server and opens the fork"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
+  clock settle
   clock until state live.entries.1.text == "Hello, I am here." within 15000
   expect text "fork-2" == "Fork"
   tap "fork-2"
@@ -19,6 +20,7 @@ test "the open conversation has its heading and its model and thinking level in 
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
+  clock settle
   clock until state live.loaded == true within 15000
   expect text "conversation-heading" == "Main chat"
   expect state live.activeLabel == "Main conversation (id: 1)"
@@ -29,6 +31,7 @@ test "Cmd+Enter in the composer sends the message"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
+  clock settle
   clock until state live.status == "live" within 15000
   type "composer" "Please review the change"
   type "composer" key "Meta+Enter"

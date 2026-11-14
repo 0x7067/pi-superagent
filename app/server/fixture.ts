@@ -309,6 +309,45 @@ const view = (socket: Socket, conversationId: number): unknown => {
       resulting(5, { id: "m1", name: "work_item_message" }, "Queued."),
     ];
   }
+  if (socket.data.id === "s-shot" && conversationId === 1) {
+    // The sketch's main chat: a person's question, a failed tool, a relay to a worker, a teammate, then a proposal.
+    entries = [
+      user(2, 1, "[kim]\nWhy did the deploy job run out of disk, and can you get it fixed?"),
+      requesting(3, "I'll start with what the runner had free when the export began.", [
+        { id: "a1", name: "shell", arguments: { cmd: "gh run view 4127" } },
+        { id: "a2", name: "read", arguments: { path: ".github/workflows/deploy.yml" } },
+      ]),
+      resulting(4, { id: "a1", name: "shell" }, "the run has expired", { isError: true }),
+      resulting(5, { id: "a2", name: "read" }, "name: deploy"),
+      assistant(
+        6,
+        1,
+        "**What happened**\n\nThe sandbox image export needs about 9 GB. The runner starts with 14 GB free, and two earlier layers were still cached, so the export step in `deploy.yml` ran out of room.",
+      ),
+      requesting(7, "", [
+        { id: "m1", name: "work_item_message", arguments: { id: "12", message: "Free the runner's disk" } },
+      ]),
+      resulting(8, { id: "m1", name: "work_item_message" }, "Queued."),
+      user(9, 1, "[lena]\nI can take the review after lunch."),
+      assistant(10, 1, "The worker has the fix and has opened pull request #35. Issue #17 proposes one more change, and it needs your go-ahead."),
+    ];
+  }
+  if (socket.data.id === "s-shot" && conversationId === 2) {
+    entries = [
+      user(2, 2, "Free space before the image export, then run the deploy again to confirm."),
+      requesting(3, "I'll free space before the export, then run the deploy again.", [
+        { id: "w1", name: "shell", arguments: { cmd: "df -h /var/lib/docker" } },
+        { id: "w2", name: "edit", arguments: { path: ".github/workflows/deploy.yml" } },
+        { id: "w3", name: "shell", arguments: { cmd: "gh workflow run deploy" } },
+        { id: "w4", name: "shell", arguments: { cmd: "gh pr create" } },
+      ]),
+      resulting(4, { id: "w1", name: "shell" }, "overlay 72G 61G 11G 85%"),
+      resulting(5, { id: "w2", name: "edit" }, "+9 -1"),
+      resulting(6, { id: "w3", name: "shell" }, "the workflow is disabled on this branch", { isError: true }),
+      resulting(7, { id: "w4", name: "shell" }, "https://github.com/acme/web/pull/35"),
+      assistant(8, 2, "The export now starts with 25 GB free. The pull request is open and its checks pass."),
+    ];
+  }
   if (socket.data.id === "s-dupe" && conversationId === 1) {
     // The model chooses call ids, and may repeat one within an entry.
     entries = [
@@ -377,11 +416,13 @@ const range = (from: number, to: number): unknown[] =>
 const conversationsOf = (id: string): { id: number }[] =>
   id === "s-multi"
     ? [{ id: 1 }, { id: 2 }]
-    : id === "s-work"
-      ? [1, 2, 3, 4, 5, 6, 7, 8].map((conversation) => ({ id: conversation }))
-      : id === "s-quiet" || id === "s-people"
-        ? [{ id: 1 }, { id: 2 }]
-        : [{ id: 1 }];
+    : id === "s-shot"
+      ? [1, 2, 3, 4, 5].map((conversation) => ({ id: conversation }))
+      : id === "s-work"
+        ? [1, 2, 3, 4, 5, 6, 7, 8].map((conversation) => ({ id: conversation }))
+        : id === "s-quiet" || id === "s-people"
+          ? [{ id: 1 }, { id: 2 }]
+          : [{ id: 1 }];
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
 const workItems = (phase: "first" | "later"): unknown[] => [
@@ -472,6 +513,15 @@ const quietItems = (): unknown[] => [
   { id: "20", conversationId: 2, issue: 20, title: "Bump deps", repo: "acme/web", status: "running" },
 ];
 
+/** s-shot: two things wait (a proposal, a pull request), one runs, one is paused, one is done. */
+const shotItems = (): unknown[] => [
+  { id: "12", conversationId: 2, issue: 12, title: "Free the runner's disk", repo: "acme/web", status: "done", prUrl: "https://github.com/acme/web/pull/35", prReady: true },
+  { id: "21", conversationId: 3, issue: 21, title: "Load earlier messages", repo: "acme/web", status: "running" },
+  { id: "22", conversationId: 4, title: "Slack triage rule", repo: "acme/web", status: "queued", held: true },
+  { id: "23", conversationId: 5, issue: 23, title: "Tidy the docs", repo: "acme/web", status: "done", prUrl: "https://github.com/acme/web/pull/30" },
+  { id: "17", conversationId: 1, issue: 17, title: "Add retry to deploy", repo: "acme/web", status: "proposed", plan: "Retry the deploy step once." },
+];
+
 /** Two scheduled instructions: one that recurs and one that happens once. */
 const scheduledTwo = (): unknown[] => [
   { id: "sch1", title: "Dependency check", nextAt: 1_700_086_400_000, every: "weekday" },
@@ -538,6 +588,9 @@ const connect = (socket: Socket): void => {
     session: {
       conversations: conversationsOf(socket.data.id),
       ...(socket.data.id === "s-work" ? { workItems: workItems("first") } : {}),
+      ...(socket.data.id === "s-shot"
+        ? { workItems: shotItems(), activity: activityGraph(), scheduled: scheduledTwo() }
+        : {}),
       ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
         ? { workItems: quietItems() }
         : {}),
