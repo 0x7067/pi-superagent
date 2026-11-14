@@ -29,9 +29,12 @@ import { normalizeUsername } from "./shared/identity.ts";
 import {
   MAX_ENTRY_PAGE,
   MAX_PROMPT_CHARACTERS,
+  MAX_SEARCH_TERM_CHARACTERS,
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
   type ClientCommand,
+  type ConversationSummary,
+  type SearchMatch,
   type WorkItemSummary,
 } from "./shared/protocol.ts";
 import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
@@ -58,6 +61,8 @@ type Runtime = {
   windows: Map<number, TranscriptWindow>;
   /** Pages asked for and not yet answered, by request ID. */
   pages: Map<string, PendingPage>;
+  /** Searches asked for and not yet answered, by request ID. */
+  searches: Map<string, { term: string; settle: (found: Found) => void }>;
   outbox: CommandOutbox;
   socket: StreamSocket | undefined;
   /** The attempt whose socket is current; frames of an older one are ignored. */
@@ -209,6 +214,7 @@ const newRuntime = (conversation: number, username: string): Runtime => ({
   views: new Map(),
   windows: new Map(),
   pages: new Map(),
+  searches: new Map(),
   outbox: new CommandOutbox(),
   socket: undefined,
   generation: 0,
@@ -316,6 +322,17 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     const view = runtime.views.get(parsed.conversationId);
     if (view !== undefined)
       showView(runtime, parsed.conversationId, applyImmutable(view, parsed.ops));
+    return;
+  }
+  if (parsed.type === "command.result" && parsed.command === "session.search") {
+    const asked = runtime.searches.get(parsed.requestId);
+    runtime.searches.delete(parsed.requestId);
+    if (asked === undefined) return;
+    asked.settle(
+      parsed.ok
+        ? foundOf(runtime, asked.term, parsed.matches ?? [], parsed.truncated === true)
+        : { term: asked.term, error: parsed.error.message, truncated: false, results: [] },
+    );
     return;
   }
   if (parsed.type === "command.result" && parsed.command === "conversation.entries") {
@@ -477,6 +494,57 @@ const summaryOf = (args: Record<string, unknown>): string => {
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
 
 /**
+ * A report the agent's host wrote into the conversation for the agent to read: "[work item #5 "Title"] ready for
+ * review: …", "[subagent 3 · label] …". No person said it, so it is drawn as a quiet line and never as a bubble.
+ */
+const HOST_REPORT = /^\[((?:work item|subagent|superagent) [^\]\n]{0,200})\]\s*/;
+
+/** The note the host adds for the model at the start of a turn; it tells a person nothing. */
+const TIME_NOTE = /^Current time: \S+\.?$/;
+
+type Found = Result<"searchSession">;
+
+/** A search that can no longer be answered, because the socket that carried it is gone. */
+const failSearches = (runtime: Runtime): void => {
+  for (const { term, settle } of runtime.searches.values()) {
+    settle({ term, error: "The session is not connected", truncated: false, results: [] });
+  }
+  runtime.searches.clear();
+};
+
+/** The matches as the Search screen lists them: each under the name its conversation has in the list. */
+const foundOf = (
+  runtime: Runtime,
+  term: string,
+  matches: readonly SearchMatch[],
+  truncated: boolean,
+): Found => {
+  const state = runtime.state;
+  const { rows, doneRows } = homeOf(state, itemsByConversation(state.workItems));
+  const named = new Map([...rows, ...doneRows].map((row) => [row.id, row]));
+  return {
+    term,
+    error: "",
+    truncated,
+    results: matches.map((match) => {
+      const row = named.get(match.conversationId);
+      const spoken = SPEAKER.exec(match.snippet);
+      const snippet = (spoken === null ? match.snippet : match.snippet.slice(spoken[0].length))
+        .replace(/\s+/g, " ")
+        .trim();
+      return {
+        key: `${match.conversationId}-${match.entryId}`,
+        conversationId: match.conversationId,
+        title: row?.title ?? `Conversation ${match.conversationId}`,
+        kind: row?.kind ?? "chat",
+        who: match.role === "assistant" ? "Agent" : (spoken?.[1] ?? "Person"),
+        snippet,
+      };
+    }),
+  };
+};
+
+/**
  * The messages the workspace draws, each with the gap right before it (the gap's `after`, else 0). Times go out as
  * instants (`at`): the view tells them on the platform, in the viewer's zone, each at its own offset.
  */
@@ -499,11 +567,25 @@ const messagesOf = (
     if (gapBefore !== 0) next += 1;
     let paragraphs = [...row.paragraphs];
     let author = "";
+    let role: string = row.role;
+    let label = row.label;
+    if (
+      row.role === "system" &&
+      paragraphs.every((paragraph) => TIME_NOTE.test(paragraph.trim()))
+    ) {
+      continue;
+    }
     if (row.role === "user" && paragraphs[0] !== undefined) {
       const spoken = SPEAKER.exec(paragraphs[0]);
+      const reported = spoken === null ? HOST_REPORT.exec(paragraphs[0]) : null;
       if (spoken !== null) {
         author = spoken[1] ?? "";
         paragraphs[0] = paragraphs[0].slice(spoken[0].length);
+        paragraphs = paragraphs.filter((paragraph) => paragraph !== "");
+      } else if (reported !== null) {
+        role = "note";
+        label = reported[1] ?? "";
+        paragraphs[0] = paragraphs[0].slice(reported[0].length);
         paragraphs = paragraphs.filter((paragraph) => paragraph !== "");
       }
     }
@@ -531,18 +613,18 @@ const messagesOf = (
     }
     const running = tools.some(({ status }) => status === "running" || status === "waiting");
     const noun = tools.length === 1 ? "tool" : "tools";
-    const stretchKey = `${row.role}|${author}|${Math.floor(row.at / 60000)}`;
+    const stretchKey = `${role}|${author}|${Math.floor(row.at / 60000)}`;
     const showTime = row.at !== 0 && stretchKey !== stretch;
     if (paragraphs.length > 0) stretch = stretchKey;
     messages.push({
       id: row.id,
-      role: row.role,
-      label: row.label,
+      role,
+      label,
       detail: row.detail,
       text: row.text,
       paragraphs,
       author,
-      mine: row.role === "user" && (author === "" || author === who),
+      mine: role === "user" && (author === "" || author === who),
       tools,
       relays,
       toolsLabel: tools.length === 0 ? "" : `${running ? "Using" : "Used"} ${tools.length} ${noun}`,
@@ -662,6 +744,10 @@ const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
   return entry === undefined ? "" : firstLine(entry.text.replace(/\s+/g, " "), 90);
 };
 
+/** A conversation that is neither the main chat nor work: a fork says what it came from, any other its number. */
+const chatTitle = ({ id, parent }: ConversationSummary): string =>
+  parent === undefined ? `Conversation ${id}` : `Fork of conversation ${parent.conversationId}`;
+
 /** The conversation's list of the home: the main chat, the chats that are not work, then work items by who needs whom. */
 const homeOf = (
   state: SessionState,
@@ -692,7 +778,7 @@ const homeOf = (
     rows.push({
       id: conversation.id,
       kind: "chat",
-      title: conversationLabel(conversation, undefined, true),
+      title: chatTitle(conversation),
       phrase: lastSaid(state.snapshots[conversation.id]),
       mark: "",
     });
@@ -808,7 +894,9 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
           ? "Main chat"
           : activeSummary === undefined
             ? "Conversation"
-            : conversationLabel(activeSummary, undefined, true),
+            : activeSummary.owner === undefined
+              ? chatTitle(activeSummary)
+              : conversationLabel(activeSummary, undefined, true),
     ...detailsOf(active),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
@@ -916,6 +1004,7 @@ const follow = (
       if (event.type === "close" || event.type === "error") {
         current.open = false;
         current.pages.clear();
+        failSearches(current);
         if (event.type === "close" && terminalProtocolClose(event.code ?? 0)) {
           current.terminal = true;
           const reason = event.reason ?? "";
@@ -1078,6 +1167,25 @@ const sources: Sources = {
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   createToken: () => createToken(),
+  // The session's conversations searched for a term: the answer arrives on the socket, under this request's ID.
+  searchSession: ([id, term]) => {
+    const runtime = runtimes.get(id);
+    const failed = (error: string): Found => ({ term, error, truncated: false, results: [] });
+    if (runtime === undefined) return failed("The session is not connected");
+    if (term.trim() === "") return failed("");
+    // Only the latest search is waited for.
+    failSearches(runtime);
+    const requestId = crypto.randomUUID();
+    return new Promise<Found>((settle) => {
+      const sent = sendFrame(runtime, {
+        type: "session.search",
+        requestId,
+        term: term.trim().slice(0, MAX_SEARCH_TERM_CHARACTERS),
+      });
+      if (sent) runtime.searches.set(requestId, { term, settle });
+      else settle(failed(runtime.state.error ?? "The session is not connected"));
+    });
+  },
 };
 
 export const answer: Answer = (source, args, store, storage, native) =>

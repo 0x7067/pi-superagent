@@ -317,6 +317,27 @@ const view = (socket: Socket, conversationId: number): unknown => {
       }),
     ];
   }
+  if (socket.data.id === "s-notes" && conversationId === 1) {
+    // What no person said: the time note the host adds for the model, and a report from a work item's worker.
+    entries = [
+      user(2, 1, "[kim]\nIs the disk fix in?"),
+      {
+        id: 3,
+        conversationId: 1,
+        kind: "pi.system",
+        model: [
+          { role: "system", content: "Current time: 2023-11-14T22:16Z.", timestamp: stamp(3) },
+        ],
+      },
+      assistant(4, 1, "The worker is on it."),
+      user(
+        5,
+        1,
+        '[work item #12 "Free the runner\'s disk"] ready for review: https://github.com/acme/web/pull/35',
+      ),
+      assistant(6, 1, "Pull request #35 is ready for your review."),
+    ];
+  }
   if (socket.data.id === "s-shot" && conversationId === 1) {
     // The sketch's main chat: a person's question, a failed tool, a relay to a worker, a teammate, then a proposal.
     entries = [
@@ -695,6 +716,38 @@ const handle = (socket: Socket, raw: string): void => {
   if (mode.deaf) return;
   received.set(command.type, (received.get(command.type) ?? 0) + 1);
   const result = { type: "command.result", command: command.type, requestId: command.requestId };
+  if (command.type === "session.search") {
+    // "disk" is found twice, "many" in more messages than are listed, "broken" fails, anything else is in no message.
+    const term = String(command.term).toLowerCase();
+    if (term === "broken") {
+      send(socket, { ...result, ok: false, error: { code: "failed", message: "Search failed" } });
+    } else {
+      const matches =
+        term === "disk" || term === "many"
+          ? [
+              {
+                conversationId: 1,
+                entryId: 2,
+                role: "user",
+                snippet: "[kim]\nIs the disk fix in?",
+              },
+              {
+                conversationId: 2,
+                entryId: 4,
+                role: "assistant",
+                snippet: "…free the runner's disk before the export…",
+              },
+            ]
+          : [];
+      send(socket, {
+        ...result,
+        ok: true,
+        matches,
+        ...(term === "many" ? { truncated: true } : {}),
+      });
+    }
+    return;
+  }
   if (command.type === "conversation.entries") {
     // A page of the stored entries 2 to 21 in the range asked for, as many as the limit allows.
     const from = Math.max(2, command.minEntryId ?? 2);

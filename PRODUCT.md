@@ -60,6 +60,11 @@ One chat per repository, and what waits for a person comes first. Everything els
   "Done" with a count.
 - A decision is pinned above the composer as a question with one filled action and one plain one. Nothing runs until
   the person presses the filled one.
+- Search finds the messages of the repository's conversations that contain a term; a found message opens its
+  conversation. On the phone a floating glass bar holds Chats and Activity, with Search as a round button beside it;
+  on wide windows Search is the first row of the sidebar.
+- What no person said is never a bubble: a report from the agent's own work is a quiet line under its source, and the
+  time note the host adds for the model is not shown.
 - Activity is a sheet on the phone and a panel on wide screens: running tasks as a tree of who started whom, then
   waiting, then scheduled. Tokens and cost appear at its bottom and in no other place.
 

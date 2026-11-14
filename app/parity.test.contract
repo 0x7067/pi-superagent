@@ -13,7 +13,7 @@ test "forking from an entry asks the server and opens the fork"
   request GET "/test/forked/1/2"
   clock settle
   expect state routed == "3"
-  expect text "conversation-heading" == "Fork (id: 3, from: 2)"
+  expect text "conversation-heading" == "Fork of conversation 1"
   expect text "empty" == "Send a message to begin. You can fork the conversation from any user or assistant message."
 
 test "the open conversation has its heading and its model and thinking level in the composer"

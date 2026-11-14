@@ -28,7 +28,7 @@ test "a new conversation from the home opens it"
   clock settle
   expect state routed == "3"
   expect tree has "empty"
-  expect text "conversation-heading" == "Conversation (id: 3)"
+  expect text "conversation-heading" == "Conversation 3"
 
 test "a session shows its transcript from a snapshot and one streamed event"
   at "/chat/1"
@@ -328,7 +328,8 @@ test "a device token is gone once the home is left, and a new one replaces it"
 
 test "a device token made beside the wide window's conversation stays until the page is left"
   at "/"
-  size 1200x800
+  // Tall enough that the control at the end of the sidebar's list is in view without scrolling.
+  size 1200x1000
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
@@ -374,7 +375,7 @@ test "choosing a conversation names it in the location, on the same socket"
   expect state routed == "2"
   request GET "/test/sockets/1"
   expect text "text-3-0" == "Answer in the second conversation"
-  expect text "conversation-heading" == "Conversation (id: 2)"
+  expect text "conversation-heading" == "Conversation 2"
   back
   clock data
   tap "conversation-1"
@@ -737,7 +738,7 @@ test "a session with no work items takes no space for them"
   clock until state live.status == "live" within 15000
   expect state live.needs.length == 0
   expect state live.rows.length == 2
-  expect state live.rows.1.title == "Conversation (id: 2)"
+  expect state live.rows.1.title == "Conversation 2"
   expect tree missing "attention"
   expect tree missing "done-toggle"
   expect tree missing "work-item"
@@ -1058,3 +1059,86 @@ test "with more waiting items than a phone screen holds, the list scrolls by its
   tap "create-token"
   clock data
   expect text "device-token" == "pst_minted_1"
+
+test "on a phone the bar opens Search, a search lists the messages that contain the term, and one opens its conversation"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.rows.length == 4 within 15000
+  expect tree has "home-bar"
+  expect tree has "tab-chats"
+  tap "search-open"
+  clock +1
+  clock +1
+  expect tree has "search-screen"
+  expect tree missing "search-empty"
+  type "search-input" "disk"
+  tap "search-run"
+  clock data
+  expect text "hit-title-1-2" == "Main chat"
+  expect text "hit-who-1-2" == "kim"
+  expect text "hit-snippet-1-2" == "Is the disk fix in?"
+  expect text "hit-title-2-4" == "Free the runner's disk"
+  expect text "hit-who-2-4" == "Agent"
+  expect tree missing "search-more"
+  tap "hit-2-4"
+  clock +1
+  clock +1
+  clock until state live.active == 2 within 15000
+  expect text "conversation-heading" == "Free the runner's disk"
+
+test "a search that finds nothing says so, one with more matches than listed says that, and a failed one shows its error"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.rows.length == 4 within 15000
+  tap "search-open"
+  clock +1
+  clock +1
+  type "search-input" "zucchini"
+  tap "search-run"
+  clock data
+  expect text "search-empty" == "No message contains \"zucchini\"."
+  type "search-input" "many"
+  tap "search-run"
+  clock data
+  expect tree has "hit-1-2"
+  expect text "search-more" == "More messages match. Add a word to narrow it."
+  type "search-input" "broken"
+  tap "search-run"
+  clock data
+  expect text "search-error" == "Search failed"
+  expect tree missing "hit-1-2"
+
+test "on a phone Activity opens from the bar"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.rows.length == 4 within 15000
+  tap "activity-toggle"
+  clock +1
+  clock +1
+  expect tree has "activity-panel"
+
+test "on a wide window Search is a row of the sidebar and the phone's bar is absent"
+  at "/"
+  size 1200x800
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock settle
+  expect tree missing "home-bar"
+  expect tree has "activity-toggle"
+  tap "search-open"
+  clock +1
+  clock +1
+  expect tree has "search-screen"
+  expect tree missing "search-back"

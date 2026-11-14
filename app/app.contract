@@ -107,6 +107,22 @@ shape Time
 shape Stall
   retryMs: number
 
+// One message that contains the searched term: under the name its conversation has in the list, with who wrote it.
+shape Hit
+  key: string
+  conversationId: number
+  title: string
+  kind: string
+  who: string
+  snippet: string
+
+// What a search found. truncated: more messages match than are listed.
+shape Found
+  term: string
+  error: string
+  truncated: bool
+  results: Hit[]
+
 shape Minted
   ok: bool
   token: string
@@ -218,6 +234,7 @@ routes nav
   home "/"
     chat "/chat/:id"
     activity "/activity"
+    search "/search"
     // The address the Worker used to publish for the session: /sessions/repo, with ?conversation=<id> for a conversation. It lands on
     // the matching /chat/:id, the main chat when none is named.
     session "/sessions/:session"
@@ -241,6 +258,7 @@ component App
   state typingOn = false
   state typingIn = 0
   state doneOpen = false
+  state searchDraft = ""
   // The keys of the decisions put off with "Not now", each between bars.
   state passed = "|"
   // A new conversation or a fork was asked for: the location follows it once the server opens it.
@@ -264,11 +282,16 @@ component App
   mutation forked as shape Ack then afterAsked
   // The device token is shown once, from this answer alone: it is never copied into state that is kept.
   mutation minted as shape Minted then afterMint
+  mutation found as shape Found
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
   derive openId = "repo"
   derive routed = match stack(nav).filter(e => e.name == "chat" or e.name == "session").at(-1) { case some(e) => e.name == "chat" ? e.params.id : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation")), case none => "" }
   derive needsToken = not pending(list) and list.unauthorized
+  derive hits = match found { case some(r) => r.results, case none => [] }
+  derive searched = match found { case some(r) => r.term, case none => "" }
+  derive searchError = match found { case some(r) => r.error, case none => "" }
+  derive searchMore = match found { case some(r) => r.truncated, case none => false }
   // On the web a 401 with no device token held means the Access sign-in lapsed: the API paths let a device token
   // through without Access, so Access no longer answers them with its redirect.
   derive needsSignin = not pending(list) and (list.signin or (list.unauthorized and token == "" and page.navigationType != ""))
@@ -473,6 +496,16 @@ component App
         send submitted = submitPrompt(openId, live.active, message.trim())
   action openActivity
     nav = push(nav, "/activity")
+  action openSearch
+    nav = push(nav, "/search")
+  action editSearch(v: string)
+    searchDraft = v
+  action runSearch
+    if canSend and searchDraft != ""
+      send found = searchSession(openId, searchDraft)
+  // A found message's conversation replaces the search, so Back returns to the list.
+  action openHit(id: number)
+    nav = replace(nav, path("chat", `${id}`))
   action back
     nav = back(nav)
   // A conversation opened from the activity sheet replaces the sheet, so the conversation shows.
@@ -516,7 +549,7 @@ component App
   view
     main testId="root" viewport-fit="cover" interactive-widget="resizes-content" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" background-color="surface.page" color="text.primary" font-family="Geist" font-size=body
       if blocked
-        column position="absolute" inset=0 display="flex" flex-direction="column" padding=20 gap=12 testId="token-screen"
+        column position="absolute" inset=0 display="flex" flex-direction="column" padding="calc(var(--exact-safe-area-inset-top) + 20px) 20px calc(var(--exact-safe-area-inset-bottom) + 20px)" gap=12 testId="token-screen"
           text "Sign in" role="heading" aria-level=1 font-size=28 font-weight=600
           if needsSignin
             text "Your sign-in could not be confirmed." testId="signin-hint"
@@ -528,7 +561,7 @@ component App
           button press=saveToken appearance="none" height=44 padding="0 20px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="token-save"
             text "Save"
       else if list.error != ""
-        column position="absolute" inset=0 display="flex" flex-direction="column" padding=20 gap=12 testId="list-screen"
+        column position="absolute" inset=0 display="flex" flex-direction="column" padding="calc(var(--exact-safe-area-inset-top) + 20px) 20px calc(var(--exact-safe-area-inset-bottom) + 20px)" gap=12 testId="list-screen"
           text list.error color="signal.fail" testId="list-error"
           button press=retryList buttonStyle="glass" testId="list-retry"
             text "Retry"
@@ -536,10 +569,10 @@ component App
         column position="absolute" inset=0 padding=20 testId="list-screen"
           text "Loading…" color="text.secondary" testId="loading-list"
       else if noRepo
-        column position="absolute" inset=0 display="flex" flex-direction="column" padding=20 testId="no-repo-screen"
+        column position="absolute" inset=0 display="flex" flex-direction="column" padding="calc(var(--exact-safe-area-inset-top) + 20px) 20px calc(var(--exact-safe-area-inset-bottom) + 20px)" testId="no-repo-screen"
           text "No repository is served by this agent." testId="no-repo"
       else if askName
-        column position="absolute" inset=0 display="flex" flex-direction="column" padding=20 gap=12 testId="name-screen"
+        column position="absolute" inset=0 display="flex" flex-direction="column" padding="calc(var(--exact-safe-area-inset-top) + 20px) 20px calc(var(--exact-safe-area-inset-bottom) + 20px)" gap=12 testId="name-screen"
           text "Choose the name others in this session see you as." testId="name-hint"
           input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" maxlength=40 testId="name-input"
           if nameError != ""
@@ -554,11 +587,16 @@ component App
                 row gap=12 align-items="center" flex=1 min-width=0
                   Mark(size=32)
                   text repoName role="heading" aria-level=1 font-size=(wide ? 20 : 28) font-weight=600 line-height=(wide ? "26px" : "34px") letter-spacing=-0.6 line-clamp=1 testId="repo-name"
-                button press=openActivity buttonStyle="glass" aria-label="Activity" testId="activity-toggle"
-                  image "symbol:activity"
-                  text `${live.activityCount}`
+                if wide
+                  button press=openActivity buttonStyle="glass" aria-label="Activity" testId="activity-toggle"
+                    image "symbol:activity"
+                    text `${live.activityCount}`
                 button press=newConversation disabled=(not canSend) buttonStyle="glass" aria-label="New conversation" testId="new-conversation"
                   image "symbol:add"
+              if wide
+                row press=openSearch role="button" gap=10 align-items="center" min-height=36 margin="8px 16px 8px" padding="0 10px" border-radius=10 background-color="surface.well" color="text.secondary" testId="search-open"
+                  Icon(kind="search", size=14)
+                  text "Search" flex=1 font-size=13
               if connection != "live"
                 text connectionLabel testId="connection" color="text.secondary" padding="0 20px 8px"
               if live.needs.length > 0
@@ -600,6 +638,21 @@ component App
                     column gap=4 testId="device-token-box"
                       input value=shownToken readonly=true aria-label="Device token" testId="device-token"
                       text "Paste this into the app. It expires in 90 days." testId="device-token-hint" font-size=13 color="text.tertiary"
+                  if not wide
+                    // Room for the floating bar, so the last row scrolls clear of it.
+                    row height=88 aria-hidden=true
+              if not wide
+                // The phone's bar floats over the list: Chats and Activity as one glass capsule, Search as a round button.
+                row position="absolute" left=16 right=16 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 align-items="center" justify-content="space-between" testId="home-bar"
+                  row role="tablist" appearance="none" gap=2 padding=4 border-radius=999 backgroundMaterial="glass" border="-exact-hairline solid line.hair"
+                    row role="tab" aria-selected=true gap=6 align-items="center" justify-content="center" min-width=96 height=44 padding="0 14px" border-radius=999 background-color="surface.chip" testId="tab-chats"
+                      Icon(kind="chat", size=16)
+                      text "Chats" font-size=13 font-weight=600
+                    row role="tab" aria-selected=false press=openActivity gap=6 align-items="center" justify-content="center" min-width=96 height=44 padding="0 14px" border-radius=999 color="text.secondary" testId="activity-toggle"
+                      Icon(kind="activity", size=16)
+                      text (live.activityCount > 0 ? `Activity · ${live.activityCount}` : "Activity") font-size=13 font-weight=500
+                  button press=openSearch buttonStyle="glass" aria-label="Search" testId="search-open"
+                    image "symbol:search"
           if e.name == "chat"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"
               header display="flex" align-items="center" gap=8 padding="0 16px"
@@ -652,7 +705,13 @@ component App
                             for p, i in m.paragraphs key=i
                               text p overflow-wrap="break-word" testId=`text-${m.id}-${i}`
                           Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork)
-                      if m.role != "user" and m.label != ""
+                      if m.role == "note"
+                        // What the agent's own work reported into the conversation: no person said it.
+                        column gap=2 padding="2px 0 2px 12px" border-left="2px solid line.hair" testId=`message-${m.id}`
+                          text m.label font-size=12 font-weight=500 color="text.tertiary" testId=`note-source-${m.id}`
+                          for p, i in m.paragraphs key=i
+                            text p markup="markdown" font-size=13 color="text.secondary" overflow-wrap="break-word" testId=`text-${m.id}-${i}`
+                      if m.role != "user" and m.role != "note" and m.label != ""
                         column gap=6 testId=`message-${m.id}`
                           if m.role != "assistant"
                             text m.label font-size=12 font-weight=500 color="text.tertiary" testId=`role-${m.id}`
@@ -734,6 +793,37 @@ component App
                     row flex=1
                     button press=post disabled=(not sendable) appearance="none" retainFocus=true width=36 height=36 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "surface.chip") color=(sendable ? "ink.on-fill" : "text.secondary") aria-label="Send" testId="send"
                       Icon(kind="up", size=18)
+          if e.name == "search"
+            column navigationKey=`${e.id}` navigationScroll="search-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="search-screen"
+              header display="flex" align-items="center" gap=8 padding="0 16px"
+                if not wide
+                  button id="back" press=back buttonStyle="glass" aria-label="Back" testId="search-back"
+                    image "symbol:back"
+                text "Search" role="heading" aria-level=2 flex=1 font-size=15 font-weight=600 testId="search-heading"
+              row gap=8 align-items="center" width="100%" max-width="42.5rem" margin="0 auto" padding="8px 16px" box-sizing="border-box"
+                input value=searchDraft input=editSearch submit=runSearch placeholder="Search the conversations" type="search" enterkeyhint="search" autofocus=true flex=1 min-width=0 height=44 padding="0 14px" border-radius=12 background-color="surface.well" testId="search-input"
+                button press=runSearch disabled=(searchDraft == "" or pending(found) or not canSend) appearance="none" height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="search-run"
+                  text "Search"
+              scroll id="search-scroll" flex=1 min-height=0 padding="0 16px"
+                column gap=2 width="100%" max-width="42.5rem" margin="0 auto" padding-bottom="calc(var(--exact-safe-area-inset-bottom) + 24px)"
+                  if pending(found)
+                    text "Searching…" color="text.secondary" padding="12px 0" testId="search-pending"
+                  if not pending(found) and searchError != ""
+                    text searchError role="alert" color="signal.fail" padding="12px 0" testId="search-error"
+                  if not pending(found) and searchError == "" and searched != "" and hits.length == 0
+                    text `No message contains "${searched}".` color="text.secondary" padding="12px 0" testId="search-empty"
+                  if not pending(found)
+                    for h in hits key=h.key
+                      row press=openHit(h.conversationId) role="button" gap=12 align-items="flex-start" min-height=44 padding="10px 0" border-bottom="-exact-hairline solid line.hair" testId=`hit-${h.key}`
+                        row width=32 height=32 border-radius=8 background-color="surface.well" align-items="center" justify-content="center" flex-shrink=0
+                          Icon(kind=h.kind, size=18)
+                        column flex=1 min-width=0 gap=2
+                          row gap=8 align-items="baseline"
+                            text h.title flex=1 min-width=0 font-weight=500 line-clamp=1 testId=`hit-title-${h.key}`
+                            text h.who font-size=12 color="text.tertiary" testId=`hit-who-${h.key}`
+                          text h.snippet font-size=13 color="text.secondary" line-clamp=3 overflow-wrap="break-word" testId=`hit-snippet-${h.key}`
+                    if searchMore
+                      text "More messages match. Add a word to narrow it." font-size=13 color="text.tertiary" padding="12px 0" testId="search-more"
           if e.name == "activity"
             column navigationKey=`${e.id}` navigationPresentation=(wide ? "push" : "modal") navigationDetent="large" navigationScroll="activity-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-panel"
               header display="flex" align-items="center" gap=8 padding="8px 16px"
@@ -956,6 +1046,11 @@ component Icon
     size: number
   view
     svg width=size height=size viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width=1.5 stroke-linecap="round" stroke-linejoin="round" flex-shrink=0 aria-hidden=true
+      if kind == "search"
+        circle cx=7 cy=7 r=4.2
+        path d="M10.2 10.2L13.5 13.5"
+      if kind == "activity"
+        path d="M1.5 8.5h2.6l1.8-4.8 3.4 8.8 1.8-4h3.4"
       if kind == "chat"
         path d="M2.8 4.4a1.9 1.9 0 0 1 1.9-1.9h6.6a1.9 1.9 0 0 1 1.9 1.9v4.7a1.9 1.9 0 0 1-1.9 1.9H7.6l-3 2.5V11a1.9 1.9 0 0 1-1.8-1.9z"
       if kind == "pr"
