@@ -31,6 +31,9 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: pnpm install --frozen-lockfile
+      # The runner's disk holds the Exact toolchain and the sandbox image build together only with these
+      # preinstalled toolchains, which nothing here uses, removed: without it the image export ran out of space.
+      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/lib/android
       - id: pin
         run: echo "sha=$(tr -d '[:space:]' < app/EXACT_COMMIT)" >> "$GITHUB_OUTPUT"
       # The Exact toolchain that CI's `app` job saves on main. Read only: without it the build sets Exact up from
