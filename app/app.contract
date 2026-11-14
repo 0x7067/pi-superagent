@@ -231,6 +231,9 @@ shape Live
 // The repository's one session is "repo": the app opens straight on it. home is the list of its conversations (the sidebar on a
 // wide window, the first screen on a phone) with, on a phone, the Activity tab beside it; chat is one conversation (pushed on a
 // phone, the detail beside the list on a wide window), activity the wide window's panel and search the search.
+keyframes fadein
+  from opacity=0
+
 routes nav
   home "/"
     chat "/chat/:id"
@@ -784,12 +787,12 @@ component App
                           text "Load missing messages"
                       // A time divider before the first message and wherever more than ten minutes passed or the day changed.
                       if m.at != 0 and (m.prevAt == 0 or m.at - m.prevAt > 600000 or formatDate(m.at, time.utcOffset, "iso") != formatDate(m.prevAt, time.utcOffset, "iso"))
-                        row justify-content="center" font-size=12 color="text.tertiary" testId=`divider-${m.id}`
+                        row justify-content="center" font-size=13 color="text.secondary" testId=`divider-${m.id}`
                           Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`divider-date-${m.id}`, timeId=`divider-time-${m.id}`, seconds=false)
                       if m.role == "user"
                         column gap=4 align-items=(m.mine ? "flex-end" : "flex-start") testId=`message-${m.id}`
                           if not m.mine
-                            text m.author font-size=12 color="text.secondary" padding-left=2 testId=`author-${m.id}`
+                            text m.author font-size=13 color="text.secondary" padding-left=2 testId=`author-${m.id}`
                           column press=reveal(m.id) role="button" aria-expanded=(revealed == m.id) gap=6 background-color=(m.mine ? "fill.ink" : "surface.chip") color=(m.mine ? "ink.on-fill" : "text.primary") border-radius=20 padding="8px 14px" max-width="84%" testId=`bubble-${m.id}`
                             for p, i in m.paragraphs key=i
                               text p overflow-wrap="break-word" testId=`text-${m.id}-${i}`
@@ -811,7 +814,7 @@ component App
                       if m.role != "user" and m.role != "note" and m.label != ""
                         column gap=6 testId=`message-${m.id}`
                           if m.role != "assistant"
-                            text m.label font-size=12 font-weight=500 color="text.tertiary" testId=`role-${m.id}`
+                            text m.label font-size=13 font-weight=500 color="text.secondary" testId=`role-${m.id}`
                           column press=reveal(m.id) role="button" aria-expanded=(revealed == m.id) gap=6 testId=`prose-${m.id}`
                             for p, i in m.paragraphs key=i
                               if m.role == "assistant"
@@ -825,10 +828,9 @@ component App
                       if m.tools.length > 0
                         Tools(mid=m.id, tools=m.tools, label=m.toolsLabel, tall=not wide)
                       for r, k in m.relays key=k
-                        row gap=8 align-items="center" justify-content="center" color="text.tertiary" font-size=13 testId=`relay-${m.id}-${k}`
-                          Icon(kind="arrow", size=14)
+                        row gap=6 align-items="baseline" flex-wrap="wrap" color="text.secondary" font-size=13 testId=`relay-${m.id}-${k}`
                           text "Messaged"
-                          text r color="text.secondary"
+                          text r font-weight=500 color="text.primary" min-width=0 line-clamp=1
                   if live.gapEnd != 0
                     button press=fillGap(live.gapEnd) buttonStyle="glass" min-height=(wide ? 28 : 44) testId=`gap-${live.gapEnd}`
                       text "Load missing messages"
@@ -857,18 +859,20 @@ component App
                   row id="transcript-end" flex-shrink=0 height=`calc(var(--exact-safe-area-inset-bottom) + ${floatH + 16}px)`
               // The decision and the composer are one glass surface floating over the transcript: a sibling of the scroller, which is what the glass bends.
               column position="absolute" left=0 right=0 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 padding="0 16px" align-items="center" resize=floatResized
-                column width="100%" box-sizing="border-box" max-width="44.5rem" border-radius=20 border-width=1 border-style="solid" border-color=(focused ? "text.secondary" : "line.hair") transition="border-color 120ms ease" backgroundMaterial="glass" overflow="hidden" testId="composer-surface"
+                column width="100%" box-sizing="border-box" max-width="44.5rem" border-radius=20 border-width=1 border-style="solid" border-color=(focused ? "text.secondary" : "line.hair") transition="border-color 120ms ease" backgroundMaterial="glass" box-shadow="0 4px 18px rgba(0,0,0,0.08)" overflow="hidden" testId="composer-surface"
                   for d, i in pinned key=d.key
                     // The decision and its put-off sentence share one box and cross-fade: neither moves, the other is only faded out.
-                    column position="relative" min-height=102 testId="decision-box"
+                    column position="relative" min-height=(wide ? 84 : 116) testId="decision-box"
                       row gap=12 align-items="center" position="absolute" inset=0 padding="0 16px" box-sizing="border-box" opacity=(passed.includes(`|${d.key}|`) ? 1 : 0) pointer-events=(passed.includes(`|${d.key}|`) ? "auto" : "none") aria-hidden=(not passed.includes(`|${d.key}|`)) transition="opacity 120ms ease" testId="decision-passed"
                         text "Put off. It stays under Needs you." flex=1 min-width=0 font-size=15 color="text.primary"
-                        button press=undoPutOff(d.key) appearance="none" min-height=44 padding="0 12px" font-weight=500 color="text.secondary" testId="decision-undo"
+                        button press=undoPutOff(d.key) appearance="none" min-height=44 min-width=44 padding="0 8px" margin-right=-8 font-size=15 font-weight=600 color="text.primary" testId="decision-undo"
                           text "Undo"
-                      column gap=6 min-height=102 justify-content="center" padding="0 16px" box-sizing="border-box" opacity=(passed.includes(`|${d.key}|`) ? 0 : 1) pointer-events=(passed.includes(`|${d.key}|`) ? "none" : "auto") aria-hidden=passed.includes(`|${d.key}|`) transition="opacity 120ms ease" testId="decision"
-                        text d.title font-size=17 font-weight=600 line-height="24px" line-clamp=1 testId="decision-title"
-                        row gap=12 align-items="center"
-                          text d.sub flex=1 min-width=0 font-size=13 color="text.secondary" line-clamp=2 testId="decision-sub"
+                      // Title and sub stack at the left; the buttons sit at the right on a wide window and in a row of their own below on a phone.
+                      column display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "center" : "stretch") gap=(wide ? 16 : 8) min-height=(wide ? 84 : 116) justify-content="center" padding=(wide ? "0 16px" : "12px 16px") box-sizing="border-box" opacity=(passed.includes(`|${d.key}|`) ? 0 : 1) pointer-events=(passed.includes(`|${d.key}|`) ? "none" : "auto") aria-hidden=passed.includes(`|${d.key}|`) transition="opacity 120ms ease" testId="decision"
+                        column flex=(wide ? 1 : "none") min-width=0 gap=2
+                          text d.title font-size=17 font-weight=600 line-height="24px" line-clamp=1 testId="decision-title"
+                          text d.sub font-size=13 color="text.secondary" line-clamp=2 testId="decision-sub"
+                        row gap=8 align-items="center" justify-content="flex-end" flex-shrink=0
                           if d.kind == "start"
                             button press=putOff(d.key) appearance="none" min-height=44 padding="0 14px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" font-weight=500 testId="decision-later"
                               text "Not now"
@@ -880,14 +884,14 @@ component App
                                 text d.label
                                 Icon(kind="external", size=14)
                             else
-                              text "No address for the pull request" font-size=13 color="text.tertiary" testId="decision-go"
+                              text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
                           if d.kind == "answer"
                             button press=replyNow appearance="none" min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
                               text d.label
                     row height="-exact-hairline" background-color="line.hair" testId="decision-rule"
                   column gap=4 padding="12px 12px 12px 16px" testId="composer-bar"
                     if live.typing != ""
-                      text live.typing font-size=12 color="text.secondary" testId="typing"
+                      text live.typing font-size=13 color="text.secondary" testId="typing"
                     textarea value=message input=editMessage key=composerKey focus=focusIn blur=focusOut rows=1 field-sizing="content" max-height=140 maxlength=100000 placeholder="Message the agent" outline="none" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) min-width=0 border-width=0 background-color="transparent" padding="4px 0" testId="composer" id="composer"
                       ::placeholder
                         color="text.tertiary"
@@ -896,7 +900,7 @@ component App
                       text "·" aria-hidden=true
                       text live.thinking testId="runtime-thinking"
                       row flex=1
-                      button press=post disabled=(not sendable) appearance="none" retainFocus=true width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "surface.chip") color=(sendable ? "ink.on-fill" : "text.secondary") transition="background-color 120ms ease, color 120ms ease" aria-label="Send" testId="send"
+                      button press=post disabled=(not sendable) appearance="none" retainFocus=true width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "transparent") border-width=1 border-style="solid" border-color=(sendable ? "fill.ink" : "line.strong") color=(sendable ? "ink.on-fill" : "text.primary") transition="background-color 120ms ease, color 120ms ease, border-color 120ms ease" aria-label="Send" testId="send"
                         Icon(kind="up", size=18)
           if e.name == "search"
             column navigationKey=`${e.id}` navigationBar=(wide ? "auto" : "none") navigationScroll="search-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="search-screen"
@@ -1055,7 +1059,7 @@ component Meta
     fork: action
     tall: bool
   view
-    row gap=12 align-items="center" min-height=(tall ? 44 : 28) font-size=12 color="text.tertiary"
+    row gap=12 align-items="center" min-height=(tall ? 44 : 28) font-size=13 color="text.secondary" animation="fadein 120ms ease both"
       if m.at != 0
         Stamp(at=m.at, day=day, offset=offset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
       if m.canFork
@@ -1081,7 +1085,7 @@ component Tools
           text label
       // A failed step stays mounted, in its place, whether the fold is open or not: opening adds the other steps around it.
       if open or failed.length > 0
-        column gap=4 padding-left=4
+        column gap=4 padding-left=4 animation="fadein 120ms ease both"
           for x, i in tools key=`${i}-${x.callId}`
             if open or x.status == "failed"
               Step(mid=mid, i=i, x=x, open=open)
@@ -1107,18 +1111,18 @@ component Step
         else
           text x.summary font-family="Ioskeley Mono" font-size=13 color="text.secondary" line-clamp=1 flex=1 min-width=0 testId=`tool-summary-${mid}-${i}`
         if x.status != "completed"
-          text x.statusLabel font-size=12 color=(x.status == "failed" ? "signal.fail" : "text.tertiary") testId=`tool-status-${mid}-${i}`
+          text x.statusLabel font-size=13 color=(x.status == "failed" ? "signal.fail" : "text.secondary") testId=`tool-status-${mid}-${i}`
       if argsOpen and open
-        text x.args white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 color="text.secondary" padding-left=22 testId=`part-${mid}-${i}-args-body`
+        text x.args white-space="pre-wrap" font-family="Ioskeley Mono" font-size=13 color="text.secondary" padding-left=22 testId=`part-${mid}-${i}-args-body`
       // A failed step's output shows in the folded line too, in two lines; open, all of it.
       for q, j in x.paragraphs key=j
-        text q font-family="Ioskeley Mono" font-size=12 color=(x.status == "failed" ? "signal.fail" : "text.secondary") padding-left=22 white-space="pre-wrap" line-clamp=(open ? 1000 : 2) testId=`tool-out-${mid}-${i}-${j}`
+        text q font-family="Ioskeley Mono" font-size=13 color=(x.status == "failed" ? "signal.fail" : "text.secondary") padding-left=22 white-space="pre-wrap" line-clamp=(open ? 1000 : 2) testId=`tool-out-${mid}-${i}-${j}`
       if open and x.details != ""
         Part(tid=`part-${mid}-${i}-details`, title="Details", body=x.details)
       if open and x.nested != ""
         Part(tid=`part-${mid}-${i}-nested`, title="Nested tool calls", body=x.nested)
       for d, j in x.diagnostics key=j
-        text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" padding-left=22 testId=`tool-diag-${mid}-${i}-${j}`
+        text `${d.severity}: ${d.message}` font-size=13 color="text.secondary" padding-left=22 testId=`tool-diag-${mid}-${i}-${j}`
 
 // A part that is collapsed until opened, as the React client's <details>: a button, and its body while open.
 component Part
@@ -1131,10 +1135,10 @@ component Part
     open = not open
   view
     column gap=2 padding-left=22
-      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" font-size=12 color="text.tertiary" testId=tid
+      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=32 font-size=13 color="text.secondary" testId=tid
         text title
       if open
-        text body white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 color="text.secondary" testId=`${tid}-body`
+        text body white-space="pre-wrap" font-family="Ioskeley Mono" font-size=13 color="text.secondary" testId=`${tid}-body`
 
 // One task of the activity sheet: its depth is a rail of hairlines; what it is, its state, the conversation it works in.
 component TaskRow

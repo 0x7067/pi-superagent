@@ -60,10 +60,12 @@ One chat per repository, and what waits for a person comes first. Everything els
   conversation's row carries no dot and no "waits" phrase, only its plain state ("Pull request #35").
 - Conversations follow, ordered by who needs the person, then what is running, then paused. Finished ones fold into
   "Done" with a count.
-- A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title, then
-  one row with the sub line and the buttons, one filled and one plain. Nothing runs until the person presses the
+- A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title with the sub
+  line under it, and the buttons, one filled and one plain. On a phone the sub line has its own full-width line and the
+  buttons sit in a row below it, right-aligned; on a wide window title and sub stack at the left with the buttons at the
+  right. Nothing runs until the person presses the
   filled one. "Not now" leaves a section of the same height in its place ("Put off. It stays under Needs you.", with
-  Undo), so nothing moves: both sit in one box and cross-fade over 120ms.
+  Undo, a text button with a 44pt target), so nothing moves: both sit in one box and cross-fade over 120ms.
 - Search finds the messages of the repository's conversations that contain a term; a found message opens its
   conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
   the snippet and the right-hand label is who wrote it, then when. On the phone a floating glass bar holds two tabs,

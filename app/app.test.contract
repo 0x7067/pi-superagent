@@ -1249,3 +1249,22 @@ test "a tap on a message shows its time and Fork under it, and a second tap hide
   tap "prose-3"
   expect tree missing "fork-3"
   request POST "/test/mode" {"reset": true}
+
+test "on a phone the decision shows its title, its sub line and both buttons, and Not now then Undo restores it"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  expect tree has "decision-title"
+  expect tree has "decision-sub"
+  expect enabled "decision-later"
+  expect enabled "decision-go"
+  tap "decision-later"
+  clock settle
+  expect tree has "decision-undo"
+  tap "decision-undo"
+  clock settle
+  expect enabled "decision-go"
+  request POST "/test/mode" {"reset": true}
