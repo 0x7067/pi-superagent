@@ -186,6 +186,7 @@ const sockets = new Set<Socket>();
 const send = (socket: Socket, value: unknown): void => socket.send(JSON.stringify(value));
 
 /** A conversation's view as a socket sends it on connect or when the conversation is opened. */
+let sendStage = 0;
 const view = (socket: Socket, conversationId: number): unknown => {
   let entries: unknown[] =
     conversationId === 2
@@ -436,6 +437,21 @@ const view = (socket: Socket, conversationId: number): unknown => {
         { id: 9, mode: "write", content: "context only" },
       ],
     };
+  }
+  // s-send stages one sent message: 1 queued behind a run, 2 started with no text yet, 3 streaming, 4 committed.
+  if (socket.data.id === "s-send" && conversationId === 1 && sendStage > 0) {
+    const run = { taskId: 5, inputs: [2], turns: 0 };
+    if (sendStage === 1) {
+      docs["pi.live"] = { run, generation: { attempt: 1, message: message("") } };
+      docs["pi.inbox"] = { items: [{ id: 7, mode: "followUp", content: "Hello there" }] };
+    } else {
+      entries = [...entries, user(4, 1, "Hello there")];
+      if (sendStage === 2)
+        docs["pi.live"] = { run, generation: { attempt: 1, message: message("") } };
+      if (sendStage === 3)
+        docs["pi.live"] = { run, generation: { attempt: 1, message: message("Looking into it") } };
+      if (sendStage === 4) entries = [...entries, assistant(5, 1, "Looking into it. All good.")];
+    }
   }
   let before: number | undefined;
   if (socket.data.id === "s-history" && conversationId === 1) {
@@ -800,6 +816,12 @@ const handle = (socket: Socket, raw: string): void => {
       return;
     }
     lastPrompt = `${command.conversationId}/${command.content}`;
+    if (socket.data.id === "s-send") {
+      sendStage = 1;
+      send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
+      send(socket, { ...result, ok: true, submissionId: 1 });
+      return;
+    }
     socket.data.next += 1;
     append(
       socket,
@@ -836,6 +858,7 @@ const server = Bun.serve<Data>({
             if (body.reset === true) {
               Object.assign(mode, defaults);
               lastTyping = undefined;
+              sendStage = 0;
               usernames.clear();
               received.clear();
               lastPrompt = undefined;
@@ -864,6 +887,14 @@ const server = Bun.serve<Data>({
       return request.json().then((body: { usernames: string[] }) => {
         for (const socket of sockets)
           send(socket, { type: "presence.typing", conversationId: 1, usernames: body.usernames });
+        return json({ ok: true });
+      });
+    }
+    if (url.pathname === "/test/stage" && request.method === "POST") {
+      return request.json().then((body: { n: number }) => {
+        sendStage = body.n;
+        for (const socket of sockets)
+          send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
         return json({ ok: true });
       });
     }

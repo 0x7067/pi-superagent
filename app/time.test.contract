@@ -8,10 +8,18 @@ test "a message's time is told in the viewer's zone, at that instant's own offse
   reload
   clock settle
   clock until state live.entries.2.id == 4 within 15000
-  expect text "time-2" == "1:00 PM"
+  expect text "divider-time-2" == "1:00 PM"
+  expect text "divider-date-2" == "Nov 4, 2023"
+  expect text "divider-time-3" == "2:15 PM"
+  expect tree missing "divider-date-3"
+  expect tree missing "time-2"
+  tap "bubble-2"
+  expect text "time-2" == "1:00:00 PM"
   expect text "date-2" == "Nov 4, 2023"
-  expect text "time-3" == "2:15 PM"
+  tap "prose-3"
+  expect text "time-3" == "2:15:00 PM"
   expect tree missing "date-3"
+  expect tree missing "time-2"
 
 test "a message made after the app launched is of today once the clock passes midnight"
   time-zone "UTC"
@@ -22,10 +30,12 @@ test "a message made after the app launched is of today once the clock passes mi
   reload
   clock settle
   clock until state live.entries.2.id == 4 within 15000
-  expect text "date-4" == "Nov 15, 2023"
+  expect text "divider-date-4" == "Nov 15, 2023"
   clock +1200000
-  expect text "time-4" == "12:10 AM"
-  expect tree missing "date-4"
+  expect text "divider-time-4" == "12:10 AM"
+  expect tree missing "divider-date-4"
+  tap "bubble-4"
+  expect text "time-4" == "12:10:00 AM"
 
 test "a sleeping task's wake time is told in the viewer's zone"
   time-zone "America/Los_Angeles"

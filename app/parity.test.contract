@@ -7,6 +7,8 @@ test "forking from an entry asks the server and opens the fork"
   reload
   clock settle
   clock until state live.entries.1.text == "Hello, I am here." within 15000
+  expect tree missing "fork-2"
+  tap "bubble-2"
   expect text "fork-2" == "Fork"
   tap "fork-2"
   clock until state live.active == 3 within 15000

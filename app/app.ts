@@ -443,6 +443,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   queued: [],
   responding: false,
   liveText: "",
+  liveSteps: 0,
   retrying: "",
   compacting: "",
   failure: "",
@@ -509,18 +510,17 @@ const TIME_NOTE = /^Current time: \S+\.?$/;
 const eventOf = (
   source: string,
   said: string,
-): { label: string; tone: "ready" | "failed" | ""; text: string } => {
+): { label: string; tone: "ready" | "failed" | ""; text: string; url: string } => {
   const item = /^work item (\S+) "(.*)"$/.exec(source);
   const label = item === null ? source : `${item[2]} · ${item[1]}`;
   const ready = /^ready for review:\s*(https?:\/\/\S+)$/.exec(said);
   if (ready !== null) {
-    const pull = /\/pull\/(\d+)/.exec(ready[1] ?? "");
-    const name = pull === null ? "the pull request" : `pull request #${pull[1]}`;
-    return { label, tone: "ready", text: `Ready for review: [${name}](${ready[1]})` };
+    return { label, tone: "ready", text: "Ready for review", url: ready[1] ?? "" };
   }
   const failed = /^failed:\s*/.exec(said);
-  if (failed !== null) return { label, tone: "failed", text: said.slice(failed[0].length) };
-  return { label, tone: "", text: said };
+  if (failed !== null)
+    return { label, tone: "failed", text: said.slice(failed[0].length), url: "" };
+  return { label, tone: "", text: said, url: "" };
 };
 
 type Found = Result<"searchSession">;
@@ -591,7 +591,7 @@ const messagesOf = (
   });
   const messages: Result<"follow">["entries"] = [];
   let next = 0;
-  let stretch = "";
+  let before = 0;
   for (const row of rows) {
     // A hidden row leaves a gap before it to the next row that shows, so "Load missing messages" is still offered.
     if (
@@ -608,6 +608,7 @@ const messagesOf = (
     let role: string = row.role;
     let label = row.label;
     let detail = row.detail;
+    let url = "";
     if (row.role === "user" && paragraphs[0] !== undefined) {
       const spoken = SPEAKER.exec(paragraphs[0]);
       const reported = spoken === null ? HOST_REPORT.exec(paragraphs[0]) : null;
@@ -620,6 +621,7 @@ const messagesOf = (
         const event = eventOf(reported[1] ?? "", paragraphs[0].slice(reported[0].length));
         label = event.label;
         detail = event.tone;
+        url = event.url;
         paragraphs = [event.text, ...paragraphs.slice(1)].filter((paragraph) => paragraph !== "");
       }
     }
@@ -647,9 +649,9 @@ const messagesOf = (
     }
     const running = tools.some(({ status }) => status === "running" || status === "waiting");
     const noun = tools.length === 1 ? "tool" : "tools";
-    const stretchKey = `${role}|${author}|${Math.floor(row.at / 60000)}`;
-    const showTime = row.at !== 0 && stretchKey !== stretch;
-    if (paragraphs.length > 0) stretch = stretchKey;
+    // The time of the message shown before this one: a divider is drawn when it was long ago or on another day.
+    const prevAt = before;
+    if (row.at !== 0) before = row.at;
     messages.push({
       id: row.id,
       role,
@@ -663,7 +665,8 @@ const messagesOf = (
       relays,
       toolsLabel: tools.length === 0 ? "" : `${running ? "Using" : "Used"} ${tools.length} ${noun}`,
       at: row.at,
-      showTime,
+      prevAt,
+      url,
       timeIso: row.timeIso,
       canFork: row.canFork,
       diagnostics: [...row.diagnostics],
@@ -946,6 +949,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     })),
     responding: active?.live != null,
     liveText: active?.live?.text ?? "",
+    liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
     retrying: active?.live?.retry?.error ?? "",
     compacting: compactionLabel(active?.compactions ?? []),
     failure:

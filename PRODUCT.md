@@ -60,8 +60,10 @@ One chat per repository, and what waits for a person comes first. Everything els
   conversation's row carries no dot and no "waits" phrase, only its plain state ("Pull request #35").
 - Conversations follow, ordered by who needs the person, then what is running, then paused. Finished ones fold into
   "Done" with a count.
-- A decision is pinned above the composer as a question with one filled action and one plain one. Nothing runs until
-  the person presses the filled one.
+- A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title, then
+  one row with the sub line and the buttons, one filled and one plain. Nothing runs until the person presses the
+  filled one. "Not now" leaves a section of the same height in its place ("Put off. It stays under Needs you.", with
+  Undo), so nothing moves.
 - Search finds the messages of the repository's conversations that contain a term; a found message opens its
   conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
   the snippet and the right-hand label is who wrote it, then when. On the phone a floating glass bar holds two tabs,
@@ -70,8 +72,9 @@ One chat per repository, and what waits for a person comes first. Everything els
   button in the conversation's header.
 - A lost connection is a glass strip that floats under the header ("Offline. Reconnecting…" with a Retry); it moves
   nothing, and connecting says nothing.
-- What no person said is never a bubble: a report from the agent's own work is a quiet line under its source, and the
-  time note the host adds for the model is not shown.
+- What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
+  title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
+  line in red with the x), and the time note the host adds for the model is not shown.
 - Activity is the phone's second tab and a panel on wide screens: running tasks as a tree of who started whom, then
   waiting, then scheduled, each with one plain status ("Running", "Queued", "Stopping", "Sleeping until 11:13 PM",
   "Waiting for #5 and #6"). Red is for what failed; a blocked task is quiet text with the pause glyph. Tokens and cost appear at its bottom and in no other place.
@@ -80,8 +83,19 @@ One chat per repository, and what waits for a person comes first. Everything els
 
 - The agent writes plain prose with no name and no box. People are bubbles: the person on the right, teammates on
   the left under their name.
-- Machine work folds to one line ("Used 4 tools"). A failure names the tool and the error in red, with a mark,
-  without opening anything. Open, the line is a timeline: each step with its command and the first line of its
+- Time is a centred divider before the first message and wherever more than ten minutes passed or the day changed
+  (the date only when it is not today). A tap on a message shows its exact time and Fork under it, a second tap
+  hides them (Fork is 44pt tall on the phone). There is no hover form: a tap is the one gesture on every device.
+- A chat opens at its end: the transcript stays invisible until the first scroll to the end has run, then fades in.
+  A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line
+  with a spinner until there is text, then the text alone, so committing changes nothing. A queued message is a sent
+  bubble at 60% opacity, labelled "Queued" for assistive technology only.
+- The space under the last message equals the measured height of what floats (decision and composer), in every state.
+- The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
+  square outline, and the bar takes a ring while it holds focus.
+- Machine work folds to one line ("Used 4 tools", a 44pt row on the phone). A failed step stays in place, as the same
+  row, whether the fold is open or not (its output in two lines when folded); opening adds the other steps around
+  it. Open, the line is a timeline: each step with its command and the first line of its
   output. A duration appears only when the Worker reports a real one.
 - A message handed to a worker is one quiet line ("Messaged worker, Free the runner's disk").
 

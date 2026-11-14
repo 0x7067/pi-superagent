@@ -517,20 +517,20 @@ test "messages queued during a run are listed after the transcript, without pass
   reload
   clock settle
   clock until state live.queued.length == 2 within 15000
-  expect text "queued-title-7" == "User"
-  expect text "queued-state-7" == "Queued"
+  expect tree has "queued-7"
   expect text "queued-text-7-0" == "And tell me when #38 is ready."
   expect text "queued-text-7-1" == "Thanks"
   expect text "queued-text-8-0" == "Faster\n[Image]"
-  expect tree missing "queued-title-9"
+  expect tree missing "queued-9"
+  expect tree missing "queued-title-7"
 
-test "a running turn shows the Assistant title and the retry in progress"
+test "a running turn shows its text alone, with no title, and the retry in progress"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-queue"}
   reload
   clock settle
   clock until state live.retrying == "rate limited" within 15000
-  expect text "live-title" == "Assistant"
+  expect tree missing "live-title"
   expect text "live-text" == "Thinking"
   expect text "live-retry" == "Retrying: rate limited"
 
@@ -654,7 +654,7 @@ test "a proposal is pinned above the composer with one filled action and one pla
   expect enabled "decision-go"
   expect enabled "decision-later"
 
-test "Not now puts a decision off and shows the next; Start asks the main chat to start the work"
+test "Not now leaves a quiet section of the same place with Undo; Start asks the main chat to start the work"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
@@ -662,10 +662,15 @@ test "Not now puts a decision off and shows the next; Start asks the main chat t
   clock until state live.decisions.length == 2 within 15000
   expect text "decision-title" == "Start \"Rate limit\"?"
   tap "decision-later"
-  expect text "decision-title" == "Start \"Slack idea\"?"
+  expect tree missing "decision"
+  expect tree has "decision-passed"
+  expect tree has "decision-undo"
+  expect tree has "composer-bar"
+  tap "decision-undo"
+  expect tree missing "decision-passed"
+  expect text "decision-title" == "Start \"Rate limit\"?"
   tap "decision-go"
   clock until state live.entries.length == 3 within 15000
-  request GET "/test/prompt/1/Start%20the%20work%20proposed%20from%20Slack%2C%20reference%20s-1."
 
 test "starting a proposal from another conversation opens the main conversation first"
   at "/chat/3"
@@ -1189,3 +1194,50 @@ test "on a wide window Search is a row of the sidebar and the phone's bar is abs
   clock +1
   expect tree has "search-screen"
   expect tree missing "search-back"
+
+test "a message sent shows queued behind a run, then a quiet Thinking line, then its text alone, then commits in place"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-send"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect tree missing "live-message"
+  expect tree missing "queued-7"
+  request POST "/test/stage" {"n": 1}
+  clock until state live.queued.length == 1 within 15000
+  expect tree has "queued-7"
+  expect text "queued-text-7-0" == "Hello there"
+  request POST "/test/stage" {"n": 2}
+  clock until state live.queued.length == 0 within 15000
+  expect state live.responding == true
+  expect tree missing "queued-7"
+  expect text "live-text" == "Thinking…"
+  expect tree missing "live-title"
+  request POST "/test/stage" {"n": 3}
+  clock until state live.liveText == "Looking into it" within 15000
+  expect text "live-text" == "Looking into it"
+  expect tree missing "live-title"
+  request POST "/test/stage" {"n": 4}
+  clock until state live.entries.length == 4 within 15000
+  expect tree missing "live-message"
+  expect text "text-5-0" == "Looking into it. All good."
+  request POST "/test/mode" {"reset": true}
+
+test "a tap on a message shows its time and Fork under it, and a second tap hides them"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.entries.1.text == "Hello, I am here." within 15000
+  expect tree missing "fork-2"
+  expect tree missing "fork-3"
+  tap "bubble-2"
+  expect tree has "fork-2"
+  expect tree has "time-2"
+  expect tree missing "fork-3"
+  tap "prose-3"
+  expect tree missing "fork-2"
+  expect tree has "fork-3"
+  tap "prose-3"
+  expect tree missing "fork-3"
+  request POST "/test/mode" {"reset": true}
