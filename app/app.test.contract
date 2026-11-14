@@ -662,12 +662,12 @@ test "Not now leaves a quiet section of the same place with Undo; Start asks the
   clock until state live.decisions.length == 2 within 15000
   expect text "decision-title" == "Start \"Rate limit\"?"
   tap "decision-later"
-  expect tree missing "decision"
+  expect enabled "decision-undo"
   expect tree has "decision-passed"
   expect tree has "decision-undo"
   expect tree has "composer-bar"
   tap "decision-undo"
-  expect tree missing "decision-passed"
+  expect enabled "decision-later"
   expect text "decision-title" == "Start \"Rate limit\"?"
   tap "decision-go"
   clock until state live.entries.length == 3 within 15000

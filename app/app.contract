@@ -748,16 +748,16 @@ component App
               if lost
                 Strip(label=connectionLabel, top="64px", bottom="auto", retry=retryNow, ident="-chat")
               if live.itemIssue != "" or live.itemPr or live.itemGrant != ""
-                row gap=16 flex-wrap="wrap" align-items="center" padding="0 16px" font-size=14 color="text.secondary" testId="work-item"
+                row gap=12 flex-wrap="wrap" align-items="center" padding="0 16px 4px" font-size=14 color="text.secondary" testId="work-item"
                   if live.itemIssue != ""
                     if live.itemIssueUrl != ""
-                      link href=live.itemIssueUrl display="flex" align-items="center" min-height=44 testId="item-issue"
+                      link href=live.itemIssueUrl display="flex" align-items="center" gap=6 min-height=36 padding="0 12px" border-radius=10 background-color="surface.well" testId="item-issue"
                         text live.itemIssue
                     else
                       text live.itemIssue testId="item-issue"
                   if live.itemPr
                     if live.itemPrUrl != ""
-                      link href=live.itemPrUrl display="flex" align-items="center" min-height=44 testId="item-pr"
+                      link href=live.itemPrUrl display="flex" align-items="center" gap=6 min-height=36 padding="0 12px" border-radius=10 background-color="surface.well" testId="item-pr"
                         text "Pull request"
                     else
                       text "Pull request" testId="item-pr"
@@ -786,7 +786,7 @@ component App
                       if m.role == "user"
                         column gap=4 align-items=(m.mine ? "flex-end" : "flex-start") testId=`message-${m.id}`
                           if not m.mine
-                            text m.author font-size=12 color="text.tertiary" padding-left=2 testId=`author-${m.id}`
+                            text m.author font-size=12 color="text.secondary" padding-left=2 testId=`author-${m.id}`
                           column press=reveal(m.id) role="button" aria-expanded=(revealed == m.id) gap=6 background-color=(m.mine ? "fill.ink" : "surface.chip") color=(m.mine ? "ink.on-fill" : "text.primary") border-radius=20 padding="8px 14px" max-width="84%" testId=`bubble-${m.id}`
                             for p, i in m.paragraphs key=i
                               text p overflow-wrap="break-word" testId=`text-${m.id}-${i}`
@@ -829,6 +829,12 @@ component App
                   if live.gapEnd != 0
                     button press=fillGap(live.gapEnd) buttonStyle="glass" min-height=(wide ? 28 : 44) testId=`gap-${live.gapEnd}`
                       text "Load missing messages"
+                  // A queued message sits after the last committed one and before the reply being written, which is where it commits to.
+                  for q in live.queued key=q.id
+                    column align-items="flex-end" testId=`queued-${q.id}` aria-label="Queued"
+                      column gap=6 background-color="fill.ink" color="ink.on-fill" border-radius=20 padding="8px 14px" max-width="84%" opacity=0.6 transition="opacity 120ms ease"
+                        for p, i in q.paragraphs key=i
+                          text p testId=`queued-text-${q.id}-${i}`
                   // The reply being written has the shape of a committed one: its text alone, or a quiet line until there is text.
                   if live.responding
                     column gap=6 testId="live-message"
@@ -844,27 +850,22 @@ component App
                     text live.compacting color="text.secondary" font-size=13 testId="compacting"
                   if live.failure != ""
                     text live.failure role="alert" color="signal.fail" testId="failure"
-                  for q in live.queued key=q.id
-                    column align-items="flex-end" testId=`queued-${q.id}` aria-label="Queued"
-                      column gap=6 background-color="fill.ink" color="ink.on-fill" border-radius=20 padding="8px 14px" max-width="84%" opacity=0.6
-                        for p, i in q.paragraphs key=i
-                          text p testId=`queued-text-${q.id}-${i}`
                   // What floats over the end of the transcript is as tall as the floating column measured itself to be.
-                  row id="transcript-end" flex-shrink=0 height=`calc(var(--exact-safe-area-inset-bottom) + ${floatH + 12}px)`
+                  row id="transcript-end" flex-shrink=0 height=`calc(var(--exact-safe-area-inset-bottom) + ${floatH + 16}px)`
               // The decision and the composer are one glass surface floating over the transcript: a sibling of the scroller, which is what the glass bends.
-              column position="absolute" left=0 right=0 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 padding="0 12px" align-items="center" resize=floatResized
-                column width="100%" box-sizing="border-box" max-width="44.5rem" border-radius=20 border-width=1 border-style="solid" border-color=(focused ? "text.secondary" : "line.hair") backgroundMaterial="glass" overflow="hidden" testId="composer-surface"
+              column position="absolute" left=0 right=0 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 padding="0 16px" align-items="center" resize=floatResized
+                column width="100%" box-sizing="border-box" max-width="44.5rem" border-radius=20 border-width=1 border-style="solid" border-color=(focused ? "text.secondary" : "line.hair") transition="border-color 120ms ease" backgroundMaterial="glass" overflow="hidden" testId="composer-surface"
                   for d, i in pinned key=d.key
-                    if passed.includes(`|${d.key}|`)
-                      row gap=12 align-items="center" min-height=102 padding="0 16px" box-sizing="border-box" testId="decision-passed"
-                        text "Put off. It stays under Needs you." flex=1 min-width=0 font-size=13 color="text.secondary"
-                        button press=undoPutOff(d.key) appearance="none" min-height=44 padding="0 18px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" font-weight=500 testId="decision-undo"
+                    // The decision and its put-off sentence share one box and cross-fade: neither moves, the other is only faded out.
+                    column position="relative" min-height=102 testId="decision-box"
+                      row gap=12 align-items="center" position="absolute" inset=0 padding="0 16px" box-sizing="border-box" opacity=(passed.includes(`|${d.key}|`) ? 1 : 0) pointer-events=(passed.includes(`|${d.key}|`) ? "auto" : "none") aria-hidden=(not passed.includes(`|${d.key}|`)) transition="opacity 120ms ease" testId="decision-passed"
+                        text "Put off. It stays under Needs you." flex=1 min-width=0 font-size=15 color="text.primary"
+                        button press=undoPutOff(d.key) appearance="none" min-height=44 padding="0 12px" font-weight=500 color="text.secondary" testId="decision-undo"
                           text "Undo"
-                    else
-                      column gap=6 min-height=102 justify-content="center" padding="0 16px" box-sizing="border-box" testId="decision"
+                      column gap=6 min-height=102 justify-content="center" padding="0 16px" box-sizing="border-box" opacity=(passed.includes(`|${d.key}|`) ? 0 : 1) pointer-events=(passed.includes(`|${d.key}|`) ? "none" : "auto") aria-hidden=passed.includes(`|${d.key}|`) transition="opacity 120ms ease" testId="decision"
                         text d.title font-size=17 font-weight=600 line-height="24px" line-clamp=1 testId="decision-title"
                         row gap=12 align-items="center"
-                          text d.sub flex=1 min-width=0 font-size=13 color="text.secondary" line-clamp=3 testId="decision-sub"
+                          text d.sub flex=1 min-width=0 font-size=13 color="text.secondary" line-clamp=2 testId="decision-sub"
                           if d.kind == "start"
                             button press=putOff(d.key) appearance="none" min-height=44 padding="0 14px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" font-weight=500 testId="decision-later"
                               text "Not now"
@@ -887,11 +888,12 @@ component App
                     textarea value=message input=editMessage key=composerKey focus=focusIn blur=focusOut rows=1 field-sizing="content" max-height=140 maxlength=100000 placeholder="Message the agent" outline="none" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) min-width=0 border-width=0 background-color="transparent" padding="4px 0" testId="composer" id="composer"
                       ::placeholder
                         color="text.tertiary"
-                    row gap=16 align-items="center" font-family="Ioskeley Mono" font-size=12 color="text.secondary"
+                    row gap=6 align-items="center" font-size=12 color="text.secondary"
                       text live.model testId="runtime-model"
+                      text "·" aria-hidden=true
                       text live.thinking testId="runtime-thinking"
                       row flex=1
-                      button press=post disabled=(not sendable) appearance="none" retainFocus=true width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "surface.chip") color=(sendable ? "ink.on-fill" : "text.secondary") aria-label="Send" testId="send"
+                      button press=post disabled=(not sendable) appearance="none" retainFocus=true width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "surface.chip") color=(sendable ? "ink.on-fill" : "text.secondary") transition="background-color 120ms ease, color 120ms ease" aria-label="Send" testId="send"
                         Icon(kind="up", size=18)
           if e.name == "search"
             column navigationKey=`${e.id}` navigationScroll="search-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="search-screen"
@@ -1052,7 +1054,7 @@ component Meta
   view
     row gap=12 align-items="center" min-height=(tall ? 44 : 28) font-size=12 color="text.tertiary"
       if m.at != 0
-        Stamp(at=m.at, day=day, offset=offset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=true)
+        Stamp(at=m.at, day=day, offset=offset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
       if m.canFork
         button press=fork(m.id) disabled=(not canSend) appearance="none" aria-label="Fork from this entry" min-height=(tall ? 44 : 28) padding="0 8px" font-size=13 font-weight=500 color="text.secondary" testId=`fork-${m.id}`
           text "Fork"
@@ -1070,7 +1072,7 @@ component Tools
     open = not open
   view
     column gap=2 testId=`tools-${mid}`
-      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) testId=`fold-${mid}`
+      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) padding="0 10px" margin-left=-10 border-radius=10 transition="background-color 120ms ease" testId=`fold-${mid}`
         row gap=8 align-items="center" color="text.secondary" font-size=13
           Icon(kind=(open ? "chevron-down" : "chevron-right"), size=12)
           text label

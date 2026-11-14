@@ -63,7 +63,7 @@ One chat per repository, and what waits for a person comes first. Everything els
 - A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title, then
   one row with the sub line and the buttons, one filled and one plain. Nothing runs until the person presses the
   filled one. "Not now" leaves a section of the same height in its place ("Put off. It stays under Needs you.", with
-  Undo), so nothing moves.
+  Undo), so nothing moves: both sit in one box and cross-fade over 120ms.
 - Search finds the messages of the repository's conversations that contain a term; a found message opens its
   conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
   the snippet and the right-hand label is who wrote it, then when. On the phone a floating glass bar holds two tabs,
@@ -97,7 +97,8 @@ One chat per repository, and what waits for a person comes first. Everything els
 - A chat opens at its end: the transcript stays invisible until the first scroll to the end has run, then fades in.
   A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line
   with a spinner until there is text, then the text alone, so committing changes nothing. A queued message is a sent
-  bubble at 60% opacity, labelled "Queued" for assistive technology only.
+  bubble at 60% opacity, labelled "Queued" for assistive technology only. It sits after the last committed message
+  and above the reply being written, the slot it commits to, so only its opacity changes.
 - The space under the last message equals the measured height of what floats (decision and composer), in every state.
 - The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
   square outline, and the bar takes a ring while it holds focus.
@@ -118,7 +119,7 @@ One chat per repository, and what waits for a person comes first. Everything els
 ### Type
 
 - Interface: Geist, in weights 400, 500 and 600.
-- Code and machine values (commands, output, ids, durations, tokens, cost, model, thinking level): Ioskeley Mono.
+- Code and machine values (commands, output, ids, durations, tokens, cost): Ioskeley Mono. The composer's model and thinking level are plain 12pt secondary text.
 - Six sizes. On the phone, body text is 17 points and nothing is set below 12.
 
 ### Shape and material
