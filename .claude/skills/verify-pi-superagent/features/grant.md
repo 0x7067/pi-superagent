@@ -14,4 +14,4 @@ Open each item in the web UI (`/sessions/repo`) and read the line under the item
 Pass: the issue item says `Asked by <author> on GitHub, allowed by the allow list`; the chat item says
 `Asked by <your Access email> on the chat, allowed by chat access`; `admin token` replaces the email when the token
 authorized the socket. An item opened from a proposal says `Proposed by triage, approved by <by> on the chat`. An
-item without a grant shows no line. The `/fixture` page shows one item of each kind.
+item without a grant shows no line. `pnpm app:test` checks one item of each kind over the fixed backend (`app/server/fixture.ts`).

@@ -1,7 +1,8 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
-import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+// The Worker serves the Exact app's web build (app/dist, from `pnpm app:build`) as its static assets.
 export default defineConfig({
-  plugins: [react(), cloudflare()],
+  publicDir: "app/dist",
+  plugins: [cloudflare()],
 });

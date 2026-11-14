@@ -1,0 +1,374 @@
+import type { TranscriptView } from "@earendil-works/pi-durable";
+import { describe, expect, it, vi } from "vitest";
+import { conversationSnapshot, type TranscriptEntry } from "../src/client/session-state.ts";
+import {
+  correlateToolResults,
+  formatMessageTime,
+  roleLabel,
+  splitParagraphs,
+  toolStatus,
+  transcriptRows,
+} from "../src/client/transcript-rows.ts";
+
+const NOW = Date.UTC(2026, 10, 13, 15, 30);
+const options = { now: NOW, locale: "en-US", timeZone: "UTC" } as const;
+
+const entry = (id: number, fields: Partial<TranscriptEntry> = {}): TranscriptEntry => ({
+  id,
+  conversationId: 1,
+  kind: "pi.user",
+  role: "user",
+  text: `text ${id}`,
+  canFork: false,
+  ...fields,
+});
+const request = (id: number, text: string, ...callIds: string[]): TranscriptEntry =>
+  entry(id, {
+    role: "assistant",
+    text,
+    toolCalls: callIds.map((callId) => ({ callId, name: `tool_${callId}`, args: { for: callId } })),
+  });
+const result = (
+  id: number,
+  callId: string,
+  fields: Partial<TranscriptEntry> = {},
+): TranscriptEntry =>
+  entry(id, {
+    role: "tool",
+    text: `output of ${callId}`,
+    toolResult: { callId, name: `tool_${callId}`, isError: false },
+    ...fields,
+  });
+
+describe("role labels", () => {
+  it("names every role the way the React transcript does", () => {
+    expect(
+      (
+        [
+          "user",
+          "assistant",
+          "system",
+          "tool",
+          "scheduled",
+          "compaction",
+          "reset",
+          "event",
+        ] as const
+      ).map(roleLabel),
+    ).toEqual([
+      "User",
+      "Assistant",
+      "System",
+      "Tool",
+      "Scheduled",
+      "Context summary",
+      "Context reset",
+      "Event",
+    ]);
+  });
+});
+
+describe("message time", () => {
+  it("shows the time alone for today and the month and day with it for any other day", () => {
+    expect(formatMessageTime(Date.UTC(2026, 10, 13, 9, 5), NOW, "en-US", "UTC")).toBe("9:05 AM");
+    expect(formatMessageTime(Date.UTC(2026, 10, 12, 21, 45), NOW, "en-US", "UTC")).toBe(
+      "Nov 12, 9:45 PM",
+    );
+    expect(formatMessageTime(Date.UTC(2025, 10, 13, 9, 5), NOW, "en-US", "UTC")).toBe(
+      "Nov 13, 9:05 AM",
+    );
+  });
+
+  it("tells today in the given time zone", () => {
+    const lateUtc = Date.UTC(2026, 10, 13, 23, 30);
+    expect(formatMessageTime(lateUtc, NOW, "en-US", "UTC")).toBe("11:30 PM");
+    // 15:30 UTC is already the 14th in Auckland: the 13th at 23:30 UTC is the same day there, the 13th at 10:00 is not.
+    expect(formatMessageTime(lateUtc, NOW, "en-US", "Pacific/Auckland")).toBe("12:30 PM");
+    expect(formatMessageTime(Date.UTC(2026, 10, 13, 10, 0), NOW, "en-US", "Pacific/Auckland")).toBe(
+      "Nov 13, 11:00 PM",
+    );
+  });
+
+  it("gives a row its time as drawn and as an ISO instant, or none without a timestamp", () => {
+    const [timed, untimed] = transcriptRows(
+      [entry(2, { timestamp: Date.UTC(2026, 10, 13, 9, 5) }), entry(3)],
+      [],
+      false,
+      options,
+    );
+    expect([timed?.time, timed?.timeIso]).toEqual(["9:05 AM", "2026-11-13T09:05:00.000Z"]);
+    expect([untimed?.time, untimed?.timeIso]).toEqual(["", ""]);
+  });
+});
+
+describe("paragraphs", () => {
+  it("splits on blank lines and keeps single newlines", () => {
+    expect(splitParagraphs("one\ntwo\n\nthree\n\n\n\nfour")).toEqual(["one\ntwo", "three", "four"]);
+    expect(splitParagraphs("alone")).toEqual(["alone"]);
+  });
+});
+
+describe("tool status", () => {
+  const completed = { callId: "c", name: "n", isError: false };
+  it("follows the committed result, then the live progress, then whether a run is active", () => {
+    const progress = (status: "pending" | "running" | "done") => ({
+      callId: "c",
+      name: "n",
+      status,
+    });
+    expect(toolStatus(completed, progress("running"), true)).toBe("completed");
+    expect(toolStatus({ ...completed, isError: true }, undefined, false)).toBe("failed");
+    expect(toolStatus(undefined, progress("running"), false)).toBe("running");
+    expect(toolStatus(undefined, progress("done"), false)).toBe("completed");
+    expect(toolStatus(undefined, progress("pending"), true)).toBe("waiting");
+    expect(toolStatus(undefined, undefined, true)).toBe("waiting");
+    expect(toolStatus(undefined, undefined, false)).toBe("missing");
+  });
+});
+
+describe("correlating results with their requests", () => {
+  it("pairs a result with the first request still waiting for its call ID, in order", () => {
+    const entries = [
+      request(2, "", "a"),
+      result(3, "a"),
+      request(4, "", "a", "b"),
+      result(5, "b"),
+      result(6, "a"),
+    ];
+    const { resultsByRequest, groupedResultIds } = correlateToolResults(entries);
+    expect([...groupedResultIds]).toEqual([3, 5, 6]);
+    expect(
+      [...(resultsByRequest.get(2) ?? [])].map(([callId, found]) => [callId, found.id]),
+    ).toEqual([["a", 3]]);
+    expect(
+      [...(resultsByRequest.get(4) ?? [])].map(([callId, found]) => [callId, found.id]),
+    ).toEqual([
+      ["b", 5],
+      ["a", 6],
+    ]);
+  });
+
+  it("leaves a result without a request alone", () => {
+    const { groupedResultIds } = correlateToolResults([result(2, "x"), request(3, "", "x")]);
+    expect(groupedResultIds.size).toBe(0);
+  });
+});
+
+describe("transcript rows", () => {
+  it("shows a request's text, then its executions with the results folded in", () => {
+    const rows = transcriptRows(
+      [
+        request(2, "Let me look.", "ok", "bad"),
+        result(3, "ok", {
+          timestamp: Date.UTC(2026, 10, 13, 9, 5),
+          toolResult: {
+            callId: "ok",
+            name: "tool_ok",
+            isError: false,
+            details: { lines: 3 },
+            nestedCalls: { calls: [], complete: true },
+          },
+        }),
+        result(4, "bad", {
+          text: "first\n\nsecond",
+          toolResult: { callId: "bad", name: "tool_bad", isError: true },
+          diagnostics: [{ severity: "warn", message: "Output truncated" }],
+        }),
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect([row?.label, row?.detail, row?.paragraphs]).toEqual(["Assistant", "", ["Let me look."]]);
+    const [ok, bad] = row?.executions ?? [];
+    expect(ok).toMatchObject({
+      name: "tool_ok",
+      status: "completed",
+      statusLabel: "Completed",
+      time: "9:05 AM",
+      hasArgs: true,
+      args: '{\n  "for": "ok"\n}',
+      paragraphs: ["output of ok"],
+      details: '{\n  "lines": 3\n}',
+      nested: '{\n  "calls": [],\n  "complete": true\n}',
+      diagnostics: [],
+    });
+    expect(bad).toMatchObject({
+      status: "failed",
+      statusLabel: "Failed",
+      paragraphs: ["first", "second"],
+      details: "",
+      nested: "",
+      diagnostics: [{ severity: "Warn", message: "Output truncated" }],
+    });
+  });
+
+  it("shows a Tool request line under the Assistant title when the entry has no text", () => {
+    const [row] = transcriptRows([request(2, "", "a")], [], false, options);
+    expect([row?.label, row?.detail, row?.paragraphs]).toEqual(["Assistant", "Tool request", []]);
+    expect(row?.executions.map(({ status }) => status)).toEqual(["missing"]);
+  });
+
+  it("reads live progress for a call without a result, and waits while a run is active", () => {
+    const tools = [
+      { callId: "run", name: "tool_run", status: "running" as const, output: "halfway" },
+      {
+        callId: "end",
+        name: "tool_end",
+        status: "done" as const,
+        output: "all",
+        details: { n: 1 },
+      },
+    ];
+    const [row] = transcriptRows([request(2, "", "run", "end", "later")], tools, true, options);
+    expect(row?.executions.map(({ status, paragraphs }) => [status, paragraphs])).toEqual([
+      ["running", ["halfway"]],
+      ["completed", ["all"]],
+      ["waiting", []],
+    ]);
+    expect(row?.executions[1]?.details).toBe('{\n  "n": 1\n}');
+  });
+
+  it("shows a result with no request alone, without arguments or a title", () => {
+    const [row] = transcriptRows([result(2, "lone")], [], true, options);
+    expect(row).toMatchObject({ id: 2, label: "", paragraphs: [] });
+    expect(row?.executions).toHaveLength(1);
+    expect(row?.executions[0]).toMatchObject({
+      name: "tool_lone",
+      status: "completed",
+      hasArgs: false,
+      args: "",
+      paragraphs: ["output of lone"],
+    });
+  });
+
+  it("shows diagnostics under a message and splits its text into paragraphs", () => {
+    const [row] = transcriptRows(
+      [
+        entry(2, {
+          text: "one\n\ntwo",
+          diagnostics: [{ severity: "info", code: "x", message: "Heads up" }],
+        }),
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(row).toMatchObject({
+      label: "User",
+      paragraphs: ["one", "two"],
+      diagnostics: [{ severity: "Info", message: "Heads up" }],
+    });
+  });
+});
+
+describe("every kind of entry the reducer makes", () => {
+  const view = (entries: readonly object[]) =>
+    ({
+      conversation: { id: 1 },
+      items: entries.map((value) => ({ kind: "entry", entry: value })),
+      docs: {},
+    }) as unknown as TranscriptView;
+  const model = (message: object) => [{ timestamp: 1, ...message }];
+
+  const entries = [
+    { id: 2, conversationId: 1, kind: "pi.user", model: model({ role: "user", content: "Hello" }) },
+    {
+      id: 3,
+      conversationId: 1,
+      kind: "pi.assistant",
+      model: model({ role: "assistant", content: [{ type: "text", text: "Hi" }] }),
+    },
+    {
+      id: 4,
+      conversationId: 1,
+      kind: "pi.system",
+      model: model({ role: "system", content: "Rules", sections: { notes: "Be brief" } }),
+    },
+    {
+      id: 5,
+      conversationId: 1,
+      kind: "pi.user",
+      model: model({ role: "user", content: "Scheduled instruction due now: Water the plants" }),
+    },
+    {
+      id: 6,
+      conversationId: 1,
+      kind: "pi.compaction",
+      model: model({ role: "user", content: "<summary>\nEarlier work.\n</summary>" }),
+      data: { reason: "threshold" },
+    },
+    { id: 7, conversationId: 1, kind: "pi.reset" },
+    { id: 8, conversationId: 1, kind: "app.custom", data: { a: 1 } },
+    { id: 9, conversationId: 1, kind: "app.bare" },
+    {
+      id: 10,
+      conversationId: 1,
+      kind: "pi.assistant",
+      model: model({
+        role: "assistant",
+        content: [],
+        errorMessage: "The model failed",
+      }),
+    },
+  ];
+
+  it("labels and words each one as the React transcript does", () => {
+    const snapshot = conversationSnapshot(1, view(entries));
+    const rows = transcriptRows(snapshot.entries, [], false, options);
+    expect(rows.map(({ id, label, text }) => [id, label, text])).toEqual([
+      [2, "User", "Hello"],
+      [3, "Assistant", "Hi"],
+      [4, "System", "Rules\n\nBe brief"],
+      [5, "Scheduled", "Water the plants"],
+      [6, "Context summary", "Earlier work."],
+      [7, "Context reset", "Context reset"],
+      [8, "Event", '{"a":1}'],
+      [9, "Event", "app.bare"],
+      [10, "Assistant", "The model failed"],
+    ]);
+    expect(rows.map(({ canFork }) => canFork)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    expect(rows[2]?.paragraphs).toEqual(["Rules", "Be brief"]);
+  });
+});
+
+describe("the cost of a frame", () => {
+  const entries = Array.from({ length: 2_000 }, (_, index) =>
+    entry(index + 2, {
+      role: index % 2 === 0 ? "user" : "assistant",
+      timestamp: Date.UTC(2023, 10, 14, 22, 13) + index * 60_000,
+    }),
+  );
+
+  // A formatter is made once per locale, zone and style: what a frame costs does not grow with its entries or frames.
+  // Earlier tests may already have made them, so only the ceiling is asserted.
+  it("reuses its date formatters over entries and frames", () => {
+    let made = 0;
+    class Counting extends Intl.DateTimeFormat {
+      constructor(...args: ConstructorParameters<typeof Intl.DateTimeFormat>) {
+        super(...args);
+        made += 1;
+      }
+    }
+    vi.stubGlobal("Intl", { ...Intl, DateTimeFormat: Counting });
+    for (let frame = 0; frame < 50; frame += 1) transcriptRows(entries, [], false, options);
+    expect(made).toBeLessThanOrEqual(4);
+  });
+
+  it("tells no time when the view tells them, and keeps each instant", () => {
+    const rows = transcriptRows(entries, [], false, { now: NOW, formatTimes: false });
+    expect(rows[0]).toMatchObject({ time: "", at: entries[0]!.timestamp });
+  });
+});

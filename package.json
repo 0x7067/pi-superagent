@@ -4,18 +4,22 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "pnpm clean && vite build",
+    "build": "pnpm clean && pnpm app:build && vite build",
     "clean": "shx rm -rf .wrangler dist",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "check": "oxfmt --check . && wrangler types --env-file .dev.vars.example --include-runtime false --strict-vars false --check && tsc && tsc -p tsconfig.client.json && pnpm build && wrangler deploy --dry-run --containers-rollout none --outdir .wrangler/dry-run",
-    "deploy": "pnpm build && node scripts/assert-deploy-target.mjs pi-superagent && wrangler deploy",
-    "deploy:verify": "CLOUDFLARE_ENV=verify pnpm build && node scripts/assert-deploy-target.mjs pi-superagent-verify && wrangler deploy",
+    "check": "oxfmt --check . && wrangler types --env-file .dev.vars.example --include-runtime false --strict-vars false --check && tsc && tsc -p tsconfig.client.json && pnpm clean && vite build && wrangler deploy --dry-run --containers-rollout none --outdir .wrangler/dry-run",
+    "deploy": "AGENT_URL=${AGENT_URL:-https://pi-superagent.pedroguimaraes.workers.dev} pnpm build && node scripts/assert-deploy-target.mjs pi-superagent && wrangler deploy",
+    "deploy:verify": "AGENT_URL=${AGENT_URL:-https://pi-superagent-verify.pedroguimaraes.workers.dev} CLOUDFLARE_ENV=verify pnpm build && node scripts/assert-deploy-target.mjs pi-superagent-verify && wrangler deploy",
     "dev": "vite",
     "preview": "vite preview",
     "test": "vitest --run",
     "lint": "oxlint --deny-warnings",
-    "test:repeat": "vitest run --repeats 20"
+    "test:repeat": "vitest run --repeats 20",
+    "app:build": "node scripts/exact-build.mjs build",
+    "app:test": "node scripts/exact-build.mjs test",
+    "app:dev": "node scripts/exact-build.mjs dev",
+    "app:agent": "node scripts/exact-build.mjs agent"
   },
   "dependencies": {
     "@cloudflare/computer": "0.11.1",
@@ -26,9 +30,6 @@
     "@nimbus-sh/config": "0.3.3",
     "@nimbus-sh/sdk": "0.22.0",
     "@platformatic/vfs": "^0.5.0",
-    "partysocket": "1.3.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
@@ -36,9 +37,6 @@
     "@cloudflare/vitest-plugin": "1.6.1",
     "@cloudflare/workers-types": "5.20261109.1",
     "@oxlint/plugins": "1.93.0",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
     "oxfmt": "0.78.0",
     "oxlint": "1.93.0",
     "shx": "0.4.0",

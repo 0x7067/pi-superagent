@@ -11,9 +11,9 @@ import type {
   ToolDiagnostic,
   TranscriptItem,
   TranscriptView,
+  TypedEntry,
   UsageState,
 } from "@earendil-works/pi-durable";
-import { CompactionEntry, ResetEntry, ToolResultEntry } from "@earendil-works/pi-durable";
 import {
   ROOT_CONVERSATION_ID,
   parseScheduledInstruction,
@@ -24,6 +24,16 @@ import {
   type QueuedInput,
   type ServerEvent,
 } from "../protocol.ts";
+
+// pi-durable's entry kinds, checked here without importing its barrel: the barrel reaches Node-only modules, and this
+// file must load in runtimes without them (the Exact app shares it). test/session-state.test.ts builds entries from
+// pi-durable's own definitions, so a renamed kind fails there.
+const isCompactionEntry = (entry: EntryRecord): entry is TypedEntry<{ reason: CompactionReason }> =>
+  entry.kind === "pi.compaction";
+const isResetEntry = (entry: EntryRecord): entry is TypedEntry<never> => entry.kind === "pi.reset";
+const isToolResultEntry = (
+  entry: EntryRecord,
+): entry is TypedEntry<{ diagnostics: ToolDiagnostic[] }> => entry.kind === "pi.tool-result";
 
 export interface TranscriptToolCall {
   readonly callId: string;
@@ -323,15 +333,15 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
     ...(first === undefined ? {} : { timestamp: first.timestamp }),
     canFork: false,
   };
-  if (CompactionEntry.is(entry)) {
+  if (isCompactionEntry(entry)) {
     const text = first === undefined ? "" : messageText(first);
     return { ...base, role: "compaction", text: compactionSummary(text) };
   }
-  if (ResetEntry.is(entry)) {
+  if (isResetEntry(entry)) {
     const text = first === undefined ? "" : messageText(first);
     return { ...base, role: "reset", text: text || "Context reset" };
   }
-  if (ToolResultEntry.is(entry) && first?.role === "toolResult") {
+  if (isToolResultEntry(entry) && first?.role === "toolResult") {
     const diagnostics = toolResultDiagnostics(entry.data);
     return {
       ...base,

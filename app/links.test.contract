@@ -1,0 +1,8 @@
+// An address from the server is linked only when it is GitHub's; else its text shows, with no link.
+test "an issue of a repository that is no owner/name and a pull request that is not on GitHub show as text, with no link"
+  at "/sessions/s-work?conversation=7"
+  clock until state live.active == 7 within 15000
+  expect text "item-issue" == "Issue #16"
+  expect state live.itemIssueUrl == ""
+  expect text "item-pr" == "Pull request"
+  expect state live.itemPrUrl == ""

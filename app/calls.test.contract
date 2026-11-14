@@ -1,0 +1,8 @@
+// Tool call ids come from the model; the view draws every call whatever the id.
+test "two calls with the same id in one entry both render"
+  at "/sessions/s-dupe"
+  clock until state live.entries.1.id == 3 within 15000
+  expect tree has "tool-3-0"
+  expect tree has "tool-3-1"
+  expect text "tool-name-3-0" == "read"
+  expect text "tool-name-3-1" == "read"

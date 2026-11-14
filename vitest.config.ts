@@ -1,11 +1,13 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   // Workerd cannot read Vitest 5's host-filesystem module cache.
   // The first request of a file loads the whole Worker module graph, which takes several seconds untransformed.
   test: {
     fsModuleCache: false,
+    // scripts/exact-setup.mjs fetches Exact into these git-ignored directories; their test files are not ours.
+    exclude: [...configDefaults.exclude, ".exact/**", ".exact.tmp-*/**"],
     testTimeout: 30_000,
     // Guards against flaky tests: a random order each run, no second attempts, and no state carried between tests.
     sequence: { shuffle: true },

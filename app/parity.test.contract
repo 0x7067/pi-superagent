@@ -1,0 +1,46 @@
+// What the React client showed beside the transcript: the fork control, the conversation's heading and runtime
+// information, the session list's details, the keyboard's send and the location that names the open conversation.
+
+test "forking from an entry asks the server and opens the fork"
+  at "/sessions/s-alpha"
+  clock until state live.entries.1.text == "Hello, I am here." within 15000
+  expect text "fork-2" == "Fork"
+  tap "fork-2"
+  clock until state live.active == 3 within 15000
+  request GET "/test/forked/1/2"
+  expect text "conversation-heading" == "Fork (id: 3, from: 2)"
+  expect text "empty" == "Send a message to begin. You can fork the conversation from any user or assistant message."
+
+test "the open conversation has its heading, who is joining and its runtime information"
+  at "/sessions/s-alpha"
+  clock until state live.loaded == true within 15000
+  expect text "conversation-heading" == "Main conversation (id: 1)"
+  expect text "joining" == "Joining as kim"
+  expect text "runtime-model" == "Model: Provider default"
+  expect text "runtime-thinking" == "Thinking: off"
+  expect text "runtime-tokens" == "Tokens: 0"
+  expect text "runtime-tools" == "Tools: Host default"
+
+test "choosing a conversation names it in the location, on the same socket"
+  at "/sessions/s-multi"
+  clock until state live.status == "live" within 15000
+  tap "conversation-2"
+  clock until state live.active == 2 within 15000
+  expect state deepLink == "2"
+  request GET "/test/sockets/1"
+  expect text "text-3-0" == "Answer in the second conversation"
+
+test "Cmd+Enter in the composer sends the message"
+  at "/sessions/s-alpha"
+  clock until state live.status == "live" within 15000
+  type "composer" "Please review the change"
+  type "composer" key "Meta+Enter"
+  clock until state message == "" within 15000
+  request GET "/test/prompt/1/Please%20review%20the%20change"
+
+test "the session list says when each session was last used"
+  clock data
+  expect tree has "used-s-alpha"
+  expect tree has "used-s-beta"
+  expect tree missing "sessions-empty"
+  expect tree missing "sessions-loading"
