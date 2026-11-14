@@ -777,7 +777,6 @@ test "every task shows its kind, id, state, blocked reason, conversation, owner,
   tap "activity-toggle-chat"
   clock settle
   expect text "task-kind-1" == "kind-1"
-  expect text "task-id-1" == "#1"
   expect text "task-status-1" == "Running · turn"
   expect text "task-status-2" == "Pending · queued"
   expect text "task-status-3" == "Sleeping until"
@@ -791,17 +790,13 @@ test "every task shows its kind, id, state, blocked reason, conversation, owner,
   expect text "task-blocked-5" == "Blocked · no installed task definition"
   expect text "task-blocked-7" == "Blocked · task definition too old"
   expect text "task-blocked-8" == "Blocked · task migration failed"
-  expect text "task-conversation-2" == "Conversation #2"
-  expect text "task-owner-2" == " · Owner task #1"
+  expect text "task-conversation-2" == "kind-2"
+  expect text "task-owner-2" == " · Started by task #1"
   expect tree missing "task-owner-1"
-  expect text "task-background-2" == "Background"
+  expect text "task-background-2" == " · Background"
   expect tree missing "task-aborting-2"
-  expect text "task-aborting-5" == "Aborting"
+  expect text "task-aborting-5" == " · Aborting"
   expect tree missing "task-background-5"
-  expect tree missing "task-flags-1"
-  expect text "task-owns-6-7" == "conversation #7"
-  expect text "task-owns-6-8" == "conversation #8"
-  expect tree missing "task-owns-2-1"
 
 test "scheduled tasks are listed in Activity, with when they run next and how often, and follow the session"
   time-zone "UTC"
@@ -845,7 +840,7 @@ test "a conversation link in Activity opens that conversation and closes the she
   expect state routed == "2"
   tap "activity-toggle-chat"
   clock settle
-  tap "task-owns-6-8"
+  tap "task-conversation-8"
   clock +1
   clock +1
   clock until state live.active == 8 within 15000

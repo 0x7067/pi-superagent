@@ -90,6 +90,7 @@ shape Message
   toolsLabel: string
   toolsSpan: string
   at: number
+  showTime: bool
   timeIso: string
   canFork: bool
   diagnostics: Diagnostic[]
@@ -580,6 +581,9 @@ component App
           if e.name == "chat"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"
               header display="flex" align-items="center" gap=8 padding="0 16px"
+                if not wide
+                  button id="back" press=back buttonStyle="glass" aria-label="Back" testId="chat-back"
+                    image "symbol:back"
                 text live.activeTitle role="heading" aria-level=2 flex=1 font-size=15 font-weight=600 line-clamp=1 testId="conversation-heading"
                 if connection != "live"
                   text connectionLabel testId="connection-chat" color="text.secondary" font-size=13
@@ -639,7 +643,7 @@ component App
                             text `${d.severity}: ${d.message}` font-size=13 color="text.secondary" testId=`diag-${m.id}-${j}`
                           if m.role == "assistant" and m.canFork and m.paragraphs.length > 0
                             Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork)
-                          if m.role != "assistant" and m.at != 0
+                          if m.role != "assistant" and m.at != 0 and m.showTime
                             Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`)
                       if m.tools.length > 0
                         Tools(mid=m.id, tools=m.tools, label=m.toolsLabel, span=m.toolsSpan)
@@ -709,7 +713,7 @@ component App
                     button press=post disabled=(not sendable) appearance="none" retainFocus=true width=36 height=36 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "surface.chip") color=(sendable ? "ink.on-fill" : "text.secondary") aria-label="Send" testId="send"
                       Icon(kind="up", size=18)
           if e.name == "activity"
-            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="activity-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-panel"
+            column navigationKey=`${e.id}` navigationPresentation=(wide ? "push" : "modal") navigationDetent="large" navigationScroll="activity-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-panel"
               header display="flex" align-items="center" gap=8 padding="8px 16px"
                 text "Activity" role="heading" aria-level=2 flex=1 font-size=17 font-weight=600 testId="activity-heading"
                 button id="back" press=back buttonStyle="glass" aria-label="Close" testId="activity-close"
@@ -778,10 +782,10 @@ component Meta
     fork: action
   view
     row gap=8 align-items="center" font-size=12 color="text.tertiary"
-      if m.at != 0
+      if m.at != 0 and m.showTime
         Stamp(at=m.at, day=day, offset=offset, dateId=`date-${m.id}`, timeId=`time-${m.id}`)
       if m.canFork
-        button press=fork(m.id) disabled=(not canSend) appearance="none" aria-label="Fork from this entry" font-size=12 color="text.tertiary" testId=`fork-${m.id}`
+        button press=fork(m.id) disabled=(not canSend) appearance="none" aria-label="Fork from this entry" font-size=12 color="text.tertiary" opacity=0.7 testId=`fork-${m.id}`
           text "Fork"
 
 // The machine work of one message: a folded line, a failed call named in red without opening it, and, open, a timeline.
@@ -813,25 +817,41 @@ component Tools
       if open
         column gap=4 padding-left=4
           for x, i in tools key=`${i}-${x.callId}`
-            column gap=2 testId=`tool-${mid}-${i}`
-              row gap=10 align-items="center"
-                Icon(kind=(x.status == "failed" ? "x" : (x.status == "completed" ? "check" : "pause")), size=12)
-                text x.name font-family="Ioskeley Mono" font-size=13 font-weight=500 color=(x.status == "failed" ? "signal.fail" : "text.primary") testId=`tool-name-${mid}-${i}`
-                text x.summary font-family="Ioskeley Mono" font-size=13 color="text.secondary" line-clamp=1 flex=1 min-width=0 testId=`tool-summary-${mid}-${i}`
-                if x.status != "completed"
-                  text x.statusLabel font-size=12 color=(x.status == "failed" ? "signal.fail" : "text.tertiary") testId=`tool-status-${mid}-${i}`
-                if x.span != ""
-                  text x.span font-family="Ioskeley Mono" font-size=12 color="text.tertiary" testId=`tool-span-${mid}-${i}`
-              if x.hasArgs
-                Part(tid=`part-${mid}-${i}-args`, title="Arguments", body=x.args)
-              for q, j in x.paragraphs key=j
-                text q font-family="Ioskeley Mono" font-size=12 color=(x.status == "failed" ? "signal.fail" : "text.secondary") padding-left=22 white-space="pre-wrap" testId=`tool-out-${mid}-${i}-${j}`
-              if x.details != ""
-                Part(tid=`part-${mid}-${i}-details`, title="Details", body=x.details)
-              if x.nested != ""
-                Part(tid=`part-${mid}-${i}-nested`, title="Nested tool calls", body=x.nested)
-              for d, j in x.diagnostics key=j
-                text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" padding-left=22 testId=`tool-diag-${mid}-${i}-${j}`
+            Step(mid=mid, i=i, x=x)
+
+// One step of an open timeline: the command and its time on the first line (the command opens the full arguments), the output under it.
+component Step
+  props
+    mid: number
+    i: number
+    x: Execution
+  state argsOpen = false
+  action toggleArgs
+    argsOpen = not argsOpen
+  view
+    column gap=2 testId=`tool-${mid}-${i}`
+      row gap=10 align-items="center"
+        Icon(kind=(x.status == "failed" ? "x" : (x.status == "completed" ? "check" : "pause")), size=12)
+        text x.name font-family="Ioskeley Mono" font-size=13 font-weight=500 color=(x.status == "failed" ? "signal.fail" : "text.primary") testId=`tool-name-${mid}-${i}`
+        if x.hasArgs
+          button press=toggleArgs aria-expanded=argsOpen appearance="none" flex=1 min-width=0 text-align="left" testId=`part-${mid}-${i}-args`
+            text x.summary font-family="Ioskeley Mono" font-size=13 color="text.secondary" line-clamp=1 testId=`tool-summary-${mid}-${i}`
+        else
+          text x.summary font-family="Ioskeley Mono" font-size=13 color="text.secondary" line-clamp=1 flex=1 min-width=0 testId=`tool-summary-${mid}-${i}`
+        if x.status != "completed"
+          text x.statusLabel font-size=12 color=(x.status == "failed" ? "signal.fail" : "text.tertiary") testId=`tool-status-${mid}-${i}`
+        if x.span != ""
+          text x.span font-family="Ioskeley Mono" font-size=12 color="text.tertiary" testId=`tool-span-${mid}-${i}`
+      if argsOpen
+        text x.args white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 color="text.secondary" padding-left=22 testId=`part-${mid}-${i}-args-body`
+      for q, j in x.paragraphs key=j
+        text q font-family="Ioskeley Mono" font-size=12 color=(x.status == "failed" ? "signal.fail" : "text.secondary") padding-left=22 white-space="pre-wrap" testId=`tool-out-${mid}-${i}-${j}`
+      if x.details != ""
+        Part(tid=`part-${mid}-${i}-details`, title="Details", body=x.details)
+      if x.nested != ""
+        Part(tid=`part-${mid}-${i}-nested`, title="Nested tool calls", body=x.nested)
+      for d, j in x.diagnostics key=j
+        text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" padding-left=22 testId=`tool-diag-${mid}-${i}-${j}`
 
 // A part that is collapsed until opened, as the React client's <details>: a button, and its body while open.
 component Part
@@ -856,39 +876,31 @@ component TaskRow
     current: number
     open: action
   view
-    row gap=10 align-items="flex-start" padding=`8px 0 8px ${t.depth * 20}px` testId=`task-${t.id}`
-      Spin()
+    row gap=10 align-items="flex-start" padding="8px 0" margin-left=(t.depth * 18) border-left-width=(t.depth > 0 ? 1 : 0) border-left-style="solid" border-left-color="line.hair" padding-left=(t.depth > 0 ? 12 : 0) testId=`task-${t.id}`
+      if t.group == "waiting"
+        Icon(kind="pause", size=14)
+      else
+        Spin()
       column flex=1 min-width=0 gap=2
         row gap=8 align-items="baseline"
-          text t.kind font-weight=500 testId=`task-kind-${t.id}`
-          text `#${t.id}` font-family="Ioskeley Mono" font-size=12 color="text.tertiary" testId=`task-id-${t.id}`
-        if t.wakeAt == 0
-          text t.status font-size=13 color="text.secondary" testId=`task-status-${t.id}`
-        else
-          row gap=4 font-size=13 color="text.secondary"
-            text t.status testId=`task-status-${t.id}`
-            time datetime=t.wakeAt format="date-short" testId=`task-wake-date-${t.id}`
-            time datetime=t.wakeAt format="time-medium" testId=`task-wake-${t.id}`
+          button press=open(t.conversationId) appearance="none" aria-current=(t.conversationId == current) flex=1 min-width=0 text-align="left" font-weight=500 testId=`task-conversation-${t.id}`
+            text t.kind testId=`task-kind-${t.id}`
+          if t.wakeAt != 0
+            row gap=4 font-family="Ioskeley Mono" font-size=13 color="text.tertiary"
+              time datetime=t.wakeAt format="date-short" testId=`task-wake-date-${t.id}`
+              time datetime=t.wakeAt format="time-medium" testId=`task-wake-${t.id}`
+        row gap=4 flex-wrap="wrap" font-size=13 color="text.secondary"
+          text t.status testId=`task-status-${t.id}`
+          if t.wakeAt != 0
             text t.after testId=`task-wake-after-${t.id}`
-        if t.blocked != ""
-          text t.blocked font-size=13 color="signal.fail" testId=`task-blocked-${t.id}`
-        row gap=8 align-items="center" font-size=13 color="text.secondary"
-          button press=open(t.conversationId) appearance="none" aria-current=(t.conversationId == current) font-size=13 testId=`task-conversation-${t.id}`
-            text `Conversation #${t.conversationId}`
           if t.owner != ""
             text t.owner testId=`task-owner-${t.id}`
-        if t.background or t.aborting
-          row gap=8 font-size=13 color="text.secondary" testId=`task-flags-${t.id}`
-            if t.background
-              text "Background" testId=`task-background-${t.id}`
-            if t.aborting
-              text "Aborting" testId=`task-aborting-${t.id}`
-        if t.owns.length > 0
-          row gap=8 flex-wrap="wrap" font-size=13 color="text.secondary"
-            text "Owns"
-            for c in t.owns key=c
-              button press=open(c) appearance="none" font-size=13 testId=`task-owns-${t.id}-${c}`
-                text `conversation #${c}`
+          if t.background
+            text " · Background" testId=`task-background-${t.id}`
+          if t.aborting
+            text " · Aborting" testId=`task-aborting-${t.id}`
+        if t.blocked != ""
+          text t.blocked font-size=13 color="signal.fail" testId=`task-blocked-${t.id}`
 
 // An instant as the platform tells it in the viewer's zone: the time, preceded by the date unless it is today's. day is
 // today's key and offset the zone's now, which only decide whether the date shows.

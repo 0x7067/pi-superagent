@@ -499,6 +499,7 @@ const messagesOf = (
   });
   const messages: Result<"follow">["entries"] = [];
   let next = 0;
+  let stretch = "";
   for (const row of rows) {
     const gap = gaps[next];
     const gapBefore = gap !== undefined && gap.after < row.id ? gap.after : 0;
@@ -544,6 +545,9 @@ const messagesOf = (
     }
     const running = tools.some(({ status }) => status === "running" || status === "waiting");
     const noun = tools.length === 1 ? "tool" : "tools";
+    const stretchKey = `${row.role}|${author}|${Math.floor(row.at / 60000)}`;
+    const showTime = row.at !== 0 && stretchKey !== stretch;
+    if (paragraphs.length > 0) stretch = stretchKey;
     messages.push({
       id: row.id,
       role: row.role,
@@ -558,6 +562,7 @@ const messagesOf = (
       toolsLabel: tools.length === 0 ? "" : `${running ? "Using" : "Used"} ${tools.length} ${noun}`,
       toolsSpan: spanOf(end !== 0 && row.at !== 0 ? end - row.at : 0),
       at: row.at,
+      showTime,
       timeIso: row.timeIso,
       canFork: row.canFork,
       diagnostics: [...row.diagnostics],
@@ -867,7 +872,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       after: row.sleep === undefined ? "" : ` · ${row.sleep.phase}`,
       blocked: row.blocked,
       conversationId: row.conversationId,
-      owner: row.owner === undefined ? "" : ` · Owner task #${row.owner}`,
+      owner: row.owner === undefined ? "" : ` · Started by task #${row.owner}`,
       background: row.background,
       aborting: row.aborting,
       owns: [...row.owns],
