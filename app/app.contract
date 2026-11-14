@@ -323,9 +323,10 @@ component App
   task steady when live.status == "live" key=`${attempt}`
     after(5000, confirmOpen)
   // The transcript follows its latest: a new last entry, a queued message, a run starting or a decision being pinned
-  // (which makes the space under the last entry taller) brings the end into view.
+  // (which makes the space under the last entry taller) brings the end into view. So does the conversation's screen
+  // coming on top: on a phone the conversation is often loaded before its screen is shown.
   // Earlier entries loaded above leave the view where the reader put it.
-  task latest when live.loaded key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${pinned.length}`
+  task latest when live.loaded key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${pinned.length} ${top(nav).id}`
     after(1, toEnd)
   // The open conversation follows the location: a row, a link or a Back changes the location, and the socket watches it.
   task routing when live.status == "live" and routed != "" and live.active != 0 and routed != `${live.active}` and not expecting key=`${routed} ${live.active} ${live.status}`
@@ -547,7 +548,7 @@ component App
         for e in stack(nav) key=e.id
           if e.name == "home"
             column navigationKey=`${e.id}` navigationSplit=320 navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
-              header display="flex" align-items="center" gap=8 padding=(mac ? "calc(var(--exact-safe-area-inset-top) + 8px) 16px 8px" : "8px 16px")
+              header display="flex" flex-shrink=0 align-items="center" gap=8 padding=(mac ? "calc(var(--exact-safe-area-inset-top) + 8px) 16px 8px" : "8px 16px")
                 row gap=12 align-items="center" flex=1 min-width=0
                   Mark(size=32)
                   text repoName role="heading" aria-level=1 font-size=(wide ? 20 : 28) font-weight=600 line-height=(wide ? "26px" : "34px") letter-spacing=-0.6 line-clamp=1 testId="repo-name"
@@ -564,7 +565,7 @@ component App
                     Dot()
                     text "Needs you" role="heading" aria-level=2 font-size=13 font-weight=500 testId="attention-heading"
                   // Bounded, with its own scrolling, so the conversations below stay reachable however many wait.
-                  scroll id="attention-scroll" max-height="45vh" testId="attention-scroll"
+                  scroll id="attention-scroll" max-height="45vh" width="100%" min-width=0 testId="attention-scroll"
                     for n in live.needs key=n.key
                       link href=path("chat", `${n.conversationId}`) display="flex" align-items="center" gap=8 background-color="surface.well" border-radius=14 margin="0 16px 6px 16px" padding="10px 14px" testId=`need-${n.key}`
                         column flex=1 min-width=0 gap=2
