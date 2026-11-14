@@ -70,4 +70,36 @@
       "enabled": true,
     },
   },
+  // The verification copy (see .claude/skills/verify-pi-superagent): `pnpm run deploy:verify` makes the Worker
+  // pi-superagent-verify with its own Durable Objects and its own container application
+  // (pi-superagent-linuxsandbox-verify). Environments inherit no bindings, so every one is repeated; the service
+  // binding only reads the production Nimbus Worker. No Cloudflare Access sits in front of the copy.
+  "env": {
+    "verify": {
+      "containers": [
+        {
+          "class_name": "LinuxSandbox",
+          "scheduling_policy": "durable_object",
+          "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
+        },
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "SESSIONS", "class_name": "Session" },
+          { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
+          { "name": "SESSION_INDEX", "class_name": "SessionIndex" },
+        ],
+      },
+      "services": [{ "binding": "NIMBUS", "service": "pi-superagent-nimbus" }],
+      "vars": {
+        "MAIN_MODEL": "deepseek/deepseek-v4.1-flash-1017",
+        "WORKER_MODEL": "deepseek/deepseek-v4.1-flash-1017",
+        "ACCESS_TEAM_DOMAIN": "",
+        "ACCESS_AUD": "",
+        "GITHUB_REPO": "0x7067/pi-superagent-playground",
+        "GITHUB_BOT_LOGIN": "0x7067-superagent",
+      },
+      "observability": { "enabled": true },
+    },
+  },
 }
