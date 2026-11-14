@@ -161,6 +161,7 @@ test "a prompt the server had not read when the connection dropped is sent again
   request POST "/test/mode" {"offline": false, "deaf": false}
   clock +2000
   clock until state live.entries.3.text == "Please review the change" within 15000
+  clock until state message == "" within 15000
   expect text "composer" == ""
   request GET "/test/received/prompt.submit/1"
   clock +3000

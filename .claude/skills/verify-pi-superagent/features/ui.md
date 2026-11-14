@@ -24,6 +24,17 @@ In a browser at `$BASE`:
 
 Pass: every step shows what it says, and the browser console holds no error.
 
-A native build proves the same steps on macOS and the iOS Simulator (on a Mac with Xcode 27.1 or newer, in `app/`,
-with `AGENT_URL=$BASE AGENT_SOCKET_URL=${BASE/https/wss}`): `bun exact.mjs mac --run`, `bun exact.mjs ios --run`, then
-`bun exact.mjs agent ios tree` to read the screen.
+A native build proves the same steps on macOS and the iOS Simulator. On a Mac with Xcode 27.1 or newer, in `app/`, with
+`EXACT=<checkout>`, `AGENT_URL=$BASE` and `AGENT_SOCKET_URL=${BASE/https/wss}`:
+
+```sh
+rustup target add aarch64-apple-ios-sim            # once, in the Exact checkout (its pinned toolchain)
+bun exact.mjs mac && bun exact.mjs ios
+bun exact.mjs agent macos --storage v1 --reset-storage --live "clock data" tree "type token-input $TOKEN" "tap token-save" "clock data" tree
+bun exact.mjs agent macos --storage v1 --live "clock data" "tap create" "clock data" "clock +3000 real" \
+  "type Message Reply with the single word: ok" "tap send" "clock data" "clock +15000 real" tree
+```
+
+For iOS, replace `macos --live` with `ios --chrome agent`: under UIKit's own navigation bar the agent's tap on
+`create` lands on the bar's button and is refused. Pass: the last `tree` holds an Assistant entry with the text `ok`.
+`logs` prints the socket's address with its `?token=`; keep that output out of anything shared.
