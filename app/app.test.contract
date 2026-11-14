@@ -30,7 +30,7 @@ test "a session shows its transcript from a snapshot and one streamed event"
 test "the connection reads offline when the socket closes, and the transcript stays"
   at "/sessions/s-closing"
   clock until state live.status == "offline" within 15000
-  expect text "connection" == "offline"
+  expect text "connection" == "Offline"
   expect text "text-3-0" == "Hello, I am here."
 
 test "a refused request asks for a device token and keeps the one entered"
@@ -100,7 +100,7 @@ test "offline disables sending, and reconnecting restores it"
   expect enabled "composer"
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
-  expect text "connection" == "offline"
+  expect text "connection" == "Offline"
   expect disabled "composer"
   expect disabled "send"
   expect disabled "new-conversation"
@@ -136,7 +136,7 @@ test "a server that stays down is tried again at a growing pace, up to a ceiling
   clock until state live.retryMs == 10000 within 15000
   clock +10000
   expect state live.retryMs == 10000
-  expect text "connection" == "offline"
+  expect text "connection" == "Offline"
   request POST "/test/mode" {"offline": false}
   clock +10000
   clock until state live.status == "live" within 15000
@@ -638,6 +638,9 @@ test "a conversation link in the activity panel opens that conversation"
   tap "task-conversation-2"
   clock until state live.active == 2 within 15000
   request GET "/test/opened/2"
+  expect tree missing "activity-panel"
+  expect state deepLink == "2"
+  tap "activity-toggle"
   tap "task-owns-6-8"
   clock until state live.active == 8 within 15000
   request GET "/test/opened/8"
@@ -720,17 +723,17 @@ test "an attempt that neither opens nor fails within 4 seconds is counted as fai
   tap "session-s-alpha"
   clock data
   clock +3000
-  expect text "connection" == "connecting"
+  expect text "connection" == "Connecting"
   expect state stallMs == 0
   clock +1500
   clock data
-  expect text "connection" == "offline"
+  expect text "connection" == "Offline"
   expect state stallMs == 1300
   clock +2000
   clock +4500
   clock data
   expect state stallMs == 1690
-  expect text "connection" == "offline"
+  expect text "connection" == "Offline"
   request POST "/test/mode" {"reset": true}
 
 test "an attempt after a lost connection that nothing answers is given up too"

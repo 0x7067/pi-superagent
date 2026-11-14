@@ -36,6 +36,8 @@
 // needs-human item runs and the proposals are gone ("first" sends the first list again).
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
+//   GET /test/forked/<conversationId>/<entryId>       200 only when the last conversation.fork names them; a fork answers
+//                                                     with conversation 3, as a new conversation does.
 // Activity: s-activity holds a nested task graph of nine tasks in session.snapshot, every state and blocked reason among
 // them. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph" sends the graph again).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
@@ -58,6 +60,7 @@ let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
 let lastPrompt: string | undefined;
 let lastOpened: number | undefined;
+let lastForked: string | undefined;
 const received = new Map<string, number>();
 let credentials = 0;
 // How many device tokens were minted since the reset: each answer is another token, so a test tells an old one from a new one.
@@ -533,6 +536,15 @@ const handle = (socket: Socket, raw: string): void => {
       view: view(socket, command.conversationId),
     });
     send(socket, { ...result, ok: true });
+  } else if (command.type === "conversation.fork") {
+    lastForked = `${command.conversationId}/${command.entryId}`;
+    const id = 3;
+    send(socket, {
+      type: "conversation.created",
+      conversation: { id, parent: { conversationId: command.conversationId, at: command.entryId } },
+    });
+    send(socket, { type: "conversation.view", conversationId: id, view: view(socket, id) });
+    send(socket, { ...result, ok: true, conversationId: id });
   } else if (command.type === "conversation.create") {
     const id = 3;
     send(socket, { type: "conversation.created", conversation: { id } });
@@ -586,6 +598,7 @@ const server = Bun.serve<Data>({
               received.clear();
               lastPrompt = undefined;
               lastOpened = undefined;
+              lastForked = undefined;
               connections.clear();
               credentials = 0;
               minted = 0;
@@ -646,6 +659,11 @@ const server = Bun.serve<Data>({
     const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);
     if (opened !== null && request.method === "GET") {
       const holds = lastOpened === Number(opened[1]);
+      return json({ holds }, holds ? 200 : 409);
+    }
+    const forked = /^\/test\/forked\/(\d+\/\d+)$/.exec(url.pathname);
+    if (forked !== null && request.method === "GET") {
+      const holds = lastForked === forked[1];
       return json({ holds }, holds ? 200 : 409);
     }
     const count = /^\/test\/received\/([^/]+)\/(\d+)$/.exec(url.pathname);

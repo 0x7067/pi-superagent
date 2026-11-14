@@ -1,9 +1,11 @@
 // pi-superagent: the sessions list, one session's workspace, and the device-token sign-in.
 // app.ts answers what it asks for: the sessions API, and the session socket through the shared reducer
 // (../src/client/session-state.ts). A healthy connection takes no space; only what waits for a person shows.
+// activeAt is when the session was last used, in epoch milliseconds (0 when the server did not say).
 shape Session
   id: string
   title: string
+  activeAt: number
 
 // unauthorized is a 401: the device token is missing or refused. signin is a redirect, which Cloudflare Access answers
 // when the cookie has expired: the sign-in could not be confirmed. error is any other failure, in words ("" when none).
@@ -73,6 +75,10 @@ shape Message
   diagnostics: Diagnostic[]
   gapBefore: number
 
+// navigationType is how a browser loaded the page (navigate, reload or back_forward) and is empty in a native app.
+shape Page
+  navigationType: string
+
 shape Time
   epochAtZero: number
   utcOffset: number
@@ -122,7 +128,8 @@ shape Task
   aborting: bool
   owns: number[]
 
-// What the reducer holds of one session, as the workspace draws it. status is connecting, live, offline or failed;
+// What the reducer holds of one session, as the workspace draws it. activeLabel is the open conversation's heading; model,
+// thinking, tokens, cost and tools are its runtime information in words. status is connecting, live, offline or failed;
 // retryMs is how long the client waits before its next attempt while offline: it grows with each failed attempt to a
 // ceiling and starts over once a socket opens. earlier says older entries can be loaded; gaps counts the ranges of
 // missing entries between loaded ones, gapEnd is the `after` of one that lies past the last message, or 0.
@@ -132,7 +139,13 @@ shape Live
   error: string
   conversations: Conversation[]
   active: number
+  activeLabel: string
   loaded: bool
+  model: string
+  thinking: string
+  tokens: string
+  cost: string
+  tools: string
   entries: Message[]
   earlier: bool
   gaps: number
@@ -174,6 +187,7 @@ component App
   state attempt = 0
   state waited = 0
   state previousOpen = ""
+  state linked = ""
   state typingOn = false
   state typingIn = 0
   state createError = ""
@@ -192,9 +206,12 @@ component App
   mutation submitted as shape Ack then afterSubmit
   mutation typed as shape Ack queue
   mutation opened as shape Ack
+  // A conversation opened from the activity panel closes the panel once the server has been asked.
+  mutation openedFromPanel as shape Ack then closePanel
   mutation made as shape Ack
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
+  mutation forked as shape Ack
   // The device token is shown once, from this answer alone: it is never copied into state that is kept.
   mutation minted as shape Minted then afterMint
   mutation left as shape Ack
@@ -212,26 +229,35 @@ component App
   // Times are told by the platform in the viewer's zone, each instant at its own offset; the clock only says which day is today,
   // and a minute's tick moves it past midnight.
   resource time = exactTime() as shape Time
+  resource page = exactPage() as shape Page
+  // reload() reloads the page on the web; on a native host it is the development host's reboot or unsupported.
+  derive onWeb = page.navigationType != ""
   state clock = 0
   derive today = formatDate(time.epochAtZero + clock, time.utcOffset, "iso")
-  resource live = follow(openId, token, who, attempt, deepLink) when openId != "" and who != "" and not pending(list) and not list.unauthorized and not list.signin as shape Live else empty()
+  // The link's conversation is taken once, when the session opens (syncOpen): choosing another conversation rewrites the
+  // location, and that must not open a new socket.
+  resource live = follow(openId, token, who, attempt, linked) when openId != "" and previousOpen == openId and who != "" and not pending(list) and not list.unauthorized and not list.signin as shape Live else empty()
   derive waiting = live.status == "" or live.status == "connecting"
   // Offline, or an attempt given up that nothing has answered since.
   derive down = openId != "" and (live.status == "offline" or (stalled and waiting))
   derive connection = openId == "" ? "" : (down ? "offline" : (live.status == "" ? "connecting" : live.status))
+  derive connectionLabel = connection == "offline" ? "Offline" : (connection == "failed" ? "Connection failed" : (connection == "connecting" ? "Connecting" : ""))
   derive trying = openId != "" and who != "" and not pending(list) and not blocked and not stalled and (waiting or pending(live))
   derive canSend = live.status == "live" and live.active != 0
 
   // A lost connection is tried again at the pace the client gives (it backs off), a tick at a time.
-  task reconnect when down and (not pending(live) or stalled) key=attempt
+  task reconnect when down and (not pending(live) or stalled) key=`${openId} ${attempt}`
     every(1000, retry)
   // An attempt that has neither opened nor failed after 4 s is given up and counted as a failure, as the React client's
   // socket does (partysocket's connectionTimeout).
-  task handshake when trying key=attempt
+  task handshake when trying key=`${openId} ${attempt}`
     after(4000, giveUp)
   // A socket that stayed open for 5 s is a success; one that closes sooner does not start the backoff over (minUptime).
-  task steady when live.status == "live" key=attempt
+  task steady when live.status == "live" key=`${openId} ${attempt}`
     after(5000, confirmOpen)
+  // The transcript follows its latest: a new entry, a queued message or a run starting brings the end into view.
+  task latest when live.loaded key=`${openId} ${live.active} ${live.entries.length} ${live.queued.length} ${live.responding}`
+    after(1, toEnd)
   // The runtime of a session left is released.
   task leaving key=openId
     change(syncOpen)
@@ -246,6 +272,8 @@ component App
   task typingPause when typingOn key=message
     after(1500, stopTyping)
 
+  action toEnd
+    scrollIntoView("transcript-end", block="end")
   action tick
     clock = performanceNow()
   action retry
@@ -271,6 +299,7 @@ component App
     if previousOpen != "" and previousOpen != openId
       send left = leave(previousOpen)
     previousOpen = openId
+    linked = deepLink
     if openId != ""
       shownToken = ""
       mintFailure = ""
@@ -336,6 +365,32 @@ component App
         send typed = setTyping(openId, typingIn, false)
         typingOn = false
       send opened = openConversation(openId, id)
+      nav = replace(nav, path("session", openId) + `?conversation=${id}`)
+  // A conversation opened from the activity panel closes the panel, so the conversation shows.
+  action openFromActivity(id: number)
+    if canSend and id != live.active
+      if typingOn
+        send typed = setTyping(openId, typingIn, false)
+        typingOn = false
+      send openedFromPanel = openConversation(openId, id)
+      nav = replace(nav, path("session", openId) + `?conversation=${id}`)
+    else
+      activityOpen = false
+  action closePanel
+    activityOpen = false
+  action fork(entryId: number)
+    if canSend
+      send forked = forkConversation(openId, live.active, entryId)
+  // Cmd+Enter or Ctrl+Enter sends, as the Send button does.
+  action composerKey(k: string, e: KeyboardEvent)
+    if k == "Enter" and (e.metaKey or e.ctrlKey) and not e.isComposing
+      preventDefault()
+      if canSend and message.trim() != "" and not pending(submitted)
+        if typingOn
+          send typed = setTyping(openId, typingIn, false)
+          typingOn = false
+        sending = message
+        send submitted = submitPrompt(openId, live.active, message.trim())
   action toggleActivity
     activityOpen = not activityOpen
   // A proposal starts as the React client's startProposal does: the main conversation first, then the prompt to it.
@@ -374,8 +429,9 @@ component App
           text "Sign in" role="heading" aria-level=1
           if needsSignin
             text "Your sign-in could not be confirmed." testId="signin-hint"
-            button press=reloadPage buttonStyle="bordered" testId="signin-reload"
-              text "Reload"
+            if onWeb
+              button press=reloadPage buttonStyle="bordered" testId="signin-reload"
+                text "Reload"
           text (needsSignin ? "Or paste a device token." : (token == "" ? "Paste a device token to continue." : "That token was refused. Paste a new one.")) testId="token-hint"
           input value=tokenDraft input=editTokenDraft submit=saveToken placeholder="Device token" type="password" testId="token-input"
           button press=saveToken buttonStyle="filled" testId="token-save"
@@ -396,9 +452,19 @@ component App
                     text list.error color="-exact-system-red" testId="list-error"
                     button press=retryList buttonStyle="bordered" testId="list-retry"
                       text "Retry"
+                  if pending(list)
+                    text "Loading sessions…" testId="sessions-loading"
+                  if not pending(list) and list.error == "" and list.sessions.length == 0
+                    text "No sessions yet." testId="sessions-empty"
                   for s in list.sessions key=s.id
-                    link href=path("session", s.id) testId=`session-${s.id}`
-                      text s.title
+                    column gap=2
+                      link href=path("session", s.id) testId=`session-${s.id}`
+                        text s.title
+                      if s.activeAt != 0
+                        row gap=4 color="-exact-secondary-label" testId=`used-${s.id}`
+                          text "Last used"
+                          time datetime=s.activeAt format="date-medium"
+                          time datetime=s.activeAt format="time-short"
                   button press=createToken disabled=pending(minted) buttonStyle="bordered" testId="create-token"
                     text "Create device token"
                   if mintFailure != ""
@@ -412,7 +478,7 @@ component App
               header display="flex" align-items="center"
                 text "Session" role="heading" aria-level=1 flex=1
                 if connection != "live" and not askName
-                  text connection testId="connection"
+                  text connectionLabel testId="connection"
                 if not askName
                   button press=toggleActivity aria-expanded=activityOpen buttonStyle="bordered" testId="activity-toggle"
                     text `Activity ${live.activityCount}`
@@ -421,12 +487,22 @@ component App
               if askName
                 column display="flex" flex-direction="column" padding=16 gap=12 testId="name-screen"
                   text "Choose the name others in this session see you as." testId="name-hint"
-                  input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" testId="name-input"
+                  input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" maxlength=40 testId="name-input"
                   if nameError != ""
                     text nameError color="-exact-system-red" testId="name-error"
                   button press=saveName buttonStyle="filled" testId="name-save"
                     text "Join"
               else
+                column gap=2 padding="0 16px"
+                  text live.activeLabel role="heading" aria-level=2 testId="conversation-heading"
+                  text `Joining as ${who}` color="-exact-secondary-label" testId="joining"
+                  if live.loaded
+                    row gap=12 flex-wrap="wrap" color="-exact-secondary-label" testId="runtime"
+                      text `Model: ${live.model}` testId="runtime-model"
+                      text `Thinking: ${live.thinking}` testId="runtime-thinking"
+                      text `Tokens: ${live.tokens}` testId="runtime-tokens"
+                      text `Cost: ${live.cost}` testId="runtime-cost"
+                      text `Tools: ${live.tools}` testId="runtime-tools"
                 if live.attention.length > 0
                   column gap=4 padding="0 16px" testId="attention"
                     text "Needs you" role="heading" aria-level=2 testId="attention-heading"
@@ -495,7 +571,7 @@ component App
                           if t.blocked != ""
                             text t.blocked testId=`task-blocked-${t.id}`
                           row gap=4
-                            button press=switchTo(t.conversationId) buttonStyle="bordered" aria-current=(t.conversationId == live.active) testId=`task-conversation-${t.id}`
+                            button press=openFromActivity(t.conversationId) buttonStyle="bordered" aria-current=(t.conversationId == live.active) testId=`task-conversation-${t.id}`
                               text `Conversation #${t.conversationId}`
                             if t.owner != ""
                               text t.owner testId=`task-owner-${t.id}`
@@ -509,7 +585,7 @@ component App
                             row gap=4 flex-wrap="wrap"
                               text "Owns"
                               for c in t.owns key=c
-                                button press=switchTo(c) buttonStyle="bordered" testId=`task-owns-${t.id}-${c}`
+                                button press=openFromActivity(c) buttonStyle="bordered" testId=`task-owns-${t.id}-${c}`
                                   text `conversation #${c}`
                 scroll id="transcript" flex=1 min-height=0 padding=16
                   column gap=12
@@ -521,7 +597,7 @@ component App
                       button press=loadEarlier buttonStyle="bordered" testId="earlier"
                         text "Load earlier messages"
                     if live.loaded and live.entries.length == 0 and not live.responding
-                      text "Send a message to begin." testId="empty"
+                      text "Send a message to begin. You can fork the conversation from any user or assistant message." testId="empty"
                     for m in live.entries key=m.id
                       column gap=12
                         if m.gapBefore != 0
@@ -535,6 +611,9 @@ component App
                                 text m.detail color="-exact-secondary-label" testId=`detail-${m.id}`
                               if m.at != 0
                                 Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`)
+                              if m.canFork
+                                button press=fork(m.id) disabled=(not canSend) aria-label="Fork from this entry" testId=`fork-${m.id}`
+                                  text "Fork"
                             for p, i in m.paragraphs key=i
                               text p testId=`text-${m.id}-${i}`
                             for d, j in m.diagnostics key=j
@@ -578,11 +657,12 @@ component App
                           text "Queued" color="-exact-secondary-label" testId=`queued-state-${q.id}`
                         for p, i in q.paragraphs key=i
                           text p testId=`queued-text-${q.id}-${i}`
+                    row id="transcript-end" height=1
                 column padding=16 gap=4
                   if live.typing != ""
                     text live.typing testId="typing"
                   row gap=8 align-items="flex-end"
-                    textarea value=message input=editMessage rows=2 placeholder="Send a message…" aria-label="Message" disabled=(not canSend or pending(submitted)) flex=1 min-width=0 testId="composer"
+                    textarea value=message input=editMessage key=composerKey rows=2 maxlength=100000 placeholder="Send a message…" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend or pending(submitted)) flex=1 min-width=0 testId="composer"
                     button press=post disabled=(not canSend or message.trim() == "" or pending(submitted)) buttonStyle="filled" testId="send"
                       text (pending(submitted) ? "Sending…" : "Send")
 

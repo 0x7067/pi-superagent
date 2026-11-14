@@ -89,10 +89,8 @@ const PAGE_SIZE = Math.min(50, MAX_ENTRY_PAGE);
 const authorized = (token: string): Record<string, string> =>
   token === "" ? {} : { authorization: `Bearer ${token}` };
 
-const titleOf = (session: { id: string; title?: unknown }): string =>
-  typeof session.title === "string" && session.title !== ""
-    ? session.title
-    : `Session ${session.id.slice(0, 8)}`;
+const titleOf = (title: unknown): string =>
+  typeof title === "string" && title !== "" ? title : "Untitled session";
 
 /** A request that was answered by a redirect: a browser gives a `manual` one as an opaque redirect, with status 0. */
 const redirected = (response: Response): boolean =>
@@ -135,7 +133,9 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
       ? [
           {
             id: value.id,
-            title: titleOf({ id: value.id, title: "title" in value ? value.title : undefined }),
+            title: titleOf("title" in value ? value.title : undefined),
+            activeAt:
+              "activeAt" in value && typeof value.activeAt === "number" ? value.activeAt : 0,
           },
         ]
       : [],
@@ -392,7 +392,7 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
       acknowledged !== undefined &&
       parsed.ok &&
       parsed.conversationId !== undefined &&
-      acknowledged.type === "conversation.create"
+      (acknowledged.type === "conversation.create" || acknowledged.type === "conversation.fork")
     ) {
       runtime.selectedConversation = parsed.conversationId;
     }
@@ -429,7 +429,13 @@ const emptyLive = (status: string): Result<"follow"> => ({
   error: "",
   conversations: [],
   active: 0,
+  activeLabel: "Conversation",
   loaded: false,
+  model: "",
+  thinking: "",
+  tokens: "",
+  cost: "",
+  tools: "",
   entries: [],
   earlier: false,
   gaps: 0,
@@ -496,6 +502,46 @@ const messagesOf = (
   return { messages, gapEnd: gaps[next]?.after ?? 0 };
 };
 
+const costFormatter = new Intl.NumberFormat(undefined, {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 6,
+});
+
+/** The runtime information of a conversation, as the React client's ConversationDetails words it. */
+const detailsOf = (
+  active: ConversationSnapshot | undefined,
+): Pick<Result<"follow">, "model" | "thinking" | "tokens" | "cost" | "tools"> => {
+  if (active === undefined) return { model: "", thinking: "", tokens: "", cost: "", tools: "" };
+  const agent = active.agent;
+  let tokens = 0;
+  let cost = 0;
+  for (const bucket of [active.usage?.models ?? {}, active.usage?.tools ?? {}]) {
+    for (const value of Object.values(bucket)) {
+      tokens += value.totalTokens;
+      cost += value.cost.total;
+    }
+  }
+  return {
+    model:
+      agent?.model === undefined
+        ? "Provider default"
+        : `${agent.model.provider}/${agent.model.modelId}`,
+    thinking: agent?.thinkingLevel ?? "off",
+    tokens: tokens.toLocaleString(),
+    cost: costFormatter.format(cost),
+    tools:
+      agent?.tools === undefined
+        ? "Host default"
+        : Array.isArray(agent.tools)
+          ? agent.tools.length === 0
+            ? "None"
+            : agent.tools.join(", ")
+          : `Host default except ${agent.tools.remove.join(", ")}`,
+  };
+};
+
 const statusOf = (item: { status: keyof typeof WORK_STATUS_LABEL } | undefined): string =>
   item === undefined ? "" : WORK_STATUS_LABEL[item.status];
 
@@ -511,7 +557,13 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const activeItem = items.get(state.activeConversationId ?? 0);
   const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
   const activity = buildActivity(state.activity, { wakeTimes: false });
+  const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
   return {
+    activeLabel:
+      activeSummary === undefined
+        ? "Conversation"
+        : conversationLabel(activeSummary, activeItem, items.size > 0),
+    ...detailsOf(active),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
     error: state.error ?? "",
@@ -733,6 +785,18 @@ const sources: Sources = {
     const sent = sendRetriable(runtime, {
       type: "conversation.create",
       requestId: crypto.randomUUID(),
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  // A fork starts a conversation from an entry; the server's result makes it the watched one, as for a new one.
+  forkConversation: ([id, conversationId, entryId]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const sent = sendRetriable(runtime, {
+      type: "conversation.fork",
+      requestId: crypto.randomUUID(),
+      conversationId,
+      entryId,
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
