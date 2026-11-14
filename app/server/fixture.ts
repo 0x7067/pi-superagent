@@ -28,6 +28,7 @@
 // Sessions with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
+// s-zone holds three user and assistant entries at 2023-11-04 20:00, 2023-11-14 22:15 and 2023-11-15 00:10 UTC.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
 // Work items: s-work holds a main conversation and six work items (queued, running, done, needs-human, failed, closed), two
 // proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends session.work-items in which the
@@ -282,6 +283,19 @@ const view = (socket: Socket, conversationId: number): unknown => {
           },
         ],
       },
+    ];
+  }
+  if (socket.data.id === "s-zone" && conversationId === 1) {
+    // Three instants told by the zone of the viewer: one before the 2023 US clocks went back (PDT), one after (PST), one
+    // just past midnight UTC of the day after.
+    const at = (entry: { model: { timestamp: number }[] }, timestamp: number) => ({
+      ...entry,
+      model: [{ ...entry.model[0], timestamp }],
+    });
+    entries = [
+      at(user(2, 1, "Before the change"), 1_699_128_000_000),
+      at(assistant(3, 1, "After the change"), 1_700_000_100_000),
+      at(user(4, 1, "Past midnight"), 1_700_007_000_000),
     ];
   }
   if (socket.data.id === "s-queue" && conversationId === 1) {

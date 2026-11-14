@@ -1,0 +1,34 @@
+// An instant is told in the viewer's zone by the platform, each at its own offset, and "today" follows the clock.
+test "a message's time is told in the viewer's zone, at that instant's own offset"
+  time-zone "America/Los_Angeles"
+  locale "en-US"
+  epoch "2023-11-14T23:00:00Z"
+  at "/sessions/s-zone"
+  clock until state live.entries.2.id == 4 within 15000
+  expect text "time-2" == "1:00 PM"
+  expect text "date-2" == "Nov 4, 2023"
+  expect text "time-3" == "2:15 PM"
+  expect tree missing "date-3"
+
+test "a message made after the app launched is of today once the clock passes midnight"
+  time-zone "UTC"
+  locale "en-US"
+  epoch "2023-11-14T23:50:00Z"
+  at "/sessions/s-zone"
+  clock until state live.entries.2.id == 4 within 15000
+  expect text "date-4" == "Nov 15, 2023"
+  clock +1200000
+  expect text "time-4" == "12:10 AM"
+  expect tree missing "date-4"
+
+test "a sleeping task's wake time is told in the viewer's zone"
+  time-zone "America/Los_Angeles"
+  locale "en-US"
+  epoch "2023-11-14T23:00:00Z"
+  at "/sessions/s-activity"
+  clock until state live.activityCount == 9 within 15000
+  tap "activity-toggle"
+  expect text "task-status-3" == "Sleeping until"
+  expect text "task-wake-date-3" == "11/14/23"
+  expect text "task-wake-3" == "3:13:20 PM"
+  expect text "task-wake-after-3" == " · backoff"

@@ -36,7 +36,7 @@ shape Execution
   name: string
   status: string
   statusLabel: string
-  time: string
+  at: number
   timeIso: string
   hasArgs: bool
   args: string
@@ -54,8 +54,8 @@ shape Queued
   id: number
   paragraphs: string[]
 
-// One entry of the transcript. time is when it was made as drawn and timeIso as an instant, both "" for an entry made
-// without a message; canFork says a fork may start from it. label is its title ("" for a tool result shown alone, which has no message of its own),
+// One entry of the transcript. at is when it was made, in epoch milliseconds, and timeIso as text, 0 and "" for an entry made
+// without a message; the view tells it, so the platform formats it in the viewer's zone; canFork says a fork may start from it. label is its title ("" for a tool result shown alone, which has no message of its own),
 // detail is "Tool request" for an assistant entry that only calls tools, paragraphs is text split on blank lines, and
 // executions are its tool calls with their results. gapBefore is the `after` of the gap of missing entries right
 // before this message, or 0 when none lies there.
@@ -67,7 +67,7 @@ shape Message
   text: string
   paragraphs: string[]
   executions: Execution[]
-  time: string
+  at: number
   timeIso: string
   canFork: bool
   diagnostics: Diagnostic[]
@@ -106,12 +106,15 @@ shape Proposal
   prompt: string
 
 // One task of the activity panel, depth first: depth is how far it nests under the task that owns it; status, blocked and
-// owner are in words ("" when there is none); owns lists the conversations it owns.
+// owner are in words ("" when there is none); a sleeping task's status ends before its wake-up, wakeAt (0 when none), which
+// the view tells, and after is what follows it; owns lists the conversations it owns.
 shape Task
   id: number
   depth: number
   kind: string
   status: string
+  wakeAt: number
+  after: string
   blocked: string
   conversationId: number
   owner: string
@@ -205,14 +208,17 @@ component App
   resource identity = loadIdentity(token) with username when openId != "" and not blocked as shape Identity else empty()
   derive who = username != "" ? username : identity.name
   derive askName = openId != "" and username == "" and not blocked and not pending(identity) and identity.name == ""
-  // The instant of this launch tells which entries are of today; it never changes while the app runs, and it is passed after `with` so a launch does not count it among what identifies the session.
+  // Times are told by the platform in the viewer's zone, each instant at its own offset; the clock only says which day is today,
+  // and a minute's tick moves it past midnight.
   resource time = exactTime() as shape Time
-  resource live = follow(openId, token, who, attempt, deepLink, time.utcOffset) with time.epochAtZero when openId != "" and who != "" and not pending(list) and not list.unauthorized and not list.signin and not pending(time) as shape Live else empty()
+  state clock = 0
+  derive today = formatDate(time.epochAtZero + clock, time.utcOffset, "iso")
+  resource live = follow(openId, token, who, attempt, deepLink) when openId != "" and who != "" and not pending(list) and not list.unauthorized and not list.signin as shape Live else empty()
   derive waiting = live.status == "" or live.status == "connecting"
   // Offline, or an attempt given up that nothing has answered since.
   derive down = openId != "" and (live.status == "offline" or (stalled and waiting))
   derive connection = openId == "" ? "" : (down ? "offline" : (live.status == "" ? "connecting" : live.status))
-  derive trying = openId != "" and who != "" and not pending(list) and not blocked and not pending(time) and not stalled and (waiting or pending(live))
+  derive trying = openId != "" and who != "" and not pending(list) and not blocked and not stalled and (waiting or pending(live))
   derive canSend = live.status == "live" and live.active != 0
 
   // A lost connection is tried again at the pace the client gives (it backs off), a tick at a time.
@@ -232,10 +238,15 @@ component App
   // A timer rather than `change`: the stored name is an input of `identity`, and a change task may not write its own trigger's.
   task adopt when identity.name != "" and username == "" key=identity.name
     after(1, adoptIdentity)
+  // The day turns over at midnight: the clock is read again every minute.
+  task ticking mount
+    every(60000, tick)
   // Typing stops after a pause, as in the React client.
   task typingPause when typingOn key=message
     after(1500, stopTyping)
 
+  action tick
+    clock = performanceNow()
   action retry
     let next = waited + 1
     waited = next
@@ -460,7 +471,14 @@ component App
                           row gap=8
                             text t.kind font-weight=600 testId=`task-kind-${t.id}`
                             text `#${t.id}` color="-exact-secondary-label" testId=`task-id-${t.id}`
-                          text t.status testId=`task-status-${t.id}`
+                          if t.wakeAt == 0
+                            text t.status testId=`task-status-${t.id}`
+                          else
+                            row gap=4
+                              text t.status testId=`task-status-${t.id}`
+                              time datetime=t.wakeAt format="date-short" testId=`task-wake-date-${t.id}`
+                              time datetime=t.wakeAt format="time-medium" testId=`task-wake-${t.id}`
+                              text t.after testId=`task-wake-after-${t.id}`
                           if t.blocked != ""
                             text t.blocked testId=`task-blocked-${t.id}`
                           row gap=4
@@ -502,8 +520,8 @@ component App
                               text m.label color="-exact-secondary-label" testId=`role-${m.id}`
                               if m.detail != ""
                                 text m.detail color="-exact-secondary-label" testId=`detail-${m.id}`
-                              if m.time != ""
-                                text m.time color="-exact-secondary-label" testId=`time-${m.id}`
+                              if m.at != 0
+                                Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`)
                             for p, i in m.paragraphs key=i
                               text p testId=`text-${m.id}-${i}`
                             for d, j in m.diagnostics key=j
@@ -515,8 +533,8 @@ component App
                                 row gap=8
                                   text x.name font-weight=600 testId=`tool-name-${m.id}-${i}`
                                   text x.statusLabel color="-exact-secondary-label" testId=`tool-status-${m.id}-${i}`
-                                  if x.time != ""
-                                    text x.time color="-exact-secondary-label" testId=`tool-time-${m.id}-${i}`
+                                  if x.at != 0
+                                    Stamp(at=x.at, day=today, offset=time.utcOffset, dateId=`tool-date-${m.id}-${i}`, timeId=`tool-time-${m.id}-${i}`)
                                 if x.hasArgs
                                   Part(tid=`part-${m.id}-${i}-args`, title="Arguments", body=x.args)
                                 for q, j in x.paragraphs key=j
@@ -570,3 +588,18 @@ component Part
         text title
       if open
         text body white-space="pre-wrap" font-family="monospace" testId=`${tid}-body`
+
+// An instant as the platform tells it in the viewer's zone: the time, preceded by the date unless it is today's. day is
+// today's key and offset the zone's now, which only decide whether the date shows.
+component Stamp
+  props
+    at: number
+    day: string
+    offset: number
+    dateId: string
+    timeId: string
+  view
+    row gap=4 color="-exact-secondary-label"
+      if formatDate(at, offset, "iso") != day
+        time datetime=at format="date-medium" testId=dateId
+      time datetime=at format="time-short" testId=timeId

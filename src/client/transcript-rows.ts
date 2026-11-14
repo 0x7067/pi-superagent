@@ -45,6 +45,8 @@ export interface ExecutionRow {
   /** The result's time as drawn, or "" while there is no result. */
   readonly time: string;
   readonly timeIso: string;
+  /** The result's instant in epoch milliseconds, 0 while there is no result. */
+  readonly at: number;
   /** False for a result shown without its request: there are no arguments to show. */
   readonly hasArgs: boolean;
   /** The arguments as pretty JSON, "" when there are none to show. */
@@ -67,6 +69,8 @@ export interface TranscriptRow {
   readonly detail: string;
   readonly time: string;
   readonly timeIso: string;
+  /** The entry's instant in epoch milliseconds, 0 for an entry made without a message. */
+  readonly at: number;
   readonly canFork: boolean;
   readonly text: string;
   /** The text split on blank lines; empty for a tool request or a lone result. */
@@ -168,12 +172,14 @@ const timeOf = (
   now: number,
   locale: string | undefined,
   timeZone: string | undefined,
-): { time: string; timeIso: string } =>
+  format: boolean,
+): { time: string; timeIso: string; at: number } =>
   timestamp === undefined
-    ? { time: "", timeIso: "" }
+    ? { time: "", timeIso: "", at: 0 }
     : {
-        time: formatMessageTime(timestamp, now, locale, timeZone),
+        time: format ? formatMessageTime(timestamp, now, locale, timeZone) : "",
         timeIso: new Date(timestamp).toISOString(),
+        at: timestamp,
       };
 
 /** How the rows are drawn: the clock, and the viewer's locale and time zone unless given. */
@@ -181,6 +187,8 @@ export interface RowOptions {
   readonly now: number;
   readonly locale?: string;
   readonly timeZone?: string;
+  /** False when the view tells the times itself from `at` (the Exact app does, on the platform): `time` is then "". */
+  readonly formatTimes?: boolean;
 }
 
 function executionRow(
@@ -200,7 +208,13 @@ function executionRow(
     name: call.name,
     status,
     statusLabel: TOOL_STATUS_LABEL[status],
-    ...timeOf(result?.timestamp, options.now, options.locale, options.timeZone),
+    ...timeOf(
+      result?.timestamp,
+      options.now,
+      options.locale,
+      options.timeZone,
+      options.formatTimes !== false,
+    ),
     hasArgs: showArguments,
     args: showArguments ? pretty(call.args) : "",
     paragraphs: output === undefined || output.length === 0 ? [] : splitParagraphs(output),
@@ -227,7 +241,13 @@ export function transcriptRows(
 
   for (const entry of entries) {
     if (groupedResultIds.has(entry.id)) continue;
-    const time = timeOf(entry.timestamp, options.now, options.locale, options.timeZone);
+    const time = timeOf(
+      entry.timestamp,
+      options.now,
+      options.locale,
+      options.timeZone,
+      options.formatTimes !== false,
+    );
     const base = {
       id: entry.id,
       role: entry.role,
@@ -267,6 +287,7 @@ export function transcriptRows(
         // The result's own time is its execution's, not a message title's.
         timeIso: "",
         time: "",
+        at: 0,
         text: "",
         paragraphs: [],
         diagnostics: [],

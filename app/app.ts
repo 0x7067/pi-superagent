@@ -73,10 +73,6 @@ type Runtime = {
   failureMessage: string;
   conversationOpened: boolean;
   selectedConversation: number;
-  /** The instant the times of entries are told against: the launch's, as the contract's clock gives it. */
-  launched: number;
-  /** The zone, in minutes east of UTC, that times the activity panel tells are in. */
-  utcOffset: number;
 };
 const runtimes = new Map<string, Runtime>();
 
@@ -226,7 +222,7 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number, launched: number, utcOffset: number): Runtime => ({
+const newRuntime = (conversation: number): Runtime => ({
   state: initialSessionState,
   views: new Map(),
   windows: new Map(),
@@ -242,8 +238,6 @@ const newRuntime = (conversation: number, launched: number, utcOffset: number): 
   failureMessage: DEFAULT_FAILURE,
   conversationOpened: false,
   selectedConversation: conversation,
-  launched,
-  utcOffset,
 });
 
 const windowOf = (runtime: Runtime, conversationId: number): TranscriptWindow => {
@@ -461,16 +455,16 @@ const emptyLive = (status: string): Result<"follow"> => ({
 });
 
 /**
- * The messages the workspace draws, each with the gap right before it (the gap's `after`, else 0). `now` is the
- * clock the rows' times are told against.
+ * The messages the workspace draws, each with the gap right before it (the gap's `after`, else 0). Times go out as
+ * instants (`at`): the view tells them on the platform, in the viewer's zone, each at its own offset.
  */
 const messagesOf = (
   active: ConversationSnapshot | undefined,
-  now: number,
 ): { messages: Result<"follow">["entries"]; gapEnd: number } => {
   const gaps = active?.gaps ?? [];
   const rows = transcriptRows(active?.entries ?? [], active?.tools ?? [], active?.live != null, {
-    now,
+    now: 0,
+    formatTimes: false,
   });
   const messages: Result<"follow">["entries"] = [];
   let next = 0;
@@ -485,12 +479,12 @@ const messagesOf = (
       detail: row.detail,
       text: row.text,
       paragraphs: [...row.paragraphs],
-      executions: row.executions.map((execution) => ({
+      executions: row.executions.map(({ time: _time, ...execution }) => ({
         ...execution,
         paragraphs: [...execution.paragraphs],
         diagnostics: [...execution.diagnostics],
       })),
-      time: row.time,
+      at: row.at,
       timeIso: row.timeIso,
       canFork: row.canFork,
       diagnostics: [...row.diagnostics],
@@ -511,11 +505,11 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     state.activeConversationId === undefined
       ? undefined
       : state.snapshots[state.activeConversationId];
-  const { messages, gapEnd } = messagesOf(active, runtime.launched);
+  const { messages, gapEnd } = messagesOf(active);
   const items = itemsByConversation(state.workItems);
   const activeItem = items.get(state.activeConversationId ?? 0);
   const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
-  const activity = buildActivity(state.activity, { utcOffset: runtime.utcOffset });
+  const activity = buildActivity(state.activity, { wakeTimes: false });
   return {
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
@@ -569,7 +563,9 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       id: row.id,
       depth: row.depth,
       kind: row.kind,
-      status: row.status,
+      status: row.sleep === undefined ? row.status : "Sleeping until",
+      wakeAt: row.sleep?.until ?? 0,
+      after: row.sleep === undefined ? "" : ` · ${row.sleep.phase}`,
       blocked: row.blocked,
       conversationId: row.conversationId,
       owner: row.owner === undefined ? "" : ` · Owner task #${row.owner}`,
@@ -588,14 +584,12 @@ const follow = (
   username: string,
   attempt: number,
   deepLink: string,
-  utcOffset: number,
-  launched: number,
 ): Promise<Result<"follow">> => {
   // The conversation a link names is opened with the session's first snapshot, when the React client accepts it.
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, launched, utcOffset);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID);
     runtimes.set(id, runtime);
   }
   const current = runtime;
@@ -674,8 +668,8 @@ const sources: Sources = {
     return { retryMs: retryDelay(runtime.failures) };
   },
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
-  follow: ([id, token, username, attempt, deepLink, utcOffset, launched]) =>
-    follow(id, token, username, attempt, deepLink, utcOffset, launched),
+  follow: ([id, token, username, attempt, deepLink]) =>
+    follow(id, token, username, attempt, deepLink),
   // Answers once the server acknowledges the prompt (command.result), as usePiSession's submitPrompt does.
   submitPrompt: ([id, conversationId, content]) => {
     const runtime = runtimes.get(id);

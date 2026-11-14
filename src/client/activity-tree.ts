@@ -11,12 +11,19 @@ export interface StatusOptions {
   readonly timeZone?: string;
   /** The zone as an offset in minutes east of UTC, for a runtime that gives no zone name; it wins over `timeZone`. */
   readonly utcOffset?: number;
+  /** False when the view tells a wake-up time itself (from a row's `sleep`): the status then leaves it out. */
+  readonly wakeTimes?: boolean;
 }
 
-const wakeTime = (until: number, { locale, timeZone, utcOffset }: StatusOptions): string =>
-  utcOffset === undefined
-    ? new Date(until).toLocaleString(locale, { timeZone })
-    : new Date(until + utcOffset * 60_000).toLocaleString(locale, { timeZone: "UTC" });
+const wakeTime = (
+  until: number,
+  { locale, timeZone, utcOffset, wakeTimes }: StatusOptions,
+): string =>
+  wakeTimes === false
+    ? ""
+    : utcOffset === undefined
+      ? new Date(until).toLocaleString(locale, { timeZone })
+      : new Date(until + utcOffset * 60_000).toLocaleString(locale, { timeZone: "UTC" });
 
 /** A task's state in words; a sleeping task's wake-up time is told in the viewer's locale and zone unless given. */
 export const taskStatus = (node: TaskGraphNode, options: StatusOptions = {}): string => {
@@ -48,6 +55,8 @@ export interface ActivityRow {
   readonly aborting: boolean;
   /** The conversations this task owns. */
   readonly owns: readonly number[];
+  /** When a sleeping task wakes (epoch milliseconds) and its phase, for a view that tells the time itself. */
+  readonly sleep?: { readonly until: number; readonly phase: string };
 }
 
 export interface Activity {
@@ -103,6 +112,9 @@ export const buildActivity = (
       background: node.background,
       aborting: node.abortRequested,
       owns: [...node.conversations],
+      ...(node.state.status === "sleeping"
+        ? { sleep: { until: node.state.until, phase: node.state.phase } }
+        : {}),
     });
     for (const child of children.get(node.id) ?? []) visit(child, depth + 1);
   };
