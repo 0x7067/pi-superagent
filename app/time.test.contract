@@ -3,7 +3,9 @@ test "a message's time is told in the viewer's zone, at that instant's own offse
   time-zone "America/Los_Angeles"
   locale "en-US"
   epoch "2023-11-14T23:00:00Z"
-  at "/sessions/s-zone"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-zone"}
+  reload
   clock until state live.entries.2.id == 4 within 15000
   expect text "time-2" == "1:00 PM"
   expect text "date-2" == "Nov 4, 2023"
@@ -14,7 +16,9 @@ test "a message made after the app launched is of today once the clock passes mi
   time-zone "UTC"
   locale "en-US"
   epoch "2023-11-14T23:50:00Z"
-  at "/sessions/s-zone"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-zone"}
+  reload
   clock until state live.entries.2.id == 4 within 15000
   expect text "date-4" == "Nov 15, 2023"
   clock +1200000
@@ -25,9 +29,12 @@ test "a sleeping task's wake time is told in the viewer's zone"
   time-zone "America/Los_Angeles"
   locale "en-US"
   epoch "2023-11-14T23:00:00Z"
-  at "/sessions/s-activity"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
+  reload
   clock until state live.activityCount == 9 within 15000
-  tap "activity-toggle"
+  tap "activity-toggle-chat"
+  clock settle
   expect text "task-status-3" == "Sleeping until"
   expect text "task-wake-date-3" == "11/14/23"
   expect text "task-wake-3" == "3:13:20 PM"

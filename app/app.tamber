@@ -1,0 +1,16 @@
+tamber pi-superagent
+
+theme
+  AccentColor = light-dark(#0c0c0d, #f2f2f3)
+  surface.page = light-dark(#ffffff, #0e0e0f)
+  surface.well = light-dark(#f4f4f5, #161618)
+  surface.chip = light-dark(#eaeaec, #222225)
+  text.primary = light-dark(#101011, #ececed)  pair=surface.page
+  text.secondary = light-dark(#4d4d55, #b4b4bb)  pair=surface.page
+  text.tertiary = light-dark(#6f6f78, #8a8a92)  pair=surface.page
+  signal.wait = light-dark(#f0500a, #ff6a1f)
+  signal.fail = light-dark(#c9281b, #ff6b5e)  pair=surface.page
+  fill.ink = light-dark(#0c0c0d, #f2f2f3)
+  ink.on-fill = light-dark(#ffffff, #0c0c0d)  pair=fill.ink
+  line.hair = light-dark(#ececee, #232327)
+  line.strong = light-dark(#dcdce0, #38383c)
