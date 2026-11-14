@@ -647,12 +647,12 @@ component App
                     text "Activity" role="heading" aria-level=1 font-size=28 font-weight=600 line-height="34px" letter-spacing=-0.6 testId="activity-title"
                   else
                     Mark(size=32)
-                    text repoName role="heading" aria-level=1 font-size=(wide ? 20 : 28) font-weight=600 line-height=(wide ? "26px" : "34px") letter-spacing=-0.6 line-clamp=1 testId="repo-name"
+                    text repoName role="heading" aria-level=1 font-size=(wide ? 22 : 28) font-weight=600 line-height=(wide ? "26px" : "34px") letter-spacing=-0.6 line-clamp=1 testId="repo-name"
                 if not onActivity
                   button press=newConversation disabled=(not canSend) buttonStyle="glass" min-width=(wide ? 28 : 44) min-height=(wide ? 28 : 44) aria-label="New conversation" testId="new-conversation"
                     image "symbol:add"
               if wide
-                row press=openSearch role="button" aria-current=searchOpen gap=10 align-items="center" min-height=36 margin="8px 16px 8px" padding="0 10px" border-radius=10 background-color=(searchOpen ? "surface.chip" : "surface.well") color=(searchOpen ? "text.primary" : "text.secondary") testId="search-open"
+                row press=openSearch role="button" aria-current=searchOpen gap=10 align-items="center" min-height=36 margin="8px 16px 8px" padding="0 10px" border-radius=8 background-color=(searchOpen ? "surface.chip" : "surface.well") color=(searchOpen ? "text.primary" : "text.secondary") testId="search-open"
                   Icon(kind="search", size=14)
                   text "Search" flex=1 font-size=13
               if lost
@@ -663,7 +663,7 @@ component App
                 if not live.loaded and live.needs.length == 0
                   column testId="attention-loading" aria-hidden=true flex-shrink=0
                     row align-items="center" min-height=32 padding="0 16px"
-                      row height=10 width=84 border-radius=5 background-color="surface.chip"
+                      row height=10 width=84 border-radius=999 background-color="surface.chip"
                     SkeletonCard()
                     SkeletonCard()
                 if live.needs.length > 0
@@ -674,10 +674,10 @@ component App
                     // Four cards at most; the rest open in a region of its own that scrolls, so the conversations stay reachable.
                     scroll id="attention-scroll" max-height=(needsOpen ? "45vh" : "none") width="100%" min-width=0 testId="attention-scroll"
                       for n in (needsOpen ? live.needs : live.needs.slice(0, 4)) key=n.key
-                        link href=path("chat", `${n.conversationId}`) display="flex" align-items="center" gap=8 background-color="surface.well" border-radius=14 margin="0 16px 6px 16px" padding="10px 14px" testId=`need-${n.key}`
+                        link href=path("chat", `${n.conversationId}`) display="flex" align-items="center" gap=8 background-color="surface.well" border-radius=12 margin="0 16px 6px 16px" padding="10px 14px" testId=`need-${n.key}`
                           column flex=1 min-width=0 gap=2
                             text n.sentence font-size=(wide ? 13 : 17) font-weight=500 testId=`need-text-${n.key}`
-                            text n.sub font-size=(wide ? 12 : 13) color="text.tertiary" line-clamp=1 testId=`need-sub-${n.key}`
+                            text n.sub font-size=13 color="text.tertiary" line-clamp=1 testId=`need-sub-${n.key}`
                           Icon(kind="chevron-right", size=12)
                       if live.needs.length > 4
                         row press=toggleNeeds role="button" aria-expanded=needsOpen align-items="center" justify-content="center" min-height=44 margin="0 16px 6px 16px" color="text.secondary" font-size=(wide ? 13 : 15) font-weight=500 testId="needs-more"
@@ -736,7 +736,7 @@ component App
                       Icon(kind="activity", size=16)
                       text "Activity" font-size=13 font-weight=(onActivity ? 600 : 500)
                       // The count has its width from the first frame, so the label does not move when it arrives.
-                      row width=16 align-items="center" justify-content="flex-start" font-family="Ioskeley Mono" font-size=12 aria-hidden=true testId="activity-count-badge"
+                      row width=16 align-items="center" justify-content="flex-start" font-family="Ioskeley Mono" font-size=13 aria-hidden=true testId="activity-count-badge"
                         text (live.activityCount > 0 ? `${live.activityCount}` : "")
                   row press=openSearch role="button" aria-label="Search" width=52 height=52 border-radius=999 align-items="center" justify-content="center" backgroundMaterial="glass" testId="search-open"
                     Icon(kind="search", size=16)
@@ -754,16 +754,16 @@ component App
               if lost
                 Strip(label=connectionLabel, top="64px", bottom="auto", retry=retryNow, ident="-chat")
               if live.itemIssue != "" or live.itemPr or live.itemGrant != ""
-                row gap=12 flex-wrap="wrap" align-items="center" padding="0 16px 4px" font-size=14 color="text.secondary" testId="work-item"
+                row gap=12 flex-wrap="wrap" align-items="center" padding="0 16px 4px" font-size=15 color="text.secondary" testId="work-item"
                   if live.itemIssue != ""
                     if live.itemIssueUrl != ""
-                      link href=live.itemIssueUrl display="flex" align-items="center" gap=6 min-height=36 padding="0 12px" border-radius=10 background-color="surface.well" testId="item-issue"
+                      link href=live.itemIssueUrl display="flex" align-items="center" gap=6 min-height=36 padding="0 12px" border-radius=8 background-color="surface.well" testId="item-issue"
                         text live.itemIssue
                     else
                       text live.itemIssue testId="item-issue"
                   if live.itemPr
                     if live.itemPrUrl != ""
-                      link href=live.itemPrUrl display="flex" align-items="center" gap=6 min-height=36 padding="0 12px" border-radius=10 background-color="surface.well" testId="item-pr"
+                      link href=live.itemPrUrl display="flex" align-items="center" gap=6 min-height=36 padding="0 12px" border-radius=8 background-color="surface.well" testId="item-pr"
                         text "Pull request"
                     else
                       text "Pull request" testId="item-pr"
@@ -895,7 +895,7 @@ component App
                     textarea value=message input=editMessage key=composerKey focus=focusIn blur=focusOut rows=1 field-sizing="content" max-height=140 maxlength=100000 placeholder="Message the agent" outline="none" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) min-width=0 border-width=0 background-color="transparent" padding="4px 0" testId="composer" id="composer"
                       ::placeholder
                         color="text.tertiary"
-                    row gap=6 align-items="center" font-size=12 color="text.secondary"
+                    row gap=6 align-items="center" font-size=13 color="text.secondary"
                       text live.model testId="runtime-model"
                       text "·" aria-hidden=true
                       text live.thinking testId="runtime-thinking"
@@ -931,7 +931,7 @@ component App
                           column flex=1 min-width=0 gap=2
                             row gap=8 align-items="baseline"
                               text h.title flex=1 min-width=0 font-weight=500 line-clamp=1 testId=`hit-title-${h.key}`
-                              row gap=4 font-size=12 color="text.tertiary" flex-shrink=0
+                              row gap=4 font-size=13 color="text.tertiary" flex-shrink=0
                                 text h.who testId=`hit-who-${h.key}`
                                 if h.at != 0
                                   text "·"
@@ -997,7 +997,7 @@ component Strip
     retry: action
     ident: string
   view
-    row position="absolute" left=16 right=16 top=top bottom=bottom z-index=2 align-items="center" gap=8 padding="0 4px 0 16px" border-radius=22 border-width=1 border-style="solid" border-color="line.strong" backgroundMaterial="glass" testId=`strip${ident}`
+    row position="absolute" left=16 right=16 top=top bottom=bottom z-index=2 align-items="center" gap=8 padding="0 4px 0 16px" border-radius=20 border-width=1 border-style="solid" border-color="line.strong" backgroundMaterial="glass" testId=`strip${ident}`
       text label flex=1 min-width=0 font-size=13 color="text.secondary" testId=`connection${ident}`
       button press=retry appearance="none" min-width=64 min-height=44 padding="0 12px" font-size=13 font-weight=600 testId=`connection-retry${ident}`
         text "Retry"
@@ -1008,8 +1008,8 @@ component Skeleton
     row gap=12 align-items="center" min-height=52 margin="0 -16px" aria-hidden=true
       row width=32 height=32 border-radius=8 background-color="surface.chip" flex-shrink=0
       column flex=1 gap=6
-        row height=12 width="55%" border-radius=6 background-color="surface.chip"
-        row height=10 width="80%" border-radius=5 background-color="surface.chip"
+        row height=12 width="55%" border-radius=999 background-color="surface.chip"
+        row height=10 width="80%" border-radius=999 background-color="surface.chip"
 
 // The way back on a phone: one 44pt glass circle on every pushed screen, as the home's buttons are.
 component Back
@@ -1023,9 +1023,9 @@ component Back
 // A card of Needs you before it loads: 61pt, the height of a real one.
 component SkeletonCard
   view
-    column gap=6 justify-content="center" height=61 margin="0 16px 6px" padding="0 14px" box-sizing="border-box" border-radius=14 background-color="surface.well" aria-hidden=true
-      row height=12 width="60%" border-radius=6 background-color="surface.chip"
-      row height=10 width="40%" border-radius=5 background-color="surface.chip"
+    column gap=6 justify-content="center" height=61 margin="0 16px 6px" padding="0 14px" box-sizing="border-box" border-radius=12 background-color="surface.well" aria-hidden=true
+      row height=12 width="60%" border-radius=999 background-color="surface.chip"
+      row height=10 width="40%" border-radius=999 background-color="surface.chip"
 
 // A conversation's row: what it is, its title and state, and on the right what it asks of the person.
 component ConversationRow
@@ -1033,7 +1033,7 @@ component ConversationRow
     r: Row
     selected: bool
   view
-    row gap=12 align-items="center" flex=1 min-width=0 min-height=44 margin=(selected ? "0 -24px" : "0 -16px") padding=(selected ? "0 8px" : "0") border-radius=10 background-color=(selected ? "surface.chip" : "transparent") aria-current=selected
+    row gap=12 align-items="center" flex=1 min-width=0 min-height=44 margin=(selected ? "0 -24px" : "0 -16px") padding=(selected ? "0 8px" : "0") border-radius=12 background-color=(selected ? "surface.chip" : "transparent") aria-current=selected
       row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true
         Icon(kind=r.kind, size=18)
       column flex=1 min-width=0
@@ -1079,7 +1079,7 @@ component Tools
     open = not open
   view
     column gap=2 testId=`tools-${mid}`
-      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) padding="0 10px" margin-left=-10 border-radius=10 transition="background-color 120ms ease" testId=`fold-${mid}`
+      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) padding="0 10px" margin-left=-10 border-radius=8 transition="background-color 120ms ease" testId=`fold-${mid}`
         row gap=8 align-items="center" color="text.secondary" font-size=13
           Icon(kind=(open ? "chevron-down" : "chevron-right"), size=12)
           text label
