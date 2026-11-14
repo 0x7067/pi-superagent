@@ -975,9 +975,15 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       depth: row.depth,
       kind: row.kind,
       status: plainStatus(row),
-      group: row.sleep !== undefined || row.status.startsWith("Waiting") ? "waiting" : "running",
+      group:
+        row.sleep !== undefined ||
+        row.status.startsWith("Waiting") ||
+        row.status.startsWith("Pending") ||
+        row.blocked !== ""
+          ? "waiting"
+          : "running",
       wakeAt: row.sleep?.until ?? 0,
-      blocked: row.blocked.replace(/^Blocked · /, "Blocked: "),
+      blocked: reasonOf(row.blocked),
       conversationId: row.conversationId,
       owns: [...row.owns],
     })),
@@ -993,6 +999,12 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
 /** "#5", "#5 and #6", "#5, #6 and #7". */
 const joined = (ids: readonly string[]): string =>
   ids.length < 2 ? (ids[0] ?? "") : `${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`;
+
+/** Why a task cannot run, as a sentence that starts in capitals: "No installed task definition". */
+const reasonOf = (blocked: string): string => {
+  const reason = blocked.replace(/^Blocked · /, "");
+  return `${reason.slice(0, 1).toUpperCase()}${reason.slice(1)}`;
+};
 
 /** A task's state as one plain status: what it does now, with none of the engine's phases or policies. */
 const plainStatus = (row: ActivityRow): string => {

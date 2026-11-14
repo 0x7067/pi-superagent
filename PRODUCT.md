@@ -67,16 +67,16 @@ One chat per repository, and what waits for a person comes first. Everything els
 - Search finds the messages of the repository's conversations that contain a term; a found message opens its
   conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
   the snippet and the right-hand label is who wrote it, then when. On the phone a floating glass bar holds two tabs,
-  Chats and Activity (both panels stay mounted, so each keeps its scroll), with Search as a round button beside it; on
+  Chats and Activity (both panels stay mounted, so each keeps its scroll), with Search as a round button beside it, over an opaque strip so nothing reads through the glass; on
   wide windows Search is the first row of the sidebar and shows as selected while it is open, and Activity is one
   button in the conversation's header.
 - A lost connection is a glass strip with a 44-point Retry that floats and moves nothing: above the bar on the phone's
   home (over the space the list keeps clear), under the header elsewhere. Connecting says nothing. While the first
   snapshot loads, the home shows a header, two card-height placeholders and three row placeholders, so the
   Conversations header stays where it will be.
-- One format for every instant: the time alone for today, otherwise a short date and the time ("Nov 14 10:15 PM"), with
+- One format for every instant: the time alone for today, otherwise a short date and the time ("Nov 14, 10:15 PM"), with
   the year only when it is not this year's. Dividers, Activity, Search and the reveal use it. Every pushed screen has
-  the same 60-point header and the same 44-point glass back circle; the Activity tab titles the header "Activity" and
+  the same 60-point header and the same 44-point glass back circle (on the phone the route says `navigationBar="none"`, so the platform draws no second bar or "Back" beside it); the Activity tab titles the header "Activity" and
   drops the "+".
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same

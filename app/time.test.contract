@@ -9,13 +9,13 @@ test "a message's time is told in the viewer's zone, at that instant's own offse
   clock settle
   clock until state live.entries.2.id == 4 within 15000
   expect text "divider-time-2" == "1:00 PM"
-  expect text "divider-date-2" == "Nov 4"
+  expect text "divider-date-2" == "Nov 4,"
   expect text "divider-time-3" == "2:15 PM"
   expect tree missing "divider-date-3"
   expect tree missing "time-2"
   tap "bubble-2"
   expect text "time-2" == "1:00 PM"
-  expect text "date-2" == "Nov 4"
+  expect text "date-2" == "Nov 4,"
   tap "prose-3"
   expect text "time-3" == "2:15 PM"
   expect tree missing "date-3"
@@ -30,7 +30,7 @@ test "a message made after the app launched is of today once the clock passes mi
   reload
   clock settle
   clock until state live.entries.2.id == 4 within 15000
-  expect text "divider-date-4" == "Nov 15"
+  expect text "divider-date-4" == "Nov 15,"
   clock +1200000
   expect text "divider-time-4" == "12:10 AM"
   expect tree missing "divider-date-4"

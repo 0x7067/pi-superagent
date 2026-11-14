@@ -592,7 +592,7 @@ component App
   view
     main testId="root" viewport-fit="cover" interactive-widget="resizes-content" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" background-color="surface.page" color="text.primary" font-family="Geist" font-size=body
       if blocked
-        column position="absolute" inset=0 display="flex" flex-direction="column" padding="calc(var(--exact-safe-area-inset-top) + 15vh) 16px calc(var(--exact-safe-area-inset-bottom) + 16px)" gap=12 testId="token-screen"
+        column position="absolute" inset=0 display="flex" flex-direction="column" padding="calc(var(--exact-safe-area-inset-top) + 24vh) 16px calc(var(--exact-safe-area-inset-bottom) + 16px)" gap=12 testId="token-screen"
           Mark(size=40)
           text "Sign in" role="heading" aria-level=1 font-size=28 font-weight=600 line-height="34px" letter-spacing=-0.6
           if needsSignin
@@ -666,7 +666,7 @@ component App
                 if live.needs.length > 0
                   column testId="attention" flex-shrink=0
                     row gap=6 align-items="center" min-height=32 padding="0 16px" color="text.secondary"
-                      text (live.needs.length > 1 ? `Needs you · ${live.needs.length}` : "Needs you") role="heading" aria-level=2 font-size=13 font-weight=500 testId="attention-heading"
+                      text (live.needs.length > 1 ? `Needs you · ${live.needs.length}` : "Needs you") role="heading" aria-level=2 font-size=13 font-weight=600 testId="attention-heading"
                       Dot()
                     // Four cards at most; the rest open in a region of its own that scrolls, so the conversations stay reachable.
                     scroll id="attention-scroll" max-height=(needsOpen ? "45vh" : "none") width="100%" min-width=0 testId="attention-scroll"
@@ -682,25 +682,26 @@ component App
                 list id="home-list" appearance="auto" listStyle="plain" flex=1 min-height=0 padding="0 16px"
                   section testId="conversations"
                     header
-                      text "Conversations" role="heading" aria-level=2 font-size=13 font-weight=500 color="text.secondary" margin-left=-16
+                      text "Conversations" role="heading" aria-level=2 font-size=13 font-weight=600 color="text.secondary" margin-left=-16
                     if live.rows.length == 0 and not live.loaded
                       column testId="loading" aria-label="Loading"
                         Skeleton()
                         Skeleton()
                         Skeleton()
+                        row min-height=44 margin="0 -16px" aria-hidden=true
                     for r in live.rows key=r.id
-                      link href=path("chat", `${r.id}`) testId=`conversation-${r.id}`
+                      link href=path("chat", `${r.id}`) border-bottom="-exact-hairline solid line.hair" testId=`conversation-${r.id}`
                         ConversationRow(r=r, selected=(wide and top(nav).name == "chat" and routed == `${r.id}`))
                     if live.doneCount > 0
-                      row press=toggleDone role="button" aria-expanded=doneOpen gap=6 align-items="center" min-height=44 margin="0 -16px" font-size=13 font-weight=500 color="text.secondary" testId="done-toggle"
+                      row press=toggleDone role="button" aria-expanded=doneOpen gap=6 align-items="center" min-height=44 margin="0 -16px" padding="0 16px" border-bottom="-exact-hairline solid line.hair" font-size=13 font-weight=600 color="text.secondary" testId="done-toggle"
                         text `Done · ${live.doneCount}`
                         Icon(kind=(doneOpen ? "chevron-down" : "chevron-right"), size=12)
                       if doneOpen
                         for r in live.doneRows key=r.id
-                          link href=path("chat", `${r.id}`) testId=`conversation-${r.id}`
+                          link href=path("chat", `${r.id}`) border-bottom="-exact-hairline solid line.hair" testId=`conversation-${r.id}`
                             ConversationRow(r=r, selected=(wide and top(nav).name == "chat" and routed == `${r.id}`))
                   section testId="device"
-                    button press=createToken disabled=pending(minted) appearance="none" display="flex" justify-content="flex-start" min-height=44 margin="0 -16px" width="calc(100% + 32px)" color="text.secondary" font-size=13 testId="create-token"
+                    button press=createToken disabled=pending(minted) appearance="none" display="flex" justify-content="flex-start" min-height=44 margin="0 -16px" padding="0 16px" width="calc(100% + 32px)" box-sizing="border-box" border-bottom="-exact-hairline solid line.hair" color="text.secondary" font-size=13 font-weight=600 testId="create-token"
                       text "Create device token"
                     if mintFailure != ""
                       text mintFailure role="alert" color="signal.fail" testId="token-error"
@@ -710,12 +711,14 @@ component App
                         text "Paste this into the app. It expires in 90 days." testId="device-token-hint" font-size=13 color="text.tertiary"
                     if not wide
                       // Room for the floating bar, so the last row scrolls clear of it.
-                      row height=88 aria-hidden=true
+                      row height=100 aria-hidden=true
               if not wide
                 column role="tabpanel" id="panel-activity" display=(onActivity ? "flex" : "none") flex-direction="column" flex=1 min-height=0 testId="panel-activity"
                   scroll id="activity-home-scroll" flex=1 min-height=0 padding="0 16px"
-                    column gap=4 width="100%" max-width="42.5rem" margin="0 auto" padding-bottom=96
+                    column gap=4 width="100%" max-width="42.5rem" margin="0 auto" padding-bottom=100
                       ActivityBody(live=live, current=live.active, open=openFromActivity, day=today, offset=time.utcOffset)
+                // Content stops at an opaque strip as tall as the bar and its margins, so nothing reads through the glass.
+                row position="absolute" left=0 right=0 bottom=0 height="calc(var(--exact-safe-area-inset-bottom) + 76px)" background-color="surface.page" aria-hidden=true testId="home-bar-strip"
                 // The phone's bar floats over both panels: Chats and Activity as tabs on one glass capsule, Search as a round button.
                 row position="absolute" left=16 right=16 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 align-items="center" justify-content="space-between" testId="home-bar"
                   row role="tablist" appearance="none" gap=2 padding=4 border-radius=999 backgroundMaterial="glass"
@@ -735,8 +738,8 @@ component App
                   row press=openSearch role="button" aria-label="Search" width=52 height=52 border-radius=999 align-items="center" justify-content="center" backgroundMaterial="glass" testId="search-open"
                     Icon(kind="search", size=16)
           if e.name == "chat"
-            column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"
-              header display="flex" align-items="center" gap=8 min-height=60 padding="0 16px"
+            column navigationKey=`${e.id}` navigationBar=(wide ? "auto" : "none") navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"
+              header display="flex" align-items="center" gap=8 box-sizing="border-box" min-height=(wide ? 60 : "calc(60px + var(--exact-safe-area-inset-top))") padding=(wide ? "0 16px" : "var(--exact-safe-area-inset-top) 16px 0")
                 if not wide
                   Back(ident="chat-back", go=back)
                 text live.activeTitle role="heading" aria-level=2 flex=1 min-width=0 text-align=(wide ? "left" : "center") font-size=15 font-weight=600 line-clamp=1 testId="conversation-heading"
@@ -896,8 +899,8 @@ component App
                       button press=post disabled=(not sendable) appearance="none" retainFocus=true width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "surface.chip") color=(sendable ? "ink.on-fill" : "text.secondary") transition="background-color 120ms ease, color 120ms ease" aria-label="Send" testId="send"
                         Icon(kind="up", size=18)
           if e.name == "search"
-            column navigationKey=`${e.id}` navigationScroll="search-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="search-screen"
-              header display="flex" align-items="center" gap=8 min-height=60 padding="0 16px"
+            column navigationKey=`${e.id}` navigationBar=(wide ? "auto" : "none") navigationScroll="search-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="search-screen"
+              header display="flex" align-items="center" gap=8 box-sizing="border-box" min-height=(wide ? 60 : "calc(60px + var(--exact-safe-area-inset-top))") padding=(wide ? "0 16px" : "var(--exact-safe-area-inset-top) 16px 0")
                 if not wide
                   Back(ident="search-back", go=back)
                 text "Search" role="heading" aria-level=2 flex=1 min-width=0 text-align=(wide ? "left" : "center") font-size=15 font-weight=600 testId="search-heading"
@@ -998,7 +1001,7 @@ component Strip
 // Three rows in the place of the list while it loads, at the height of the real ones.
 component Skeleton
   view
-    row gap=12 align-items="center" min-height=44 margin="0 -16px" aria-hidden=true
+    row gap=12 align-items="center" min-height=52 margin="0 -16px" aria-hidden=true
       row width=32 height=32 border-radius=8 background-color="surface.chip" flex-shrink=0
       column flex=1 gap=6
         row height=12 width="55%" border-radius=6 background-color="surface.chip"
@@ -1141,11 +1144,11 @@ component TaskRow
     open: action
     day: string
     offset: number
-  derive shown = t.blocked != "" ? t.blocked : t.status
+  derive shown = t.blocked != "" ? t.blocked : (t.status == "Queued" ? "Running" : t.status)
   view
-    row gap=10 align-items="flex-start" padding="4px 0" margin-left=((t.depth > 2 ? 2 : t.depth) * 16) border-left-width=(t.depth > 0 ? 1 : 0) border-left-style="solid" border-left-color="line.hair" padding-left=(t.depth > 0 ? 12 : 0) testId=`task-${t.id}`
-      // The mark has one 16pt slot, centred on the title's line: a spinner while it works, two bars while it waits.
-      row width=16 height=28 align-items="center" justify-content="center" flex-shrink=0 overflow="visible" color="text.secondary"
+    row gap=10 align-items="flex-start" padding="4px 0" margin-left=((t.depth > 2 ? 2 : t.depth) * 16) testId=`task-${t.id}`
+      // The mark has one 20pt slot, centred on the title's line: a spinner while it works, two bars while it waits.
+      row width=20 height=28 align-items="center" justify-content="center" flex-shrink=0 overflow="visible" color="text.secondary"
         if t.group == "waiting" or t.blocked != ""
           Icon(kind="pause", size=16)
         else
@@ -1153,8 +1156,8 @@ component TaskRow
       column flex=1 min-width=0
         button press=open(t.conversationId) appearance="none" min-height=28 aria-current=(t.conversationId == current) text-align="left" font-weight=500 testId=`task-conversation-${t.id}`
           text t.kind testId=`task-kind-${t.id}`
-        // One status per row, and only when the group's own heading does not already say it: the blocked reason replaces it, and
-        // when it wakes if it sleeps.
+        // One status per row, only when neither the group's heading nor the glyph says it: the reason a task cannot run replaces it,
+        // and when it wakes if it sleeps.
         if shown != "Running"
           row gap=4 flex-wrap="wrap" font-size=13 color="text.secondary"
             text shown testId=(t.blocked != "" ? `task-blocked-${t.id}` : `task-status-${t.id}`)
@@ -1172,13 +1175,16 @@ component Stamp
     timeId: string
     seconds: bool
   derive iso = formatDate(at, offset, "iso")
+  derive timed = seconds or timeId != ""
+  // "Nov 14" in this year, "Nov 14, 2022" in another; a comma follows it when a time does, "Nov 14, 10:15 PM".
+  derive shortDate = iso.slice(0, 4) == day.slice(0, 4) ? formatDate(at, offset, "medium").replaceAll(`, ${iso.slice(0, 4)}`, "") : formatDate(at, offset, "medium")
   view
     row gap=4
       if iso != day
-        text (iso.slice(0, 4) == day.slice(0, 4) ? formatDate(at, offset, "medium").replaceAll(`, ${iso.slice(0, 4)}`, "") : formatDate(at, offset, "medium")) testId=dateId
+        text (timed ? `${shortDate},` : shortDate) testId=dateId
       if seconds
         time datetime=at format="time-medium" testId=timeId
-      else if timeId != "" or iso == day
+      else if timed or iso == day
         time datetime=at format="time-short" testId=timeId
 
 component Dot
@@ -1187,7 +1193,9 @@ component Dot
 
 component Spin
   view
-    progress width=14 height=14 flex-shrink=0 aria-label="Running"
+    // A 20pt box around the 14pt ring, so the stroke is never cut at an edge.
+    row width=20 height=20 align-items="center" justify-content="center" overflow="visible" flex-shrink=0
+      progress width=14 height=14 flex-shrink=0 aria-label="Running"
 
 // The repository's mark: pi, in ink.
 component Mark
