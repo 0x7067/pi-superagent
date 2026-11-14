@@ -781,7 +781,9 @@ test "an Access redirect on the sessions request says the sign-in could not be c
   expect tree has "token-input"
   expect tree missing "session-s-alpha"
   request POST "/test/mode" {"sessions": "ok"}
-  tap "signin-reload"
+  // The harness reloads here: a tap on "signin-reload" reloads the page under the tap's own read of it, which fails
+  // whenever the new page is slower than the read.
+  reload
   clock data
   expect text "session-s-alpha" == "Alpha work"
   expect tree missing "signin-hint"
