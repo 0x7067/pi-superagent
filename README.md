@@ -171,6 +171,9 @@ several minutes once.
   `state`).
 - The same app builds for macOS and iOS with Exact's `mac` and `ios` verbs on a Mac with Xcode 27.1 or newer. A
   native build has no Cloudflare Access cookie, so it asks for a device token on first launch.
+  Cloudflare Access answers a request that carries only a device token with its sign-in redirect, before the Worker
+  sees it. A native build therefore reaches a Worker that has no Access application in front of it, such as the
+  `verify` copy; reaching the production Worker needs an Access rule that lets the app's API calls through.
 
 ## Deploy
 

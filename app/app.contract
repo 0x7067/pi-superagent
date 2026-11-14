@@ -132,7 +132,7 @@ shape Task
 // thinking, tokens, cost and tools are its runtime information in words. status is connecting, live, offline or failed;
 // retryMs is how long the client waits before its next attempt while offline: it grows with each failed attempt to a
 // ceiling and starts over once a socket opens. earlier says older entries can be loaded; gaps counts the ranges of
-// missing entries between loaded ones, gapEnd is the `after` of one that lies past the last message, or 0.
+// missing entries between loaded ones, newest is the id of the last entry, or 0, gapEnd is the `after` of one that lies past the last message, or 0.
 shape Live
   status: string
   retryMs: number
@@ -147,6 +147,7 @@ shape Live
   cost: string
   tools: string
   entries: Message[]
+  newest: number
   earlier: bool
   gaps: number
   gapEnd: number
@@ -255,8 +256,9 @@ component App
   // A socket that stayed open for 5 s is a success; one that closes sooner does not start the backoff over (minUptime).
   task steady when live.status == "live" key=`${openId} ${attempt}`
     after(5000, confirmOpen)
-  // The transcript follows its latest: a new entry, a queued message or a run starting brings the end into view.
-  task latest when live.loaded key=`${openId} ${live.active} ${live.entries.length} ${live.queued.length} ${live.responding}`
+  // The transcript follows its latest: a new last entry, a queued message or a run starting brings the end into view.
+  // Earlier entries loaded above leave the view where the reader put it.
+  task latest when live.loaded key=`${openId} ${live.active} ${live.newest} ${live.queued.length} ${live.responding}`
     after(1, toEnd)
   // The runtime of a session left is released.
   task leaving key=openId

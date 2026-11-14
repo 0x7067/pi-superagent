@@ -173,9 +173,11 @@ test "earlier messages load on request, until the conversation's start"
   clock until state live.earlier == true within 15000
   expect text "text-21-0" == "Answer 21"
   expect state live.entries.length == 2
+  expect state live.newest == 21
   tap "earlier"
   clock until state live.earlier == false within 15000
   expect state live.entries.length == 20
+  expect state live.newest == 21
   expect text "text-2-0" == "Question 2"
   expect text "text-19-0" == "Answer 19"
   expect tree missing "earlier"
