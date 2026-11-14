@@ -353,6 +353,7 @@ describe("the cost of a frame", () => {
   );
 
   // A formatter is made once per locale, zone and style: what a frame costs does not grow with its entries or frames.
+  // Earlier tests may already have made them, so only the ceiling is asserted.
   it("reuses its date formatters over entries and frames", () => {
     let made = 0;
     class Counting extends Intl.DateTimeFormat {
@@ -363,7 +364,6 @@ describe("the cost of a frame", () => {
     }
     vi.stubGlobal("Intl", { ...Intl, DateTimeFormat: Counting });
     for (let frame = 0; frame < 50; frame += 1) transcriptRows(entries, [], false, options);
-    expect(made).toBeGreaterThan(0);
     expect(made).toBeLessThanOrEqual(4);
   });
 
