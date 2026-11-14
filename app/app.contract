@@ -432,11 +432,11 @@ component App
           if needsSignin
             text "Your sign-in could not be confirmed." testId="signin-hint"
             if onWeb
-              button press=reloadPage buttonStyle="bordered" testId="signin-reload"
+              button press=reloadPage buttonStyle="glass" testId="signin-reload"
                 text "Reload"
           text (needsSignin ? "Or paste a device token." : (token == "" ? "Paste a device token to continue." : "That token was refused. Paste a new one.")) testId="token-hint"
           input value=tokenDraft input=editTokenDraft submit=saveToken placeholder="Device token" type="password" testId="token-input"
-          button press=saveToken buttonStyle="filled" testId="token-save"
+          button press=saveToken buttonStyle="prominent-glass" testId="token-save"
             text "Save"
       else
         for e in stack(nav) key=e.id
@@ -452,7 +452,7 @@ component App
                     text createError color="-exact-system-red" testId="create-error"
                   if list.error != ""
                     text list.error color="-exact-system-red" testId="list-error"
-                    button press=retryList buttonStyle="bordered" testId="list-retry"
+                    button press=retryList buttonStyle="glass" testId="list-retry"
                       text "Retry"
                   if pending(list)
                     text "Loading sessions…" testId="sessions-loading"
@@ -467,7 +467,7 @@ component App
                           text "Last used"
                           time datetime=s.activeAt format="date-medium"
                           time datetime=s.activeAt format="time-short"
-                  button press=createToken disabled=pending(minted) buttonStyle="bordered" testId="create-token"
+                  button press=createToken disabled=pending(minted) buttonStyle="glass" testId="create-token"
                     text "Create device token"
                   if mintFailure != ""
                     text mintFailure role="alert" color="-exact-system-red" testId="token-error"
@@ -482,7 +482,7 @@ component App
                 if connection != "live" and not askName
                   text connectionLabel testId="connection"
                 if not askName
-                  button press=toggleActivity aria-expanded=activityOpen buttonStyle="bordered" testId="activity-toggle"
+                  button press=toggleActivity aria-expanded=activityOpen buttonStyle="glass" testId="activity-toggle"
                     text `Activity ${live.activityCount}`
                 button press=newConversation disabled=(not canSend) aria-label="New conversation" testId="new-conversation"
                   image "symbol:add"
@@ -492,7 +492,7 @@ component App
                   input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" maxlength=40 testId="name-input"
                   if nameError != ""
                     text nameError color="-exact-system-red" testId="name-error"
-                  button press=saveName buttonStyle="filled" testId="name-save"
+                  button press=saveName buttonStyle="prominent-glass" testId="name-save"
                     text "Join"
               else
                 column gap=2 padding="0 16px"
@@ -509,7 +509,7 @@ component App
                   column gap=4 padding="0 16px" testId="attention"
                     text "Needs you" role="heading" aria-level=2 testId="attention-heading"
                     for a in live.attention key=a.conversationId
-                      button press=switchTo(a.conversationId) buttonStyle="bordered" testId=`attention-${a.conversationId}`
+                      button press=switchTo(a.conversationId) buttonStyle="glass" testId=`attention-${a.conversationId}`
                         text a.label
                 if live.proposals.length > 0
                   column gap=8 padding="0 16px" testId="proposals"
@@ -518,12 +518,12 @@ component App
                       column gap=2 testId=`proposal-${p.id}`
                         text p.heading font-weight=600 testId=`proposal-title-${p.id}`
                         text p.plan testId=`proposal-plan-${p.id}`
-                        button press=startProposal(p.prompt) disabled=(live.status != "live" or pending(submitted)) buttonStyle="bordered" testId=`start-${p.id}`
+                        button press=startProposal(p.prompt) disabled=(live.status != "live" or pending(submitted)) buttonStyle="glass" testId=`start-${p.id}`
                           text "Start"
                 if live.conversations.length > 1
-                  row gap=8 flex-wrap="wrap" padding="0 16px" testId="conversations"
+                  row gap=8 glassGroup=8 flex-wrap="wrap" padding="0 16px" testId="conversations"
                     for c in live.conversations key=c.id
-                      button press=switchTo(c.id) buttonStyle=(c.id == live.active ? "filled" : "bordered") testId=`conversation-${c.id}`
+                      button press=switchTo(c.id) buttonStyle=(c.id == live.active ? "prominent-glass" : "glass") testId=`conversation-${c.id}`
                         text c.label
                         if c.status != ""
                           text c.status testId=`status-${c.id}`
@@ -545,13 +545,13 @@ component App
                     if live.itemGrant != ""
                       text live.itemGrant color="-exact-secondary-label" testId="item-grant"
                 if activityOpen
-                  scroll id="activity-scroll" max-height=280 padding="0 16px" testId="activity-panel"
+                  scroll id="activity-scroll" max-height=280 margin="0 16px" padding=12 border-radius=20 backgroundMaterial="glass" testId="activity-panel"
                     column gap=8
                       row gap=8 align-items="center"
                         column flex=1
                           text "Activity" role="heading" aria-level=2 testId="activity-heading"
                           text live.activityCountLabel testId="activity-count"
-                        button press=toggleActivity buttonStyle="bordered" testId="activity-close"
+                        button press=toggleActivity buttonStyle="glass" testId="activity-close"
                           text "Close"
                       if not live.activityLoaded
                         text "Loading activity…" testId="activity-loading"
@@ -573,7 +573,7 @@ component App
                           if t.blocked != ""
                             text t.blocked testId=`task-blocked-${t.id}`
                           row gap=4
-                            button press=openFromActivity(t.conversationId) buttonStyle="bordered" aria-current=(t.conversationId == live.active) testId=`task-conversation-${t.id}`
+                            button press=openFromActivity(t.conversationId) buttonStyle="glass" aria-current=(t.conversationId == live.active) testId=`task-conversation-${t.id}`
                               text `Conversation #${t.conversationId}`
                             if t.owner != ""
                               text t.owner testId=`task-owner-${t.id}`
@@ -587,23 +587,23 @@ component App
                             row gap=4 flex-wrap="wrap"
                               text "Owns"
                               for c in t.owns key=c
-                                button press=openFromActivity(c) buttonStyle="bordered" testId=`task-owns-${t.id}-${c}`
+                                button press=openFromActivity(c) buttonStyle="glass" testId=`task-owns-${t.id}-${c}`
                                   text `conversation #${c}`
-                scroll id="transcript" flex=1 min-height=0 padding=16
+                scroll id="transcript" flex=1 min-height=0 padding="16px 16px 148px 16px"
                   column gap=12
                     if live.error != ""
                       text live.error color="-exact-system-red" testId="live-error"
                     if live.status != "" and not live.loaded
                       text "Loading conversation…" testId="loading"
                     if live.earlier
-                      button press=loadEarlier buttonStyle="bordered" testId="earlier"
+                      button press=loadEarlier buttonStyle="glass" testId="earlier"
                         text "Load earlier messages"
                     if live.loaded and live.entries.length == 0 and not live.responding
                       text "Send a message to begin. You can fork the conversation from any user or assistant message." testId="empty"
                     for m in live.entries key=m.id
                       column gap=12
                         if m.gapBefore != 0
-                          button press=fillGap(m.gapBefore) buttonStyle="bordered" testId=`gap-${m.gapBefore}`
+                          button press=fillGap(m.gapBefore) buttonStyle="glass" testId=`gap-${m.gapBefore}`
                             text "Load missing messages"
                         if m.label != ""
                           column gap=2 testId=`message-${m.id}`
@@ -640,7 +640,7 @@ component App
                                 for d, j in x.diagnostics key=j
                                   text `${d.severity}: ${d.message}` testId=`tool-diag-${m.id}-${i}-${j}`
                     if live.gapEnd != 0
-                      button press=fillGap(live.gapEnd) buttonStyle="bordered" testId=`gap-${live.gapEnd}`
+                      button press=fillGap(live.gapEnd) buttonStyle="glass" testId=`gap-${live.gapEnd}`
                         text "Load missing messages"
                     if live.responding
                       column gap=2 testId="live-message"
@@ -660,12 +660,13 @@ component App
                         for p, i in q.paragraphs key=i
                           text p testId=`queued-text-${q.id}-${i}`
                     row id="transcript-end" height=1
-                column padding=16 gap=4
+                // The composer floats over the transcript as glass: a sibling of the scroller, which is what the glass bends.
+                column position="absolute" left=12 right=12 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 padding=12 gap=4 border-radius=24 backgroundMaterial="glass" testId="composer-bar"
                   if live.typing != ""
                     text live.typing testId="typing"
                   row gap=8 align-items="flex-end"
-                    textarea value=message input=editMessage key=composerKey rows=2 maxlength=100000 placeholder="Send a message…" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend or pending(submitted)) flex=1 min-width=0 testId="composer"
-                    button press=post disabled=(not canSend or message.trim() == "" or pending(submitted)) buttonStyle="filled" testId="send"
+                    textarea value=message input=editMessage key=composerKey rows=2 maxlength=100000 placeholder="Send a message…" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend or pending(submitted)) flex=1 min-width=0 border-width=0 background-color="transparent" testId="composer"
+                    button press=post disabled=(not canSend or message.trim() == "" or pending(submitted)) buttonStyle="prominent-glass" testId="send"
                       text (pending(submitted) ? "Sending…" : "Send")
 
 // A part that is collapsed until opened, as the React client's <details>: a button, and its body while open.
@@ -679,7 +680,7 @@ component Part
     open = not open
   view
     column gap=2
-      button press=toggle aria-expanded=open buttonStyle="bordered" testId=tid
+      button press=toggle aria-expanded=open buttonStyle="glass" testId=tid
         text title
       if open
         text body white-space="pre-wrap" font-family="monospace" testId=`${tid}-body`
