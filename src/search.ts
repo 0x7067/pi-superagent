@@ -12,6 +12,7 @@ import {
   type ToolRegistration,
   UserEntry,
 } from "@earendil-works/pi-durable";
+import type { SearchMatch } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 export const SEARCH_CONVERSATIONS_TOOL_NAME = "search_conversations";
@@ -21,12 +22,7 @@ const PAGE_SIZE = 50;
 const MAX_MATCHES = 20;
 const SNIPPET_RADIUS = 80;
 
-export type ConversationMatch = {
-  readonly conversationId: number;
-  readonly entryId: number;
-  readonly role: "user" | "assistant";
-  readonly snippet: string;
-};
+export type ConversationMatch = SearchMatch;
 
 function messageText(message: Message | undefined): string {
   if (message === undefined || message.role === "toolResult") return "";

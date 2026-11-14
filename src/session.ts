@@ -56,6 +56,7 @@ import {
   type ServerEvent,
 } from "./protocol.ts";
 import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
+import { searchConversations } from "./search.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -727,6 +728,23 @@ export class Session extends DurableObject<Env> {
           ok: true,
           conversationId: conversation.id,
           page: { items: page.items, ...(page.next === undefined ? {} : { next: page.next }) },
+        });
+        return;
+      }
+      case "session.search": {
+        // The same search the agent's `search_conversations` tool runs, asked for by a person.
+        const found = await searchConversations(
+          { commit: (run, context) => this.#harness.commit(run, context) },
+          command.term,
+          BACKGROUND_CONTEXT,
+        );
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          matches: found.matches,
+          ...(found.truncated ? { truncated: true } : {}),
         });
         return;
       }

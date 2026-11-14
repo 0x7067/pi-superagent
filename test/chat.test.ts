@@ -339,6 +339,59 @@ describe("chat application", () => {
     socket.close(1000, "test complete");
   });
 
+  it("answers a person's search with the messages that contain the term, and refuses an empty one", async () => {
+    const sessionId = uniqueName("person-search");
+    await configureOfflineModel(sessionId);
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "search-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    type Result = {
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      matches?: { conversationId: number; role: string; snippet: string }[];
+      truncated?: boolean;
+      error?: { code: string };
+    };
+    const resultOf = (requestId: string) =>
+      messages.nextMatching<Result>(
+        (message) => message.type === "command.result" && message.requestId === requestId,
+      );
+
+    socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: "search-prompt",
+        conversationId: 1,
+        content: "Remember the word Aubergine",
+      }),
+    );
+    await resultOf("search-prompt");
+
+    socket.send(JSON.stringify({ type: "session.search", requestId: "find", term: "aubergine" }));
+    const found = await resultOf("find");
+    expect(found.ok).toBe(true);
+    expect(found.truncated).toBeUndefined();
+    expect(
+      found.matches?.map(({ conversationId, role }) => ({ conversationId, role })),
+    ).toContainEqual({ conversationId: 1, role: "user" });
+    expect(found.matches?.every(({ snippet }) => /aubergine/i.test(snippet))).toBe(true);
+
+    socket.send(JSON.stringify({ type: "session.search", requestId: "none", term: "zucchini" }));
+    expect((await resultOf("none")).matches).toEqual([]);
+
+    socket.send(JSON.stringify({ type: "session.search", requestId: "blank", term: "  " }));
+    // An invalid command is answered by an error frame, and the socket is closed.
+    const refused = await messages.nextMatching<Result>((message) => message.type === "error");
+    expect(refused.error?.code).toBe("invalid_command");
+  });
+
   it("deduplicates a retried prompt by request ID", async () => {
     const sessionId = uniqueName("retried-prompt");
     await configureOfflineModel(sessionId);

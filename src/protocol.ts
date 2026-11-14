@@ -140,6 +140,17 @@ export interface ScheduledSummary {
   readonly every?: string;
 }
 
+/** The longest term `session.search` takes. */
+export const MAX_SEARCH_TERM_CHARACTERS = 200;
+
+/** One message that contains the searched term, with the text around it. */
+export interface SearchMatch {
+  readonly conversationId: number;
+  readonly entryId: number;
+  readonly role: "user" | "assistant";
+  readonly snippet: string;
+}
+
 export type ClientCommand =
   | {
       readonly type: "presence.typing";
@@ -176,6 +187,12 @@ export type ClientCommand =
       readonly requestId: string;
       readonly conversationId: number;
       readonly content: string;
+    }
+  | {
+      /** The messages of the session's ordinary conversations that contain `term`, ignoring case. */
+      readonly type: "session.search";
+      readonly requestId: string;
+      readonly term: string;
     };
 export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing">;
 
@@ -189,6 +206,9 @@ export type CommandResult =
       readonly submissionId?: number;
       /** For `conversation.entries`. */
       readonly page?: { readonly items: readonly EntryRecord[]; readonly next?: Cursor };
+      /** For `session.search`: the matches, and whether more exist than were returned. */
+      readonly matches?: readonly SearchMatch[];
+      readonly truncated?: boolean;
     }
   | {
       readonly type: "command.result";
@@ -296,6 +316,7 @@ const commandTypes = new Set<ClientCommandType>([
   "conversation.create",
   "conversation.fork",
   "prompt.submit",
+  "session.search",
 ]);
 
 const requireCommandType = (value: unknown): ClientCommandType => {
@@ -565,10 +586,32 @@ export function parseClientCommand(message: string): ClientCommand {
         limit: value.limit,
       };
     }
+    case "session.search": {
+      if (typeof value.term !== "string" || value.term.trim().length === 0) {
+        throw new InvalidClientCommand("term must contain text");
+      }
+      if (value.term.length > MAX_SEARCH_TERM_CHARACTERS) {
+        throw new InvalidClientCommand(
+          `term cannot exceed ${MAX_SEARCH_TERM_CHARACTERS} characters`,
+        );
+      }
+      return { type: value.type, requestId, term: value.term };
+    }
     default:
       throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   }
 }
+
+const isSearchMatches = (value: unknown): value is SearchMatch[] =>
+  Array.isArray(value) &&
+  value.every(
+    (match) =>
+      isRecord(match) &&
+      typeof match.conversationId === "number" &&
+      typeof match.entryId === "number" &&
+      (match.role === "user" || match.role === "assistant") &&
+      typeof match.snippet === "string",
+  );
 
 /** Validate the application envelope. View payloads remain owned by pi-durable's typed protocol. */
 export function parseServerEventEnvelope(message: string): ServerEvent {
@@ -654,6 +697,9 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         ) {
           throw new Error("Entries page is invalid");
         }
+        if (value.matches !== undefined && !isSearchMatches(value.matches)) {
+          throw new Error("Search matches are invalid");
+        }
         return {
           type: value.type,
           command,
@@ -664,6 +710,8 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.page === undefined
             ? {}
             : { page: value.page as unknown as { items: EntryRecord[]; next?: Cursor } }),
+          ...(value.matches === undefined ? {} : { matches: value.matches }),
+          ...(value.truncated === true ? { truncated: true } : {}),
         };
       }
       if (value.ok === false) {
