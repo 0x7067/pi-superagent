@@ -707,10 +707,17 @@ component App
                           Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork)
                       if m.role == "note"
                         // What the agent's own work reported into the conversation: no person said it.
-                        column gap=2 padding="2px 0 2px 12px" border-left="2px solid line.hair" testId=`message-${m.id}`
-                          text m.label font-size=12 font-weight=500 color="text.tertiary" testId=`note-source-${m.id}`
-                          for p, i in m.paragraphs key=i
-                            text p markup="markdown" font-size=13 color="text.secondary" overflow-wrap="break-word" testId=`text-${m.id}-${i}`
+                        // detail is how it ended: ready (a pull request waits for review), failed, or "" for any other report.
+                        row gap=10 align-items="flex-start" padding="8px 12px" border-radius=12 background-color="surface.well" testId=`message-${m.id}`
+                          row width=20 height=20 align-items="center" justify-content="center" flex-shrink=0 color=(m.detail == "failed" ? "signal.fail" : "text.secondary")
+                            Icon(kind=(m.detail == "failed" ? "x" : (m.detail == "ready" ? "pr" : "arrow")), size=14)
+                          column flex=1 min-width=0 gap=2
+                            row gap=8 align-items="baseline"
+                              text m.label flex=1 min-width=0 font-size=13 font-weight=500 line-clamp=1 testId=`note-source-${m.id}`
+                              if m.detail == "failed"
+                                text "Failed" font-size=12 font-weight=500 color="signal.fail" testId=`note-failed-${m.id}`
+                            for p, i in m.paragraphs key=i
+                              text p markup="markdown" font-size=13 color=(m.detail == "failed" ? "signal.fail" : "text.secondary") overflow-wrap="break-word" testId=`text-${m.id}-${i}`
                       if m.role != "user" and m.role != "note" and m.label != ""
                         column gap=6 testId=`message-${m.id}`
                           if m.role != "assistant"

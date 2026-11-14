@@ -502,6 +502,27 @@ const HOST_REPORT = /^\[((?:work item|subagent|superagent) [^\]\n]{0,200})\]\s*/
 /** The note the host adds for the model at the start of a turn; it tells a person nothing. */
 const TIME_NOTE = /^Current time: \S+\.?$/;
 
+/**
+ * A host report as an event: what it is about, how it ended (`ready`, `failed` or "" for anything else) and what it
+ * says. A work item is named by its title; a pull request ready for review becomes a link that says so.
+ */
+const eventOf = (
+  source: string,
+  said: string,
+): { label: string; tone: "ready" | "failed" | ""; text: string } => {
+  const item = /^work item (\S+) "(.*)"$/.exec(source);
+  const label = item === null ? source : `${item[2]} · ${item[1]}`;
+  const ready = /^ready for review:\s*(https?:\/\/\S+)$/.exec(said);
+  if (ready !== null) {
+    const pull = /\/pull\/(\d+)/.exec(ready[1] ?? "");
+    const name = pull === null ? "the pull request" : `pull request #${pull[1]}`;
+    return { label, tone: "ready", text: `Ready for review: [${name}](${ready[1]})` };
+  }
+  const failed = /^failed:\s*/.exec(said);
+  if (failed !== null) return { label, tone: "failed", text: said.slice(failed[0].length) };
+  return { label, tone: "", text: said };
+};
+
 type Found = Result<"searchSession">;
 
 /** A search that can no longer be answered, because the socket that carried it is gone. */
@@ -573,6 +594,7 @@ const messagesOf = (
     let author = "";
     let role: string = row.role;
     let label = row.label;
+    let detail = row.detail;
     if (row.role === "user" && paragraphs[0] !== undefined) {
       const spoken = SPEAKER.exec(paragraphs[0]);
       const reported = spoken === null ? HOST_REPORT.exec(paragraphs[0]) : null;
@@ -582,9 +604,10 @@ const messagesOf = (
         paragraphs = paragraphs.filter((paragraph) => paragraph !== "");
       } else if (reported !== null) {
         role = "note";
-        label = reported[1] ?? "";
-        paragraphs[0] = paragraphs[0].slice(reported[0].length);
-        paragraphs = paragraphs.filter((paragraph) => paragraph !== "");
+        const event = eventOf(reported[1] ?? "", paragraphs[0].slice(reported[0].length));
+        label = event.label;
+        detail = event.tone;
+        paragraphs = [event.text, ...paragraphs.slice(1)].filter((paragraph) => paragraph !== "");
       }
     }
     const relays: string[] = [];
@@ -618,7 +641,7 @@ const messagesOf = (
       id: row.id,
       role,
       label,
-      detail: row.detail,
+      detail,
       text: row.text,
       paragraphs,
       author,

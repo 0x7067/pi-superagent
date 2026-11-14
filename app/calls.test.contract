@@ -238,10 +238,15 @@ test "a report from the agent's own work is a quiet line, and the model's time n
   request POST "/test/mode" {"reset": true, "scenario": "s-notes"}
   reload
   clock settle
-  clock until state live.entries.length == 4 within 15000
+  clock until state live.entries.length == 5 within 15000
   expect tree missing "message-3"
-  expect text "note-source-5" == "work item #12 \"Free the runner's disk\""
-  expect text "text-5-0" == "ready for review: https://github.com/acme/web/pull/35"
+  expect text "note-source-5" == "Free the runner's disk · #12"
+  expect state live.entries.2.detail == "ready"
+  expect state live.entries.2.paragraphs.0 == "Ready for review: [pull request #35](https://github.com/acme/web/pull/35)"
+  expect tree missing "note-failed-5"
+  expect text "note-source-7" == "README lacks a usage line · #5"
+  expect text "note-failed-7" == "Failed"
+  expect text "text-7-0" == "git push failed: Push rejected because it was not a simple fast-forward."
   expect state live.entries.2.mine == false
   expect tree missing "author-5"
   expect text "text-2-0" == "Is the disk fix in?"

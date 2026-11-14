@@ -336,6 +336,11 @@ const view = (socket: Socket, conversationId: number): unknown => {
         '[work item #12 "Free the runner\'s disk"] ready for review: https://github.com/acme/web/pull/35',
       ),
       assistant(6, 1, "Pull request #35 is ready for your review."),
+      user(
+        7,
+        1,
+        '[work item #5 "README lacks a usage line"] failed: git push failed: Push rejected because it was not a simple fast-forward.',
+      ),
     ];
   }
   if (socket.data.id === "s-shot" && conversationId === 1) {
