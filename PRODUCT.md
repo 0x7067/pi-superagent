@@ -70,14 +70,22 @@ One chat per repository, and what waits for a person comes first. Everything els
   Chats and Activity (both panels stay mounted, so each keeps its scroll), with Search as a round button beside it; on
   wide windows Search is the first row of the sidebar and shows as selected while it is open, and Activity is one
   button in the conversation's header.
-- A lost connection is a glass strip that floats under the header ("Offline. Reconnecting…" with a Retry); it moves
-  nothing, and connecting says nothing.
+- A lost connection is a glass strip with a 44-point Retry that floats and moves nothing: above the bar on the phone's
+  home (over the space the list keeps clear), under the header elsewhere. Connecting says nothing. While the first
+  snapshot loads, the home shows a header, two card-height placeholders and three row placeholders, so the
+  Conversations header stays where it will be.
+- One format for every instant: the time alone for today, otherwise a short date and the time ("Nov 14 10:15 PM"), with
+  the year only when it is not this year's. Dividers, Activity, Search and the reveal use it. Every pushed screen has
+  the same 60-point header and the same 44-point glass back circle; the Activity tab titles the header "Activity" and
+  drops the "+".
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
   line in red with the x), and the time note the host adds for the model is not shown.
 - Activity is the phone's second tab and a panel on wide screens: running tasks as a tree of who started whom, then
-  waiting, then scheduled, each with one plain status ("Running", "Queued", "Stopping", "Sleeping until 11:13 PM",
-  "Waiting for #5 and #6"). Red is for what failed; a blocked task is quiet text with the pause glyph. Tokens and cost appear at its bottom and in no other place.
+  waiting, then scheduled, each with at most one plain status line, shown only when its group heading does not already say it ("Queued",
+  "Sleeping until 11:13 PM", "Waiting for #5 and #6"). A blocked task's reason replaces its status ("Blocked: task
+  migration failed") beside a 16-point pause glyph in the spinner's slot. Nesting is 16 points a level, two levels at
+  most. There is no count line: the tab's badge carries it. Red is for what failed. Tokens and cost appear at its bottom and in no other place.
 
 ### Transcript
 
@@ -124,7 +132,7 @@ One chat per repository, and what waits for a person comes first. Everything els
 - Touch targets are at least 44 points on the phone and 28 on wide windows. Text-bearing controls set a minimum height,
   never a fixed one, so large text sizes do not clip.
 - The sign-in has one ink button: "Sign in again" on the web with a lapsed sign-in (the device token below it is a quiet
-  field with a plain "Save"), "Save token" in the native app. A refused token's message is red above the field.
+  field with a bordered "Save"), "Save token" in the native app. A refused token's message is red above the field.
 
 ## Evidence on Hand
 

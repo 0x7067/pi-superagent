@@ -793,7 +793,10 @@ test "the activity sheet opens from the bar, counts the tasks and closes"
   tap "tab-activity"
   clock settle
   expect state onActivity == true
-  expect text "activity-count" == "9 active tasks"
+  expect text "activity-title" == "Activity"
+  expect tree missing "new-conversation"
+  expect text "activity-count-badge" == "9"
+  expect tree missing "activity-count"
   expect tree has "tab-chats"
   tap "tab-chats"
   clock settle
@@ -850,12 +853,12 @@ test "every task shows its kind, id, state, blocked reason, conversation, owner,
   clock settle
   expect text "task-kind-1" == "kind-1"
   // One plain status per row: no phase, policy, owner or flag.
-  expect text "task-status-1" == "Running"
+  expect tree missing "task-status-1"
   expect text "task-status-2" == "Queued"
   expect text "task-status-3" == "Sleeping until"
   expect text "task-wake-3" == "11:13 PM"
   expect text "task-status-4" == "Waiting for #5 and #6"
-  expect text "task-status-5" == "Stopping"
+  expect tree missing "task-status-5"
   expect text "task-status-6" == "Waiting for #7"
   expect tree missing "task-blocked-1"
   expect text "task-blocked-5" == "Blocked: no installed task definition"
@@ -933,7 +936,7 @@ test "an activity update to no tasks shows that none are active; no graph yet sh
   expect tree missing "activity-empty"
   request POST "/test/activity" {"tasks": "none"}
   clock until state live.activityCount == 0 within 15000
-  expect text "activity-count" == "0 active tasks"
+  expect text "activity-count-badge" == ""
   expect text "activity-empty" == "No active tasks"
   request POST "/test/activity" {"tasks": "graph"}
   clock until state live.activityCount == 9 within 15000
@@ -950,7 +953,7 @@ test "the activity sheet says it is loading while the session has sent no graph"
   tap "tab-activity"
   clock settle
   expect text "activity-loading" == "Loading activity…"
-  expect text "activity-count" == "0 active tasks"
+  expect text "activity-count-badge" == ""
 
 test "a wide window shows the conversations beside the open one, on the main chat to begin with"
   at "/"
@@ -1170,7 +1173,8 @@ test "on a phone Activity opens from the bar"
   tap "tab-activity"
   clock +1
   expect state onActivity == true
-  expect tree has "activity-count"
+  expect tree has "activity-title"
+  expect tree missing "repo-name"
   expect tree missing "activity-panel"
   expect tree has "tab-chats"
   expect tree has "home-bar"
