@@ -14,7 +14,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { formatScheduledInstruction } from "../src/protocol.ts";
-import { DeliverScheduledInstruction, ScheduleDeliveries } from "../src/schedule.ts";
+import { DeliverScheduledInstruction, ScheduleDeliveries, ScheduledList } from "../src/schedule.ts";
 import { scheduleTool } from "../src/tools.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -356,5 +356,97 @@ describe("scheduled instructions", () => {
     } finally {
       await harness.close(context);
     }
+  });
+});
+
+describe("the list of scheduled instructions", () => {
+  const kind = DeliverScheduledInstruction.definition.name;
+  const task = (
+    id: string,
+    runAt: number,
+    options: {
+      instruction?: string;
+      phase?: string;
+      status?: string;
+      kind?: string;
+      cadence?: { unit: string; interval: number };
+    } = {},
+  ) => ({
+    kind: options.kind ?? kind,
+    input: {
+      id,
+      instruction: options.instruction ?? "Check the oven",
+      runAt,
+      ...(options.cadence === undefined
+        ? {}
+        : { recurrence: { cadence: options.cadence, timezone: "UTC" } }),
+    },
+    state: { status: options.status ?? "sleeping", checkpoint: { phase: options.phase ?? "mark" } },
+  });
+
+  it("lists what waits, soonest first, with the cadence of a recurring instruction", () => {
+    const list = new ScheduledList();
+    expect(list.track(task("schedule:b", NOW + 2_000))).toBe(true);
+    expect(
+      list.track(task("schedule:a", NOW + 1_000, { cadence: { unit: "day", interval: 1 } })),
+    ).toBe(true);
+    expect(
+      list.track(
+        task("schedule:c", NOW + 3_000, {
+          cadence: { unit: "week", interval: 2 },
+          status: "pending",
+        }),
+      ),
+    ).toBe(true);
+
+    expect(list.list()).toEqual([
+      { id: "schedule:a", title: "Check the oven", nextAt: NOW + 1_000, every: "day" },
+      { id: "schedule:b", title: "Check the oven", nextAt: NOW + 2_000 },
+      { id: "schedule:c", title: "Check the oven", nextAt: NOW + 3_000, every: "2 weeks" },
+    ]);
+  });
+
+  it("drops an instruction once it is delivering, and says nothing for an unchanged one", () => {
+    const list = new ScheduledList();
+    list.track(task("schedule:a", NOW + 1_000));
+    expect(list.track(task("schedule:a", NOW + 1_000))).toBe(false);
+
+    expect(list.track(task("schedule:a", NOW + 1_000, { phase: "mark", status: "running" }))).toBe(
+      true,
+    );
+    expect(list.list()).toEqual([]);
+    // Nothing was listed, so nothing changed.
+    expect(list.track(task("schedule:a", NOW + 1_000, { phase: "deliver" }))).toBe(false);
+  });
+
+  it("keeps an instruction listed while it goes from pending through its wait phase to sleeping", () => {
+    const list = new ScheduledList();
+    expect(list.track(task("schedule:a", NOW + 1_000, { status: "pending", phase: "wait" }))).toBe(
+      true,
+    );
+    // Starting its sleep: still waiting, unchanged for a person.
+    expect(list.track(task("schedule:a", NOW + 1_000, { status: "running", phase: "wait" }))).toBe(
+      false,
+    );
+    expect(list.list()).toHaveLength(1);
+    expect(list.track(task("schedule:a", NOW + 1_000, { status: "sleeping" }))).toBe(false);
+    expect(list.list()).toHaveLength(1);
+    // Only delivering, done or cancelled takes it off.
+    expect(list.track(task("schedule:a", NOW + 1_000, { status: "running", phase: "mark" }))).toBe(
+      true,
+    );
+    expect(list.list()).toEqual([]);
+  });
+
+  it("ignores other tasks and shortens a long first line to a title", () => {
+    const list = new ScheduledList();
+    expect(list.track(task("other", NOW + 1_000, { kind: "app.other" }))).toBe(false);
+    list.track(
+      task("schedule:long", NOW + 1_000, { instruction: `${"x".repeat(300)}\nsecond line` }),
+    );
+
+    const [only] = list.list();
+    expect(Array.from(only!.title)).toHaveLength(120);
+    expect(only!.title.endsWith("…")).toBe(true);
   });
 });

@@ -57,7 +57,7 @@ describe("the grant sentence", () => {
 
 describe("the verified identity header", () => {
   const sent = () =>
-    new Request("https://agent.example/api/sessions/s", {
+    new Request("https://agent.example/api/sessions/repo", {
       headers: { [IDENTITY_HEADER]: "forged@example.com", "X-Other": "kept" },
     });
 

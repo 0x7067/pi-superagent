@@ -21,6 +21,6 @@ AGENT_URL=$AGENT_URL ADMIN_TOKEN=$T node scripts/live-chat.mjs "Reply with the s
 `?token=`, so a device token works in its place.
 
 Pass: `{"username":"ada"} 200`; `200`; `401` for the tampered token; `401` for the one issued 100 days ago; `403` for
-minting with a device token and `403` with the admin token. The script prints `session <id>`, the prompt, and
+minting with a device token and `403` with the admin token. The script prints `session repo`, the prompt, and
 `assistant: ok`. Chat prompts are labelled by the `?username=` query (`[verify]`); the verified email travels in a
 header and shows in work item grants, which only the repository session's `work_item_start` creates (not exercised here).

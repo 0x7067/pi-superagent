@@ -1,7 +1,11 @@
-// The fixture backend `bun exact.mjs test web` runs: fixed sessions and fixed session sockets speaking the session
-// protocol (src/protocol.ts), no real network. The tests steer it through /test/*:
+// The fixture backend `bun exact.mjs test web` runs: the repository's one session ("repo") and its session socket speaking
+// the session protocol (src/protocol.ts), no real network. The app opens only that session, so a test picks what it holds:
+// the scenario names a set of entries and work items below (s-alpha, s-work, ...), and a socket opened after the test set
+// it holds that one. The tests steer the fixture through /test/*:
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
-//                    "sessions": string, "socket": string, "reset": bool}
+//                    "sessions": string, "socket": string, "scenario": string, "served": bool, "reset": bool}
+//        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
+//        served: false serves no repository: GET /api/sessions lists none and its socket answers 404.
 //        reset: back to the defaults, and forget what clients sent.
 //        auth: demand a device token, as the Worker does when Cloudflare Access is absent.
 //        cookie: behind Cloudflare Access: demand the cookie "CF_Authorization" on every API request and socket, and refuse a
@@ -25,21 +29,25 @@
 //                                           "identity" counts the GET /api/identity requests.
 //   GET  /test/credentials/<n>              200 only when exactly n API requests or sockets carried a bearer token (an
 //                                           Authorization header or ?token=) since the reset.
-// Sessions with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
+// Scenarios with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
 // s-zone holds three user and assistant entries at 2023-11-04 20:00, 2023-11-14 22:15 and 2023-11-15 00:10 UTC.
 // s-dupe holds one assistant entry whose two tool calls share an id.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
-// Work items: s-work holds a main conversation and six work items (queued, running, done, needs-human, failed, closed), two
-// proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends session.work-items in which the
-// needs-human item runs and the proposals are gone ("first" sends the first list again).
+// Work items: s-work holds a main conversation and seven work items (running, paused, done with a pull request ready, needs-human,
+// failed, closed, done), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
+// session.work-items in which the needs-human item runs and the proposals are gone ("first" sends the first list again).
+// s-many holds twelve proposals, more than a phone's first screen shows.
+// s-quiet holds a main conversation and one running work item, so nothing waits for a person. s-people adds to it two
+// people's prompts, the speaker named in front as the host writes it, and a message handed to the work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 //   GET /test/forked/<conversationId>/<entryId>       200 only when the last conversation.fork names them; a fork answers
 //                                                     with conversation 3, as a new conversation does.
 // Activity: s-activity holds a nested task graph of nine tasks in session.snapshot, every state and blocked reason among
-// them. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph" sends the graph again).
+// them, and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
+// sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 const PORT = Number(process.env.PORT ?? 4801);
@@ -54,6 +62,8 @@ const defaults = {
   tokens: "ok",
   sessions: "ok",
   socket: "ok",
+  scenario: "s-alpha",
+  served: true,
 };
 const mode = { ...defaults };
 let lastTyping: boolean | undefined;
@@ -178,16 +188,14 @@ const send = (socket: Socket, value: unknown): void => socket.send(JSON.stringif
 /** A conversation's view as a socket sends it on connect or when the conversation is opened. */
 const view = (socket: Socket, conversationId: number): unknown => {
   let entries: unknown[] =
-    socket.data.id === "s-new"
-      ? []
-      : conversationId === 2
-        ? [
-            user(2, 2, "Question in the second conversation"),
-            assistant(3, 2, "Answer in the second conversation"),
-          ]
-        : conversationId > 2
-          ? []
-          : [user(2, 1, "Hello agent"), assistant(3, 1, "Hello, I am here.")];
+    conversationId === 2
+      ? [
+          user(2, 2, "Question in the second conversation"),
+          assistant(3, 2, "Answer in the second conversation"),
+        ]
+      : conversationId > 2
+        ? []
+        : [user(2, 1, "Hello agent"), assistant(3, 1, "Hello, I am here.")];
   const docs: Record<string, unknown> = {};
   if (socket.data.id === "s-stream" && conversationId === 1) {
     entries = [user(2, 1, "Run the work")];
@@ -291,6 +299,77 @@ const view = (socket: Socket, conversationId: number): unknown => {
       },
     ];
   }
+  if (socket.data.id === "s-people" && conversationId === 1) {
+    // Prompts the host attributes to a speaker, and a message handed to a work item's worker.
+    entries = [
+      user(2, 1, "[kim]\nPlease pass the dependency bump on."),
+      user(3, 1, "[lena]\nI can take the review after lunch."),
+      requesting(4, "Passing it on.", [
+        { id: "m1", name: "work_item_message", arguments: { id: "20", message: "Bump it" } },
+      ]),
+      resulting(5, { id: "m1", name: "work_item_message" }, "Queued."),
+      // A message the tool refused: the subagent had already finished.
+      requesting(6, "Telling the subagent.", [
+        { id: "m2", name: "subagent_message", arguments: { id: "gone", message: "Stop" } },
+      ]),
+      resulting(7, { id: "m2", name: "subagent_message" }, "No running subagent named gone", {
+        isError: true,
+      }),
+    ];
+  }
+  if (socket.data.id === "s-shot" && conversationId === 1) {
+    // The sketch's main chat: a person's question, a failed tool, a relay to a worker, a teammate, then a proposal.
+    entries = [
+      user(2, 1, "[kim]\nWhy did the deploy job run out of disk, and can you get it fixed?"),
+      requesting(3, "I'll start with what the runner had free when the export began.", [
+        { id: "a1", name: "shell", arguments: { cmd: "gh run view 4127" } },
+        { id: "a2", name: "read", arguments: { path: ".github/workflows/deploy.yml" } },
+      ]),
+      resulting(4, { id: "a1", name: "shell" }, "the run has expired", { isError: true }),
+      resulting(5, { id: "a2", name: "read" }, "name: deploy"),
+      assistant(
+        6,
+        1,
+        "**What happened**\n\nThe sandbox image export needs about 9 GB. The runner starts with 14 GB free, and two earlier layers were still cached, so the export step in `deploy.yml` ran out of room.",
+      ),
+      requesting(7, "", [
+        {
+          id: "m1",
+          name: "work_item_message",
+          arguments: { id: "12", message: "Free the runner's disk" },
+        },
+      ]),
+      resulting(8, { id: "m1", name: "work_item_message" }, "Queued."),
+      user(9, 1, "[lena]\nI can take the review after lunch."),
+      assistant(
+        10,
+        1,
+        "The worker has the fix and has opened pull request #35. Issue #17 proposes one more change, and it needs your go-ahead.",
+      ),
+    ];
+  }
+  if (socket.data.id === "s-shot" && conversationId === 2) {
+    entries = [
+      user(2, 2, "Free space before the image export, then run the deploy again to confirm."),
+      requesting(3, "I'll free space before the export, then run the deploy again.", [
+        { id: "w1", name: "shell", arguments: { cmd: "df -h /var/lib/docker" } },
+        { id: "w2", name: "edit", arguments: { path: ".github/workflows/deploy.yml" } },
+        { id: "w3", name: "shell", arguments: { cmd: "gh workflow run deploy" } },
+        { id: "w4", name: "shell", arguments: { cmd: "gh pr create" } },
+      ]),
+      resulting(4, { id: "w1", name: "shell" }, "overlay 72G 61G 11G 85%"),
+      resulting(5, { id: "w2", name: "edit" }, "+9 -1"),
+      resulting(6, { id: "w3", name: "shell" }, "the workflow is disabled on this branch", {
+        isError: true,
+      }),
+      resulting(7, { id: "w4", name: "shell" }, "https://github.com/acme/web/pull/35"),
+      assistant(
+        8,
+        2,
+        "The export now starts with 25 GB free. The pull request is open and its checks pass.",
+      ),
+    ];
+  }
   if (socket.data.id === "s-dupe" && conversationId === 1) {
     // The model chooses call ids, and may repeat one within an entry.
     entries = [
@@ -359,9 +438,13 @@ const range = (from: number, to: number): unknown[] =>
 const conversationsOf = (id: string): { id: number }[] =>
   id === "s-multi"
     ? [{ id: 1 }, { id: 2 }]
-    : id === "s-work"
-      ? [1, 2, 3, 4, 5, 6, 7].map((conversation) => ({ id: conversation }))
-      : [{ id: 1 }];
+    : id === "s-shot"
+      ? [1, 2, 3, 4, 5].map((conversation) => ({ id: conversation }))
+      : id === "s-work"
+        ? [1, 2, 3, 4, 5, 6, 7, 8].map((conversation) => ({ id: conversation }))
+        : id === "s-quiet" || id === "s-people"
+          ? [{ id: 1 }, { id: 2 }]
+          : [{ id: 1 }];
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
 const workItems = (phase: "first" | "later"): unknown[] => [
@@ -375,6 +458,7 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     prUrl: "https://github.com/acme/web/pull/40",
     grant,
   },
+  // Paused: the worker gave up, and waits until a person writes again.
   {
     id: "13",
     conversationId: 3,
@@ -382,7 +466,9 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     title: "Add search",
     repo: "acme/web",
     status: "queued",
+    held: true,
   },
+  // Finished, its pull request ready for review: it waits for a person.
   {
     id: "14",
     conversationId: 4,
@@ -391,6 +477,7 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     repo: "acme/web",
     status: "done",
     prUrl: "https://github.com/acme/web/pull/41",
+    prReady: true,
   },
   {
     id: "15",
@@ -411,6 +498,15 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     repo: "../../x/y",
     status: "closed",
     prUrl: "javascript:alert(1)",
+  },
+  {
+    id: "18",
+    conversationId: 8,
+    issue: 18,
+    title: "Tidy the docs",
+    repo: "acme/web",
+    status: "done",
+    prUrl: "https://github.com/acme/web/pull/38",
   },
   ...(phase === "first"
     ? [
@@ -433,6 +529,82 @@ const workItems = (phase: "first" | "later"): unknown[] => [
         },
       ]
     : []),
+];
+/** s-many: twelve proposals wait for a person, more than a phone's first screen holds. */
+const manyItems = (): unknown[] =>
+  Array.from({ length: 12 }, (_, index) => ({
+    id: String(40 + index),
+    conversationId: 1,
+    issue: 40 + index,
+    title: `Proposal ${40 + index}`,
+    repo: "acme/web",
+    status: "proposed",
+    plan: "Take it on.",
+  }));
+/** s-quiet: one work item that runs, and nothing that waits for a person. */
+const quietItems = (): unknown[] => [
+  {
+    id: "20",
+    conversationId: 2,
+    issue: 20,
+    title: "Bump deps",
+    repo: "acme/web",
+    status: "running",
+  },
+];
+
+/** s-shot: two things wait (a proposal, a pull request), one runs, one is paused, one is done. */
+const shotItems = (): unknown[] => [
+  {
+    id: "12",
+    conversationId: 2,
+    issue: 12,
+    title: "Free the runner's disk",
+    repo: "acme/web",
+    status: "done",
+    prUrl: "https://github.com/acme/web/pull/35",
+    prReady: true,
+  },
+  {
+    id: "21",
+    conversationId: 3,
+    issue: 21,
+    title: "Load earlier messages",
+    repo: "acme/web",
+    status: "running",
+  },
+  {
+    id: "22",
+    conversationId: 4,
+    title: "Slack triage rule",
+    repo: "acme/web",
+    status: "queued",
+    held: true,
+  },
+  {
+    id: "23",
+    conversationId: 5,
+    issue: 23,
+    title: "Tidy the docs",
+    repo: "acme/web",
+    status: "done",
+    prUrl: "https://github.com/acme/web/pull/30",
+  },
+  {
+    id: "17",
+    conversationId: 1,
+    issue: 17,
+    title: "Add retry to deploy",
+    repo: "acme/web",
+    status: "proposed",
+    plan: "Retry the deploy step once.",
+  },
+];
+
+/** Two scheduled instructions: one that recurs and one that happens once. */
+const scheduledTwo = (): unknown[] => [
+  { id: "sch1", title: "Dependency check", nextAt: 1_700_086_400_000, every: "weekday" },
+  { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000 },
 ];
 
 const task = (id: number, conversationId: number, fields: object): unknown => ({
@@ -495,14 +667,21 @@ const connect = (socket: Socket): void => {
     session: {
       conversations: conversationsOf(socket.data.id),
       ...(socket.data.id === "s-work" ? { workItems: workItems("first") } : {}),
-      ...(socket.data.id === "s-activity" ? { activity: activityGraph() } : {}),
+      ...(socket.data.id === "s-shot"
+        ? { workItems: shotItems(), activity: activityGraph(), scheduled: scheduledTwo() }
+        : {}),
+      ...(socket.data.id === "s-many" ? { workItems: manyItems() } : {}),
+      ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
+        ? { workItems: quietItems() }
+        : {}),
+      ...(socket.data.id === "s-activity"
+        ? { activity: activityGraph(), scheduled: scheduledTwo() }
+        : {}),
     },
   });
   send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
   // Session s-alpha streams one more answer once connected.
   if (socket.data.id === "s-alpha") append(socket, 1, assistant(4, 1, "Streamed reply."));
-  // A session made through the API says something of its own.
-  if (socket.data.id === "s-new") append(socket, 1, assistant(2, 1, "The new session is ready."));
   // The session `s-closing` loses its connection once it has said its piece.
   if (socket.data.id === "s-closing") setTimeout(() => socket.close(1001, "going away"), 200);
 };
@@ -589,6 +768,8 @@ const server = Bun.serve<Data>({
             offline?: boolean;
             deaf?: boolean;
             tokens?: string;
+            scenario?: string;
+            served?: boolean;
             reset?: boolean;
           }) => {
             if (body.reset === true) {
@@ -608,6 +789,8 @@ const server = Bun.serve<Data>({
             if (body.socket !== undefined) mode.socket = body.socket;
             if (body.deaf !== undefined) mode.deaf = body.deaf;
             if (body.tokens !== undefined) mode.tokens = body.tokens;
+            if (body.scenario !== undefined) mode.scenario = body.scenario;
+            if (body.served !== undefined) mode.served = body.served;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;
             if (body.offline !== undefined) mode.offline = body.offline;
@@ -648,6 +831,13 @@ const server = Bun.serve<Data>({
       return request.json().then((body: { tasks: "none" | "graph" }) => {
         const activity = body.tasks === "none" ? { tasks: {} } : activityGraph();
         for (const socket of sockets) send(socket, { type: "session.activity", activity });
+        return json({ ok: true });
+      });
+    }
+    if (url.pathname === "/test/scheduled" && request.method === "POST") {
+      return request.json().then((body: { scheduled: "none" | "two" }) => {
+        const scheduled = body.scheduled === "none" ? [] : scheduledTwo();
+        for (const socket of sockets) send(socket, { type: "session.scheduled", scheduled });
         return json({ ok: true });
       });
     }
@@ -712,8 +902,7 @@ const server = Bun.serve<Data>({
         : json({ username: mode.identity });
     }
     if (url.pathname === "/api/sessions") {
-      if (request.method === "POST")
-        return json({ sessionId: "s-new", url: "/sessions/s-new" }, 201);
+      if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
       if (mode.sessions === "redirect")
         return new Response(null, {
           status: 302,
@@ -721,22 +910,23 @@ const server = Bun.serve<Data>({
         });
       if (mode.sessions === "broken") return json({ error: "broken" }, 500);
       return json({
-        sessions: [
-          { id: "s-alpha", title: "Alpha work", activeAt: 2000, url: "/sessions/s-alpha" },
-          { id: "s-beta", title: "Beta work", activeAt: 1000, url: "/sessions/s-beta" },
-        ],
+        sessions: mode.served
+          ? [{ id: "repo", title: "acme/web", activeAt: 2000, url: "/chat/1" }]
+          : [],
       });
     }
     const match = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname);
     if (match !== null) {
       if (mode.offline) return json({ error: "offline" }, 503);
       if (mode.socket === "stall") return new Promise<Response>(() => {});
+      // Only the repository's session exists, and only while a repository is served.
+      if (match[1] !== "repo" || !mode.served) return json({ error: "No such session" }, 404);
       const username = url.searchParams.get("username") ?? "";
-      const connection = (connections.get(match[1]!) ?? 0) + 1;
-      connections.set(match[1]!, connection);
+      const connection = (connections.get(mode.scenario) ?? 0) + 1;
+      connections.set(mode.scenario, connection);
       if (
         srv.upgrade(request, {
-          data: { id: match[1]!, username, entries: new Map(), next: 0, connection },
+          data: { id: mode.scenario, username, entries: new Map(), next: 0, connection },
         })
       )
         return undefined;

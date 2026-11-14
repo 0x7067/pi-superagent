@@ -1,5 +1,5 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { env, exports } from "cloudflare:workers";
+import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, fauxProvider, type FauxResponseStep } from "@earendil-works/pi-ai";
 import {
@@ -13,6 +13,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
+import { repoSessionName } from "../src/github/webhook.ts";
+import worker from "../src/index.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
 import { alarmOnceSettled } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
@@ -74,7 +76,9 @@ describe("session recovery", () => {
     };
 
     const sessionId = uniqueName("in-flight-recovery");
-    const stub = env.SESSIONS.getByName(sessionId);
+    // The Worker serves the repository's session, so the route reaches the object named for it.
+    const repo = `acme/${sessionId}`;
+    const stub = env.SESSIONS.getByName(repoSessionName(repo));
     await runInDurableObject(stub, async (_instance, state) => {
       const storage = await openStorage(state);
       const harness = await openFauxHarness(storage, [interrupted]);
@@ -103,9 +107,10 @@ describe("session recovery", () => {
     await evictDurableObject(stub);
 
     let status: string | undefined;
-    const wake = await exports.default.fetch(`https://example.com/api/sessions/${sessionId}`, {
-      headers: { Upgrade: "websocket" },
-    });
+    const wake = await worker.fetch(
+      new Request("https://example.com/api/sessions/repo", { headers: { Upgrade: "websocket" } }),
+      { ...env, GITHUB_REPO: repo },
+    );
     expect(wake.status).toBe(101);
     wake.webSocket!.accept();
     wake.webSocket!.close(1000, "test setup complete");

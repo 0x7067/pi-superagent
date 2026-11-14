@@ -51,7 +51,7 @@ async function accessIssuer() {
 }
 
 const request = (headers: Record<string, string> = {}, query = "") =>
-  new Request(`https://agent.example/api/sessions${query}`, { method: "POST", headers });
+  new Request(`https://agent.example/api/sessions/repo${query}`, { headers });
 
 describe("chat API authorization", () => {
   it("refuses every request when nothing is configured", async () => {

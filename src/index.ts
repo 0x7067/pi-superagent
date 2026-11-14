@@ -3,6 +3,7 @@ import { parseEvent, REPO_SESSION_ID, repoSessionName, verifySignature } from ".
 import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
 import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
+import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 
 export { Session } from "./session.ts";
 export { LinuxSandbox } from "./sandbox/linux.ts";
@@ -94,25 +95,27 @@ export default {
     const verified = withVerifiedIdentity(request, authorization);
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
-      if (request.method === "GET") {
-        const index = sessionIndex(env);
-        let sessions = await index.list();
-        // The served repository's session exists from the first delivery on; list it before anyone opens it.
-        if (env.GITHUB_REPO !== "" && !sessions.some(({ id }) => id === REPO_SESSION_ID)) {
-          await index.touch(REPO_SESSION_ID, Date.now(), repoSessionTitle(env.GITHUB_REPO));
-          sessions = await index.list();
-        }
-        return json(
-          { sessions: sessions.map((session) => ({ ...session, url: `/sessions/${session.id}` })) },
-          200,
-        );
+      if (request.method !== "GET") {
+        return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
       }
-      if (request.method !== "POST") {
-        return json({ error: "Method not allowed" }, 405, { Allow: "GET, POST" });
+      // The one session is the served repository's. Rows an index kept of earlier chats stay stored and unlisted.
+      if (env.GITHUB_REPO === "") return json({ sessions: [] }, 200);
+      const index = sessionIndex(env);
+      let sessions = (await index.list()).filter(({ id }) => id === REPO_SESSION_ID);
+      // It exists from the first delivery on; list it before anyone opens it.
+      if (sessions.length === 0) {
+        await index.touch(REPO_SESSION_ID, Date.now(), repoSessionTitle(env.GITHUB_REPO));
+        sessions = (await index.list()).filter(({ id }) => id === REPO_SESSION_ID);
       }
-      const sessionId = crypto.randomUUID();
-      await sessionIndex(env).touch(sessionId, Date.now());
-      return json({ sessionId, url: `/sessions/${sessionId}` }, 201);
+      return json(
+        {
+          sessions: sessions.map((session) => ({
+            ...session,
+            url: `/chat/${ROOT_CONVERSATION_ID}`,
+          })),
+        },
+        200,
+      );
     }
 
     // Lets the chat name a signed-in person without asking: the part of their Access email before the @.
@@ -153,12 +156,9 @@ export default {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
       }
-      if (sessionMatch[1] !== REPO_SESSION_ID) {
-        // Opening a session lists it, so one made before the list existed appears once it is used again.
-        await sessionIndex(env).touch(sessionMatch[1], Date.now());
-        return env.SESSIONS.getByName(sessionMatch[1]).fetch(verified);
+      if (sessionMatch[1] !== REPO_SESSION_ID || env.GITHUB_REPO === "") {
+        return json({ error: "No such session" }, 404);
       }
-      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
       await sessionIndex(env).touch(REPO_SESSION_ID, Date.now(), repoSessionTitle(env.GITHUB_REPO));
       return env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(verified);
     }

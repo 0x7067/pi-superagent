@@ -268,7 +268,6 @@ async function open(
   route: Route,
   world: World,
   storage: Storage = new MemoryStorage(),
-  repository = false,
   now?: () => number,
 ) {
   const faux = fauxProvider();
@@ -283,7 +282,6 @@ async function open(
     mainModel: model,
     workerModel: model,
     sessionKey: "test",
-    repository,
     sandboxes: world.sandboxes.provider,
     workItems: {
       github: world.github,
@@ -331,6 +329,12 @@ const world = (): World => {
 
 const item = async (harness: Harness, key: number | string = 7) =>
   (await harness.snapshot(WorkItems, context))?.items[key];
+
+/** The work item as the chat lists it. */
+const listed = async (harness: Harness, key: number | string = 7) =>
+  workItemSummaries(await harness.snapshot(WorkItems, context)).find(
+    ({ id }) => id === String(key),
+  );
 
 /** Waits for everything the harness can run, then checks that the work item is no longer in progress. */
 async function settle(harness: Harness, issue: number | string = 7): Promise<void> {
@@ -443,6 +447,9 @@ describe("a worker that pushes for itself and gives up on its own", () => {
       await dispatch(trigger({ commentId: 101, body: "@widget-bot use the staging service" }));
       await settle(harness);
       expect(await item(harness)).toMatchObject({ status: "needs-human", held: true });
+      // The list says so too, and a held item has no pull request awaiting review.
+      expect(await listed(harness)).toMatchObject({ status: "needs-human", held: true });
+      expect((await listed(harness))!.prReady).toBeUndefined();
       expect(w.github.visible(7).at(-1)).toBe(
         "⏸️ I am blocked: no API key for the staging service",
       );
@@ -462,6 +469,7 @@ describe("a worker that pushes for itself and gives up on its own", () => {
       expect(prompts).toHaveLength(3);
       expect(await item(harness)).toMatchObject({ status: "done" });
       expect((await item(harness))!.held).toBeUndefined();
+      expect((await listed(harness))!.held).toBeUndefined();
     } finally {
       await harness.close(context);
     }
@@ -770,7 +778,6 @@ describe("GitHub work items", () => {
       },
       w,
       new MemoryStorage(),
-      true,
     );
     try {
       await dispatch(trigger());
@@ -854,6 +861,9 @@ describe("GitHub work items", () => {
       expect(w.git.pushed).toHaveLength(2);
       expect(w.github.drafts.size).toBe(0);
       expect(await item(harness)).toMatchObject({ status: "done", autoRounds: 1 });
+      // The pull request the worker finished is ready for a person's review.
+      expect(await listed(harness)).toMatchObject({ status: "done", prReady: true });
+      expect((await listed(harness))!.held).toBeUndefined();
       // The person hears once, when the result is usable.
       expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
       expect(reports).toEqual([
@@ -921,7 +931,7 @@ describe("GitHub work items", () => {
     const w = world();
     w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
     let now = 1_800_000_000_000;
-    const { harness, dispatch } = await open(fixer, w, new MemoryStorage(), false, () => now);
+    const { harness, dispatch } = await open(fixer, w, new MemoryStorage(), () => now);
     try {
       await dispatch(trigger());
       await drain(harness);
@@ -1099,7 +1109,6 @@ describe("GitHub work items", () => {
       },
       w,
       new MemoryStorage(),
-      true,
     );
     try {
       const main = await harness.root(context);
@@ -1151,6 +1160,61 @@ describe("GitHub work items", () => {
       expect(await item(harness, "c1")).toMatchObject({ status: "closed" });
       expect(w.sandboxes.destroyed).toEqual([sandboxId]);
       expect(w.github.closed).toEqual([{ number: 1, reason: "No longer needed." }]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("does not call a pull request ready when the worker only asks a question about it", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.startsWith("Follow-up"))
+        return say("Which spelling do you want: colour or color?");
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+      return say("Done.");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(await listed(harness)).toMatchObject({ status: "done", prReady: true });
+
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot please reconsider" }));
+      await settle(harness);
+
+      // A question waits for a person, so the item needs them even though it has a pull request.
+      expect(await item(harness)).toMatchObject({ status: "needs-human", prReady: false });
+      expect(w.github.visible(7).at(-1)).toBe(
+        "❓ I need your input:\n\nWhich spelling do you want: colour or color?",
+      );
+      const summary = await listed(harness);
+      expect(summary).toMatchObject({
+        status: "needs-human",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+      });
+      expect(summary!.prReady).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("treats a finished item stored before prReady existed, with a pull request, as ready for review", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+      return say("Done.");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const state = structuredClone(await harness.snapshot(WorkItems, context))!;
+      expect(workItemSummaries(state)[0]).toMatchObject({ status: "done", prReady: true });
+      // The legacy shape: the field was never written.
+      delete state.items[7]!.prReady;
+      expect(workItemSummaries(state)[0]).toMatchObject({ status: "done", prReady: true });
+      delete state.items[7]!.prUrl;
+      expect(workItemSummaries(state)[0]!.prReady).toBeUndefined();
     } finally {
       await harness.close(context);
     }
@@ -1625,7 +1689,6 @@ describe("the grant an item keeps", () => {
       },
       w,
       new MemoryStorage(),
-      true,
     );
     /** A person's prompt, admitted and bound the way the session does it. */
     const submit = async (requestId: string, payload: object, by: string | null = IDENTITY) => {
@@ -2197,7 +2260,7 @@ describe("Slack channel triage", () => {
             proposal: REF,
           })
         : fixer({ role, text });
-    const { harness, slackEvent } = await open(route(asked, start), w, undefined, true);
+    const { harness, slackEvent } = await open(route(asked, start), w);
     try {
       await slackEvent(plain(), triageOn());
       await drain(harness);
@@ -2351,7 +2414,7 @@ describe("Slack requests judged as GitHub comments are", () => {
   it("tries a failed reply again later and posts it exactly once", async () => {
     const w = world();
     let now = 1_800_000_000_000;
-    const { harness, slackEvent } = await open(fixer, w, new MemoryStorage(), false, () => now);
+    const { harness, slackEvent } = await open(fixer, w, new MemoryStorage(), () => now);
     try {
       w.slack.failReads = 1;
       await slackEvent(mention(), rules());
@@ -2386,7 +2449,7 @@ describe("Slack requests judged as GitHub comments are", () => {
   it("gives up on a reply after its tries run out, records none, and ends the step", async () => {
     const w = world();
     let now = 1_800_000_000_000;
-    const { harness, slackEvent } = await open(fixer, w, new MemoryStorage(), false, () => now);
+    const { harness, slackEvent } = await open(fixer, w, new MemoryStorage(), () => now);
     try {
       w.slack.failPosts = 100;
       await slackEvent(mention(), rules());

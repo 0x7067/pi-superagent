@@ -10,14 +10,14 @@ front, so the app asks for the token on first load.
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' $BASE/                 # 200, the app's index.html
-curl -s -o /dev/null -w '%{http_code}\n' $BASE/sessions/any     # 200, the same page (deep link)
+curl -s -o /dev/null -w '%{http_code}\n' $BASE/sessions/repo    # 200, the same page (deep link)
 curl -s $BASE/app.version.json                                  # the build that is live
 ```
 
 In a browser at `$BASE`:
 
-1. The token screen shows. Paste `$TOKEN`; the session list replaces it and the header names the token's person.
-2. Create a session; the address becomes `/sessions/<id>` and the status reads Connected.
+1. The token screen shows. Paste `$TOKEN`; the repository's session opens (the only session there is) and the header names the token's person.
+2. The address is `/sessions/repo` and the status reads Connected. There is no way to create another session.
 3. Send `Reply with the single word: ok`; the message appears at once, then the answer streams in.
 4. Reload; the same session and transcript return with no token prompt.
 5. Open the activity panel; it lists the conversation, and choosing one closes the panel.
@@ -31,10 +31,9 @@ A native build proves the same steps on macOS and the iOS Simulator. On a Mac wi
 rustup target add aarch64-apple-ios-sim            # once, in the Exact checkout (its pinned toolchain)
 bun exact.mjs mac && bun exact.mjs ios
 bun exact.mjs agent macos --storage v1 --reset-storage --live "clock data" tree "type token-input $TOKEN" "tap token-save" "clock data" tree
-bun exact.mjs agent macos --storage v1 --live "clock data" "tap create" "clock data" "clock +3000 real" \
+bun exact.mjs agent macos --storage v1 --live "clock data" "clock +3000 real" \
   "type Message Reply with the single word: ok" "tap send" "clock data" "clock +15000 real" tree
 ```
 
-For iOS, replace `macos --live` with `ios --chrome agent`: under UIKit's own navigation bar the agent's tap on
-`create` lands on the bar's button and is refused. Pass: the last `tree` holds an Assistant entry with the text `ok`.
+For iOS, replace `macos --live` with `ios --chrome agent`. Pass: the last `tree` holds an Assistant entry with the text `ok`.
 `logs` prints the socket's address with its `?token=`; keep that output out of anything shared.

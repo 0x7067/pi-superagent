@@ -10,11 +10,26 @@
     "name": "pi-superagent"
   },
   "host": {
-    "web": {}
+    "web": {},
+    "macos": {
+      "minimumOS": "14.0",
+      "window": {
+        "width": 1100,
+        "height": 760,
+        "minWidth": 640,
+        "minHeight": 560
+      }
+    },
+    "ios": {
+      "minimumOS": "17.0",
+      "deviceFamily": ["iphone", "ipad"]
+    }
   },
   "deploy": {
     "store": {
-      "web": "0"
+      "web": "0",
+      "macos": "0",
+      "ios": "0"
     }
   },
   "env": ["AGENT_URL", "AGENT_SOCKET_URL"],

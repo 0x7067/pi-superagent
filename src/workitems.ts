@@ -107,6 +107,8 @@ export type WorkItem = {
    * person writes again; stored on the item, so a restart keeps it.
    */
   held?: boolean;
+  /** The worker finished and its pull request is ready for review, not a draft; set with the answer. */
+  prReady?: boolean;
   /** A person was told of the pull request; later answers say it was updated. */
   announced?: boolean;
   /** Reviews already taken, so a redelivered webhook opens nothing twice. */
@@ -283,6 +285,12 @@ export const workItemSummaries = (
         repo: item.repo,
         status: item.status,
         ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
+        ...(item.held === true ? { held: true as const } : {}),
+        // Only a finished item: a later request starts the worker again, and the pull request waits no more.
+        // An item stored before the field existed has it absent: a finished one with a pull request was waiting for review.
+        ...(item.status === "done" && (item.prReady ?? item.prUrl !== undefined)
+          ? { prReady: true as const }
+          : {}),
         ...(item.grant === undefined ? {} : { grant: item.grant }),
       }))
       .sort(
@@ -551,6 +559,8 @@ type RunState =
       posted?: boolean;
       /** The worker or the harness gave up: the item holds automatic feedback. */
       held?: boolean;
+      /** The pull request was marked ready for review. */
+      prReady?: boolean;
     }
   | { phase: "report"; commentId?: number; key?: string; report: string };
 
@@ -800,7 +810,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 checkpoint: {
                   phase: "reply",
                   job,
-                  status: item.prUrl === undefined ? "needs-human" : "done",
+                  status: "needs-human",
                   message: `❓ I need your input:\n\n${summary}`,
                   summary,
                 },
@@ -919,18 +929,26 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const missing = waiting.unverified;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
-        const answer = (status: WorkStatus, message: string) =>
+        const answer = (status: WorkStatus, message: string, prReady?: true) =>
           runtime.commit(
             () => ({
               status: "running",
-              checkpoint: { phase: "reply", job, status, message, summary },
+              checkpoint: {
+                phase: "reply",
+                job,
+                status,
+                message,
+                summary,
+                ...(prReady === undefined ? {} : { prReady }),
+              },
             }),
             context,
           );
-        const ready = () =>
+        const ready = (prReady?: true) =>
           answer(
             "done",
             updated ? `✅ Updated the PR: ${item.prUrl}\n\n${summary}` : `✅ PR: ${item.prUrl}`,
+            prReady,
           );
         const number = pullNumberOf(item);
         // A person's request comes before the checks: the next run pushes again and waits for the new ones.
@@ -971,7 +989,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               );
             }
             if (pull.state === "draft") await github.markReady(number);
-            return ready();
+            return ready(true);
           }
           const names = failing.map((check) => check.name).join(", ");
           await runtime.commit(async (tx) => {
@@ -1105,6 +1123,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // pending would send the item back to `take` with nothing to run.
             current.pending = current.pending.filter((pending) => pending.auto !== true);
           } else delete current.held;
+          current.prReady = reply.prReady === true;
           if (reply.error === undefined) delete current.error;
           else current.error = reply.error;
           if (reply.summary !== undefined) current.summary = reply.summary;

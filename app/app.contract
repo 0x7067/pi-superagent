@@ -1,7 +1,18 @@
-// pi-superagent: the sessions list, one session's workspace, and the device-token sign-in.
-// app.ts answers what it asks for: the sessions API, and the session socket through the shared reducer
-// (../src/client/session-state.ts). A healthy connection takes no space; only what waits for a person shows.
-// activeAt is when the session was last used, in epoch milliseconds (0 when the server did not say).
+// pi-superagent: the repository's conversations, one conversation's workspace, its activity, and the device-token sign-in.
+// app.ts answers what it asks for: the sessions API (which lists the repository's one session, or none), and that session's
+// socket through the shared reducer (../src/client/session-state.ts). A healthy connection takes no space; only what waits
+// for a person shows, and first.
+font "Geist"
+  400 = "assets/Geist-Regular.ttf"
+  500 = "assets/Geist-Medium.ttf"
+  600 = "assets/Geist-SemiBold.ttf"
+
+font "Ioskeley Mono"
+  400 = "assets/IoskeleyMono-Regular.ttf"
+  500 = "assets/IoskeleyMono-Medium.ttf"
+  600 = "assets/IoskeleyMono-SemiBold.ttf"
+
+// activeAt is when the session was last used, in epoch milliseconds (0 when the server did not say). title is the repository.
 shape Session
   id: string
   title: string
@@ -9,16 +20,16 @@ shape Session
 
 // unauthorized is a 401: the device token is missing or refused. signin is a redirect, which Cloudflare Access answers
 // when the cookie has expired: the sign-in could not be confirmed. error is any other failure, in words ("" when none).
+// sessions is empty when no repository is served.
 shape SessionList
   unauthorized: bool
   signin: bool
   error: string
   sessions: Session[]
 
-shape Created
-  ok: bool
-  id: string
-  error: string
+shape Viewport
+  width: number
+  pointer: string
 
 shape Identity
   name: string
@@ -32,7 +43,8 @@ shape Name
 
 // One tool call of an assistant entry (or a result shown alone), as src/client/transcript-rows.ts builds it. status is
 // waiting, running, completed, failed or missing, statusLabel its words; args, details and nested are pretty JSON, or ""
-// when there is none (hasArgs is false for a result without its request); paragraphs is the output.
+// when there is none (hasArgs is false for a result without its request); paragraphs is the output. summary is what the call
+// was asked as one line, reason the first line of why it failed ("" when it did not).
 shape Execution
   callId: string
   name: string
@@ -46,6 +58,8 @@ shape Execution
   details: string
   nested: string
   diagnostics: Diagnostic[]
+  summary: string
+  reason: string
 
 shape Diagnostic
   severity: string
@@ -59,8 +73,9 @@ shape Queued
 // One entry of the transcript. at is when it was made, in epoch milliseconds, and timeIso as text, 0 and "" for an entry made
 // without a message; the view tells it, so the platform formats it in the viewer's zone; canFork says a fork may start from it. label is its title ("" for a tool result shown alone, which has no message of its own),
 // detail is "Tool request" for an assistant entry that only calls tools, paragraphs is text split on blank lines, and
-// executions are its tool calls with their results. gapBefore is the `after` of the gap of missing entries right
-// before this message, or 0 when none lies there.
+// tools are its tool calls with their results (a message handed to a worker is a line of relays instead). toolsLabel is
+// the folded line's words. author is who a person's message names ("" when it names none) and mine says it
+// is this client's. gapBefore is the `after` of the gap of missing entries right before this message, or 0 when none lies there.
 shape Message
   id: number
   role: string
@@ -68,8 +83,13 @@ shape Message
   detail: string
   text: string
   paragraphs: string[]
-  executions: Execution[]
+  author: string
+  mine: bool
+  tools: Execution[]
+  relays: string[]
+  toolsLabel: string
   at: number
+  showTime: bool
   timeIso: string
   canFork: bool
   diagnostics: Diagnostic[]
@@ -92,33 +112,49 @@ shape Minted
   token: string
   error: string
 
-// A conversation's label is its work item's issue and title ("Chat" for the main one of a session with work items);
-// status is the item's badge (Queued, Running, Done, Needs you, Failed, Closed), "" when it has no work item.
-shape Conversation
-  id: number
-  label: string
-  status: string
-
-// A work item that needs a person, shown first; it opens its conversation.
-shape Attention
+// What waits for a person, as one sentence that starts with a verb; it opens the conversation that has the decision.
+shape Need
+  key: string
+  sentence: string
+  sub: string
   conversationId: number
+
+// One conversation of the list. kind is what it is (chat, issue, branch or pr), phrase its state in one line, and mark what
+// it asks of the person: waiting, running, paused, failed or "" for nothing.
+shape Row
+  id: number
+  kind: string
+  title: string
+  phrase: string
+  mark: string
+
+// A decision pinned above the composer: kind is start (a proposal), review (a pull request) or answer (the worker asked).
+// label is its filled action; prompt is what a start sends to the main conversation and url where a review goes.
+shape Decision
+  key: string
+  kind: string
+  title: string
+  sub: string
   label: string
-
-// An issue the agent could take: its heading, what it would do, and the prompt that starts it in the main conversation.
-shape Proposal
-  id: string
-  heading: string
-  plan: string
   prompt: string
+  url: string
 
-// One task of the activity panel, depth first: depth is how far it nests under the task that owns it; status, blocked and
-// owner are in words ("" when there is none); a sleeping task's status ends before its wake-up, wakeAt (0 when none), which
-// the view tells, and after is what follows it; owns lists the conversations it owns.
+// An instruction the session will deliver to itself later: nextAt in epoch milliseconds, cadence "Once" or "Every day".
+shape Sched
+  id: string
+  title: string
+  nextAt: number
+  cadence: string
+
+// One task of the activity panel, depth first: depth is how far it nests under the task that owns it; group is running or
+// waiting; status, blocked and owner are in words ("" when there is none); a sleeping task's status ends before its wake-up,
+// wakeAt (0 when none), which the view tells, and after is what follows it; owns lists the conversations it owns.
 shape Task
   id: number
   depth: number
   kind: string
   status: string
+  group: string
   wakeAt: number
   after: string
   blocked: string
@@ -128,24 +164,25 @@ shape Task
   aborting: bool
   owns: number[]
 
-// What the reducer holds of one session, as the workspace draws it. activeLabel is the open conversation's heading; model,
-// thinking, tokens, cost and tools are its runtime information in words. status is connecting, live, offline or failed;
-// retryMs is how long the client waits before its next attempt while offline: it grows with each failed attempt to a
+// What the reducer holds of the session, as the workspace draws it. activeTitle is the open conversation's name, activeLabel its
+// full heading; model, thinking, tokens and cost are its runtime information in words. status is connecting, live, offline or
+// failed; retryMs is how long the client waits before its next attempt while offline: it grows with each failed attempt to a
 // ceiling and starts over once a socket opens. earlier says older entries can be loaded; gaps counts the ranges of
 // missing entries between loaded ones, newest is the id of the last entry, or 0, gapEnd is the `after` of one that lies past the last message, or 0.
+// needs, rows and doneRows are the home's lists, in the order they show; decisions are the open conversation's, the first
+// not put off showing.
 shape Live
   status: string
   retryMs: number
   error: string
-  conversations: Conversation[]
   active: number
+  activeTitle: string
   activeLabel: string
   loaded: bool
   model: string
   thinking: string
   tokens: string
   cost: string
-  tools: string
   entries: Message[]
   newest: number
   earlier: bool
@@ -158,9 +195,11 @@ shape Live
   compacting: string
   failure: string
   typing: string
-  attention: Attention[]
-  proposals: Proposal[]
-  itemStatus: string
+  needs: Need[]
+  rows: Row[]
+  doneRows: Row[]
+  doneCount: number
+  decisions: Decision[]
   itemIssue: string
   itemIssueUrl: string
   itemPr: bool
@@ -170,10 +209,18 @@ shape Live
   activityCount: number
   activityCountLabel: string
   activityTasks: Task[]
+  scheduled: Sched[]
 
+// The repository's one session is "repo": the app opens straight on it. home is the list of its conversations (the sidebar on a
+// wide window, the first screen on a phone), chat one conversation (pushed on a phone, the detail beside the list on a wide
+// window) and activity a sheet over either.
 routes nav
-  sessions "/"
-    session "/sessions/:id"
+  home "/"
+    chat "/chat/:id"
+    activity "/activity"
+    // The address the Worker used to publish for the session: /sessions/repo, with ?conversation=<id> for a conversation. It lands on
+    // the matching /chat/:id, the main chat when none is named.
+    session "/sessions/:session"
 
 component App
   // The device token: kept across launches, sent as a bearer header and in the socket's query.
@@ -187,12 +234,17 @@ component App
   state sending = ""
   state attempt = 0
   state waited = 0
-  state previousOpen = ""
+  // The session opens once the app has started, with the conversation the location named.
+  state started = false
   state linked = ""
+  state landed = false
   state typingOn = false
   state typingIn = 0
-  state createError = ""
-  state activityOpen = false
+  state doneOpen = false
+  // The keys of the decisions put off with "Not now", each between bars.
+  state passed = "|"
+  // A new conversation or a fork was asked for: the location follows it once the server opens it.
+  state expecting = false
   // The token just minted is shown until the landing is left. It is held here and nowhere else: the mutation's own result
   // is emptied once this has the token, so no later state path carries it. mintFailure is the reason a mint failed.
   state shownToken = ""
@@ -202,67 +254,96 @@ component App
   state stallMs = 0
   resource list = listSessions(token) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
-  mutation created as shape Created refreshes list then afterCreate
   mutation named as shape Name then afterName
   mutation submitted as shape Ack then afterSubmit
   mutation typed as shape Ack queue
-  mutation opened as shape Ack
-  // A conversation opened from the activity panel closes the panel once the server has been asked.
-  mutation openedFromPanel as shape Ack then closePanel
-  mutation made as shape Ack
+  mutation opened as shape Ack then afterOpened
+  mutation made as shape Ack then afterAsked
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
-  mutation forked as shape Ack
+  mutation forked as shape Ack then afterAsked
   // The device token is shown once, from this answer alone: it is never copied into state that is kept.
   mutation minted as shape Minted then afterMint
-  mutation left as shape Ack
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
-  derive openId = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => e.params.id, case none => "" }
-  derive deepLink = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => searchParam(e, "conversation"), case none => "" }
+  derive openId = "repo"
+  derive routed = match stack(nav).filter(e => e.name == "chat" or e.name == "session").at(-1) { case some(e) => e.name == "chat" ? e.params.id : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation")), case none => "" }
   derive needsToken = not pending(list) and list.unauthorized
   derive needsSignin = not pending(list) and list.signin
   derive blocked = needsToken or needsSignin
+  // The repository is the one session the Worker lists; none listed is none served.
+  derive noRepo = not pending(list) and list.error == "" and not list.unauthorized and not list.signin and list.sessions.length == 0
+  derive repoName = match first(list.sessions) { case some(s) => s.title, case none => "" }
   // The stored name is read when the identity is asked for, after `with`: a launch with one makes no request.
-  resource identity = loadIdentity(token) with username when openId != "" and not blocked as shape Identity else empty()
+  resource identity = loadIdentity(token) with username when not blocked and not noRepo as shape Identity else empty()
   derive who = username != "" ? username : identity.name
-  derive askName = openId != "" and username == "" and not blocked and not pending(identity) and identity.name == ""
+  derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
   // Times are told by the platform in the viewer's zone, each instant at its own offset; the clock only says which day is today,
   // and a minute's tick moves it past midnight.
   resource time = exactTime() as shape Time
   resource page = exactPage() as shape Page
+  resource viewport = exactViewport() as shape Viewport
   // reload() reloads the page on the web; on a native host it is the development host's reboot or unsupported.
   derive onWeb = page.navigationType != ""
   state clock = 0
   derive today = formatDate(time.epochAtZero + clock, time.utcOffset, "iso")
-  // The link's conversation is taken once, when the session opens (syncOpen): choosing another conversation rewrites the
-  // location, and that must not open a new socket.
-  resource live = follow(openId, token, who, attempt, linked) when openId != "" and previousOpen == openId and who != "" and not pending(list) and not list.unauthorized and not list.signin as shape Live else empty()
+  // The conversation the location names is taken once, when the session opens: choosing another conversation changes the
+  // location afterwards, and that must not open a new socket.
+  resource live = follow(openId, token, who, attempt, linked) when started and who != "" and not pending(list) and not list.unauthorized and not list.signin and list.error == "" and list.sessions.length > 0 as shape Live else empty()
   derive waiting = live.status == "" or live.status == "connecting"
   // Offline, or an attempt given up that nothing has answered since.
-  derive down = openId != "" and (live.status == "offline" or (stalled and waiting))
-  derive connection = openId == "" ? "" : (down ? "offline" : (live.status == "" ? "connecting" : live.status))
+  derive down = started and (live.status == "offline" or (stalled and waiting))
+  derive connection = not started ? "" : (down ? "offline" : (live.status == "" ? "connecting" : live.status))
   derive connectionLabel = connection == "offline" ? "Offline" : (connection == "failed" ? "Connection failed" : (connection == "connecting" ? "Connecting" : ""))
-  derive trying = openId != "" and who != "" and not pending(list) and not blocked and not stalled and (waiting or pending(live))
+  derive trying = started and who != "" and not pending(list) and not blocked and not noRepo and not stalled and (waiting or pending(live))
   derive canSend = live.status == "live" and live.active != 0
+  // One body size per screen: 17 on a phone, 15 on a window.
+  // A native window that splits reports only the list column as its viewport, so a Mac (a fine pointer, no web page) is wide whatever that reads.
+  // A Mac window: its title bar lies over the top of the sidebar, so the home header starts below it.
+  derive mac = not onWeb and viewport.pointer == "fine"
+  derive wide = viewport.width >= 900 or mac
+  derive body = wide or viewport.width >= 600 ? 15 : 17
+  derive pinned = live.decisions.filter(d => not passed.includes(`|${d.key}|`))
+  derive sendable = canSend and message.trim() != "" and not pending(submitted)
 
+  // The app starts once, and the location it named is the conversation to open.
+  task opening mount
+    after(1, start)
+  // A wide window opens on the main chat beside the list, as a phone cannot.
+  task landing when started and not landed and wide and routed == "" and not blocked and not askName key="landing"
+    after(1, landOnMain)
   // A lost connection is tried again at the pace the client gives (it backs off), a tick at a time.
-  task reconnect when down and (not pending(live) or stalled) key=`${openId} ${attempt}`
+  task reconnect when down and (not pending(live) or stalled) key=`${attempt}`
     every(1000, retry)
   // An attempt that has neither opened nor failed after 4 s is given up and counted as a failure, as the React client's
   // socket does (partysocket's connectionTimeout).
-  task handshake when trying key=`${openId} ${attempt}`
+  task handshake when trying key=`${attempt}`
     after(4000, giveUp)
   // A socket that stayed open for 5 s is a success; one that closes sooner does not start the backoff over (minUptime).
-  task steady when live.status == "live" key=`${openId} ${attempt}`
+  task steady when live.status == "live" key=`${attempt}`
     after(5000, confirmOpen)
-  // The transcript follows its latest: a new last entry, a queued message or a run starting brings the end into view.
+  // The transcript follows its latest: a new last entry, a queued message, a run starting or a decision being pinned
+  // (which makes the space under the last entry taller) brings the end into view. So does the conversation's screen
+  // coming on top: on a phone the conversation is often loaded before its screen is shown.
   // Earlier entries loaded above leave the view where the reader put it.
-  task latest when live.loaded key=`${openId} ${live.active} ${live.newest} ${live.queued.length} ${live.responding}`
+  task latest when live.loaded key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${pinned.length} ${top(nav).id}`
     after(1, toEnd)
-  // The runtime of a session left is released.
-  task leaving key=openId
-    change(syncOpen)
+  // The open conversation follows the location: a row, a link or a Back changes the location, and the socket watches it.
+  task routing when live.status == "live" and routed != "" and live.active != 0 and routed != `${live.active}` and not expecting key=`${routed} ${live.active} ${live.status}`
+    after(1, openRouted)
+  // A conversation the server just made is the one watched; the location follows it.
+  task arriving when expecting and routed != `${live.active}` and live.active != 0 key=`${live.active}`
+    after(1, arrive)
+  // A request the server never answered must not hold the location back for long.
+  task unexpecting when expecting key=`${live.active}`
+    after(5000, stopExpecting)
+  // A session address is rewritten to the conversation it names.
+  task aliasing when top(nav).name == "session" key=`${top(nav).id}`
+    after(1, alias)
+  // The device token shown is gone once the home stops being presented: on a phone when another screen is on top, never while it
+  // is the sidebar of a wide window.
+  task leaving when shownToken != "" and not wide and top(nav).name != "home" key=`${top(nav).id}`
+    after(1, clearToken)
   // A person Cloudflare Access signed in keeps that name, as the React client's saveUsername(identity) does.
   // A timer rather than `change`: the stored name is an input of `identity`, and a change task may not write its own trigger's.
   task adopt when identity.name != "" and username == "" key=identity.name
@@ -274,6 +355,13 @@ component App
   task typingPause when typingOn key=message
     after(1500, stopTyping)
 
+  action start
+    linked = routed
+    started = true
+  action landOnMain
+    landed = true
+    if routed == ""
+      nav = go(nav, "/chat/1")
   action toEnd
     scrollIntoView("transcript-end", block="end")
   action tick
@@ -297,16 +385,6 @@ component App
     reload()
   action retryList
     send again = retryList()
-  action syncOpen
-    if previousOpen != "" and previousOpen != openId
-      send left = leave(previousOpen)
-    previousOpen = openId
-    linked = deepLink
-    if openId != ""
-      shownToken = ""
-      mintFailure = ""
-    message = ""
-    typingOn = false
   action editTokenDraft(v: string)
     tokenDraft = v
   action editNameDraft(v: string)
@@ -325,15 +403,9 @@ component App
     if match named { case some(r) => r.name != "", case none => false }
       username = match named { case some(r) => r.name, case none => "" }
       nameDraft = ""
-  action create
-    if not pending(created)
-      send created = createSession(token)
-  action afterCreate
-    createError = match created { case some(r) => r.error, case none => "" }
-    if match created { case some(r) => r.ok, case none => false }
-      nav = go(nav, path("session", match created { case some(r) => r.id, case none => "" }))
+  // A row, a link or a deep link: a conversation shown beside the list is replaced by the next one opened.
   action follow(url: string)
-    nav = go(nav, url)
+    nav = top(nav).name == "chat" and url.startsWith("/chat/") ? replace(nav, url) : go(nav, url)
   action stopTyping
     if typingOn
       send typed = setTyping(openId, typingIn, false)
@@ -361,25 +433,29 @@ component App
     if match submitted { case some(r) => r.ok, case none => false }
       if message == sending
         message = ""
-  action switchTo(id: number)
-    if canSend and id != live.active
+  action openRouted
+    if canSend and routed != `${live.active}`
       if typingOn
         send typed = setTyping(openId, typingIn, false)
         typingOn = false
-      send opened = openConversation(openId, id)
-      nav = replace(nav, path("session", openId) + `?conversation=${id}`)
-  // A conversation opened from the activity panel closes the panel, so the conversation shows.
-  action openFromActivity(id: number)
-    if canSend and id != live.active
-      if typingOn
-        send typed = setTyping(openId, typingIn, false)
-        typingOn = false
-      send openedFromPanel = openConversation(openId, id)
-      nav = replace(nav, path("session", openId) + `?conversation=${id}`)
-    else
-      activityOpen = false
-  action closePanel
-    activityOpen = false
+      send opened = openRoutedConversation(openId, routed)
+  action alias
+    if top(nav).name == "session"
+      nav = replace(nav, path("chat", routed))
+  // A location that names no conversation the server could be asked for shows the main one, and says so.
+  action afterOpened
+    if match opened { case some(r) => r.error == "not a conversation", case none => false } and live.active != 0
+      nav = replace(nav, path("chat", `${live.active}`))
+  action arrive
+    expecting = false
+    nav = routed == "" ? push(nav, path("chat", `${live.active}`)) : replace(nav, path("chat", `${live.active}`))
+  action stopExpecting
+    expecting = false
+  action clearToken
+    shownToken = ""
+    mintFailure = ""
+  action afterAsked
+    expecting = match made { case some(r) => r.ok, case none => false } or match forked { case some(r) => r.ok, case none => false }
   action fork(entryId: number)
     if canSend
       send forked = forkConversation(openId, live.active, entryId)
@@ -393,8 +469,13 @@ component App
           typingOn = false
         sending = message
         send submitted = submitPrompt(openId, live.active, message.trim())
-  action toggleActivity
-    activityOpen = not activityOpen
+  action openActivity
+    nav = push(nav, "/activity")
+  action back
+    nav = back(nav)
+  // A conversation opened from the activity sheet replaces the sheet, so the conversation shows.
+  action openFromActivity(id: number)
+    nav = replace(nav, path("chat", `${id}`))
   // A proposal starts as the React client's startProposal does: the main conversation first, then the prompt to it.
   action startProposal(prompt: string)
     if live.status == "live" and not pending(submitted)
@@ -405,6 +486,12 @@ component App
         send opened = openConversation(openId, 1)
       sending = ""
       send submitted = submitPrompt(openId, 1, prompt)
+  action putOff(key: string)
+    passed = `${passed}${key}|`
+  action replyNow
+    focus("composer")
+  action toggleDone
+    doneOpen = not doneOpen
   action newConversation
     if canSend
       send made = createConversation(openId)
@@ -425,248 +512,360 @@ component App
     minted = none
 
   view
-    main testId="root" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%"
+    main testId="root" viewport-fit="cover" interactive-widget="resizes-content" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" background-color="surface.page" color="text.primary" font-family="Geist" font-size=body
       if blocked
-        column position="absolute" inset=0 display="flex" flex-direction="column" padding=16 gap=12 testId="token-screen"
-          text "Sign in" role="heading" aria-level=1
+        column position="absolute" inset=0 display="flex" flex-direction="column" padding=20 gap=12 testId="token-screen"
+          text "Sign in" role="heading" aria-level=1 font-size=28 font-weight=600
           if needsSignin
             text "Your sign-in could not be confirmed." testId="signin-hint"
             if onWeb
-              button press=reloadPage buttonStyle="bordered" testId="signin-reload"
+              button press=reloadPage buttonStyle="glass" testId="signin-reload"
                 text "Reload"
-          text (needsSignin ? "Or paste a device token." : (token == "" ? "Paste a device token to continue." : "That token was refused. Paste a new one.")) testId="token-hint"
+          text (needsSignin ? "Or paste a device token." : (token == "" ? "Paste a device token to continue." : "That token was refused. Paste a new one.")) testId="token-hint" color="text.secondary"
           input value=tokenDraft input=editTokenDraft submit=saveToken placeholder="Device token" type="password" testId="token-input"
-          button press=saveToken buttonStyle="filled" testId="token-save"
+          button press=saveToken appearance="none" height=44 padding="0 20px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="token-save"
             text "Save"
+      else if list.error != ""
+        column position="absolute" inset=0 display="flex" flex-direction="column" padding=20 gap=12 testId="list-screen"
+          text list.error color="signal.fail" testId="list-error"
+          button press=retryList buttonStyle="glass" testId="list-retry"
+            text "Retry"
+      else if pending(list)
+        column position="absolute" inset=0 padding=20 testId="list-screen"
+          text "Loading…" color="text.secondary" testId="loading-list"
+      else if noRepo
+        column position="absolute" inset=0 display="flex" flex-direction="column" padding=20 testId="no-repo-screen"
+          text "No repository is served by this agent." testId="no-repo"
+      else if askName
+        column position="absolute" inset=0 display="flex" flex-direction="column" padding=20 gap=12 testId="name-screen"
+          text "Choose the name others in this session see you as." testId="name-hint"
+          input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" maxlength=40 testId="name-input"
+          if nameError != ""
+            text nameError color="signal.fail" testId="name-error"
+          button press=saveName appearance="none" height=44 padding="0 20px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="name-save"
+            text "Join"
       else
         for e in stack(nav) key=e.id
-          if e.name == "sessions"
-            column navigationKey=`${e.id}` navigationScroll="session-list" position="absolute" inset=0 display="flex" flex-direction="column"
-              header display="flex" align-items="center"
-                text "Sessions" role="heading" aria-level=1 flex=1
-                button press=create aria-label="New session" testId="create"
+          if e.name == "home"
+            column navigationKey=`${e.id}` navigationSplit=320 navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
+              header display="flex" flex-shrink=0 align-items="center" gap=8 padding=(mac ? "calc(var(--exact-safe-area-inset-top) + 8px) 16px 8px" : "8px 16px")
+                row gap=12 align-items="center" flex=1 min-width=0
+                  Mark(size=32)
+                  text repoName role="heading" aria-level=1 font-size=(wide ? 20 : 28) font-weight=600 line-height=(wide ? "26px" : "34px") letter-spacing=-0.6 line-clamp=1 testId="repo-name"
+                button press=openActivity buttonStyle="glass" aria-label="Activity" testId="activity-toggle"
+                  image "symbol:activity"
+                  text `${live.activityCount}`
+                button press=newConversation disabled=(not canSend) buttonStyle="glass" aria-label="New conversation" testId="new-conversation"
                   image "symbol:add"
-              scroll id="session-list" flex=1 min-height=0 padding=16
-                column gap=12
-                  if createError != ""
-                    text createError color="-exact-system-red" testId="create-error"
-                  if list.error != ""
-                    text list.error color="-exact-system-red" testId="list-error"
-                    button press=retryList buttonStyle="bordered" testId="list-retry"
-                      text "Retry"
-                  if pending(list)
-                    text "Loading sessions…" testId="sessions-loading"
-                  if not pending(list) and list.error == "" and list.sessions.length == 0
-                    text "No sessions yet." testId="sessions-empty"
-                  for s in list.sessions key=s.id
-                    column gap=2
-                      link href=path("session", s.id) testId=`session-${s.id}`
-                        text s.title
-                      if s.activeAt != 0
-                        row gap=4 color="-exact-secondary-label" testId=`used-${s.id}`
-                          text "Last used"
-                          time datetime=s.activeAt format="date-medium"
-                          time datetime=s.activeAt format="time-short"
-                  button press=createToken disabled=pending(minted) buttonStyle="bordered" testId="create-token"
+              if connection != "live"
+                text connectionLabel testId="connection" color="text.secondary" padding="0 20px 8px"
+              if live.needs.length > 0
+                column testId="attention" flex-shrink=0
+                  row gap=8 align-items="center" min-height=32 padding="0 16px"
+                    Dot()
+                    text "Needs you" role="heading" aria-level=2 font-size=13 font-weight=500 testId="attention-heading"
+                  // Bounded, with its own scrolling, so the conversations below stay reachable however many wait.
+                  scroll id="attention-scroll" max-height="45vh" width="100%" min-width=0 testId="attention-scroll"
+                    for n in live.needs key=n.key
+                      link href=path("chat", `${n.conversationId}`) display="flex" align-items="center" gap=8 background-color="surface.well" border-radius=14 margin="0 16px 6px 16px" padding="10px 14px" testId=`need-${n.key}`
+                        column flex=1 min-width=0 gap=2
+                          text n.sentence font-size=(wide ? 13 : 17) font-weight=500 testId=`need-text-${n.key}`
+                          text n.sub font-size=(wide ? 12 : 13) color="text.tertiary" line-clamp=1 testId=`need-sub-${n.key}`
+                        Icon(kind="chevron-right", size=12)
+              list id="home-list" appearance="auto" listStyle="plain" flex=1 min-height=0
+                section testId="conversations"
+                  header
+                    text "Conversations" role="heading" aria-level=2 font-size=13 font-weight=500 color="text.tertiary"
+                  if live.rows.length == 0 and not live.loaded
+                    text "Loading…" color="text.secondary" testId="loading"
+                  for r in live.rows key=r.id
+                    link href=path("chat", `${r.id}`) testId=`conversation-${r.id}`
+                      ConversationRow(r=r)
+                  if live.doneCount > 0
+                    row press=toggleDone aria-expanded=doneOpen gap=8 align-items="center" min-height=44 testId="done-toggle"
+                      Icon(kind=(doneOpen ? "chevron-down" : "chevron-right"), size=12)
+                      text `Done · ${live.doneCount}` flex=1 color="text.secondary"
+                    if doneOpen
+                      for r in live.doneRows key=r.id
+                        link href=path("chat", `${r.id}`) testId=`conversation-${r.id}`
+                          ConversationRow(r=r)
+                section testId="device"
+                  button press=createToken disabled=pending(minted) appearance="none" min-height=44 color="text.tertiary" font-size=13 testId="create-token"
                     text "Create device token"
                   if mintFailure != ""
-                    text mintFailure role="alert" color="-exact-system-red" testId="token-error"
+                    text mintFailure role="alert" color="signal.fail" testId="token-error"
                   if shownToken != ""
                     column gap=4 testId="device-token-box"
                       input value=shownToken readonly=true aria-label="Device token" testId="device-token"
-                      text "Paste this into the app. It expires in 90 days." testId="device-token-hint"
-          if e.name == "session"
+                      text "Paste this into the app. It expires in 90 days." testId="device-token-hint" font-size=13 color="text.tertiary"
+          if e.name == "chat"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"
-              header display="flex" align-items="center"
-                text "Session" role="heading" aria-level=1 flex=1
-                if connection != "live" and not askName
-                  text connectionLabel testId="connection"
-                if not askName
-                  button press=toggleActivity aria-expanded=activityOpen buttonStyle="bordered" testId="activity-toggle"
-                    text `Activity ${live.activityCount}`
-                button press=newConversation disabled=(not canSend) aria-label="New conversation" testId="new-conversation"
-                  image "symbol:add"
-              if askName
-                column display="flex" flex-direction="column" padding=16 gap=12 testId="name-screen"
-                  text "Choose the name others in this session see you as." testId="name-hint"
-                  input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" maxlength=40 testId="name-input"
-                  if nameError != ""
-                    text nameError color="-exact-system-red" testId="name-error"
-                  button press=saveName buttonStyle="filled" testId="name-save"
-                    text "Join"
-              else
-                column gap=2 padding="0 16px"
-                  text live.activeLabel role="heading" aria-level=2 testId="conversation-heading"
-                  text `Joining as ${who}` color="-exact-secondary-label" testId="joining"
-                  if live.loaded
-                    row gap=12 flex-wrap="wrap" color="-exact-secondary-label" testId="runtime"
-                      text `Model: ${live.model}` testId="runtime-model"
-                      text `Thinking: ${live.thinking}` testId="runtime-thinking"
-                      text `Tokens: ${live.tokens}` testId="runtime-tokens"
-                      text `Cost: ${live.cost}` testId="runtime-cost"
-                      text `Tools: ${live.tools}` testId="runtime-tools"
-                if live.attention.length > 0
-                  column gap=4 padding="0 16px" testId="attention"
-                    text "Needs you" role="heading" aria-level=2 testId="attention-heading"
-                    for a in live.attention key=a.conversationId
-                      button press=switchTo(a.conversationId) buttonStyle="bordered" testId=`attention-${a.conversationId}`
-                        text a.label
-                if live.proposals.length > 0
-                  column gap=8 padding="0 16px" testId="proposals"
-                    text "Proposed" role="heading" aria-level=2 testId="proposals-heading"
-                    for p in live.proposals key=p.id
-                      column gap=2 testId=`proposal-${p.id}`
-                        text p.heading font-weight=600 testId=`proposal-title-${p.id}`
-                        text p.plan testId=`proposal-plan-${p.id}`
-                        button press=startProposal(p.prompt) disabled=(live.status != "live" or pending(submitted)) buttonStyle="bordered" testId=`start-${p.id}`
-                          text "Start"
-                if live.conversations.length > 1
-                  row gap=8 flex-wrap="wrap" padding="0 16px" testId="conversations"
-                    for c in live.conversations key=c.id
-                      button press=switchTo(c.id) buttonStyle=(c.id == live.active ? "filled" : "bordered") testId=`conversation-${c.id}`
-                        text c.label
-                        if c.status != ""
-                          text c.status testId=`status-${c.id}`
-                if live.itemStatus != ""
-                  row gap=8 flex-wrap="wrap" padding="0 16px" testId="work-item"
-                    text live.itemStatus testId="item-status"
-                    if live.itemIssue != ""
-                      if live.itemIssueUrl != ""
-                        link href=live.itemIssueUrl testId="item-issue"
-                          text live.itemIssue
-                      else
-                        text live.itemIssue testId="item-issue"
-                    if live.itemPr
-                      if live.itemPrUrl != ""
-                        link href=live.itemPrUrl testId="item-pr"
-                          text "Pull request"
-                      else
-                        text "Pull request" testId="item-pr"
-                    if live.itemGrant != ""
-                      text live.itemGrant color="-exact-secondary-label" testId="item-grant"
-                if activityOpen
-                  scroll id="activity-scroll" max-height=280 padding="0 16px" testId="activity-panel"
-                    column gap=8
-                      row gap=8 align-items="center"
-                        column flex=1
-                          text "Activity" role="heading" aria-level=2 testId="activity-heading"
-                          text live.activityCountLabel testId="activity-count"
-                        button press=toggleActivity buttonStyle="bordered" testId="activity-close"
-                          text "Close"
-                      if not live.activityLoaded
-                        text "Loading activity…" testId="activity-loading"
-                      if live.activityLoaded and live.activityTasks.length == 0
-                        text "No active tasks" testId="activity-empty"
-                      for t in live.activityTasks key=t.id
-                        column gap=2 padding-left=t.depth * 16 testId=`task-${t.id}`
-                          row gap=8
-                            text t.kind font-weight=600 testId=`task-kind-${t.id}`
-                            text `#${t.id}` color="-exact-secondary-label" testId=`task-id-${t.id}`
-                          if t.wakeAt == 0
-                            text t.status testId=`task-status-${t.id}`
-                          else
-                            row gap=4
-                              text t.status testId=`task-status-${t.id}`
-                              time datetime=t.wakeAt format="date-short" testId=`task-wake-date-${t.id}`
-                              time datetime=t.wakeAt format="time-medium" testId=`task-wake-${t.id}`
-                              text t.after testId=`task-wake-after-${t.id}`
-                          if t.blocked != ""
-                            text t.blocked testId=`task-blocked-${t.id}`
-                          row gap=4
-                            button press=openFromActivity(t.conversationId) buttonStyle="bordered" aria-current=(t.conversationId == live.active) testId=`task-conversation-${t.id}`
-                              text `Conversation #${t.conversationId}`
-                            if t.owner != ""
-                              text t.owner testId=`task-owner-${t.id}`
-                          if t.background or t.aborting
-                            row gap=8 testId=`task-flags-${t.id}`
-                              if t.background
-                                text "Background" testId=`task-background-${t.id}`
-                              if t.aborting
-                                text "Aborting" testId=`task-aborting-${t.id}`
-                          if t.owns.length > 0
-                            row gap=4 flex-wrap="wrap"
-                              text "Owns"
-                              for c in t.owns key=c
-                                button press=openFromActivity(c) buttonStyle="bordered" testId=`task-owns-${t.id}-${c}`
-                                  text `conversation #${c}`
-                scroll id="transcript" flex=1 min-height=0 padding=16
-                  column gap=12
-                    if live.error != ""
-                      text live.error color="-exact-system-red" testId="live-error"
-                    if live.status != "" and not live.loaded
-                      text "Loading conversation…" testId="loading"
-                    if live.earlier
-                      button press=loadEarlier buttonStyle="bordered" testId="earlier"
-                        text "Load earlier messages"
-                    if live.loaded and live.entries.length == 0 and not live.responding
-                      text "Send a message to begin. You can fork the conversation from any user or assistant message." testId="empty"
-                    for m in live.entries key=m.id
-                      column gap=12
-                        if m.gapBefore != 0
-                          button press=fillGap(m.gapBefore) buttonStyle="bordered" testId=`gap-${m.gapBefore}`
-                            text "Load missing messages"
-                        if m.label != ""
-                          column gap=2 testId=`message-${m.id}`
-                            row gap=8
-                              text m.label color="-exact-secondary-label" testId=`role-${m.id}`
-                              if m.detail != ""
-                                text m.detail color="-exact-secondary-label" testId=`detail-${m.id}`
-                              if m.at != 0
-                                Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`)
-                              if m.canFork
-                                button press=fork(m.id) disabled=(not canSend) aria-label="Fork from this entry" testId=`fork-${m.id}`
-                                  text "Fork"
+              header display="flex" align-items="center" gap=8 padding="0 16px"
+                if not wide
+                  button id="back" press=back buttonStyle="glass" aria-label="Back" testId="chat-back"
+                    image "symbol:back"
+                text live.activeTitle role="heading" aria-level=2 flex=1 font-size=15 font-weight=600 line-clamp=1 testId="conversation-heading"
+                if connection != "live"
+                  text connectionLabel testId="connection-chat" color="text.secondary" font-size=13
+                button press=openActivity buttonStyle="glass" aria-label="Activity" testId="activity-toggle-chat"
+                  image "symbol:activity"
+                  text `${live.activityCount}`
+              if live.itemIssue != "" or live.itemPr or live.itemGrant != ""
+                row gap=16 flex-wrap="wrap" align-items="center" padding="0 16px" font-size=14 color="text.secondary" testId="work-item"
+                  if live.itemIssue != ""
+                    if live.itemIssueUrl != ""
+                      link href=live.itemIssueUrl display="flex" align-items="center" min-height=44 testId="item-issue"
+                        text live.itemIssue
+                    else
+                      text live.itemIssue testId="item-issue"
+                  if live.itemPr
+                    if live.itemPrUrl != ""
+                      link href=live.itemPrUrl display="flex" align-items="center" min-height=44 testId="item-pr"
+                        text "Pull request"
+                    else
+                      text "Pull request" testId="item-pr"
+                  if live.itemGrant != ""
+                    text live.itemGrant color="text.tertiary" testId="item-grant"
+              scroll id="transcript" flex=1 min-height=0 padding="16px"
+                column gap=14 width="100%" min-height="100%" max-width="42.5rem" margin="0 auto" justify-content="flex-end"
+                  if live.error != ""
+                    text live.error color="signal.fail" testId="live-error"
+                  if live.status != "" and not live.loaded
+                    text "Loading conversation…" color="text.secondary" testId="loading-conversation"
+                  if live.earlier
+                    button press=loadEarlier buttonStyle="glass" testId="earlier"
+                      text "Load earlier messages"
+                  if live.loaded and live.entries.length == 0 and not live.responding
+                    text "Send a message to begin. You can fork the conversation from any user or assistant message." color="text.secondary" testId="empty"
+                  for m in live.entries key=m.id
+                    column gap=14
+                      if m.gapBefore != 0
+                        button press=fillGap(m.gapBefore) buttonStyle="glass" testId=`gap-${m.gapBefore}`
+                          text "Load missing messages"
+                      if m.role == "user"
+                        column gap=4 align-items=(m.mine ? "flex-end" : "flex-start") testId=`message-${m.id}`
+                          if not m.mine
+                            text m.author font-size=12 color="text.tertiary" padding-left=2 testId=`author-${m.id}`
+                          column gap=6 background-color=(m.mine ? "fill.ink" : "surface.chip") color=(m.mine ? "ink.on-fill" : "text.primary") border-radius=20 padding="8px 14px" max-width="84%"
                             for p, i in m.paragraphs key=i
-                              text p testId=`text-${m.id}-${i}`
-                            for d, j in m.diagnostics key=j
-                              text `${d.severity}: ${d.message}` testId=`diag-${m.id}-${j}`
-                        if m.executions.length > 0
-                          column gap=8 testId=`tools-${m.id}`
-                            for x, i in m.executions key=`${i}-${x.callId}`
-                              column gap=2 testId=`tool-${m.id}-${i}`
-                                row gap=8
-                                  text x.name font-weight=600 testId=`tool-name-${m.id}-${i}`
-                                  text x.statusLabel color="-exact-secondary-label" testId=`tool-status-${m.id}-${i}`
-                                  if x.at != 0
-                                    Stamp(at=x.at, day=today, offset=time.utcOffset, dateId=`tool-date-${m.id}-${i}`, timeId=`tool-time-${m.id}-${i}`)
-                                if x.hasArgs
-                                  Part(tid=`part-${m.id}-${i}-args`, title="Arguments", body=x.args)
-                                for q, j in x.paragraphs key=j
-                                  text q testId=`tool-out-${m.id}-${i}-${j}`
-                                if x.details != ""
-                                  Part(tid=`part-${m.id}-${i}-details`, title="Details", body=x.details)
-                                if x.nested != ""
-                                  Part(tid=`part-${m.id}-${i}-nested`, title="Nested tool calls", body=x.nested)
-                                for d, j in x.diagnostics key=j
-                                  text `${d.severity}: ${d.message}` testId=`tool-diag-${m.id}-${i}-${j}`
-                    if live.gapEnd != 0
-                      button press=fillGap(live.gapEnd) buttonStyle="bordered" testId=`gap-${live.gapEnd}`
-                        text "Load missing messages"
-                    if live.responding
-                      column gap=2 testId="live-message"
-                        text "Assistant" color="-exact-secondary-label" testId="live-title"
-                        text (live.liveText == "" ? "Responding…" : live.liveText) testId="live-text"
-                        if live.retrying != ""
-                          text `Retrying: ${live.retrying}` testId="live-retry"
-                    if live.compacting != ""
-                      text live.compacting testId="compacting"
-                    if live.failure != ""
-                      text live.failure role="alert" color="-exact-system-red" testId="failure"
-                    for q in live.queued key=q.id
-                      column gap=2 testId=`queued-${q.id}`
-                        row gap=8
-                          text "User" color="-exact-secondary-label" testId=`queued-title-${q.id}`
-                          text "Queued" color="-exact-secondary-label" testId=`queued-state-${q.id}`
+                              text p overflow-wrap="break-word" testId=`text-${m.id}-${i}`
+                          Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork)
+                      if m.role != "user" and m.label != ""
+                        column gap=6 testId=`message-${m.id}`
+                          if m.role != "assistant"
+                            text m.label font-size=12 font-weight=500 color="text.tertiary" testId=`role-${m.id}`
+                          for p, i in m.paragraphs key=i
+                            if m.role == "assistant"
+                              text p markup="markdown" color="text.primary" overflow-wrap="break-word" testId=`text-${m.id}-${i}`
+                            else
+                              text p color="text.secondary" overflow-wrap="break-word" testId=`text-${m.id}-${i}`
+                          for d, j in m.diagnostics key=j
+                            text `${d.severity}: ${d.message}` font-size=13 color="text.secondary" testId=`diag-${m.id}-${j}`
+                          if m.role == "assistant" and m.canFork and m.paragraphs.length > 0
+                            Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork)
+                          if m.role != "assistant" and m.at != 0 and m.showTime
+                            Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`)
+                      if m.tools.length > 0
+                        Tools(mid=m.id, tools=m.tools, label=m.toolsLabel)
+                      for r, k in m.relays key=k
+                        row gap=8 align-items="center" justify-content="center" color="text.tertiary" font-size=13 testId=`relay-${m.id}-${k}`
+                          Icon(kind="arrow", size=14)
+                          text "Messaged"
+                          text r color="text.secondary"
+                  if live.gapEnd != 0
+                    button press=fillGap(live.gapEnd) buttonStyle="glass" testId=`gap-${live.gapEnd}`
+                      text "Load missing messages"
+                  if live.responding
+                    column gap=2 testId="live-message"
+                      row gap=8 align-items="center" color="text.secondary"
+                        Spin()
+                        text "Assistant" font-size=12 testId="live-title"
+                      text (live.liveText == "" ? "Responding…" : live.liveText) testId="live-text"
+                      if live.retrying != ""
+                        text `Retrying: ${live.retrying}` color="text.secondary" font-size=13 testId="live-retry"
+                  if live.compacting != ""
+                    text live.compacting color="text.secondary" font-size=13 testId="compacting"
+                  if live.failure != ""
+                    text live.failure role="alert" color="signal.fail" testId="failure"
+                  for q in live.queued key=q.id
+                    column gap=4 align-items="flex-end" testId=`queued-${q.id}`
+                      column gap=6 background-color="fill.ink" color="ink.on-fill" border-radius=20 padding="8px 14px" max-width="84%"
                         for p, i in q.paragraphs key=i
                           text p testId=`queued-text-${q.id}-${i}`
-                    row id="transcript-end" height=1
-                column padding=16 gap=4
+                      row gap=6 font-size=12 color="text.tertiary"
+                        text "User" testId=`queued-title-${q.id}`
+                        text "Queued" testId=`queued-state-${q.id}`
+                  row id="transcript-end" flex-shrink=0 height=(pinned.length > 0 ? 300 : 140)
+              // The decision and the composer float over the transcript as glass: siblings of the scroller, which is what the glass bends.
+              column position="absolute" left=0 right=0 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 padding="0 12px" gap=8 align-items="center"
+                for d, i in pinned key=d.key
+                  if i == 0
+                    column width="100%" box-sizing="border-box" max-width="44.5rem" padding="14px 16px" gap=4 border-radius=20 border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" testId="decision"
+                      row gap=8 align-items="center" font-size=12 font-weight=500 color="text.secondary"
+                        Dot()
+                        text "Needs you"
+                      text d.title font-size=17 font-weight=600 line-height="24px" testId="decision-title"
+                      text d.sub font-size=13 color="text.secondary" testId="decision-sub"
+                      row gap=8 justify-content="flex-end" margin-top=8
+                        if d.kind == "start"
+                          button press=putOff(d.key) appearance="none" height=44 padding="0 18px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" font-weight=500 testId="decision-later"
+                            text "Not now"
+                          button press=startProposal(d.prompt) disabled=(live.status != "live" or pending(submitted)) appearance="none" height=44 padding="0 22px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
+                            text d.label
+                        if d.kind == "review"
+                          if d.url != ""
+                            link href=d.url display="flex" align-items="center" gap=8 height=44 padding="0 22px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
+                              text d.label
+                              Icon(kind="external", size=14)
+                          else
+                            text "No address for the pull request" font-size=13 color="text.tertiary" testId="decision-go"
+                        if d.kind == "answer"
+                          button press=replyNow appearance="none" height=44 padding="0 22px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
+                            text d.label
+                column width="100%" box-sizing="border-box" max-width="44.5rem" padding="12px 12px 12px 16px" gap=4 border-radius=20 border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" testId="composer-bar"
                   if live.typing != ""
-                    text live.typing testId="typing"
-                  row gap=8 align-items="flex-end"
-                    textarea value=message input=editMessage key=composerKey rows=2 maxlength=100000 placeholder="Send a message…" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend or pending(submitted)) flex=1 min-width=0 testId="composer"
-                    button press=post disabled=(not canSend or message.trim() == "" or pending(submitted)) buttonStyle="filled" testId="send"
-                      text (pending(submitted) ? "Sending…" : "Send")
+                    text live.typing font-size=12 color="text.secondary" testId="typing"
+                  textarea value=message input=editMessage key=composerKey rows=1 field-sizing="content" max-height=140 maxlength=100000 placeholder="Message the agent" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend or pending(submitted)) min-width=0 border-width=0 background-color="transparent" padding="4px 0" testId="composer" id="composer"
+                  row gap=16 align-items="center" font-family="Ioskeley Mono" font-size=12 color="text.secondary"
+                    text live.model testId="runtime-model"
+                    text live.thinking testId="runtime-thinking"
+                    row flex=1
+                    button press=post disabled=(not sendable) appearance="none" retainFocus=true width=36 height=36 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "surface.chip") color=(sendable ? "ink.on-fill" : "text.secondary") aria-label="Send" testId="send"
+                      Icon(kind="up", size=18)
+          if e.name == "activity"
+            column navigationKey=`${e.id}` navigationPresentation=(wide ? "push" : "modal") navigationDetent="large" navigationScroll="activity-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-panel"
+              header display="flex" align-items="center" gap=8 padding="8px 16px"
+                text "Activity" role="heading" aria-level=2 flex=1 font-size=17 font-weight=600 testId="activity-heading"
+                button id="back" press=back buttonStyle="glass" aria-label="Close" testId="activity-close"
+                  image "symbol:close"
+              scroll id="activity-scroll" flex=1 min-height=0 padding="0 20px"
+                column gap=4 width="100%" max-width="42.5rem" margin="0 auto"
+                  text live.activityCountLabel color="text.secondary" font-size=13 testId="activity-count"
+                  if not live.activityLoaded
+                    text "Loading activity…" color="text.secondary" testId="activity-loading"
+                  if live.activityLoaded and live.activityTasks.length == 0 and live.scheduled.length == 0
+                    text "No active tasks" color="text.secondary" testId="activity-empty"
+                  if live.activityTasks.filter(t => t.group == "running").length > 0
+                    text "Running" role="heading" aria-level=3 font-size=13 font-weight=500 color="text.tertiary" padding="16px 0 4px" testId="running-heading"
+                  for t in live.activityTasks.filter(t => t.group == "running") key=t.id
+                    TaskRow(t=t, current=live.active, open=openFromActivity)
+                  if live.activityTasks.filter(t => t.group == "waiting").length > 0
+                    text "Waiting" role="heading" aria-level=3 font-size=13 font-weight=500 color="text.tertiary" padding="16px 0 4px" testId="waiting-heading"
+                  for t in live.activityTasks.filter(t => t.group == "waiting") key=t.id
+                    TaskRow(t=t, current=live.active, open=openFromActivity)
+                  if live.scheduled.length > 0
+                    text "Scheduled" role="heading" aria-level=3 font-size=13 font-weight=500 color="text.tertiary" padding="16px 0 4px" testId="scheduled-heading"
+                  for s in live.scheduled key=s.id
+                    row gap=12 align-items="flex-start" padding="8px 0" testId=`scheduled-${s.id}`
+                      Icon(kind="clock", size=18)
+                      column flex=1 min-width=0 gap=2
+                        text s.title font-weight=500 testId=`scheduled-title-${s.id}`
+                        text s.cadence font-size=13 color="text.secondary" testId=`scheduled-cadence-${s.id}`
+                      column align-items="flex-end" font-family="Ioskeley Mono" font-size=13 color="text.tertiary"
+                        time datetime=s.nextAt format="date-short" testId=`scheduled-date-${s.id}`
+                        time datetime=s.nextAt format="time-short" testId=`scheduled-time-${s.id}`
+                  // Tokens and cost appear here and nowhere else.
+                  row gap=16 padding="16px 0 calc(var(--exact-safe-area-inset-bottom) + 24px)" margin-top=16 border-top-width=1 border-top-style="solid" border-top-color="line.hair" font-family="Ioskeley Mono" font-size=13 color="text.secondary" testId="usage"
+                    text "This conversation" font-family="Geist" flex=1 color="text.tertiary"
+                    text `${live.tokens} tokens` testId="runtime-tokens"
+                    text live.cost testId="runtime-cost"
+
+// A conversation's row: what it is, its title and state, and on the right what it asks of the person.
+component ConversationRow
+  props
+    r: Row
+  view
+    row gap=12 align-items="center" flex=1 min-width=0 min-height=44
+      row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true
+        Icon(kind=r.kind, size=18)
+      column flex=1 min-width=0
+        text r.title font-weight=500 line-clamp=1 testId=`row-title-${r.id}`
+        text r.phrase font-size=13 color="text.secondary" line-clamp=1 testId=`row-phrase-${r.id}`
+      if r.mark == "waiting"
+        row gap=6 align-items="center" aria-label="Needs you" testId=`mark-${r.id}`
+          Dot()
+      if r.mark == "running"
+        row aria-label="Running" testId=`mark-${r.id}`
+          Spin()
+      if r.mark == "paused"
+        text "Paused" font-size=13 color="text.tertiary" testId=`mark-${r.id}`
+      if r.mark == "failed"
+        text "Failed" font-size=13 color="signal.fail" testId=`mark-${r.id}`
+
+// A person's or the agent's message footer: the time it was made, and the fork from it.
+component Meta
+  props
+    m: Message
+    day: string
+    offset: number
+    canSend: bool
+    fork: action
+  view
+    row gap=8 align-items="center" font-size=12 color="text.tertiary"
+      if m.at != 0 and m.showTime
+        Stamp(at=m.at, day=day, offset=offset, dateId=`date-${m.id}`, timeId=`time-${m.id}`)
+      if m.canFork
+        button press=fork(m.id) disabled=(not canSend) appearance="none" aria-label="Fork from this entry" font-size=12 color="text.tertiary" opacity=0.7 testId=`fork-${m.id}`
+          text "Fork"
+
+// The machine work of one message: a folded line, a failed call named in red without opening it, and, open, a timeline.
+component Tools
+  props
+    mid: number
+    tools: Execution[]
+    label: string
+  state open = false
+  derive failed = tools.filter(x => x.status == "failed")
+  action toggle
+    open = not open
+  view
+    column gap=6 testId=`tools-${mid}`
+      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=24 testId=`fold-${mid}`
+        row gap=8 align-items="center" color="text.secondary" font-size=13
+          Icon(kind=(open ? "chevron-down" : "chevron-right"), size=12)
+          text label
+      if not open
+        for x, j in failed key=j
+          row gap=8 align-items="center" padding-left=20 font-size=13 color="text.secondary" testId=`failed-${mid}-${j}`
+            Icon(kind="x", size=12)
+            text x.name font-family="Ioskeley Mono" font-size=12 color="signal.fail" testId=`failed-name-${mid}-${j}`
+            text x.reason line-clamp=1 flex=1 min-width=0 color="signal.fail" testId=`failed-reason-${mid}-${j}`
+      if open
+        column gap=4 padding-left=4
+          for x, i in tools key=`${i}-${x.callId}`
+            Step(mid=mid, i=i, x=x)
+
+// One step of an open timeline: the command and its time on the first line (the command opens the full arguments), the output under it.
+component Step
+  props
+    mid: number
+    i: number
+    x: Execution
+  state argsOpen = false
+  action toggleArgs
+    argsOpen = not argsOpen
+  view
+    column gap=2 testId=`tool-${mid}-${i}`
+      row gap=10 align-items="center"
+        Icon(kind=(x.status == "failed" ? "x" : (x.status == "completed" ? "check" : "pause")), size=12)
+        text x.name font-family="Ioskeley Mono" font-size=13 font-weight=500 color=(x.status == "failed" ? "signal.fail" : "text.primary") testId=`tool-name-${mid}-${i}`
+        if x.hasArgs
+          button press=toggleArgs aria-expanded=argsOpen appearance="none" flex=1 min-width=0 text-align="left" testId=`part-${mid}-${i}-args`
+            text x.summary font-family="Ioskeley Mono" font-size=13 color="text.secondary" line-clamp=1 testId=`tool-summary-${mid}-${i}`
+        else
+          text x.summary font-family="Ioskeley Mono" font-size=13 color="text.secondary" line-clamp=1 flex=1 min-width=0 testId=`tool-summary-${mid}-${i}`
+        if x.status != "completed"
+          text x.statusLabel font-size=12 color=(x.status == "failed" ? "signal.fail" : "text.tertiary") testId=`tool-status-${mid}-${i}`
+      if argsOpen
+        text x.args white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 color="text.secondary" padding-left=22 testId=`part-${mid}-${i}-args-body`
+      for q, j in x.paragraphs key=j
+        text q font-family="Ioskeley Mono" font-size=12 color=(x.status == "failed" ? "signal.fail" : "text.secondary") padding-left=22 white-space="pre-wrap" testId=`tool-out-${mid}-${i}-${j}`
+      if x.details != ""
+        Part(tid=`part-${mid}-${i}-details`, title="Details", body=x.details)
+      if x.nested != ""
+        Part(tid=`part-${mid}-${i}-nested`, title="Nested tool calls", body=x.nested)
+      for d, j in x.diagnostics key=j
+        text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" padding-left=22 testId=`tool-diag-${mid}-${i}-${j}`
 
 // A part that is collapsed until opened, as the React client's <details>: a button, and its body while open.
 component Part
@@ -678,11 +877,44 @@ component Part
   action toggle
     open = not open
   view
-    column gap=2
-      button press=toggle aria-expanded=open buttonStyle="bordered" testId=tid
+    column gap=2 padding-left=22
+      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" font-size=12 color="text.tertiary" testId=tid
         text title
       if open
-        text body white-space="pre-wrap" font-family="monospace" testId=`${tid}-body`
+        text body white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 color="text.secondary" testId=`${tid}-body`
+
+// One task of the activity sheet: its depth is a rail of hairlines; what it is, its state, the conversation it works in.
+component TaskRow
+  props
+    t: Task
+    current: number
+    open: action
+  view
+    row gap=10 align-items="flex-start" padding="8px 0" margin-left=(t.depth * 18) border-left-width=(t.depth > 0 ? 1 : 0) border-left-style="solid" border-left-color="line.hair" padding-left=(t.depth > 0 ? 12 : 0) testId=`task-${t.id}`
+      if t.group == "waiting"
+        Icon(kind="pause", size=14)
+      else
+        Spin()
+      column flex=1 min-width=0 gap=2
+        row gap=8 align-items="baseline"
+          button press=open(t.conversationId) appearance="none" aria-current=(t.conversationId == current) flex=1 min-width=0 text-align="left" font-weight=500 testId=`task-conversation-${t.id}`
+            text t.kind testId=`task-kind-${t.id}`
+          if t.wakeAt != 0
+            row gap=4 font-family="Ioskeley Mono" font-size=13 color="text.tertiary"
+              time datetime=t.wakeAt format="date-short" testId=`task-wake-date-${t.id}`
+              time datetime=t.wakeAt format="time-medium" testId=`task-wake-${t.id}`
+        row gap=4 flex-wrap="wrap" font-size=13 color="text.secondary"
+          text t.status testId=`task-status-${t.id}`
+          if t.wakeAt != 0
+            text t.after testId=`task-wake-after-${t.id}`
+          if t.owner != ""
+            text t.owner testId=`task-owner-${t.id}`
+          if t.background
+            text " · Background" testId=`task-background-${t.id}`
+          if t.aborting
+            text " · Aborting" testId=`task-aborting-${t.id}`
+        if t.blocked != ""
+          text t.blocked font-size=13 color="signal.fail" testId=`task-blocked-${t.id}`
 
 // An instant as the platform tells it in the viewer's zone: the time, preceded by the date unless it is today's. day is
 // today's key and offset the zone's now, which only decide whether the date shows.
@@ -694,7 +926,69 @@ component Stamp
     dateId: string
     timeId: string
   view
-    row gap=4 color="-exact-secondary-label"
+    row gap=4 font-size=12 color="text.tertiary"
       if formatDate(at, offset, "iso") != day
         time datetime=at format="date-medium" testId=dateId
       time datetime=at format="time-short" testId=timeId
+
+component Dot
+  view
+    row width=7 height=7 border-radius=999 background-color="signal.wait" flex-shrink=0 aria-hidden=true
+
+component Spin
+  view
+    progress width=14 height=14 flex-shrink=0 aria-label="Running"
+
+// The repository's mark: pi, in ink.
+component Mark
+  props
+    size: number
+  view
+    row width=size height=size border-radius=8 background-color="fill.ink" color="ink.on-fill" align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true
+      Icon(kind="pi", size=22)
+
+// One icon stroke width everywhere: the sketch's 16-point glyphs at 1.5.
+component Icon
+  props
+    kind: string
+    size: number
+  view
+    svg width=size height=size viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width=1.5 stroke-linecap="round" stroke-linejoin="round" flex-shrink=0 aria-hidden=true
+      if kind == "chat"
+        path d="M2.8 4.4a1.9 1.9 0 0 1 1.9-1.9h6.6a1.9 1.9 0 0 1 1.9 1.9v4.7a1.9 1.9 0 0 1-1.9 1.9H7.6l-3 2.5V11a1.9 1.9 0 0 1-1.8-1.9z"
+      if kind == "pr"
+        circle cx=4.3 cy=3.9 r=1.5
+        circle cx=4.3 cy=12.1 r=1.5
+        circle cx=11.7 cy=12.1 r=1.5
+        path d="M4.3 5.4v5.2M11.7 10.6V6.9a2 2 0 0 0-2-2H8.2M9.6 3.3L8 4.9l1.6 1.6"
+      if kind == "branch"
+        circle cx=4.3 cy=3.9 r=1.5
+        circle cx=4.3 cy=12.1 r=1.5
+        circle cx=11.7 cy=5.4 r=1.5
+        path d="M4.3 5.4v5.2M11.7 6.9c0 2.6-4.2 2-7.2 3.9"
+      if kind == "issue"
+        circle cx=8 cy=8 r=5.6
+        circle cx=8 cy=8 r=1.5 fill="currentColor" stroke="none"
+      if kind == "chevron-right"
+        path d="M6 3.5L10.5 8 6 12.5"
+      if kind == "chevron-down"
+        path d="M3.5 6L8 10.5 12.5 6"
+      if kind == "activity"
+        path d="M1.5 8.5h2.6l1.8-4.8 3.4 8.8 1.8-4h3.4"
+      if kind == "x"
+        path d="M4 4l8 8M12 4l-8 8"
+      if kind == "check"
+        path d="M3.5 8.4l3 3 6-6.6"
+      if kind == "clock"
+        circle cx=8 cy=8 r=5.6
+        path d="M8 5v3.2l2 1.3"
+      if kind == "arrow"
+        path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5"
+      if kind == "external"
+        path d="M6 4h6v6M12 4L4.5 11.5"
+      if kind == "pause"
+        path d="M6 4.5v7M10 4.5v7"
+      if kind == "up"
+        path d="M8 13V3.5M4 7.2l4-4 4 4"
+      if kind == "pi"
+        path d="M3.4 5.4h9.2M6.2 5.4v6.6M9.9 5.4v4.9a1.7 1.7 0 0 0 1.7 1.7h.3"

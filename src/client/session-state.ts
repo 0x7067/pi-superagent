@@ -20,6 +20,7 @@ import {
   queuedInputs,
   type ConnectionStatus,
   type ConversationSummary,
+  type ScheduledSummary,
   type WorkItemSummary,
   type QueuedInput,
   type ServerEvent,
@@ -129,6 +130,7 @@ export interface SessionState {
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
   readonly activity?: TaskGraph;
   readonly workItems: readonly WorkItemSummary[];
+  readonly scheduled: readonly ScheduledSummary[];
   readonly error?: string;
 }
 
@@ -146,6 +148,7 @@ export const initialSessionState: SessionState = {
   conversations: [],
   snapshots: {},
   workItems: [],
+  scheduled: [],
 };
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
@@ -187,8 +190,11 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         activeConversationId,
         ...(event.session.activity === undefined ? {} : { activity: event.session.activity }),
         workItems: event.session.workItems ?? [],
+        scheduled: event.session.scheduled ?? [],
       };
     }
+    case "session.scheduled":
+      return { ...state, scheduled: event.scheduled };
     case "session.work-items":
       return { ...state, workItems: event.workItems };
     case "conversation.created": {

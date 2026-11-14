@@ -16,13 +16,8 @@ if (!base || (!token && !access) || prompts.length === 0) {
 }
 const deadline = Date.now() + Number(process.env.TIMEOUT_MS ?? 420_000);
 
-const created = await fetch(`${base}/api/sessions`, {
-  method: "POST",
-  headers: access ?? { Authorization: `Bearer ${token}` },
-  redirect: "manual",
-});
-if (!created.ok) throw new Error(`create session: ${created.status}`);
-const { sessionId } = await created.json();
+// The Worker serves one session, the served repository's.
+const sessionId = "repo";
 console.log(`session ${sessionId}`);
 
 // Node's WebSocket takes request headers as a second argument. The admin token rides in the query instead.

@@ -1,0 +1,109 @@
+# Product
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+adaptive
+
+## Users
+
+The few people a team allows to direct pi-superagent. They open the app between other work to see what waits for
+them, talk to a session, and check running work. Teammates occasionally join a shared session under a display name,
+read the conversation and send messages to it.
+
+## Product Purpose
+
+The app is the console of pi-superagent: the sessions list, one session's workspace (its conversations, the work
+item, the proposals and the activity of running tasks), and the device-token sign-in. It succeeds when a person sees
+what needs them, acts on it, and leaves.
+
+## Positioning
+
+The interface is judged by the attention it costs ([PHILOSOPHY.md](PHILOSOPHY.md)). It lists first what waits for a
+person, and a healthy state takes no space.
+
+## Operating Context
+
+- One [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the screens, `app.ts` the data logic.
+- The same contract builds for the web (served by the Worker behind Cloudflare Access), macOS and iOS.
+- A session is shared: several people may be in it at once, each under a display name.
+- Requests also arrive from GitHub and Slack; the app shows their work items and proposals.
+
+## Capabilities and Constraints
+
+- Screens: Sign in (device token), Sessions, Session (name prompt, conversation, activity).
+- Session parts: Needs you, Proposed, the conversation switcher, the work item, Activity, the transcript with tool
+  calls, the composer.
+- Every function, text and `testId` of the contract is fixed by the tests in `app/*.test.contract`.
+- Bars, sheets and menus are the platform's. Surfaces of the app's own use Exact's materials: on macOS and iOS they
+  are Apple's Liquid Glass, on the web and Linux a blur that approximates it.
+
+## Brand Commitments
+
+- Name: pi-superagent.
+- Liquid Glass is the foundational material of the interface (decided 2026-11-14).
+- The design direction is Bridge (decided 2026-11-14, below).
+- Voice: short, plain statements; a failure is reported as a failure.
+
+## Design Direction: Bridge
+
+One chat per repository, and what waits for a person comes first. Everything else stays quiet until it needs them.
+
+### Structure
+
+- Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
+- A person writes in the repository's main chat. Work items branch from it, each as its own conversation.
+- "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
+  pull request #35"). It is absent when nothing waits.
+- Conversations follow, ordered by who needs the person, then what is running, then paused. Finished ones fold into
+  "Done" with a count.
+- A decision is pinned above the composer as a question with one filled action and one plain one. Nothing runs until
+  the person presses the filled one.
+- Activity is a sheet on the phone and a panel on wide screens: running tasks as a tree of who started whom, then
+  waiting, then scheduled. Tokens and cost appear at its bottom and in no other place.
+
+### Transcript
+
+- The agent writes plain prose with no name and no box. People are bubbles: the person on the right, teammates on
+  the left under their name.
+- Machine work folds to one line ("Used 4 tools"). A failure names the tool and the error in red, with a mark,
+  without opening anything. Open, the line is a timeline: each step with its command and the first line of its
+  output. A duration appears only when the Worker reports a real one.
+- A message handed to a worker is one quiet line ("Messaged worker, Free the runner's disk").
+
+### Colour
+
+- Ink on paper in light, paper on ink in dark. Structure comes from hairlines and three steps of grey.
+- Orange has one meaning: this waits for you. It always sits beside words.
+- Red has one meaning: this failed.
+- The filled control is ink. A screen has at most one.
+- The faintest grey used for text meets 4.5:1 against its ground in both themes.
+
+### Type
+
+- Interface: Geist, in weights 400, 500 and 600.
+- Code and machine values (commands, output, ids, durations, tokens, cost, model, thinking level): Ioskeley Mono.
+- Six sizes. On the phone, body text is 17 points and nothing is set below 12.
+
+### Shape and material
+
+- Four corner radii: small (inline code), medium (rows, code blocks), large (cards, the composer), full (buttons,
+  bubbles' short side).
+- One icon stroke width. Conversation icons say what the conversation is: a bubble for the chat, and GitHub's shapes
+  for issue, branch and pull request.
+- Glass belongs only to what floats above content: bar buttons, the tab bar, the pinned decision and the composer.
+  Content never sits on glass, and glass never sits on glass.
+- Touch targets are at least 44 points on the phone.
+
+## Evidence on Hand
+
+- The contract and its tests in `app/`, and the fixture backend `app/server/fixture.ts`.
+- No logo, illustration or photography exists; future work adds none without the owner.
+
+## Product Principles
+
+1. Take as little human attention as possible, and give as much value as possible.
+2. What waits for a person comes first; a healthy state takes no space.
+3. Prefer a default to a setting, and an attribute of an existing concept to a new concept.
+4. Report honestly: unfinished is marked unfinished, a failure is a failure.
