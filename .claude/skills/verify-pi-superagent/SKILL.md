@@ -54,5 +54,6 @@ them. Production's entries stay.
 - [features/linux-sandbox.md](features/linux-sandbox.md): a repository with `sandbox: linux` runs Go and `node --test`.
 - [features/auth.md](features/auth.md): the chat API refuses callers without Cloudflare Access or the admin token.
 - [features/device-tokens.md](features/device-tokens.md): a signed device token admits a named person to the API and the socket.
+- [features/ui.md](features/ui.md): the Exact web app loads, signs in with a device token and follows a session live.
 
 Keep the evidence: the scripts print full transcripts; save the output with the PR.

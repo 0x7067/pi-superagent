@@ -149,17 +149,28 @@ through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, 
 
 ## Run it locally
 
-You need Node.js 22.19 or newer and pnpm 11.
+You need Node.js 22.19 or newer, pnpm 11 and Bun 1.4.
 
 ```sh
 pnpm install
-cp .dev.vars.example .dev.vars   # fill in the secrets
+cp .dev.vars.example .dev.vars                    # fill in the secrets
+AGENT_URL=http://localhost:5173 pnpm app:build    # the web app, built for the address the Worker answers on
 pnpm dev
 ```
 
-In development, `/fixture` shows the session workspace over fixed data, with every state a real session only
-reaches now and then (a work item that needs you, a failed run, proposals, running tools); `/fixture?state=offline`
-shows a lost connection. The production build leaves the page out.
+The interface is one [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the screens and
+`app.ts` the data logic, which reuses the session reducer in `src/client/`. The first `pnpm app:*` command fetches
+Exact at the commit in `app/EXACT_COMMIT` into `.exact/` and sets up its toolchain (Rust and Chromium), which takes
+several minutes once.
+
+- `pnpm app:test` runs the app's web tests in headless Chromium against a fixed backend (`app/server/fixture.ts`),
+  which holds every state a real session only reaches now and then.
+- `AGENT_URL=<origin> pnpm app:build` writes the web build to `app/dist`, which the Worker serves. An Exact app
+  calls absolute addresses only, so each deployment has its own build; `pnpm run deploy` sets the address itself.
+- `AGENT_URL=<origin> pnpm app:agent "<operation>"` drives the built app as a coding agent does (`tree`, `tap`,
+  `state`).
+- The same app builds for macOS and iOS with Exact's `mac` and `ios` verbs on a Mac with Xcode 27.1 or newer. A
+  native build has no Cloudflare Access cookie, so it asks for a device token on first launch.
 
 ## Deploy
 
@@ -169,7 +180,7 @@ Deploying the agent Worker builds `sandbox/Dockerfile`, so Docker must be runnin
 
 ```sh
 CLOUDFLARE_ACCOUNT_ID=<id> NIMBUS_JWT_SECRET=<hex> nimbus/deploy.sh   # sandbox Worker
-pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Worker
+pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Worker and its web app
 ```
 
 Every push to `main` deploys the agent Worker through `.github/workflows/deploy.yml`, with the repository secret
