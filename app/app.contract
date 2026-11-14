@@ -556,16 +556,18 @@ component App
               if connection != "live"
                 text connectionLabel testId="connection" color="text.secondary" padding="0 20px 8px"
               if live.needs.length > 0
-                column testId="attention"
+                column testId="attention" flex-shrink=0
                   row gap=8 align-items="center" min-height=32 padding="0 16px"
                     Dot()
                     text "Needs you" role="heading" aria-level=2 font-size=13 font-weight=500 testId="attention-heading"
-                  for n in live.needs key=n.key
-                    link href=path("chat", `${n.conversationId}`) display="flex" align-items="center" gap=8 background-color="surface.well" border-radius=14 margin="0 16px 6px 16px" padding="10px 14px" testId=`need-${n.key}`
-                      column flex=1 min-width=0 gap=2
-                        text n.sentence font-size=(wide ? 13 : 17) font-weight=500 testId=`need-text-${n.key}`
-                        text n.sub font-size=(wide ? 12 : 13) color="text.tertiary" line-clamp=1 testId=`need-sub-${n.key}`
-                      Icon(kind="chevron-right", size=12)
+                  // Bounded, with its own scrolling, so the conversations below stay reachable however many wait.
+                  scroll id="attention-scroll" max-height="45vh" testId="attention-scroll"
+                    for n in live.needs key=n.key
+                      link href=path("chat", `${n.conversationId}`) display="flex" align-items="center" gap=8 background-color="surface.well" border-radius=14 margin="0 16px 6px 16px" padding="10px 14px" testId=`need-${n.key}`
+                        column flex=1 min-width=0 gap=2
+                          text n.sentence font-size=(wide ? 13 : 17) font-weight=500 testId=`need-text-${n.key}`
+                          text n.sub font-size=(wide ? 12 : 13) color="text.tertiary" line-clamp=1 testId=`need-sub-${n.key}`
+                        Icon(kind="chevron-right", size=12)
               list id="home-list" appearance="auto" listStyle="plain" flex=1 min-height=0
                 section testId="conversations"
                   header

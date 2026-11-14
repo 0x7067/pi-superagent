@@ -38,6 +38,7 @@
 // Work items: s-work holds a main conversation and seven work items (running, paused, done with a pull request ready, needs-human,
 // failed, closed, done), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
 // session.work-items in which the needs-human item runs and the proposals are gone ("first" sends the first list again).
+// s-many holds twelve proposals, more than a phone's first screen shows.
 // s-quiet holds a main conversation and one running work item, so nothing waits for a person. s-people adds to it two
 // people's prompts, the speaker named in front as the host writes it, and a message handed to the work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
@@ -529,6 +530,17 @@ const workItems = (phase: "first" | "later"): unknown[] => [
       ]
     : []),
 ];
+/** s-many: twelve proposals wait for a person, more than a phone's first screen holds. */
+const manyItems = (): unknown[] =>
+  Array.from({ length: 12 }, (_, index) => ({
+    id: String(40 + index),
+    conversationId: 1,
+    issue: 40 + index,
+    title: `Proposal ${40 + index}`,
+    repo: "acme/web",
+    status: "proposed",
+    plan: "Take it on.",
+  }));
 /** s-quiet: one work item that runs, and nothing that waits for a person. */
 const quietItems = (): unknown[] => [
   {
@@ -658,6 +670,7 @@ const connect = (socket: Socket): void => {
       ...(socket.data.id === "s-shot"
         ? { workItems: shotItems(), activity: activityGraph(), scheduled: scheduledTwo() }
         : {}),
+      ...(socket.data.id === "s-many" ? { workItems: manyItems() } : {}),
       ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
         ? { workItems: quietItems() }
         : {}),

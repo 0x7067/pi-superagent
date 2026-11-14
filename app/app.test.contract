@@ -1039,3 +1039,18 @@ test "a failed sessions request says so and can be tried again"
   clock data
   expect tree missing "list-error"
   expect text "repo-name" == "acme/web"
+
+test "with more waiting items than a phone screen holds, the list scrolls by itself and the conversations and the device token stay in reach"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.needs.length == 12 within 15000
+  expect tree has "attention-scroll"
+  expect text "need-text-p-40" == "Start \"Proposal 40\"?"
+  expect text "need-text-p-51" == "Start \"Proposal 51\"?"
+  expect text "row-title-1" == "Main chat"
+  tap "create-token"
+  clock data
+  expect text "device-token" == "pst_minted_1"
