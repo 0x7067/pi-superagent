@@ -149,6 +149,7 @@ shape Live
   itemStatus: string
   itemIssue: string
   itemIssueUrl: string
+  itemPr: bool
   itemPrUrl: string
   itemGrant: string
   activityLoaded: bool
@@ -446,11 +447,17 @@ component App
                   row gap=8 flex-wrap="wrap" padding="0 16px" testId="work-item"
                     text live.itemStatus testId="item-status"
                     if live.itemIssue != ""
-                      link href=live.itemIssueUrl testId="item-issue"
-                        text live.itemIssue
-                    if live.itemPrUrl != ""
-                      link href=live.itemPrUrl testId="item-pr"
-                        text "Pull request"
+                      if live.itemIssueUrl != ""
+                        link href=live.itemIssueUrl testId="item-issue"
+                          text live.itemIssue
+                      else
+                        text live.itemIssue testId="item-issue"
+                    if live.itemPr
+                      if live.itemPrUrl != ""
+                        link href=live.itemPrUrl testId="item-pr"
+                          text "Pull request"
+                      else
+                        text "Pull request" testId="item-pr"
                     if live.itemGrant != ""
                       text live.itemGrant color="-exact-secondary-label" testId="item-grant"
                 if activityOpen

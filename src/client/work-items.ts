@@ -61,15 +61,41 @@ export const startPrompt = (proposal: { id: string; issue?: number }): string =>
 export interface WorkItemDetail {
   readonly status: string;
   readonly issue: string;
+  /** "" unless the repository is an `owner/name` GitHub allows: the text shows, with no link. */
   readonly issueUrl: string;
+  /** Whether the item has a pull request, linked or not. */
+  readonly hasPr: boolean;
+  /** "" unless the pull request is an `https://github.com/` address. */
   readonly prUrl: string;
   readonly grant: string;
 }
 
+// GitHub's owner (letters, digits and hyphens) and repository name (letters, digits, hyphens, underscores and dots).
+const GITHUB_REPOSITORY = /^[A-Za-z0-9-]+\/(?!\.+$)[A-Za-z0-9._-]+$/;
+
+const githubPullRequest = (value: string): string => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" &&
+      url.hostname === "github.com" &&
+      url.username === "" &&
+      url.password === "" &&
+      url.port === ""
+      ? value
+      : "";
+  } catch {
+    return "";
+  }
+};
+
 export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
   status: WORK_STATUS_LABEL[item.status],
   issue: item.issue === undefined ? "" : `Issue #${item.issue}`,
-  issueUrl: item.issue === undefined ? "" : `https://github.com/${item.repo}/issues/${item.issue}`,
-  prUrl: item.prUrl ?? "",
+  issueUrl:
+    item.issue === undefined || !GITHUB_REPOSITORY.test(item.repo)
+      ? ""
+      : `https://github.com/${item.repo}/issues/${item.issue}`,
+  hasPr: item.prUrl !== undefined,
+  prUrl: item.prUrl === undefined ? "" : githubPullRequest(item.prUrl),
   grant: item.grant === undefined ? "" : grantSentence(item.grant),
 });

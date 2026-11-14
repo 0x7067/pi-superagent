@@ -73,6 +73,7 @@ describe("workItemDetail", () => {
       status: "Running",
       issue: "Issue #12",
       issueUrl: "https://github.com/acme/web/issues/12",
+      hasPr: true,
       prUrl: "https://github.com/acme/web/pull/40",
       grant: "Asked by kim on GitHub, allowed by write access",
     });
@@ -83,8 +84,48 @@ describe("workItemDetail", () => {
       status: "Needs you",
       issue: "",
       issueUrl: "",
+      hasPr: false,
       prUrl: "",
       grant: "",
     });
+  });
+
+  it.each([
+    "../../x/y",
+    "x",
+    "acme/web/extra",
+    "acme/..",
+    "acme/we b",
+    "acme/web?x=1",
+    "/sessions/x",
+    "",
+    "acme/",
+  ])("links no issue for the repository %j", (repo) => {
+    const detail = workItemDetail(item({ id: "12", issue: 12, repo }));
+    expect(detail.issue).toBe("Issue #12");
+    expect(detail.issueUrl).toBe("");
+  });
+
+  it("links the repositories GitHub allows", () => {
+    for (const repo of ["a/b", "Acme-Co/web.app_2", "a-b/.github"]) {
+      expect(workItemDetail(item({ id: "1", issue: 1, repo })).issueUrl).toBe(
+        `https://github.com/${repo}/issues/1`,
+      );
+    }
+  });
+
+  it.each([
+    "http://github.com/acme/web/pull/40",
+    "mailto:kim@example.com",
+    "/sessions/x",
+    "javascript:alert(1)",
+    "https://evil.example/acme/web/pull/40",
+    "https://github.com.evil.example/pull/40",
+    "https://user@github.com/acme/web/pull/40",
+    "not a url",
+  ])("links no pull request for %j", (prUrl) => {
+    const detail = workItemDetail(item({ id: "12", issue: 12, prUrl }));
+    expect(detail.prUrl).toBe("");
+    expect(detail.hasPr).toBe(true);
   });
 });

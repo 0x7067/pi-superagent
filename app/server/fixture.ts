@@ -397,7 +397,16 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     grant: { source: "slack", by: "ada", strength: "inferred", allowedBy: "allow" },
   },
   { id: "c6", conversationId: 6, title: "Tidy the chat", repo: "acme/web", status: "failed" },
-  { id: "16", conversationId: 7, issue: 16, title: "Old idea", repo: "acme/web", status: "closed" },
+  // A repository and a pull request address the view must not link: the server's strings are not trusted to be addresses.
+  {
+    id: "16",
+    conversationId: 7,
+    issue: 16,
+    title: "Old idea",
+    repo: "../../x/y",
+    status: "closed",
+    prUrl: "javascript:alert(1)",
+  },
   ...(phase === "first"
     ? [
         {
