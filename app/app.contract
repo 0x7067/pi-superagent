@@ -528,7 +528,7 @@ component App
                               text `${d.severity}: ${d.message}` testId=`diag-${m.id}-${j}`
                         if m.executions.length > 0
                           column gap=8 testId=`tools-${m.id}`
-                            for x, i in m.executions key=x.callId
+                            for x, i in m.executions key=`${i}-${x.callId}`
                               column gap=2 testId=`tool-${m.id}-${i}`
                                 row gap=8
                                   text x.name font-weight=600 testId=`tool-name-${m.id}-${i}`

@@ -29,6 +29,7 @@
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
 // s-zone holds three user and assistant entries at 2023-11-04 20:00, 2023-11-14 22:15 and 2023-11-15 00:10 UTC.
+// s-dupe holds one assistant entry whose two tool calls share an id.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
 // Work items: s-work holds a main conversation and six work items (queued, running, done, needs-human, failed, closed), two
 // proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends session.work-items in which the
@@ -283,6 +284,16 @@ const view = (socket: Socket, conversationId: number): unknown => {
           },
         ],
       },
+    ];
+  }
+  if (socket.data.id === "s-dupe" && conversationId === 1) {
+    // The model chooses call ids, and may repeat one within an entry.
+    entries = [
+      user(2, 1, "Look twice"),
+      requesting(3, "Reading both.", [
+        { id: "same", name: "read", arguments: { path: "a.txt" } },
+        { id: "same", name: "read", arguments: { path: "b.txt" } },
+      ]),
     ];
   }
   if (socket.data.id === "s-zone" && conversationId === 1) {
