@@ -1,5 +1,5 @@
 import type { TranscriptView } from "@earendil-works/pi-durable";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { conversationSnapshot, type TranscriptEntry } from "../src/client/session-state.ts";
 import {
   correlateToolResults,
@@ -341,5 +341,34 @@ describe("every kind of entry the reducer makes", () => {
       true,
     ]);
     expect(rows[2]?.paragraphs).toEqual(["Rules", "Be brief"]);
+  });
+});
+
+describe("the cost of a frame", () => {
+  const entries = Array.from({ length: 2_000 }, (_, index) =>
+    entry(index + 2, {
+      role: index % 2 === 0 ? "user" : "assistant",
+      timestamp: Date.UTC(2023, 10, 14, 22, 13) + index * 60_000,
+    }),
+  );
+
+  // A formatter is made once per locale, zone and style: what a frame costs does not grow with its entries or frames.
+  it("reuses its date formatters over entries and frames", () => {
+    let made = 0;
+    class Counting extends Intl.DateTimeFormat {
+      constructor(...args: ConstructorParameters<typeof Intl.DateTimeFormat>) {
+        super(...args);
+        made += 1;
+      }
+    }
+    vi.stubGlobal("Intl", { ...Intl, DateTimeFormat: Counting });
+    for (let frame = 0; frame < 50; frame += 1) transcriptRows(entries, [], false, options);
+    expect(made).toBeGreaterThan(0);
+    expect(made).toBeLessThanOrEqual(4);
+  });
+
+  it("tells no time when the view tells them, and keeps each instant", () => {
+    const rows = transcriptRows(entries, [], false, { now: NOW, formatTimes: false });
+    expect(rows[0]).toMatchObject({ time: "", at: entries[0]!.timestamp });
   });
 });

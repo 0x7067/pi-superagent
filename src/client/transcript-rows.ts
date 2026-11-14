@@ -93,13 +93,20 @@ export const diagnosticRows = (
     message,
   }));
 
-const dayOf = (timestamp: number, locale: string | undefined, timeZone: string | undefined) =>
-  new Date(timestamp).toLocaleDateString(locale, {
-    timeZone,
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-  });
+// One formatter per locale, zone and style: making one costs far more than using it, and a frame formats every entry.
+const formatters = new Map<string, Intl.DateTimeFormat>();
+const formatterFor = (
+  locale: string | undefined,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat => {
+  const key = JSON.stringify([locale, options]);
+  let formatter = formatters.get(key);
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    formatters.set(key, formatter);
+  }
+  return formatter;
+};
 
 /**
  * An entry's time as drawn: the time alone for today, else the month and day with it. `now` is the caller's clock
@@ -111,13 +118,14 @@ export function formatMessageTime(
   locale?: string,
   timeZone?: string,
 ): string {
-  const isToday = dayOf(timestamp, locale, timeZone) === dayOf(now, locale, timeZone);
-  return new Date(timestamp).toLocaleString(locale, {
+  const day = formatterFor(locale, { timeZone, year: "numeric", month: "numeric", day: "numeric" });
+  const isToday = day.format(timestamp) === day.format(now);
+  return formatterFor(locale, {
     timeZone,
     ...(isToday ? {} : { month: "short", day: "numeric" }),
     hour: "numeric",
     minute: "2-digit",
-  });
+  }).format(timestamp);
 }
 
 /**
