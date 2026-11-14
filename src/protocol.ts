@@ -118,10 +118,26 @@ export interface WorkItemSummary {
   readonly repo: string;
   readonly status: WorkStatus;
   readonly prUrl?: string;
+  /** The worker gave up or failed: automatic feedback waits until a person writes again. */
+  readonly held?: true;
+  /** The worker finished and its pull request is ready, not a draft: it waits for a person's review. */
+  readonly prReady?: true;
   /** Why the request that opened the item was accepted. */
   readonly grant?: Grant;
   /** For a proposed item: what the agent would do. */
   readonly plan?: string;
+}
+
+/** An instruction the session will deliver to itself later: one a person may want to see or cancel. */
+export interface ScheduledSummary {
+  /** The schedule's id, as the `schedule` tool reports it. */
+  readonly id: string;
+  /** The instruction, shortened to a line. */
+  readonly title: string;
+  /** When it is delivered next, in Unix milliseconds. */
+  readonly nextAt: number;
+  /** For a recurring instruction: its cadence, such as `day` or `2 weeks`. */
+  readonly every?: string;
 }
 
 export type ClientCommand =
@@ -193,7 +209,14 @@ export type ServerEvent =
         readonly activity?: TaskGraph;
         /** Absent while the session holds no work item. */
         readonly workItems?: readonly WorkItemSummary[];
+        /** Absent while nothing is scheduled. */
+        readonly scheduled?: readonly ScheduledSummary[];
       };
+    }
+  | {
+      /** The session's scheduled instructions after one was added, delivered or cancelled. */
+      readonly type: "session.scheduled";
+      readonly scheduled: readonly ScheduledSummary[];
     }
   | {
       /** The session's work items after one of them changed. */
@@ -409,6 +432,28 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
 const isWorkStatus = (value: unknown): value is WorkStatus =>
   WORK_STATUSES.some((status) => status === value);
 
+const parseScheduled = (value: unknown): ScheduledSummary[] => {
+  if (!Array.isArray(value)) throw new Error("Scheduled payload is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      typeof item.title !== "string" ||
+      typeof item.nextAt !== "number" ||
+      !Number.isFinite(item.nextAt) ||
+      (item.every !== undefined && typeof item.every !== "string")
+    ) {
+      throw new Error("Scheduled item is invalid");
+    }
+    return {
+      id: item.id,
+      title: item.title,
+      nextAt: item.nextAt,
+      ...(item.every === undefined ? {} : { every: item.every }),
+    };
+  });
+};
+
 const parseWorkItems = (value: unknown): WorkItemSummary[] => {
   if (!Array.isArray(value)) throw new Error("Work items payload is invalid");
   return value.map((item: unknown) => {
@@ -433,6 +478,8 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       repo: item.repo,
       status: item.status,
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
+      ...(item.held === true ? { held: true as const } : {}),
+      ...(item.prReady === true ? { prReady: true as const } : {}),
       ...(item.plan === undefined ? {} : { plan: item.plan }),
       ...(grant === undefined ? {} : { grant }),
     };
@@ -546,9 +593,14 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.workItems === undefined
             ? {}
             : { workItems: parseWorkItems(value.session.workItems) }),
+          ...(value.session.scheduled === undefined
+            ? {}
+            : { scheduled: parseScheduled(value.session.scheduled) }),
         },
       };
     }
+    case "session.scheduled":
+      return { type: value.type, scheduled: parseScheduled(value.scheduled) };
     case "session.work-items":
       return { type: value.type, workItems: parseWorkItems(value.workItems) };
     case "conversation.created":

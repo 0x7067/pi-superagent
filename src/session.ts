@@ -26,7 +26,7 @@ import type { SlackEvent } from "./slack/events.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import { githubGrant } from "./grant.ts";
 import { decide, mentions } from "./github/decide.ts";
-import { REPO_SESSION_ID, REPO_SESSION_PREFIX, type GitHubEvent } from "./github/webhook.ts";
+import { REPO_SESSION_ID, type GitHubEvent } from "./github/webhook.ts";
 import { sessionIndex, sessionTitle } from "./session-index.ts";
 import {
   admitPrompt,
@@ -55,6 +55,7 @@ import {
   type ConversationSummary,
   type ServerEvent,
 } from "./protocol.ts";
+import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -190,6 +191,8 @@ export class Session extends DurableObject<Env> {
   #agent!: Agent;
   #sandboxes!: SandboxProvider;
   #activity!: WatchHandle<TaskGraph>;
+  /** Instructions waiting for their time, by schedule id; kept current from the commits. */
+  readonly #scheduled = new ScheduledList();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
   readonly #typingConnections = new Set<WebSocket>();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
@@ -221,11 +224,7 @@ export class Session extends DurableObject<Env> {
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
     const github = this.#github();
     const slack = this.#slack();
-    // Only the served repository's session has work items for its main agent to follow.
-    const repository =
-      github !== undefined && this.ctx.id.name?.startsWith(REPO_SESSION_PREFIX) === true;
     const agent = createAgent({
-      repository,
       repo: this.env.GITHUB_REPO,
       mainModel: openrouterModel(this.env.MAIN_MODEL),
       workerModel: openrouterModel(this.env.WORKER_MODEL),
@@ -290,7 +289,15 @@ export class Session extends DurableObject<Env> {
       // Notify connected clients when their conversation records are committed.
       harness.observeCommits({
         advance: (publication) => {
+          let scheduledChanged = false;
           for (const change of publication.changes) {
+            if (
+              change.type === "task" &&
+              change.value.kind === DeliverScheduledInstruction.definition.name
+            ) {
+              scheduledChanged = this.#scheduled.track(change.value) || scheduledChanged;
+              continue;
+            }
             // A work item opened, moved to another status or got its pull request.
             if (change.type === "document") {
               if (change.kind !== "change" || change.record.kind !== WORK_ITEMS_KIND) continue;
@@ -308,9 +315,14 @@ export class Session extends DurableObject<Env> {
               conversation: conversationSummary(change.value),
             });
           }
+          if (scheduledChanged) {
+            this.#broadcast({ type: "session.scheduled", scheduled: this.#scheduled.list() });
+          }
         },
         end: () => {},
       });
+      // After the observer, so no commit falls between; a task seen by both is set twice to the same entry.
+      await this.#loadScheduled();
       await this.#restoreViews();
       // Armed before `resume()` runs anything, as for any call that can start work.
       await this.#arm(harness.wake());
@@ -823,14 +835,8 @@ export class Session extends DurableObject<Env> {
 
   /** Keeps the session list current: this session was used now, and its first prompt names it. */
   async #listPrompt(content: string): Promise<void> {
-    const name = this.ctx.id.name;
-    if (name === undefined) return;
     try {
-      await sessionIndex(this.env).touch(
-        name.startsWith(REPO_SESSION_PREFIX) ? REPO_SESSION_ID : name,
-        Date.now(),
-        sessionTitle(content),
-      );
+      await sessionIndex(this.env).touch(REPO_SESSION_ID, Date.now(), sessionTitle(content));
     } catch (error) {
       // The list is a convenience; a prompt goes through without it.
       reportError("Session list update failed", error);
@@ -851,16 +857,36 @@ export class Session extends DurableObject<Env> {
     this.#broadcast(await this.#sessionSnapshotEvent());
   }
 
+  /** Reads the instructions already waiting, as an earlier instance left them. */
+  async #loadScheduled(): Promise<void> {
+    await this.#harness.commit(async (tx) => {
+      for (const status of ["pending", "sleeping"] as const) {
+        let cursor: Cursor | undefined;
+        do {
+          const page = await tx.scanTasks(
+            { kind: DeliverScheduledInstruction.definition.name, status },
+            CONVERSATION_PAGE_SIZE,
+            cursor,
+          );
+          for (const task of page.items) this.#scheduled.track(task);
+          cursor = page.next;
+        } while (cursor !== undefined);
+      }
+    }, BACKGROUND_CONTEXT);
+  }
+
   async #sessionSnapshotEvent(): Promise<ServerEvent> {
     const conversations = await this.#sessionSnapshot();
     const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
     const workItems = workItemSummaries(state);
+    const scheduled = this.#scheduled.list();
     return {
       type: "session.snapshot",
       session: {
         conversations,
         activity: this.#activity.value,
         ...(workItems.length === 0 ? {} : { workItems }),
+        ...(scheduled.length === 0 ? {} : { scheduled }),
       },
     };
   }

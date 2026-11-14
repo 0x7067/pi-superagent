@@ -23,6 +23,7 @@ import worker from "../src/index.ts";
 import { MAX_CLIENT_FRAME_CHARACTERS, queuedInputs } from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
+import { sessionTitle } from "../src/session-index.ts";
 import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
 
 type ProtocolMessage = {
@@ -47,8 +48,17 @@ const submittedTexts = (view: ConversationView | undefined): readonly string[] =
   ...queuedInputs(view?.docs["pi.inbox"] as InboxState | undefined).map(({ text }) => text),
 ];
 
-const sessionSocketUrl = (sessionId: string, username: string, clientId: string): string => {
-  const url = new URL(`https://example.com/api/sessions/${sessionId}`);
+/**
+ * The Worker serves one session, the served repository's. A test names its session by `sessionId`, which stands for a
+ * repository of its own: a Durable Object keeps its storage for the whole test file.
+ */
+const repoOf = (sessionId: string): string => `acme/${sessionId}`;
+const sessionName = (sessionId: string): string => repoSessionName(repoOf(sessionId));
+const fetchSession = (sessionId: string, url: string, init?: RequestInit): Promise<Response> =>
+  worker.fetch(new Request(url, init), { ...env, GITHUB_REPO: repoOf(sessionId) });
+
+const sessionSocketUrl = (_sessionId: string, username: string, clientId: string): string => {
+  const url = new URL("https://example.com/api/sessions/repo");
   url.searchParams.set("username", username);
   url.searchParams.set("_pk", clientId);
   return url.href;
@@ -121,7 +131,7 @@ async function seedSession<T>(
   options: HarnessOptions,
   seed: (harness: Harness) => Promise<T>,
 ): Promise<T> {
-  const stub = env.SESSIONS.getByName(sessionId);
+  const stub = env.SESSIONS.getByName(sessionName(sessionId));
   const result = await runInDurableObject(stub, async (_instance, state) => {
     // Let the Session finish opening its harness before writing beside it.
     await state.blockConcurrencyWhile(async () => {});
@@ -176,11 +186,13 @@ describe("chat application", () => {
   it("shares attributed prompts between clients in one session", async () => {
     const sessionId = uniqueName("multiplayer-prompts");
     await configureOfflineModel(sessionId);
-    const aliceResponse = await exports.default.fetch(
+    const aliceResponse = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Alice", "alice-client"),
       { headers: { Upgrade: "websocket" } },
     );
-    const bobResponse = await exports.default.fetch(
+    const bobResponse = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Bob]\n[Assistant", "bob-client"),
       { headers: { Upgrade: "websocket" } },
     );
@@ -248,7 +260,7 @@ describe("chat application", () => {
   it("binds the identity captured at the upgrade to the submission, and none for an unverified connection", async () => {
     const sessionId = uniqueName("prompt-identity");
     await configureOfflineModel(sessionId);
-    const stub = env.SESSIONS.getByName(sessionId);
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
     const connect = async (client: string, identity?: string) => {
       const response = await stub.fetch(sessionSocketUrl(sessionId, client, client), {
         headers: {
@@ -299,8 +311,9 @@ describe("chat application", () => {
   it("clears the heartbeat alarm once a submitted turn settles", async () => {
     const sessionId = uniqueName("heartbeat-cleared");
     await configureOfflineModel(sessionId);
-    const stub = env.SESSIONS.getByName(sessionId);
-    const response = await exports.default.fetch(
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const response = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Alice", "heartbeat-client"),
       { headers: { Upgrade: "websocket" } },
     );
@@ -329,7 +342,8 @@ describe("chat application", () => {
   it("deduplicates a retried prompt by request ID", async () => {
     const sessionId = uniqueName("retried-prompt");
     await configureOfflineModel(sessionId);
-    const response = await exports.default.fetch(
+    const response = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Alice", "retry-client"),
       { headers: { Upgrade: "websocket" } },
     );
@@ -366,8 +380,9 @@ describe("chat application", () => {
     );
     socket.close(1000, "reconnect test");
     await closed;
-    await evictDurableObject(env.SESSIONS.getByName(sessionId));
-    const reopened = await exports.default.fetch(
+    await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
+    const reopened = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Alice", "retry-client-2"),
       { headers: { Upgrade: "websocket" } },
     );
@@ -386,7 +401,8 @@ describe("chat application", () => {
       type: "conversation.create",
       requestId: "stable-create-request",
     });
-    const response = await exports.default.fetch(
+    const response = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Alice", "create-retry-client"),
       { headers: { Upgrade: "websocket" } },
     );
@@ -431,9 +447,10 @@ describe("chat application", () => {
     );
     socket.close(1000, "retry after eviction");
     await closed;
-    await evictDurableObject(env.SESSIONS.getByName(sessionId));
+    await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
 
-    const reopened = await exports.default.fetch(
+    const reopened = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Alice", "create-retry-client-2"),
       { headers: { Upgrade: "websocket" } },
     );
@@ -459,23 +476,21 @@ describe("chat application", () => {
     reopenedSocket.close(1000, "test complete");
   });
 
-  it("lists a created session, named by its first prompt and moved up by use", async () => {
+  it("lists the repository's session, moved up by use", async () => {
     type Listed = { id: string; url: string; title?: string; createdAt: number; activeAt: number };
+    const sessionId = uniqueName("session-list");
     const list = async (): Promise<Listed[]> => {
-      const response = await exports.default.fetch("https://example.com/api/sessions");
+      const response = await fetchSession(sessionId, "https://example.com/api/sessions");
       expect(response.status).toBe(200);
       return (await response.json<{ sessions: Listed[] }>()).sessions;
     };
 
-    const created = await exports.default.fetch("https://example.com/api/sessions", {
-      method: "POST",
-    });
-    const { sessionId } = await created.json<{ sessionId: string }>();
-    const fresh = (await list()).find(({ id }) => id === sessionId);
-    expect(fresh).toMatchObject({ id: sessionId, url: `/sessions/${sessionId}` });
-    expect(fresh?.title).toBeUndefined();
+    const fresh = await list();
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).toMatchObject({ id: "repo", url: "/sessions/repo" });
 
-    const response = await exports.default.fetch(
+    const response = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Alice", "session-list-client"),
       { headers: { Upgrade: "websocket" } },
     );
@@ -483,37 +498,79 @@ describe("chat application", () => {
     const messages = jsonMessages(socket);
     socket.accept();
     await messages.skipConnectFrames();
-    for (const [requestId, content] of [
-      ["list-1", "  Plan the\n  release  "],
-      ["list-2", "and a second prompt"],
-    ]) {
-      socket.send(JSON.stringify({ type: "prompt.submit", requestId, conversationId: 1, content }));
-      await messages.nextMatching<{ type: string; requestId?: string }>(
-        (event) => event.type === "command.result" && event.requestId === requestId,
-      );
-    }
+    socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: "list-1",
+        conversationId: 1,
+        content: "  Plan the\n  release  ",
+      }),
+    );
+    await messages.nextMatching<{ type: string; requestId?: string }>(
+      (event) => event.type === "command.result" && event.requestId === "list-1",
+    );
     socket.close(1000, "test complete");
 
-    const used = (await list()).find(({ id }) => id === sessionId);
-    expect(used?.title).toBe("Plan the release");
-    expect(used!.activeAt).toBeGreaterThanOrEqual(fresh!.activeAt);
-    expect(used!.createdAt).toBe(fresh!.createdAt);
+    const used = await list();
+    expect(used).toHaveLength(1);
+    expect(used[0]!.activeAt).toBeGreaterThanOrEqual(fresh[0]!.activeAt);
+    expect(used[0]!.createdAt).toBe(fresh[0]!.createdAt);
   });
 
-  it("creates an opaque session URL", async () => {
-    const response = await exports.default.fetch("https://example.com/api/sessions", {
-      method: "POST",
-    });
+  it("names an indexed session by its first title and shortens a long prompt", async () => {
+    const index = env.SESSION_INDEX.getByName(uniqueName("index"));
+    await index.touch("a", 1_000, sessionTitle("  Plan the\n  release  "));
+    await index.touch("a", 2_000, "A later title");
+    await index.touch("b", 1_500, sessionTitle("x".repeat(200)));
 
-    expect(response.status).toBe(201);
-    const result = await response.json<{ sessionId: string; url: string }>();
-    expect(result.sessionId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(result.url).toBe(`/sessions/${result.sessionId}`);
+    const listed = await index.list();
+    expect(listed.map(({ id }) => id)).toEqual(["a", "b"]);
+    expect(listed[0]).toMatchObject({
+      title: "Plan the release",
+      createdAt: 1_000,
+      activeAt: 2_000,
+    });
+    expect(Array.from(listed[1]!.title!)).toHaveLength(80);
+  });
+
+  it("lists nothing the index kept of earlier chats", async () => {
+    const sessionId = uniqueName("session-list-old");
+    await env.SESSION_INDEX.getByName("index").touch("an-earlier-chat", 1_000, "An old chat");
+
+    const response = await fetchSession(sessionId, "https://example.com/api/sessions");
+    const { sessions } = await response.json<{ sessions: Array<{ id: string }> }>();
+    expect(sessions.map(({ id }) => id)).toEqual(["repo"]);
+  });
+
+  it("lists no session while no repository is served", async () => {
+    const response = await worker.fetch(new Request("https://example.com/api/sessions"), env);
+    expect(await response.json()).toEqual({ sessions: [] });
+  });
+
+  it("creates no session: a chat without a repository does not exist", async () => {
+    const created = await worker.fetch(
+      new Request("https://example.com/api/sessions", { method: "POST" }),
+      { ...env, GITHUB_REPO: repoOf("no-create") },
+    );
+    expect(created.status).toBe(405);
+    expect(created.headers.get("Allow")).toBe("GET");
+    await created.body?.cancel();
+  });
+
+  it("answers 404 to a session id other than `repo`", async () => {
+    const response = await fetchSession(
+      "other-id",
+      "https://example.com/api/sessions/00000000-0000-4000-8000-000000000001",
+      { headers: { Upgrade: "websocket" } },
+    );
+    expect(response.status).toBe(404);
+    await response.body?.cancel();
   });
 
   it("opens a session WebSocket with the root conversation", async () => {
-    const response = await exports.default.fetch(
-      "https://example.com/api/sessions/00000000-0000-4000-8000-000000000001",
+    const response = await fetchSession(
+      "root-conversation",
+      "https://example.com/api/sessions/repo",
       { headers: { Upgrade: "websocket" } },
     );
 
@@ -570,7 +627,8 @@ describe("chat application", () => {
 
   it("restores participant and conversation state after Durable Object eviction", async () => {
     const sessionId = uniqueName("websocket-eviction");
-    const response = await exports.default.fetch(
+    const response = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Alice", "eviction-client"),
       { headers: { Upgrade: "websocket" } },
     );
@@ -592,7 +650,7 @@ describe("chat application", () => {
     );
     expect(created.conversationId).toEqual(expect.any(Number));
 
-    await evictDurableObject(env.SESSIONS.getByName(sessionId));
+    await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
     await configureOfflineModel(sessionId, created.conversationId);
     socket.send(
       JSON.stringify({
@@ -617,11 +675,13 @@ describe("chat application", () => {
 
   it("restores typing presence after Durable Object eviction", async () => {
     const sessionId = uniqueName("typing-presence-eviction");
-    const aliceResponse = await exports.default.fetch(
+    const aliceResponse = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Alice", "typing-alice"),
       { headers: { Upgrade: "websocket" } },
     );
-    const bobResponse = await exports.default.fetch(
+    const bobResponse = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Bob", "typing-bob"),
       { headers: { Upgrade: "websocket" } },
     );
@@ -643,7 +703,7 @@ describe("chat application", () => {
       ),
     ).resolves.toMatchObject({ usernames: ["Alice"] });
 
-    await evictDurableObject(env.SESSIONS.getByName(sessionId));
+    await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
     bobSocket.send(
       JSON.stringify({
         type: "conversation.open",
@@ -666,8 +726,9 @@ describe("chat application", () => {
   });
 
   it("closes the WebSocket after a malformed command frame", async () => {
-    const response = await exports.default.fetch(
-      "https://example.com/api/sessions/malformed-frame",
+    const response = await fetchSession(
+      "malformed-frame",
+      "https://example.com/api/sessions/repo",
       { headers: { Upgrade: "websocket" } },
     );
     const socket = response.webSocket!;
@@ -688,8 +749,9 @@ describe("chat application", () => {
   });
 
   it("rejects oversized command frames before parsing", async () => {
-    const response = await exports.default.fetch(
-      "https://example.com/api/sessions/oversized-frame",
+    const response = await fetchSession(
+      "oversized-frame",
+      "https://example.com/api/sessions/repo",
       { headers: { Upgrade: "websocket" } },
     );
     const socket = response.webSocket!;
@@ -715,9 +777,7 @@ describe("chat application", () => {
 
     const listed = await worker.fetch(new Request("https://example.com/api/sessions"), served);
     const { sessions } = await listed.json<{ sessions: Array<{ id: string; title?: string }> }>();
-    expect(sessions.find(({ id }) => id === "repo")?.title).toMatch(
-      /^GitHub work on Acme\/widgets/,
-    );
+    expect(sessions.find(({ id }) => id === "repo")).toMatchObject({ url: "/sessions/repo" });
 
     const response = await worker.fetch(
       new Request(sessionSocketUrl("repo", "Alice", "repo-session-client"), {
@@ -771,7 +831,8 @@ describe("chat application", () => {
       }, BACKGROUND_CONTEXT),
     );
 
-    const response = await exports.default.fetch(
+    const response = await fetchSession(
+      sessionId,
       sessionSocketUrl(sessionId, "Alice", "work-item-summaries-client"),
       { headers: { Upgrade: "websocket" } },
     );
@@ -789,6 +850,63 @@ describe("chat application", () => {
         status: "done",
         prUrl: "https://github.com/acme/widgets/pull/8",
       },
+    ]);
+    socket.close(1000, "test complete");
+  });
+
+  it("lists the instructions waiting to be delivered, and none while nothing waits", async () => {
+    const quiet = uniqueName("scheduled-none");
+    const response = await fetchSession(
+      quiet,
+      sessionSocketUrl(quiet, "Alice", "scheduled-none-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const quietSocket = response.webSocket!;
+    const quietMessages = jsonMessages(quietSocket);
+    quietSocket.accept();
+    const none = await quietMessages.nextMatching<{
+      type: string;
+      session: { scheduled?: unknown };
+    }>(({ type }) => type === "session.snapshot");
+    expect(none.session.scheduled).toBeUndefined();
+    quietSocket.close(1000, "test complete");
+
+    const sessionId = uniqueName("scheduled-snapshot");
+    // A fixed instant far ahead: the instruction is still waiting whenever the test runs.
+    const farAway = Date.parse("2100-01-01T00:00:00.000Z");
+    await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      const root = await harness.root(BACKGROUND_CONTEXT);
+      await harness.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              id: "schedule:daily",
+              conversationId: root.id,
+              instruction: "Check the oven",
+              runAt: farAway,
+              recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+            },
+            { ownership: { kind: "conversation" }, conversationId: root.id, background: true },
+          ),
+        BACKGROUND_CONTEXT,
+      );
+    });
+
+    const opened = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "scheduled-snapshot-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = opened.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const snapshot = await messages.nextMatching<{
+      type: string;
+      session: { scheduled?: unknown };
+    }>(({ type }) => type === "session.snapshot");
+    expect(snapshot.session.scheduled).toEqual([
+      { id: "schedule:daily", title: "Check the oven", nextAt: farAway, every: "day" },
     ]);
     socket.close(1000, "test complete");
   });
@@ -843,7 +961,7 @@ describe("chat application", () => {
     const sessionId = uniqueName("fork-over-websocket");
     const entryId = await seedUserEntry(sessionId, "Fork this");
 
-    const response = await exports.default.fetch(`https://example.com/api/sessions/${sessionId}`, {
+    const response = await fetchSession(sessionId, "https://example.com/api/sessions/repo", {
       headers: { Upgrade: "websocket" },
     });
     const socket = response.webSocket!;
@@ -929,7 +1047,7 @@ describe("chat application", () => {
   it("pages transcript entries outside the view's window", async () => {
     const sessionId = uniqueName("entries-paging");
     const input = await seedUserEntry(sessionId, "Page me");
-    const response = await exports.default.fetch(`https://example.com/api/sessions/${sessionId}`, {
+    const response = await fetchSession(sessionId, "https://example.com/api/sessions/repo", {
       headers: { Upgrade: "websocket" },
     });
     const socket = response.webSocket!;
@@ -1000,7 +1118,7 @@ describe("chat application", () => {
       }, BACKGROUND_CONTEXT);
     });
 
-    const response = await exports.default.fetch(`https://example.com/api/sessions/${sessionId}`, {
+    const response = await fetchSession(sessionId, "https://example.com/api/sessions/repo", {
       headers: { Upgrade: "websocket" },
     });
     const socket = response.webSocket!;

@@ -1,5 +1,5 @@
 import { type ConversationId, defineDoc, defineTask } from "@earendil-works/pi-durable";
-import { formatScheduledInstruction } from "./protocol.ts";
+import { formatScheduledInstruction, type ScheduledSummary } from "./protocol.ts";
 
 export type ScheduleCadence = {
   readonly unit: "minute" | "hour" | "day" | "week" | "month";
@@ -283,3 +283,56 @@ const removeDelivery = (
   const index = deliveries.active.findIndex((delivery) => delivery.scheduleId === scheduleId);
   if (index !== -1) deliveries.active.splice(index, 1);
 };
+
+const SCHEDULED_TITLE_CHARS = 120;
+
+/** The summary of an instruction waiting for its time: `undefined` for any other task, or one already delivering. */
+export const scheduledSummary = (task: {
+  readonly kind: string;
+  readonly input: unknown;
+  readonly state: { readonly status: string; readonly checkpoint?: unknown };
+}): ScheduledSummary | undefined => {
+  if (task.kind !== DeliverScheduledInstruction.definition.name) return undefined;
+  const { status, checkpoint } = task.state;
+  const phase = (checkpoint as DeliveryState | undefined)?.phase;
+  // It waits while pending or sleeping (a sleeping delivery has `mark` as its next phase) and while the `wait` phase
+  // runs to start the sleep; from `mark` running on, or in `deliver`, it is delivering.
+  const waiting =
+    ((status === "pending" || status === "sleeping") && phase !== "deliver") ||
+    (status === "running" && phase === "wait");
+  if (!waiting) return undefined;
+  const input = task.input as ScheduledInstruction;
+  const line = input.instruction.trim().split("\n", 1)[0] ?? "";
+  const { cadence } = input.recurrence ?? {};
+  return {
+    id: input.id,
+    title:
+      line.length > SCHEDULED_TITLE_CHARS ? `${line.slice(0, SCHEDULED_TITLE_CHARS - 1)}…` : line,
+    nextAt: input.runAt,
+    ...(cadence === undefined
+      ? {}
+      : { every: cadence.interval === 1 ? cadence.unit : `${cadence.interval} ${cadence.unit}s` }),
+  };
+};
+
+/** The instructions waiting for their time, kept current from the task records as they are committed. */
+export class ScheduledList {
+  readonly #byId = new Map<string, ScheduledSummary>();
+
+  /** Notes a delivery task's new state; true when the list a person sees changed. */
+  track(task: Parameters<typeof scheduledSummary>[0]): boolean {
+    const id = (task.input as ScheduledInstruction).id;
+    const summary = scheduledSummary(task);
+    if (summary === undefined) return this.#byId.delete(id);
+    const before = this.#byId.get(id);
+    this.#byId.set(id, summary);
+    return before === undefined || JSON.stringify(before) !== JSON.stringify(summary);
+  }
+
+  /** Next to run first. */
+  list(): ScheduledSummary[] {
+    return [...this.#byId.values()].sort(
+      (left, right) => left.nextAt - right.nextAt || left.id.localeCompare(right.id),
+    );
+  }
+}

@@ -30,7 +30,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   and diff, `repository_file` reads a file at any branch, and `work_item_result` gives the worker's own account. It
   is told once when a request ends (ready for review, needs an answer, failed) and passes that on in one sentence.
   It changes nothing in the repository; workers do.
-- **Work from the chat.** Anyone who can open the chat can ask the main agent for work. `work_item_start` works on
+- **Work from the chat.** Anyone who can open the chat, which is the repository's session, can ask the main agent for work. `work_item_start` works on
   an existing issue, or on a request of the person's own, which becomes a branch and a pull request without an
   issue and is named `c1`, `c2`, and so on. `work_item_message` passes an instruction or an answer to a worker, and
   `work_item_drop` stops an item and closes its pull request with the reason. Requests made in the chat are
@@ -84,7 +84,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
-- [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers which sessions exist.
+- [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used and what it was first asked.
 - [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox
   Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
 - [`nimbus/`](nimbus): the Nimbus sandbox Worker, deployed separately and reached through a service binding.
@@ -227,9 +227,15 @@ Then put Cloudflare Access in front of the agent Worker:
 4. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
    let `/api/github/webhook` through; the signature is its authentication.
 
-The chat's landing page lists every session, the most recently used first, named by its first prompt. The
-repository's session is among them at `/sessions/repo`: one conversation per work item, with the same transcript and
-Activity panel as any other session.
+The Worker serves one session: the repository's, at `/sessions/repo`. A chat without a repository does not exist, so
+`GET /api/sessions` lists that one session and nothing else, any other session id answers 404, and there is no call
+that creates a session. Rows the session index kept of earlier chats stay stored and are not listed. The session holds
+one conversation per work item, each with its transcript, and an Activity panel.
+
+The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
+failed, so automatic feedback waits for a person) and when its pull request is `prReady` (the worker finished and the
+pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions waiting
+to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
 
 ## Verify
 

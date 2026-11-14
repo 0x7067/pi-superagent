@@ -54,8 +54,6 @@ export type AgentConfig = {
   readonly progressThrottleMs?: number;
   /** The GitHub side of work items; without it the session opens none. */
   readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack">;
-  /** This is the session of the served repository: its main agent follows the work items. */
-  readonly repository?: boolean;
   /** `owner/name` of the served repository, for the `gh` of a work item's worker. */
   readonly repo?: string;
 };
@@ -129,16 +127,17 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     promote: workItems.promote,
   });
   registry.install(repository.extension);
-  const forRepository = config.repository === true;
+  // Without GitHub the repository's tools could only fail, so the main agent does not get them.
+  const withGitHub = config.workItems?.github !== undefined;
   const defaultAgent = {
     model: config.mainModel ?? openrouterModel(undefined),
     thinkingLevel: THINKING_LEVEL,
-    extensions: [chatExtension, subagents.parent, ...(forRepository ? [repository.extension] : [])],
+    extensions: [chatExtension, subagents.parent, ...(withGitHub ? [repository.extension] : [])],
     tools: [
       scheduleTool,
       searchHistoryTool,
       ...subagents.parentTools,
-      ...(forRepository ? repository.tools : []),
+      ...(withGitHub ? repository.tools : []),
     ],
   };
 
