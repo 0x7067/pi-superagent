@@ -299,7 +299,9 @@ component App
   derive canSend = live.status == "live" and live.active != 0
   // One body size per screen: 17 on a phone, 15 on a window.
   // A native window that splits reports only the list column as its viewport, so a Mac (a fine pointer, no web page) is wide whatever that reads.
-  derive wide = viewport.width >= 900 or (not onWeb and viewport.pointer == "fine")
+  // A Mac window: its title bar lies over the top of the sidebar, so the home header starts below it.
+  derive mac = not onWeb and viewport.pointer == "fine"
+  derive wide = viewport.width >= 900 or mac
   derive body = wide or viewport.width >= 600 ? 15 : 17
   derive pinned = live.decisions.filter(d => not passed.includes(`|${d.key}|`))
   derive sendable = canSend and message.trim() != "" and not pending(submitted)
@@ -320,9 +322,10 @@ component App
   // A socket that stayed open for 5 s is a success; one that closes sooner does not start the backoff over (minUptime).
   task steady when live.status == "live" key=`${attempt}`
     after(5000, confirmOpen)
-  // The transcript follows its latest: a new last entry, a queued message or a run starting brings the end into view.
+  // The transcript follows its latest: a new last entry, a queued message, a run starting or a decision being pinned
+  // (which makes the space under the last entry taller) brings the end into view.
   // Earlier entries loaded above leave the view where the reader put it.
-  task latest when live.loaded key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding}`
+  task latest when live.loaded key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${pinned.length}`
     after(1, toEnd)
   // The open conversation follows the location: a row, a link or a Back changes the location, and the socket watches it.
   task routing when live.status == "live" and routed != "" and live.active != 0 and routed != `${live.active}` and not expecting key=`${routed} ${live.active} ${live.status}`
@@ -544,7 +547,7 @@ component App
         for e in stack(nav) key=e.id
           if e.name == "home"
             column navigationKey=`${e.id}` navigationSplit=320 navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
-              header display="flex" align-items="center" gap=8 padding="8px 16px"
+              header display="flex" align-items="center" gap=8 padding=(mac ? "calc(var(--exact-safe-area-inset-top) + 8px) 16px 8px" : "8px 16px")
                 row gap=12 align-items="center" flex=1 min-width=0
                   Mark(size=32)
                   text repoName role="heading" aria-level=1 font-size=(wide ? 20 : 28) font-weight=600 line-height=(wide ? "26px" : "34px") letter-spacing=-0.6 line-clamp=1 testId="repo-name"
