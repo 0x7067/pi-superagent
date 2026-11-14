@@ -170,10 +170,9 @@ several minutes once.
 - `AGENT_URL=<origin> pnpm app:agent "<operation>"` drives the built app as a coding agent does (`tree`, `tap`,
   `state`).
 - The same app builds for macOS and iOS with Exact's `mac` and `ios` verbs on a Mac with Xcode 27.1 or newer. A
-  native build has no Cloudflare Access cookie, so it asks for a device token on first launch.
-  Cloudflare Access answers a request that carries only a device token with its sign-in redirect, before the Worker
-  sees it. A native build therefore reaches a Worker that has no Access application in front of it, such as the
-  `verify` copy; reaching the production Worker needs an Access rule that lets the app's API calls through.
+  native build has no Cloudflare Access cookie, so it asks for a device token on first launch. Its calls reach the
+  Worker through the Access bypass on `/api/sessions` and `/api/identity` (see Deploy), where the Worker itself
+  checks the device token.
 
 ## Deploy
 
@@ -198,7 +197,12 @@ Then put Cloudflare Access in front of the agent Worker:
    scripts, a service-auth policy for a service token.
 2. A second self-hosted application for `<hostname>/api/github/webhook` with a bypass policy for everyone: GitHub
    cannot sign in, and the Worker verifies its signature.
-3. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
+3. Two more self-hosted applications, for `<hostname>/api/slack/events` and for the chat API paths
+   `<hostname>/api/sessions` and `<hostname>/api/identity`, each with a bypass policy for everyone. Slack cannot
+   sign in and the Worker verifies its signature. On the chat API paths the Worker is the gate: it accepts a device
+   token, the admin token, or the sign-in cookie Access gave the browser, and refuses everything else with 401.
+   Creating a device token (`/api/tokens`) and the app's pages stay behind the first application.
+4. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
    audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
 
 ## Serve a repository

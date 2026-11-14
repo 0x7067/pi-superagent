@@ -58,6 +58,10 @@ test "a refused request asks for a device token and keeps the one entered"
   clock settle
   clock data
   expect tree has "token-screen"
+  // On the web a 401 with no token held is a lapsed Access sign-in, so a reload is offered beside the token.
+  expect text "signin-hint" == "Your sign-in could not be confirmed."
+  expect tree has "signin-reload"
+  expect text "token-hint" == "Or paste a device token."
   type "token-input" "pst_wrong"
   tap "token-save"
   clock data

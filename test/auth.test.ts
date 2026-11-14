@@ -95,6 +95,59 @@ describe("chat API authorization", () => {
     ).toEqual({ ok: true, via: "access" });
   });
 
+  it("accepts the Access sign-in from the browser's cookie on a path Access bypasses, and prefers the header", async () => {
+    const { sign, certs } = await accessIssuer();
+    const env = { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD };
+    const valid = { iss: `https://${TEAM}`, aud: [AUD], exp: NOW / 1000 + 60 };
+    const token = await sign({ ...valid, email: "alice@example.com" });
+    const expired = await sign({ ...valid, exp: NOW / 1000 - 1 });
+    const check = async (headers: Record<string, string>) =>
+      authorize(request(headers), env, { fetch: certs, now: NOW });
+
+    expect(await check({ Cookie: `theme=dark; CF_Authorization=${token}; other=1` })).toEqual({
+      ok: true,
+      via: "access",
+      email: "alice@example.com",
+    });
+    expect(await check({ Cookie: `CF_Authorization=${expired}` })).toEqual({
+      ok: false,
+      reason: "Access token expired",
+    });
+    expect(await check({ Cookie: `XCF_Authorization=${token}` })).toEqual({
+      ok: false,
+      reason: "authentication required",
+    });
+    expect(
+      await check({ "Cf-Access-Jwt-Assertion": expired, Cookie: `CF_Authorization=${token}` }),
+    ).toEqual({ ok: false, reason: "Access token expired" });
+  });
+
+  it("takes the cookie only from this origin's own pages, and a socket only with its origin named", async () => {
+    const { sign, certs } = await accessIssuer();
+    const env = { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD };
+    const token = await sign({ iss: `https://${TEAM}`, aud: [AUD], exp: NOW / 1000 + 60 });
+    const Cookie = `CF_Authorization=${token}`;
+    const own = new URL(request().url).origin;
+    const check = async (headers: Record<string, string>) =>
+      authorize(request(headers), env, { fetch: certs, now: NOW });
+    const refused = { ok: false, reason: "cross-origin request" };
+
+    expect(await check({ Cookie, Origin: own })).toEqual({ ok: true, via: "access" });
+    expect(await check({ Cookie, Origin: own, Upgrade: "websocket" })).toEqual({
+      ok: true,
+      via: "access",
+    });
+    expect(await check({ Cookie, Origin: "https://evil.example" })).toEqual(refused);
+    expect(await check({ Cookie, Origin: "https://evil.example", Upgrade: "websocket" })).toEqual(
+      refused,
+    );
+    expect(await check({ Cookie, Upgrade: "websocket" })).toEqual(refused);
+    // The header is Access's own word for the request, whatever page made it.
+    expect(
+      await check({ "Cf-Access-Jwt-Assertion": token, Origin: "https://evil.example" }),
+    ).toEqual({ ok: true, via: "access" });
+  });
+
   it("reports who Cloudflare Access signed in", async () => {
     const { sign, certs } = await accessIssuer();
     const env = { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD };

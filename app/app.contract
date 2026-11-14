@@ -269,7 +269,9 @@ component App
   derive openId = "repo"
   derive routed = match stack(nav).filter(e => e.name == "chat" or e.name == "session").at(-1) { case some(e) => e.name == "chat" ? e.params.id : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation")), case none => "" }
   derive needsToken = not pending(list) and list.unauthorized
-  derive needsSignin = not pending(list) and list.signin
+  // On the web a 401 with no device token held means the Access sign-in lapsed: the API paths let a device token
+  // through without Access, so Access no longer answers them with its redirect.
+  derive needsSignin = not pending(list) and (list.signin or (list.unauthorized and token == "" and page.navigationType != ""))
   derive blocked = needsToken or needsSignin
   // The repository is the one session the Worker lists; none listed is none served.
   derive noRepo = not pending(list) and list.error == "" and not list.unauthorized and not list.signin and list.sessions.length == 0
