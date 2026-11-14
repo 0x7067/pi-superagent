@@ -194,6 +194,18 @@ export async function verifyAccessJwt(
     : { ok: true, via: "access" };
 }
 
+/** The cookie Cloudflare Access sets on the application's host after a sign-in. */
+const ACCESS_COOKIE = "CF_Authorization";
+
+/** The Access token a `Cookie` header carries, or `null`. */
+function accessCookie(header: string | null): string | null {
+  for (const pair of (header ?? "").split(";")) {
+    const at = pair.indexOf("=");
+    if (at > 0 && pair.slice(0, at).trim() === ACCESS_COOKIE) return pair.slice(at + 1).trim();
+  }
+  return null;
+}
+
 /**
  * Who may call the chat API: a request Cloudflare Access let through, or one carrying the admin token or a device
  * token. With none configured every request is refused, so a deployment that forgot its secrets is closed.
@@ -217,7 +229,11 @@ export async function authorize(
     if (person !== null) return { ok: true, via: "person", email: person.email };
   }
 
-  const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
+  // Access adds the header to a request it lets through. On a path it is told to bypass (so that a native app's
+  // device token reaches the Worker) it adds none, and a browser still sends the sign-in cookie Access gave it: the
+  // same signed token, verified the same way.
+  const assertion =
+    request.headers.get("Cf-Access-Jwt-Assertion") ?? accessCookie(request.headers.get("Cookie"));
   if (
     assertion !== null &&
     env.ACCESS_TEAM_DOMAIN !== undefined &&
