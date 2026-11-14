@@ -178,8 +178,10 @@ component App
   state typingIn = 0
   state createError = ""
   state activityOpen = false
-  // The token just minted is shown until the landing is left; mintHidden says it was.
-  state mintHidden = false
+  // The token just minted is shown until the landing is left. It is held here and nowhere else: the mutation's own result
+  // is emptied once this has the token, so no later state path carries it. mintFailure is the reason a mint failed.
+  state shownToken = ""
+  state mintFailure = ""
   // An attempt that neither opened nor failed was given up: stalled says so, and stallMs is how long to wait for the next.
   state stalled = false
   state stallMs = 0
@@ -194,14 +196,12 @@ component App
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
   // The device token is shown once, from this answer alone: it is never copied into state that is kept.
-  mutation minted as shape Minted
+  mutation minted as shape Minted then afterMint
   mutation left as shape Ack
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
   derive openId = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => e.params.id, case none => "" }
   derive deepLink = match stack(nav).filter(e => e.name == "session").at(-1) { case some(e) => searchParam(e, "conversation"), case none => "" }
-  derive deviceToken = mintHidden ? "" : match minted { case some(r) => r.token, case none => "" }
-  derive mintError = match minted { case some(r) => r.error, case none => "" }
   derive needsToken = not pending(list) and list.unauthorized
   derive needsSignin = not pending(list) and list.signin
   derive blocked = needsToken or needsSignin
@@ -272,7 +272,8 @@ component App
       send left = leave(previousOpen)
     previousOpen = openId
     if openId != ""
-      mintHidden = true
+      shownToken = ""
+      mintFailure = ""
     message = ""
     typingOn = false
   action editTokenDraft(v: string)
@@ -358,8 +359,13 @@ component App
       send gapAsked = fillGap(openId, live.active, after)
   action createToken
     if not pending(minted)
-      mintHidden = false
+      shownToken = ""
+      mintFailure = ""
       send minted = createToken()
+  action afterMint
+    shownToken = match minted { case some(r) => r.token, case none => "" }
+    mintFailure = match minted { case some(r) => r.error, case none => "" }
+    minted = none
 
   view
     main testId="root" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%"
@@ -395,11 +401,11 @@ component App
                       text s.title
                   button press=createToken disabled=pending(minted) buttonStyle="bordered" testId="create-token"
                     text "Create device token"
-                  if mintError != ""
-                    text mintError role="alert" color="-exact-system-red" testId="token-error"
-                  if deviceToken != ""
+                  if mintFailure != ""
+                    text mintFailure role="alert" color="-exact-system-red" testId="token-error"
+                  if shownToken != ""
                     column gap=4 testId="device-token-box"
-                      input value=deviceToken readonly=true aria-label="Device token" testId="device-token"
+                      input value=shownToken readonly=true aria-label="Device token" testId="device-token"
                       text "Paste this into the app. It expires in 90 days." testId="device-token-hint"
           if e.name == "session"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"

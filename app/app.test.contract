@@ -199,11 +199,12 @@ test "a gap left by a reconnect shows where it is, and fills when asked"
   request POST "/test/mode" {"reset": true}
 
 test "a device token is created on the landing and shown once"
+  request POST "/test/mode" {"reset": true}
   clock data
   expect tree missing "device-token"
   tap "create-token"
   clock data
-  expect text "device-token" == "pst_minted"
+  expect text "device-token" == "pst_minted_1"
   expect text "device-token-hint" == "Paste this into the app. It expires in 90 days."
   expect tree missing "token-error"
   reload
@@ -663,19 +664,26 @@ test "the activity panel says it is loading while the session has sent no graph"
   expect text "activity-count" == "0 active tasks"
 
 test "a device token is gone once the landing is left, and a new one replaces it"
+  request POST "/test/mode" {"reset": true}
   clock data
   tap "create-token"
   clock data
-  expect text "device-token" == "pst_minted"
+  expect text "device-token" == "pst_minted_1"
   tap "session-s-alpha"
   clock until state live.status == "live" within 15000
+  expect state shownToken == ""
+  expect state minted == none
   back
   clock data
   expect tree missing "device-token"
   expect tree missing "device-token-box"
+  expect state shownToken == ""
+  expect state minted == none
   tap "create-token"
   clock data
-  expect text "device-token" == "pst_minted"
+  expect text "device-token" == "pst_minted_2"
+  expect state shownToken == "pst_minted_2"
+  expect state minted == none
   expect state token == ""
 
 test "a server that accepts and closes at once is tried again at a growing pace"

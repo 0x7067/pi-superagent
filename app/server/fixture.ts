@@ -14,7 +14,7 @@
 //        identity: the name GET /api/identity answers with, "kim" at first ("" answers 404).
 //        offline: close every socket and refuse new ones until it is false.
 //        deaf: ignore every command a client sends (a drop before the server read it) until it is false.
-//        tokens: what POST /api/tokens answers: "ok" (a token), "forbidden" (403) or "disabled" (404), as the Worker does,
+//        tokens: what POST /api/tokens answers: "ok" (a token, "pst_minted_<n>" for the nth since the reset), "forbidden" (403) or "disabled" (404), as the Worker does,
 //          or "broken" (500 with no JSON body).
 //   POST /test/typing {"usernames": [...]}  another person's typing, to every open socket.
 //   POST /test/finish                       the streamed answer of session s-stream is committed.
@@ -60,6 +60,8 @@ let lastPrompt: string | undefined;
 let lastOpened: number | undefined;
 const received = new Map<string, number>();
 let credentials = 0;
+// How many device tokens were minted since the reset: each answer is another token, so a test tells an old one from a new one.
+let minted = 0;
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
 const connections = new Map<string, number>();
 
@@ -586,6 +588,7 @@ const server = Bun.serve<Data>({
               lastOpened = undefined;
               connections.clear();
               credentials = 0;
+              minted = 0;
             }
             if (body.cookie !== undefined) mode.cookie = body.cookie;
             if (body.sessions !== undefined) mode.sessions = body.sessions;
@@ -681,7 +684,8 @@ const server = Bun.serve<Data>({
       if (mode.tokens === "broken") return new Response("oops", { status: 500, headers: cors });
       if (mode.tokens === "forbidden")
         return json({ error: "Only a signed-in person can create a device token" }, 403);
-      return json({ token: "pst_minted", expiresAt: 1_900_000_000 });
+      minted += 1;
+      return json({ token: `pst_minted_${minted}`, expiresAt: 1_900_000_000 });
     }
     if (url.pathname === "/api/identity") {
       received.set("identity", (received.get("identity") ?? 0) + 1);
