@@ -48,7 +48,7 @@ test "the connection reads offline when the socket closes, and the transcript st
   reload
   clock settle
   clock until state live.status == "offline" within 15000
-  expect text "connection-chat" == "Offline"
+  expect text "connection-chat" == "Offline. Reconnecting…"
   expect text "text-3-0" == "Hello, I am here."
 
 test "a refused request asks for a device token and keeps the one entered"
@@ -61,7 +61,7 @@ test "a refused request asks for a device token and keeps the one entered"
   // On the web a 401 with no token held is a lapsed Access sign-in, so a reload is offered beside the token.
   expect text "signin-hint" == "Your sign-in could not be confirmed."
   expect tree has "signin-reload"
-  expect text "token-hint" == "Or paste a device token."
+  expect text "token-hint" == "Or use a device token"
   type "token-input" "pst_wrong"
   tap "token-save"
   clock data
@@ -139,7 +139,7 @@ test "offline disables sending, and reconnecting restores it"
   expect enabled "composer"
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
-  expect text "connection-chat" == "Offline"
+  expect text "connection-chat" == "Offline. Reconnecting…"
   expect disabled "composer"
   expect disabled "send"
   expect disabled "new-conversation"
@@ -149,6 +149,24 @@ test "offline disables sending, and reconnecting restores it"
   expect tree missing "connection-chat"
   expect enabled "composer"
   expect text "text-3-0" == "Hello, I am here."
+  request POST "/test/mode" {"reset": true}
+
+test "the offline strip has a Retry that reconnects at once, and it is gone when the socket is back"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect tree missing "strip-chat"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  expect tree has "strip-chat"
+  expect tree has "connection-retry-chat"
+  request POST "/test/mode" {"offline": false}
+  tap "connection-retry-chat"
+  clock +1
+  clock until state live.status == "live" within 15000
+  expect tree missing "strip-chat"
   request POST "/test/mode" {"reset": true}
 
 test "a server that stays down is tried again at a growing pace, up to a ceiling, and the pace starts over once a socket has stayed up"
@@ -178,7 +196,7 @@ test "a server that stays down is tried again at a growing pace, up to a ceiling
   clock until state live.retryMs == 10000 within 15000
   clock +10000
   expect state live.retryMs == 10000
-  expect text "connection-chat" == "Offline"
+  expect text "connection-chat" == "Offline. Reconnecting…"
   request POST "/test/mode" {"offline": false}
   clock +10000
   clock until state live.status == "live" within 15000
@@ -530,8 +548,8 @@ test "the home's conversations are the main chat, and work items by who needs th
   expect state live.rows.4.id == 2
   expect state live.rows.5.id == 3
   expect text "row-title-4" == "Write docs"
-  expect text "row-phrase-4" == "Pull request #41 is ready for review"
-  expect text "row-phrase-5" == "Waiting for your answer"
+  expect text "row-phrase-4" == "Pull request #41"
+  expect text "row-phrase-5" == "Issue #15"
   expect text "row-phrase-6" == "Failed"
   expect text "row-phrase-2" == "Running · Issue #12"
   expect text "row-phrase-3" == "Paused until you write again"
@@ -539,9 +557,10 @@ test "the home's conversations are the main chat, and work items by who needs th
   expect state live.rows.1.kind == "pr"
   expect state live.rows.4.kind == "branch"
   expect state live.rows.3.kind == "issue"
-  expect tree has "mark-1"
-  expect tree has "mark-4"
-  expect tree has "mark-5"
+  // What waits is said once, by its card: its row carries no mark.
+  expect tree missing "mark-1"
+  expect tree missing "mark-4"
+  expect tree missing "mark-5"
   expect tree has "mark-2"
   expect text "mark-3" == "Paused"
   expect text "mark-6" == "Failed"
@@ -571,7 +590,8 @@ test "what waits for a person is one sentence each, starting with a verb"
   reload
   clock settle
   clock until state live.needs.length == 4 within 15000
-  expect text "attention-heading" == "Needs you"
+  expect text "attention-heading" == "Needs you · 4"
+  expect tree missing "needs-more"
   expect text "need-text-p-17" == "Start \"Rate limit\"?"
   expect text "need-sub-p-17" == "Main chat · proposed from issue #17"
   expect text "need-text-p-s-1" == "Start \"Slack idea\"?"
@@ -710,9 +730,11 @@ test "the composer tells the model and thinking level; tokens and cost are in Ac
   clock until state live.loaded == true within 15000
   expect text "runtime-model" == "Provider default"
   expect text "runtime-thinking" == "off"
-  expect tree missing "runtime-tokens"
-  expect tree missing "runtime-cost"
-  tap "activity-toggle-chat"
+  // The Activity tab is the only place the usage is drawn; it is not on the home's first tab.
+  expect state onActivity == false
+  tap "chat-back"
+  clock settle
+  tap "tab-activity"
   clock settle
   expect text "runtime-tokens" == "0 tokens"
   expect text "runtime-cost" == "$0.00"
@@ -761,14 +783,16 @@ test "the activity sheet opens from the bar, counts the tasks and closes"
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "activity-toggle-chat"
+  tap "chat-back"
   clock settle
-  expect tree has "activity-panel"
-  expect text "activity-heading" == "Activity"
+  tap "tab-activity"
+  clock settle
+  expect state onActivity == true
   expect text "activity-count" == "9 active tasks"
-  tap "activity-close"
+  expect tree has "tab-chats"
+  tap "tab-chats"
   clock settle
-  expect tree missing "activity-panel"
+  expect state onActivity == false
 
 test "the activity sheet groups running tasks as a tree by owner, then waiting, then scheduled"
   at "/chat/1"
@@ -799,7 +823,9 @@ test "the activity sheet groups running tasks as a tree by owner, then waiting, 
   expect state live.activityTasks.3.group == "waiting"
   expect state live.activityTasks.5.group == "waiting"
   expect state live.activityTasks.4.group == "running"
-  tap "activity-toggle-chat"
+  tap "chat-back"
+  clock settle
+  tap "tab-activity"
   clock settle
   expect tree has "running-heading"
   expect tree has "waiting-heading"
@@ -813,29 +839,27 @@ test "every task shows its kind, id, state, blocked reason, conversation, owner,
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "activity-toggle-chat"
+  tap "chat-back"
+  clock settle
+  tap "tab-activity"
   clock settle
   expect text "task-kind-1" == "kind-1"
-  expect text "task-status-1" == "Running · turn"
-  expect text "task-status-2" == "Pending · queued"
+  // One plain status per row: no phase, policy, owner or flag.
+  expect text "task-status-1" == "Running"
+  expect text "task-status-2" == "Queued"
   expect text "task-status-3" == "Sleeping until"
-  expect text "task-wake-date-3" == "11/14/23"
-  expect text "task-wake-3" == "11:13:20 PM"
-  expect text "task-wake-after-3" == " · backoff"
-  expect text "task-status-4" == "Waiting for #5, #6 · fail fast"
-  expect text "task-status-5" == "Finishing · failed"
-  expect text "task-status-6" == "Waiting for #7 · all settled"
+  expect text "task-wake-3" == "11:13 PM"
+  expect text "task-status-4" == "Waiting for #5 and #6"
+  expect text "task-status-5" == "Stopping"
+  expect text "task-status-6" == "Waiting for #7"
   expect tree missing "task-blocked-1"
-  expect text "task-blocked-5" == "Blocked · no installed task definition"
-  expect text "task-blocked-7" == "Blocked · task definition too old"
-  expect text "task-blocked-8" == "Blocked · task migration failed"
+  expect text "task-blocked-5" == "Blocked: no installed task definition"
+  expect text "task-blocked-7" == "Blocked: task definition too old"
+  expect text "task-blocked-8" == "Blocked: task migration failed"
   expect text "task-conversation-2" == "kind-2"
-  expect text "task-owner-2" == " · Started by task #1"
-  expect tree missing "task-owner-1"
-  expect text "task-background-2" == " · Background"
-  expect tree missing "task-aborting-2"
-  expect text "task-aborting-5" == " · Aborting"
-  expect tree missing "task-background-5"
+  expect tree missing "task-owner-2"
+  expect tree missing "task-background-2"
+  expect tree missing "task-aborting-5"
 
 test "scheduled tasks are listed in Activity, with when they run next and how often, and follow the session"
   time-zone "UTC"
@@ -845,7 +869,9 @@ test "scheduled tasks are listed in Activity, with when they run next and how of
   reload
   clock settle
   clock until state live.scheduled.length == 2 within 15000
-  tap "activity-toggle-chat"
+  tap "chat-back"
+  clock settle
+  tap "tab-activity"
   clock settle
   expect text "scheduled-heading" == "Scheduled"
   expect text "scheduled-title-sch1" == "Dependency check"
@@ -861,13 +887,15 @@ test "scheduled tasks are listed in Activity, with when they run next and how of
   clock until state live.scheduled.length == 2 within 15000
   expect tree has "scheduled-sch2"
 
-test "a conversation link in Activity opens that conversation and closes the sheet"
+test "a conversation link in Activity opens that conversation, and Back returns to the Activity tab"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "activity-toggle-chat"
+  tap "chat-back"
+  clock settle
+  tap "tab-activity"
   clock settle
   tap "task-conversation-2"
   clock +1
@@ -877,8 +905,9 @@ test "a conversation link in Activity opens that conversation and closes the she
   clock settle
   expect tree missing "activity-panel"
   expect state routed == "2"
-  tap "activity-toggle-chat"
+  tap "chat-back"
   clock settle
+  expect state onActivity == true
   tap "task-conversation-8"
   clock +1
   clock +1
@@ -891,7 +920,9 @@ test "an activity update to no tasks shows that none are active; no graph yet sh
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "activity-toggle-chat"
+  tap "chat-back"
+  clock settle
+  tap "tab-activity"
   clock settle
   request POST "/test/scheduled" {"scheduled": "none"}
   expect tree missing "activity-empty"
@@ -909,7 +940,9 @@ test "the activity sheet says it is loading while the session has sent no graph"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "activity-toggle-chat"
+  tap "chat-back"
+  clock settle
+  tap "tab-activity"
   clock settle
   expect text "activity-loading" == "Loading activity…"
   expect text "activity-count" == "0 active tasks"
@@ -974,17 +1007,17 @@ test "an attempt that neither opens nor fails within 4 seconds is counted as fai
   clock settle
   clock data
   clock +3000
-  expect text "connection" == "Connecting"
+  expect tree missing "connection"
   expect state stallMs == 0
   clock +1500
   clock data
-  expect text "connection" == "Offline"
+  expect text "connection" == "Offline. Reconnecting…"
   expect state stallMs == 1300
   clock +2000
   clock +4500
   clock data
   expect state stallMs == 1690
-  expect text "connection" == "Offline"
+  expect text "connection" == "Offline. Reconnecting…"
   request POST "/test/mode" {"reset": true}
 
 test "an attempt after a lost connection that nothing answers is given up too"
@@ -1054,6 +1087,11 @@ test "with more waiting items than a phone screen holds, the list scrolls by its
   clock until state live.needs.length == 12 within 15000
   expect tree has "attention-scroll"
   expect text "need-text-p-40" == "Start \"Proposal 40\"?"
+  expect text "attention-heading" == "Needs you · 12"
+  expect text "needs-more" == "Show 8 more"
+  expect tree missing "need-text-p-51"
+  tap "needs-more"
+  expect text "needs-more" == "Show fewer"
   expect text "need-text-p-51" == "Start \"Proposal 51\"?"
   expect text "row-title-1" == "Main chat"
   tap "create-token"
@@ -1075,13 +1113,15 @@ test "on a phone the bar opens Search, a search lists the messages that contain 
   expect tree has "search-screen"
   expect tree missing "search-empty"
   type "search-input" "disk"
-  tap "search-run"
+  clock +300
   clock data
   expect text "hit-title-1-2" == "Main chat"
   expect text "hit-who-1-2" == "kim"
-  expect text "hit-snippet-1-2" == "Is the disk fix in?"
+  expect text "hit-date-1-2" == "Nov 14, 2023"
+  expect text "hit-snippet-1-2" == "Is the **disk** fix in?"
   expect text "hit-title-2-4" == "Free the runner's disk"
   expect text "hit-who-2-4" == "Agent"
+  expect text "hit-date-2-4" == "Nov 13, 2023"
   expect tree missing "search-more"
   tap "hit-2-4"
   clock +1
@@ -1100,16 +1140,16 @@ test "a search that finds nothing says so, one with more matches than listed say
   clock +1
   clock +1
   type "search-input" "zucchini"
-  tap "search-run"
+  clock +300
   clock data
-  expect text "search-empty" == "No message contains \"zucchini\"."
+  expect text "search-empty" == "Nothing for \"zucchini\". Try a word from the message."
   type "search-input" "many"
-  tap "search-run"
+  clock +300
   clock data
   expect tree has "hit-1-2"
   expect text "search-more" == "More messages match. Add a word to narrow it."
   type "search-input" "broken"
-  tap "search-run"
+  clock +300
   clock data
   expect text "search-error" == "Search failed"
   expect tree missing "hit-1-2"
@@ -1121,10 +1161,17 @@ test "on a phone Activity opens from the bar"
   reload
   clock settle
   clock until state live.rows.length == 4 within 15000
-  tap "activity-toggle"
+  expect state onActivity == false
+  tap "tab-activity"
   clock +1
+  expect state onActivity == true
+  expect tree has "activity-count"
+  expect tree missing "activity-panel"
+  expect tree has "tab-chats"
+  expect tree has "home-bar"
+  tap "tab-chats"
   clock +1
-  expect tree has "activity-panel"
+  expect state onActivity == false
 
 test "on a wide window Search is a row of the sidebar and the phone's bar is absent"
   at "/"

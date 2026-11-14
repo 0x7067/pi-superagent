@@ -355,7 +355,7 @@ describe("chat application", () => {
       type: string;
       requestId?: string;
       ok?: boolean;
-      matches?: { conversationId: number; role: string; snippet: string }[];
+      matches?: { conversationId: number; role: string; snippet: string; at: number }[];
       truncated?: boolean;
       error?: { code: string };
     };
@@ -388,6 +388,8 @@ describe("chat application", () => {
       | undefined;
     expect(asked?.author).toBe("Alice");
     expect(asked?.snippet).toBe("Remember the word Aubergine");
+    // Each match carries the time the message was written, for the line under its name.
+    expect(found.matches?.every(({ at }) => typeof at === "number" && at > 0)).toBe(true);
 
     socket.send(JSON.stringify({ type: "session.search", requestId: "none", term: "zucchini" }));
     expect((await resultOf("none")).matches).toEqual([]);

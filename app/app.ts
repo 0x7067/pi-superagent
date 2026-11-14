@@ -3,7 +3,7 @@
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
-import { buildActivity } from "./shared/client/activity-tree.ts";
+import { buildActivity, type ActivityRow } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
 import {
   initialSessionState,
@@ -533,6 +533,18 @@ const failSearches = (runtime: Runtime): void => {
   runtime.searches.clear();
 };
 
+/** Markdown's own characters in a message's words, written as themselves. */
+const plainMarkdown = (text: string): string => text.replace(/[\\`*_{}[\]()#+!|<>~&-]/g, "\\$&");
+
+/** A snippet as markdown with the first occurrence of the term in bold. */
+const boldTerm = (snippet: string, term: string): string => {
+  const needle = term.trim().toLowerCase();
+  const index = needle === "" ? -1 : snippet.toLowerCase().indexOf(needle);
+  if (index === -1) return plainMarkdown(snippet);
+  const end = index + needle.length;
+  return `${plainMarkdown(snippet.slice(0, index))}**${plainMarkdown(snippet.slice(index, end))}**${plainMarkdown(snippet.slice(end))}`;
+};
+
 /** The matches as the Search screen lists them: each under the name its conversation has in the list. */
 const foundOf = (
   runtime: Runtime,
@@ -549,7 +561,7 @@ const foundOf = (
     truncated,
     results: matches.map((match) => {
       const row = named.get(match.conversationId);
-      const snippet = match.snippet.replace(/\s+/g, " ").trim();
+      const snippet = boldTerm(match.snippet.replace(/\s+/g, " ").trim(), term);
       return {
         key: `${match.conversationId}-${match.entryId}`,
         conversationId: match.conversationId,
@@ -557,6 +569,7 @@ const foundOf = (
         kind: row?.kind ?? "chat",
         who: match.role === "assistant" ? "Agent" : (match.author ?? "Agent's work"),
         snippet,
+        at: match.at,
       };
     }),
   };
@@ -719,9 +732,10 @@ const kindOf = (item: WorkItemSummary): string =>
 const phraseOf = (item: WorkItemSummary): string => {
   const issue = item.issue === undefined ? "" : `Issue #${item.issue}`;
   if (item.status === "closed") return issue === "" ? "Closed" : `${issue} · closed`;
+  // What waits for a person is said once, by its card under Needs you; the row names the state plainly.
   if (item.prReady === true && item.status !== "needs-human")
-    return `${pullRequestOf(item)[0]!.toUpperCase()}${pullRequestOf(item).slice(1)} is ready for review`;
-  if (item.status === "needs-human") return "Waiting for your answer";
+    return `${pullRequestOf(item)[0]!.toUpperCase()}${pullRequestOf(item).slice(1)}`;
+  if (item.status === "needs-human") return issue === "" ? "Asked a question" : issue;
   if (item.held === true) return "Paused until you write again";
   const word =
     item.status === "running"
@@ -749,7 +763,7 @@ const rankOf = (item: WorkItemSummary): number =>
 const markOf = (item: WorkItemSummary): string => {
   const rank = rankOf(item);
   return rank === 0
-    ? "waiting"
+    ? ""
     : rank === 1
       ? "failed"
       : rank === 3
@@ -774,7 +788,6 @@ const homeOf = (
   state: SessionState,
   items: Map<number, WorkItemSummary>,
 ): { rows: Row[]; doneRows: Row[] } => {
-  const waitingProposal = proposalsOf(state.workItems).length > 0;
   const rows: Row[] = [];
   const done: Row[] = [];
   const chats = state.conversations.filter(
@@ -789,10 +802,8 @@ const homeOf = (
       id: main.id,
       kind: "chat",
       title: "Main chat",
-      phrase: waitingProposal
-        ? "A proposal waits for your go-ahead"
-        : lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository",
-      mark: waitingProposal ? "waiting" : "",
+      phrase: lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository",
+      mark: "",
     });
   }
   for (const conversation of chats) {
@@ -959,15 +970,11 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       id: row.id,
       depth: row.depth,
       kind: row.kind,
-      status: row.sleep === undefined ? row.status : "Sleeping until",
+      status: plainStatus(row),
       group: row.sleep !== undefined || row.status.startsWith("Waiting") ? "waiting" : "running",
       wakeAt: row.sleep?.until ?? 0,
-      after: row.sleep === undefined ? "" : ` · ${row.sleep.phase}`,
-      blocked: row.blocked,
+      blocked: row.blocked.replace(/^Blocked · /, "Blocked: "),
       conversationId: row.conversationId,
-      owner: row.owner === undefined ? "" : ` · Started by task #${row.owner}`,
-      background: row.background,
-      aborting: row.aborting,
       owns: [...row.owns],
     })),
     scheduled: state.scheduled.map((each) => ({
@@ -977,6 +984,19 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       cadence: cadenceOf(each.every),
     })),
   };
+};
+
+/** "#5", "#5 and #6", "#5, #6 and #7". */
+const joined = (ids: readonly string[]): string =>
+  ids.length < 2 ? (ids[0] ?? "") : `${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`;
+
+/** A task's state as one plain status: what it does now, with none of the engine's phases or policies. */
+const plainStatus = (row: ActivityRow): string => {
+  if (row.sleep !== undefined) return "Sleeping until";
+  if (row.aborting || row.status.startsWith("Finishing")) return "Stopping";
+  const waiting = /^Waiting for ([^·]+?)(?: ·|$)/.exec(row.status);
+  if (waiting?.[1] !== undefined) return `Waiting for ${joined(waiting[1].split(", "))}`;
+  return row.status.startsWith("Pending") ? "Queued" : "Running";
 };
 
 /** The error of a location that names no conversation the server could be asked for. */

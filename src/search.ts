@@ -67,6 +67,7 @@ function match(entry: EntryRecord, term: string): ConversationMatch | undefined 
     role,
     ...(spoken?.[1] === undefined ? {} : { author: spoken[1] }),
     snippet: snippet(text, index, term.length),
+    at: entry.model?.[0]?.timestamp ?? 0,
   };
 }
 

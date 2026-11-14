@@ -736,12 +736,14 @@ const handle = (socket: Socket, raw: string): void => {
                 role: "user",
                 author: "kim",
                 snippet: "Is the disk fix in?",
+                at: 1_700_000_000_000,
               },
               {
                 conversationId: 2,
                 entryId: 4,
                 role: "assistant",
                 snippet: "…free the runner's disk before the export…",
+                at: 1_699_900_000_000,
               },
             ]
           : [];

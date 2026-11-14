@@ -36,9 +36,11 @@ test "a sleeping task's wake time is told in the viewer's zone"
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "activity-toggle-chat"
+  tap "chat-back"
+  clock settle
+  tap "tab-activity"
   clock settle
   expect text "task-status-3" == "Sleeping until"
-  expect text "task-wake-date-3" == "11/14/23"
-  expect text "task-wake-3" == "3:13:20 PM"
-  expect text "task-wake-after-3" == " · backoff"
+  // The wake-up is today in the viewer's zone, so no date comes before the time.
+  expect tree missing "task-wake-date-3"
+  expect text "task-wake-3" == "3:13 PM"

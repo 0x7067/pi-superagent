@@ -151,6 +151,8 @@ export interface SearchMatch {
   /** For a person's message: the name they wrote under. A message the host wrote for the agent has none. */
   readonly author?: string;
   readonly snippet: string;
+  /** When the message was written, in Unix milliseconds; 0 when it carries no time. */
+  readonly at: number;
 }
 
 export type ClientCommand =
@@ -613,7 +615,8 @@ const isSearchMatches = (value: unknown): value is SearchMatch[] =>
       typeof match.entryId === "number" &&
       (match.role === "user" || match.role === "assistant") &&
       (match.author === undefined || typeof match.author === "string") &&
-      typeof match.snippet === "string",
+      typeof match.snippet === "string" &&
+      typeof match.at === "number",
   );
 
 /** Validate the application envelope. View payloads remain owned by pi-durable's typed protocol. */

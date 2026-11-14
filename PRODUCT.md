@@ -55,18 +55,26 @@ One chat per repository, and what waits for a person comes first. Everything els
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation.
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
-  pull request #35"). It is absent when nothing waits.
+  pull request #35"). It is absent when nothing waits. The header carries the count above one ("Needs you · 12"); four
+  cards show, and a row ("Show 8 more") opens the rest in a region that scrolls. A waiting thing is said once: its
+  conversation's row carries no dot and no "waits" phrase, only its plain state ("Pull request #35").
 - Conversations follow, ordered by who needs the person, then what is running, then paused. Finished ones fold into
   "Done" with a count.
 - A decision is pinned above the composer as a question with one filled action and one plain one. Nothing runs until
   the person presses the filled one.
 - Search finds the messages of the repository's conversations that contain a term; a found message opens its
-  conversation. On the phone a floating glass bar holds Chats and Activity, with Search as a round button beside it;
-  on wide windows Search is the first row of the sidebar.
+  conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
+  the snippet and the right-hand label is who wrote it, then when. On the phone a floating glass bar holds two tabs,
+  Chats and Activity (both panels stay mounted, so each keeps its scroll), with Search as a round button beside it; on
+  wide windows Search is the first row of the sidebar and shows as selected while it is open, and Activity is one
+  button in the conversation's header.
+- A lost connection is a glass strip that floats under the header ("Offline. Reconnecting…" with a Retry); it moves
+  nothing, and connecting says nothing.
 - What no person said is never a bubble: a report from the agent's own work is a quiet line under its source, and the
   time note the host adds for the model is not shown.
-- Activity is a sheet on the phone and a panel on wide screens: running tasks as a tree of who started whom, then
-  waiting, then scheduled. Tokens and cost appear at its bottom and in no other place.
+- Activity is the phone's second tab and a panel on wide screens: running tasks as a tree of who started whom, then
+  waiting, then scheduled, each with one plain status ("Running", "Queued", "Stopping", "Sleeping until 11:13 PM",
+  "Waiting for #5 and #6"). Red is for what failed; a blocked task is quiet text with the pause glyph. Tokens and cost appear at its bottom and in no other place.
 
 ### Transcript
 
@@ -99,7 +107,10 @@ One chat per repository, and what waits for a person comes first. Everything els
   for issue, branch and pull request.
 - Glass belongs only to what floats above content: bar buttons, the tab bar, the pinned decision and the composer.
   Content never sits on glass, and glass never sits on glass.
-- Touch targets are at least 44 points on the phone.
+- Touch targets are at least 44 points on the phone and 28 on wide windows. Text-bearing controls set a minimum height,
+  never a fixed one, so large text sizes do not clip.
+- The sign-in has one ink button: "Sign in again" on the web with a lapsed sign-in (the device token below it is a quiet
+  field with a plain "Save"), "Save token" in the native app. A refused token's message is red above the field.
 
 ## Evidence on Hand
 
