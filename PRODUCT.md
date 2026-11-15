@@ -74,21 +74,21 @@ One chat per repository, and what waits for a person comes first. Everything els
   the same way at once. The transcript's end follows the box's height frame by frame, so nothing jumps.
 - Search finds the messages of the repository's conversations that contain a term; a found message opens its
   conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
-  the snippet and the right-hand label is who wrote it, then when. Search is the third tab: its field is the platform's
+  the snippet. A result is three lines: the conversation's title, the snippet, then who wrote it and when (12pt, tertiary). Search is the third tab: its field is the platform's
   search field in the tab's header and the results are a list. A found message opens its conversation in the Chats tab.
 - The tab bar is the platform's: Chats, Activity and Search, each a symbol and a label, every tab keeping its stack and
-  its scroll. Activity's badge is the number of running tasks and is absent at zero. A conversation pushed on the phone
-  covers the tab bar.
+  its scroll. No tab carries a badge: running work is healthy and waits for nobody. A conversation pushed on the phone
+  covers the tab bar. On a wide window pressing Chats again keeps the open conversation.
 - A lost connection is the first row of the visible tab's list ("Offline. Reconnecting…" with Retry), and the first
   row of an open conversation's content. Connecting says nothing. While the first
   snapshot loads, the list shows as many placeholder rows under Needs you as the last visit had (kept on the
   device; none on a quiet day, so nothing jumps) and three row placeholders at the real 52-point pitch.
 - The list's last section is one row, "Connect another device", with the caption "Creates a token to paste into the
   app" under it.
-- Activity rows use Home's 52-point row and 32-point tile; a task that waits on another sits one 20-point step in behind
-  a hairline, whatever its depth, and the spinner and pause glyphs share one column.
+- Activity rows use Home's 52-point row and 32-point tile. A task sits 16 points in per level only under an owner listed
+  in its own section; any other starts at the edge with no rule, so the spinner and pause glyphs share one column.
 - One format for every instant: the time alone for today, otherwise the date and the time ("Nov 14, 2026 10:15 PM").
-  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name with one "+" on Chats,
+  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name with one "+" on Chats (without its owner on the phone, the full name on a wide window),
   "Activity", "Search", and a conversation's title with the platform's Back.
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
@@ -97,7 +97,7 @@ One chat per repository, and what waits for a person comes first. Everything els
   waiting, then scheduled, each with at most one plain status line, shown only when its group heading does not already say it ("Queued",
   "Sleeping until 11:13 PM", "Waiting for #5 and #6"). A blocked task's reason replaces its status ("Blocked: task
   migration failed") beside a 16-point pause glyph in the spinner's slot. Nesting is 16 points a level, two levels at
-  most. There is no count line: the tab's badge carries it. Red is for what failed. Tokens and cost are the list's footer and appear in no other place.
+  most. There is no count line and no badge. Red is for what failed. Tokens and cost are the list's footer and appear in no other place.
 
 ### Transcript
 
@@ -115,7 +115,7 @@ One chat per repository, and what waits for a person comes first. Everything els
 - The space under the last message equals the measured height of what floats (decision and composer), in every state.
 - The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
   square outline, and the bar takes a ring while the textarea itself holds focus (its own focus state, not one shared
-  with other fields). Send fills the moment there is text. The foot reads "<model> · thinking <level>" in mono 13pt.
+  with other fields). Send fills the moment there is text. The foot reads "<model> · thinking <level>" in mono 13pt on one line: a long model name ends in an ellipsis, the level never wraps and Send keeps its place.
 - The header is the platform's navigation bar and holds the title only. The work item's Issue and Pull request links
   are the first row of the transcript's content. A chat opens already at its end, with no travelling scroll.
 - What arrives conditionally (the offline row, the Needs-you section, the work item's chips, a message's row, the

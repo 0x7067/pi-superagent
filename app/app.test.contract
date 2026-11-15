@@ -9,7 +9,7 @@ test "the app opens on the repository: its name, then its main chat, and nothing
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
   expect text "row-title-1" == "Main chat"
   expect tree missing "attention"
   expect tree missing "token-screen"
@@ -69,11 +69,11 @@ test "a refused request asks for a device token and keeps the one entered"
   type "token-input" "pst_fixture"
   tap "token-save"
   clock data
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
   reload
   clock settle
   clock data
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
   expect state token == "pst_fixture"
   clock until state live.status == "live" within 15000
   request POST "/test/mode" {"auth": false}
@@ -852,7 +852,7 @@ test "the activity sheet opens from the bar, counts the tasks and closes"
   clock settle
   expect state tab == "activity"
   expect text "activity-title" == "Activity"
-  expect text "activity-count-badge" == "2"
+  expect tree missing "activity-count-badge"
   expect tree missing "activity-count"
   expect tree has "tab-chats"
   tap "tab-chats"
@@ -1133,7 +1133,7 @@ test "an Access redirect on the sessions request says the sign-in could not be c
   reload
   clock settle
   clock data
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
   expect tree missing "signin-hint"
 
 test "a failed sessions request says so and can be tried again"
@@ -1148,7 +1148,7 @@ test "a failed sessions request says so and can be tried again"
   tap "list-retry"
   clock data
   expect tree missing "list-error"
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
 
 test "with more waiting items than a phone screen holds, the rest opens from one row and the conversations and the device token stay in reach"
   at "/"
@@ -1238,7 +1238,7 @@ test "the tab bar switches between Chats, Activity and Search, and each tab show
   clock +1
   expect state tab == "activity"
   expect text "activity-title" == "Activity"
-  expect text "tab-activity" == "Activity2"
+  expect text "tab-activity" == "Activity"
   tap "tab-search"
   clock +1
   expect state tab == "search"
@@ -1246,7 +1246,7 @@ test "the tab bar switches between Chats, Activity and Search, and each tab show
   tap "tab-chats"
   clock +1
   expect state tab == "chats"
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
   // A tab keeps its stack: the chat opened in Chats is still there after a visit to Activity.
   tap "conversation-1"
   clock +1
@@ -1358,7 +1358,7 @@ test "on a phone the decision shows its title, its sub line and both buttons, an
   expect state boxH == 0
   request POST "/test/mode" {"reset": true}
 
-test "the Activity tab's badge counts the running tasks and is absent when none runs"
+test "the Activity tab carries no badge, whatever runs"
   at "/"
   size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
@@ -1366,13 +1366,79 @@ test "the Activity tab's badge counts the running tasks and is absent when none 
   clock settle
   clock until state live.activityCount == 9 within 15000
   expect state running.length == 2
-  expect text "activity-count-badge" == "2"
-  request POST "/test/activity" {"tasks": "none"}
-  clock until state live.activityCount == 0 within 15000
   expect tree missing "activity-count-badge"
-  request POST "/test/activity" {"tasks": "graph"}
+  expect text "tab-activity" == "Activity"
+  request POST "/test/mode" {"reset": true}
+
+test "a task is indented only under an owner listed in its own section, two levels at most"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
+  reload
+  clock settle
   clock until state live.activityCount == 9 within 15000
-  expect text "activity-count-badge" == "2"
+  // 1 runs; 2 and 3 wait on it from the other section, so they start at the edge; 4 is under 3, 5 and 6 under 4.
+  expect state live.activityTasks.0.level == 0
+  expect state live.activityTasks.1.level == 0
+  expect state live.activityTasks.2.level == 0
+  expect state live.activityTasks.3.level == 1
+  expect state live.activityTasks.4.level == 2
+  expect state live.activityTasks.5.level == 2
+  expect state live.activityTasks.6.level == 2
+  expect state live.activityTasks.8.level == 0
+  request POST "/test/mode" {"reset": true}
+
+test "the composer's foot names a long model and its thinking level"
+  at "/chat/2"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.active == 2 within 15000
+  expect text "runtime-model" == "openrouter/deepseek/deepseek-v4.1-flash-1017"
+  expect text "runtime-thinking" == "high"
+  expect tree has "send"
+  request POST "/test/mode" {"reset": true}
+
+test "the Chats title is the repository's name without its owner on a phone"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "repo-name" == "web"
+  request POST "/test/mode" {"reset": true}
+
+test "the Chats title is the repository's full name on a wide window"
+  at "/"
+  size 1200x800
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "repo-name" == "acme/web"
+  request POST "/test/mode" {"reset": true}
+
+test "on a wide window pressing the Chats tab again keeps the open conversation"
+  at "/"
+  size 1200x800
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock settle
+  expect state routed == "1"
+  tap "tab-activity"
+  clock +1
+  tap "tab-chats"
+  clock +1
+  tap "tab-chats"
+  clock +1
+  expect state tab == "chats"
+  expect state routed == "1"
+  expect tree has "composer"
   request POST "/test/mode" {"reset": true}
 
 test "a lost connection is the first row of the visible tab's list, with a Retry that reconnects, and it goes when the socket is back"

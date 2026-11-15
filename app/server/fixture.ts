@@ -462,6 +462,13 @@ const view = (socket: Socket, conversationId: number): unknown => {
     entries = socket.data.connection === 1 ? range(2, 3) : range(20, 21);
     before = socket.data.connection === 1 ? undefined : 19;
   }
+  // A worker's model as production names it: long enough to need the composer foot's ellipsis.
+  if (socket.data.id === "s-shot" && conversationId === 2) {
+    docs["pi.agent"] = {
+      model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" },
+      thinkingLevel: "high",
+    };
+  }
   socket.data.entries.set(conversationId, entries.length);
   return {
     conversation: { id: conversationId },

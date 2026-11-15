@@ -166,12 +166,14 @@ shape Sched
   nextAt: number
   cadence: string
 
-// One task of the activity panel, depth first: depth is how far it nests under the task that owns it; group is running or
+// One task of the activity panel, depth first: depth is how far it nests under the task that owns it, level how far under
+// owners listed in its own section (0 when its owner is in the other section or it has none, 2 at most); group is running or
 // waiting; status and blocked are in plain words ("" when there is none: Running, Queued, Stopping, Waiting for #5 and #6); a
 // sleeping task's status ends before its wake-up, wakeAt (0 when none), which the view tells; owns lists the conversations it owns.
 shape Task
   id: number
   depth: number
+  level: number
   kind: string
   status: string
   group: string
@@ -356,6 +358,8 @@ component App
   // A Mac window: its title bar lies over the top of the sidebar, so the home header starts below it.
   derive mac = not onWeb and viewport.pointer == "fine"
   derive wide = viewport.width >= 900 or mac
+  // A phone's large title has room for the repository's name, not for its owner too.
+  derive repoShort = match repoName.split("/").at(-1) { case some(n) => n, case none => repoName }
   derive body = wide or viewport.width >= 600 ? 15 : 17
   // A conversation is on top of the Chats tab: a phone shows it over the tab bar.
   derive deep = top(nav).name == "chat" or top(nav).name == "session"
@@ -519,9 +523,11 @@ component App
     if match named { case some(r) => r.name != "", case none => false }
       username = match named { case some(r) => r.name, case none => "" }
       nameDraft = ""
-  // A tab of the bar: selecting the one shown pops it to its root.
+  // A tab of the bar: selecting the one shown pops it to its root. A wide window keeps the conversation beside the Chats
+  // list instead: its root alone would be the list beside nothing.
   action pick(name: string)
-    nav = select(nav, name)
+    if not (wide and name == "chats" and nav.tab == "chats")
+      nav = select(nav, name)
   // A row, a link or a deep link. A conversation opens in the Chats tab, from a task of Activity or a found message too, and
   // one already open there is replaced by the next, so Back always returns to the list.
   action follow(url: string)
@@ -688,7 +694,7 @@ component App
                   // The repository's conversations: one system list. A wide window shows it beside the open conversation.
                   column navigationKey=`${e.id}` navigationSplit="320" navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
                     header display="flex" align-items="center" gap=8 padding="8px 16px"
-                      text repoName role="heading" aria-level=1 flex=1 testId="repo-name"
+                      text (wide ? repoName : repoShort) role="heading" aria-level=1 flex=1 testId="repo-name"
                       button press=newConversation disabled=(not canSend) aria-label="New conversation" testId="new-conversation"
                         image "symbol:add"
                     list id="home-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
@@ -750,7 +756,7 @@ component App
                         footer
                           text (shownToken != "" ? "Paste this into the app. It expires in 90 days." : "Creates a token to paste into the app") testId="device-caption"
                 if e.name == "chat" or e.name == "session"
-                  column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page"
+                  column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" background-color=(mac ? "-exact-background" : "surface.page")
                     header display="flex" align-items="center" padding="8px 16px"
                       text live.activeTitle role="heading" aria-level=2 flex=1 min-width=0 testId="conversation-heading"
                     column flex=1 min-height=0 position="relative"
@@ -903,19 +909,20 @@ component App
                                   if d.kind == "answer"
                                     button press=replyNow disabled=isPassed appearance="none" min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
                                       text d.label
-                              row position="absolute" left=0 right=0 bottom=0 height="-exact-hairline" background-color="line.hair" testId="decision-rule"
+                              row position="absolute" left=0 right=0 bottom=0 height="-exact-hairline" background-color="-exact-separator" testId="decision-rule"
                           column gap=4 padding="12px 12px 12px 16px" testId="composer-bar"
                             if live.typing != ""
                               text live.typing font-size=13 color="text.secondary" testId="typing"
                             textarea value=message input=editMessage key=composerKey focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=140 maxlength=100000 placeholder="Message the agent" outline="none" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) min-width=0 border-width=0 background-color="transparent" padding="4px 0" testId="composer" id="composer"
                               ::placeholder
                                 color="text.tertiary"
+                            // The foot is one line: a long model name ends in an ellipsis, the thinking level never wraps and Send keeps its place.
                             row gap=6 align-items="center" font-family="Ioskeley Mono" font-size=13 color="text.secondary"
-                              text live.model testId="runtime-model"
-                              text "· thinking" aria-hidden=true
-                              text live.thinking testId="runtime-thinking"
-                              row flex=1
-                              button press=post disabled=(not sendable) appearance="none" retainFocus=true width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "transparent") border-width=1 border-style="solid" border-color=(sendable ? "fill.ink" : "line.strong") color=(sendable ? "ink.on-fill" : "text.primary") transition="background-color 120ms ease, color 120ms ease, border-color 120ms ease" aria-label="Send" testId="send"
+                              row flex=1 min-width=0 gap=6 align-items="center"
+                                text live.model min-width=0 line-clamp=1 overflow-wrap="anywhere" testId="runtime-model"
+                                text "· thinking" flex-shrink=0 white-space="nowrap" aria-hidden=true
+                                text live.thinking flex-shrink=0 white-space="nowrap" testId="runtime-thinking"
+                              button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "transparent") border-width=1 border-style="solid" border-color=(sendable ? "fill.ink" : "line.strong") color=(sendable ? "ink.on-fill" : "text.primary") transition="background-color 120ms ease, color 120ms ease, border-color 120ms ease" aria-label="Send" testId="send"
                                 Icon(kind="up", size=18)
                 if e.name == "activity"
                   // What runs, what waits and what is scheduled, each in plain words; the usage is the list's footer.
@@ -995,14 +1002,14 @@ component App
                                 row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true
                                   Icon(kind=h.kind, size=18)
                                 column flex=1 min-width=0 gap=2 padding-top=6 padding-bottom=6
-                                  row gap=8 align-items="baseline"
-                                    text h.title flex=1 min-width=0 font-weight=500 line-clamp=1 testId=`hit-title-${h.key}`
-                                    row gap=4 font-size=13 color="text.tertiary" flex-shrink=0
-                                      text h.who testId=`hit-who-${h.key}`
-                                      if h.at != 0
-                                        text "·"
-                                        Stamp(at=h.at, day=today, offset=time.utcOffset, dateId=`hit-date-${h.key}`, timeId="", seconds=false)
+                                  // Three lines: the conversation, the found words, then who wrote them and when.
+                                  text h.title font-weight=500 line-clamp=1 testId=`hit-title-${h.key}`
                                   text h.snippet markup="markdown" font-size=13 color="text.secondary" line-clamp=3 overflow-wrap="break-word" testId=`hit-snippet-${h.key}`
+                                  row gap=4 font-size=12 color="text.tertiary"
+                                    text h.who testId=`hit-who-${h.key}`
+                                    if h.at != 0
+                                      text "·"
+                                      Stamp(at=h.at, day=today, offset=time.utcOffset, dateId=`hit-date-${h.key}`, timeId="", seconds=false)
                                 image "symbol:forward-chevron"
                             footer
                               text (searchMore ? "More messages match. Add a word to narrow it." : "") testId="search-more"
@@ -1011,13 +1018,9 @@ component App
           button role="tab" aria-controls="panel-chats" aria-selected=(nav.tab == "chats") press=pick("chats") testId="tab-chats" flex=1
             image "symbol:messages"
             text "Chats"
-          button role="tab" aria-controls="panel-activity" aria-selected=(nav.tab == "activity") press=pick("activity") aria-label=(running.length > 0 ? `Activity, ${running.length} running` : "Activity") testId="tab-activity" flex=1
+          button role="tab" aria-controls="panel-activity" aria-selected=(nav.tab == "activity") press=pick("activity") testId="tab-activity" flex=1
             image "symbol:activity"
             text "Activity"
-            // The badge is the count of running tasks, and absent at zero.
-            if running.length > 0
-              row background-color="fill.ink" border-radius=12 testId="activity-count-badge"
-                text `${running.length}` color="ink.on-fill" font-variant-numeric="tabular-nums"
           button role="tab" rel="search" aria-controls="panel-search" aria-selected=(nav.tab == "search") press=pick("search") testId="tab-search" flex=1
             image "symbol:search"
             text "Search"
@@ -1170,8 +1173,8 @@ component TaskRow
     offset: number
   derive shown = t.blocked != "" ? t.blocked : (t.status == "Queued" ? "Running" : t.status)
   view
-    // One indent rule: a task that waits on another sits one step in (20pt) behind a hairline, whatever its depth.
-    row gap=12 align-items="center" flex=1 min-width=0 padding-left=(t.depth > 0 ? 12 : 0) margin-left=(t.depth > 0 ? 20 : 0) border-left-width=(t.depth > 0 ? 1 : 0) border-left-style="solid" border-left-color="line.strong" testId=`task-${t.id}`
+    // A task whose owner is listed in the same section sits 16pt in per level; any other starts at the edge, so both sections share the glyph column.
+    row gap=12 align-items="center" flex=1 min-width=0 padding-left=(t.level * 16) testId=`task-${t.id}`
       // One column for both glyphs: a spinner while it works, two bars while it waits.
       row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
         if t.group == "waiting" or t.blocked != ""

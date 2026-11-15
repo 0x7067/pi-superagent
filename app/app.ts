@@ -684,6 +684,32 @@ const costFormatter = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 6,
 });
 
+const groupOf = (row: ActivityRow): "running" | "waiting" =>
+  row.sleep !== undefined ||
+  row.status.startsWith("Waiting") ||
+  row.status.startsWith("Pending") ||
+  row.blocked !== ""
+    ? "waiting"
+    : "running";
+
+/**
+ * Each task with its section and how far it nests inside it. The rows come depth first, so a task's owner is the
+ * last earlier row one step less deep. A task whose owner is listed in the other section starts at the edge.
+ */
+const levelled = (
+  rows: readonly ActivityRow[],
+): { row: ActivityRow; group: "running" | "waiting"; level: number }[] => {
+  const owners: { group: string; level: number }[] = [];
+  return rows.map((row) => {
+    const group = groupOf(row);
+    const owner = row.depth > 0 ? owners[row.depth - 1] : undefined;
+    const level = owner?.group === group ? Math.min(owner.level + 1, 2) : 0;
+    owners.length = row.depth;
+    owners[row.depth] = { group, level };
+    return { row, group, level };
+  });
+};
+
 /** The runtime information of a conversation, as the React client's ConversationDetails words it. */
 const detailsOf = (
   active: ConversationSnapshot | undefined,
@@ -973,18 +999,13 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     activityLoaded: activity.loaded,
     activityCount: activity.count,
     activityCountLabel: activity.countLabel,
-    activityTasks: activity.rows.map((row) => ({
+    activityTasks: levelled(activity.rows).map(({ row, group, level }) => ({
       id: row.id,
       depth: row.depth,
+      level,
       kind: row.kind,
       status: plainStatus(row),
-      group:
-        row.sleep !== undefined ||
-        row.status.startsWith("Waiting") ||
-        row.status.startsWith("Pending") ||
-        row.blocked !== ""
-          ? "waiting"
-          : "running",
+      group,
       wakeAt: row.sleep?.until ?? 0,
       blocked: reasonOf(row.blocked),
       conversationId: row.conversationId,
