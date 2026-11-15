@@ -3,7 +3,7 @@
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
-import { buildActivity } from "./shared/client/activity-tree.ts";
+import { buildActivity, type ActivityRow } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
 import {
   initialSessionState,
@@ -29,9 +29,12 @@ import { normalizeUsername } from "./shared/identity.ts";
 import {
   MAX_ENTRY_PAGE,
   MAX_PROMPT_CHARACTERS,
+  MAX_SEARCH_TERM_CHARACTERS,
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
   type ClientCommand,
+  type ConversationSummary,
+  type SearchMatch,
   type WorkItemSummary,
 } from "./shared/protocol.ts";
 import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
@@ -58,6 +61,8 @@ type Runtime = {
   windows: Map<number, TranscriptWindow>;
   /** Pages asked for and not yet answered, by request ID. */
   pages: Map<string, PendingPage>;
+  /** Searches asked for and not yet answered, by request ID. */
+  searches: Map<string, { term: string; settle: (found: Found) => void }>;
   outbox: CommandOutbox;
   socket: StreamSocket | undefined;
   /** The attempt whose socket is current; frames of an older one are ignored. */
@@ -209,6 +214,7 @@ const newRuntime = (conversation: number, username: string): Runtime => ({
   views: new Map(),
   windows: new Map(),
   pages: new Map(),
+  searches: new Map(),
   outbox: new CommandOutbox(),
   socket: undefined,
   generation: 0,
@@ -316,6 +322,17 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     const view = runtime.views.get(parsed.conversationId);
     if (view !== undefined)
       showView(runtime, parsed.conversationId, applyImmutable(view, parsed.ops));
+    return;
+  }
+  if (parsed.type === "command.result" && parsed.command === "session.search") {
+    const asked = runtime.searches.get(parsed.requestId);
+    runtime.searches.delete(parsed.requestId);
+    if (asked === undefined) return;
+    asked.settle(
+      parsed.ok
+        ? foundOf(runtime, asked.term, parsed.matches ?? [], parsed.truncated === true)
+        : { term: asked.term, error: parsed.error.message, truncated: false, results: [] },
+    );
     return;
   }
   if (parsed.type === "command.result" && parsed.command === "conversation.entries") {
@@ -426,6 +443,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   queued: [],
   responding: false,
   liveText: "",
+  liveSteps: 0,
   retrying: "",
   compacting: "",
   failure: "",
@@ -477,6 +495,87 @@ const summaryOf = (args: Record<string, unknown>): string => {
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
 
 /**
+ * A report the agent's host wrote into the conversation for the agent to read: "[work item #5 "Title"] ready for
+ * review: …", "[subagent 3 · label] …". No person said it, so it is drawn as a quiet line and never as a bubble.
+ */
+const HOST_REPORT = /^\[((?:work item|subagent|superagent) [^\]\n]{0,200})\]\s*/;
+
+/** The note the host adds for the model at the start of a turn; it tells a person nothing. */
+const TIME_NOTE = /^Current time: \S+\.?$/;
+
+/**
+ * A host report as an event: what it is about, how it ended (`ready`, `failed` or "" for anything else) and what it
+ * says. A work item is named by its title; a pull request ready for review becomes a link that says so.
+ */
+const eventOf = (
+  source: string,
+  said: string,
+): { label: string; tone: "ready" | "failed" | ""; text: string; url: string } => {
+  const item = /^work item (\S+) "(.*)"$/.exec(source);
+  const label = item === null ? source : `${item[2]} · ${item[1]}`;
+  const ready = /^ready for review:\s*(https?:\/\/\S+)$/.exec(said);
+  if (ready !== null) {
+    return { label, tone: "ready", text: "Ready for review", url: ready[1] ?? "" };
+  }
+  const failed = /^failed:\s*/.exec(said);
+  if (failed !== null)
+    return { label, tone: "failed", text: said.slice(failed[0].length), url: "" };
+  return { label, tone: "", text: said, url: "" };
+};
+
+type Found = Result<"searchSession">;
+
+/** A search that can no longer be answered, because the socket that carried it is gone. */
+const failSearches = (runtime: Runtime): void => {
+  for (const { term, settle } of runtime.searches.values()) {
+    settle({ term, error: "The session is not connected", truncated: false, results: [] });
+  }
+  runtime.searches.clear();
+};
+
+/** Markdown's own characters in a message's words, written as themselves. */
+const plainMarkdown = (text: string): string => text.replace(/[\\`*_{}[\]()#+!|<>~&-]/g, "\\$&");
+
+/** A snippet as markdown with the first occurrence of the term in bold. */
+const boldTerm = (snippet: string, term: string): string => {
+  const needle = term.trim().toLowerCase();
+  const index = needle === "" ? -1 : snippet.toLowerCase().indexOf(needle);
+  if (index === -1) return plainMarkdown(snippet);
+  const end = index + needle.length;
+  return `${plainMarkdown(snippet.slice(0, index))}**${plainMarkdown(snippet.slice(index, end))}**${plainMarkdown(snippet.slice(end))}`;
+};
+
+/** The matches as the Search screen lists them: each under the name its conversation has in the list. */
+const foundOf = (
+  runtime: Runtime,
+  term: string,
+  matches: readonly SearchMatch[],
+  truncated: boolean,
+): Found => {
+  const state = runtime.state;
+  const { rows, doneRows } = homeOf(state, itemsByConversation(state.workItems), true);
+  const named = new Map([...rows, ...doneRows].map((row) => [row.id, row]));
+  return {
+    term,
+    error: "",
+    truncated,
+    results: matches.map((match) => {
+      const row = named.get(match.conversationId);
+      const snippet = boldTerm(match.snippet.replace(/\s+/g, " ").trim(), term);
+      return {
+        key: `${match.conversationId}-${match.entryId}`,
+        conversationId: match.conversationId,
+        title: row?.title ?? `Conversation ${match.conversationId}`,
+        kind: row?.kind ?? "chat",
+        who: match.role === "assistant" ? "Agent" : (match.author ?? "Agent's work"),
+        snippet,
+        at: match.at,
+      };
+    }),
+  };
+};
+
+/**
  * The messages the workspace draws, each with the gap right before it (the gap's `after`, else 0). Times go out as
  * instants (`at`): the view tells them on the platform, in the viewer's zone, each at its own offset.
  */
@@ -492,19 +591,38 @@ const messagesOf = (
   });
   const messages: Result<"follow">["entries"] = [];
   let next = 0;
-  let stretch = "";
+  let before = 0;
   for (const row of rows) {
+    // A hidden row leaves a gap before it to the next row that shows, so "Load missing messages" is still offered.
+    if (
+      row.role === "system" &&
+      row.paragraphs.every((paragraph) => TIME_NOTE.test(paragraph.trim()))
+    ) {
+      continue;
+    }
     const gap = gaps[next];
     const gapBefore = gap !== undefined && gap.after < row.id ? gap.after : 0;
     if (gapBefore !== 0) next += 1;
     let paragraphs = [...row.paragraphs];
     let author = "";
+    let role: string = row.role;
+    let label = row.label;
+    let detail = row.detail;
+    let url = "";
     if (row.role === "user" && paragraphs[0] !== undefined) {
       const spoken = SPEAKER.exec(paragraphs[0]);
+      const reported = spoken === null ? HOST_REPORT.exec(paragraphs[0]) : null;
       if (spoken !== null) {
         author = spoken[1] ?? "";
         paragraphs[0] = paragraphs[0].slice(spoken[0].length);
         paragraphs = paragraphs.filter((paragraph) => paragraph !== "");
+      } else if (reported !== null) {
+        role = "note";
+        const event = eventOf(reported[1] ?? "", paragraphs[0].slice(reported[0].length));
+        label = event.label;
+        detail = event.tone;
+        url = event.url;
+        paragraphs = [event.text, ...paragraphs.slice(1)].filter((paragraph) => paragraph !== "");
       }
     }
     const relays: string[] = [];
@@ -531,23 +649,24 @@ const messagesOf = (
     }
     const running = tools.some(({ status }) => status === "running" || status === "waiting");
     const noun = tools.length === 1 ? "tool" : "tools";
-    const stretchKey = `${row.role}|${author}|${Math.floor(row.at / 60000)}`;
-    const showTime = row.at !== 0 && stretchKey !== stretch;
-    if (paragraphs.length > 0) stretch = stretchKey;
+    // The time of the message shown before this one: a divider is drawn when it was long ago or on another day.
+    const prevAt = before;
+    if (row.at !== 0) before = row.at;
     messages.push({
       id: row.id,
-      role: row.role,
-      label: row.label,
-      detail: row.detail,
+      role,
+      label,
+      detail,
       text: row.text,
       paragraphs,
       author,
-      mine: row.role === "user" && (author === "" || author === who),
+      mine: role === "user" && (author === "" || author === who),
       tools,
       relays,
       toolsLabel: tools.length === 0 ? "" : `${running ? "Using" : "Used"} ${tools.length} ${noun}`,
       at: row.at,
-      showTime,
+      prevAt,
+      url,
       timeIso: row.timeIso,
       canFork: row.canFork,
       diagnostics: [...row.diagnostics],
@@ -616,9 +735,10 @@ const kindOf = (item: WorkItemSummary): string =>
 const phraseOf = (item: WorkItemSummary): string => {
   const issue = item.issue === undefined ? "" : `Issue #${item.issue}`;
   if (item.status === "closed") return issue === "" ? "Closed" : `${issue} · closed`;
+  // What waits for a person is said once, by its card under Needs you; the row names the state plainly.
   if (item.prReady === true && item.status !== "needs-human")
-    return `${pullRequestOf(item)[0]!.toUpperCase()}${pullRequestOf(item).slice(1)} is ready for review`;
-  if (item.status === "needs-human") return "Waiting for your answer";
+    return `${pullRequestOf(item)[0]!.toUpperCase()}${pullRequestOf(item).slice(1)}`;
+  if (item.status === "needs-human") return issue === "" ? "Asked a question" : issue;
   if (item.held === true) return "Paused until you write again";
   const word =
     item.status === "running"
@@ -646,7 +766,7 @@ const rankOf = (item: WorkItemSummary): number =>
 const markOf = (item: WorkItemSummary): string => {
   const rank = rankOf(item);
   return rank === 0
-    ? "waiting"
+    ? ""
     : rank === 1
       ? "failed"
       : rank === 3
@@ -662,12 +782,16 @@ const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
   return entry === undefined ? "" : firstLine(entry.text.replace(/\s+/g, " "), 90);
 };
 
+/** A conversation that is neither the main chat nor work: a fork says what it came from, any other its number. */
+const chatTitle = ({ id, parent }: ConversationSummary): string =>
+  parent === undefined ? `Conversation ${id}` : `Fork of conversation ${parent.conversationId}`;
+
 /** The conversation's list of the home: the main chat, the chats that are not work, then work items by who needs whom. */
 const homeOf = (
   state: SessionState,
   items: Map<number, WorkItemSummary>,
+  withWaiting = false,
 ): { rows: Row[]; doneRows: Row[] } => {
-  const waitingProposal = proposalsOf(state.workItems).length > 0;
   const rows: Row[] = [];
   const done: Row[] = [];
   const chats = state.conversations.filter(
@@ -682,17 +806,15 @@ const homeOf = (
       id: main.id,
       kind: "chat",
       title: "Main chat",
-      phrase: waitingProposal
-        ? "A proposal waits for your go-ahead"
-        : lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository",
-      mark: waitingProposal ? "waiting" : "",
+      phrase: lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository",
+      mark: "",
     });
   }
   for (const conversation of chats) {
     rows.push({
       id: conversation.id,
       kind: "chat",
-      title: conversationLabel(conversation, undefined, true),
+      title: chatTitle(conversation),
       phrase: lastSaid(state.snapshots[conversation.id]),
       mark: "",
     });
@@ -708,6 +830,8 @@ const homeOf = (
       phrase: phraseOf(item),
       mark: markOf(item),
     };
+    // A work item that waits for a person has its card under Needs you; it is said once, so the list leaves it out.
+    if (waitsForPerson(item) && !withWaiting) continue;
     (rankOf(item) === 5 ? done : rows).push(row);
   }
   return { rows, doneRows: done };
@@ -808,7 +932,9 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
           ? "Main chat"
           : activeSummary === undefined
             ? "Conversation"
-            : conversationLabel(activeSummary, undefined, true),
+            : activeSummary.owner === undefined
+              ? chatTitle(activeSummary)
+              : conversationLabel(activeSummary, undefined, true),
     ...detailsOf(active),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
@@ -826,6 +952,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     })),
     responding: active?.live != null,
     liveText: active?.live?.text ?? "",
+    liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
     retrying: active?.live?.retry?.error ?? "",
     compacting: compactionLabel(active?.compactions ?? []),
     failure:
@@ -850,15 +977,17 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       id: row.id,
       depth: row.depth,
       kind: row.kind,
-      status: row.sleep === undefined ? row.status : "Sleeping until",
-      group: row.sleep !== undefined || row.status.startsWith("Waiting") ? "waiting" : "running",
+      status: plainStatus(row),
+      group:
+        row.sleep !== undefined ||
+        row.status.startsWith("Waiting") ||
+        row.status.startsWith("Pending") ||
+        row.blocked !== ""
+          ? "waiting"
+          : "running",
       wakeAt: row.sleep?.until ?? 0,
-      after: row.sleep === undefined ? "" : ` · ${row.sleep.phase}`,
-      blocked: row.blocked,
+      blocked: reasonOf(row.blocked),
       conversationId: row.conversationId,
-      owner: row.owner === undefined ? "" : ` · Started by task #${row.owner}`,
-      background: row.background,
-      aborting: row.aborting,
       owns: [...row.owns],
     })),
     scheduled: state.scheduled.map((each) => ({
@@ -868,6 +997,25 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       cadence: cadenceOf(each.every),
     })),
   };
+};
+
+/** "#5", "#5 and #6", "#5, #6 and #7". */
+const joined = (ids: readonly string[]): string =>
+  ids.length < 2 ? (ids[0] ?? "") : `${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`;
+
+/** Why a task cannot run, as a sentence that starts in capitals: "No installed task definition". */
+const reasonOf = (blocked: string): string => {
+  const reason = blocked.replace(/^Blocked · /, "");
+  return `${reason.slice(0, 1).toUpperCase()}${reason.slice(1)}`;
+};
+
+/** A task's state as one plain status: what it does now, with none of the engine's phases or policies. */
+const plainStatus = (row: ActivityRow): string => {
+  if (row.sleep !== undefined) return "Sleeping until";
+  if (row.aborting || row.status.startsWith("Finishing")) return "Stopping";
+  const waiting = /^Waiting for ([^·]+?)(?: ·|$)/.exec(row.status);
+  if (waiting?.[1] !== undefined) return `Waiting for ${joined(waiting[1].split(", "))}`;
+  return row.status.startsWith("Pending") ? "Queued" : "Running";
 };
 
 /** The error of a location that names no conversation the server could be asked for. */
@@ -903,6 +1051,9 @@ const follow = (
         current.socket = socket;
         current.open = true;
         current.lost = false;
+        // A socket that opens is a working connection again: what ended the last one is over.
+        current.terminal = false;
+        current.failureMessage = DEFAULT_FAILURE;
         current.conversationOpened = false;
         dispatch(current, { type: "connection", status: "connected" });
         dispatch(current, { type: "clear-error" });
@@ -916,6 +1067,7 @@ const follow = (
       if (event.type === "close" || event.type === "error") {
         current.open = false;
         current.pages.clear();
+        failSearches(current);
         if (event.type === "close" && terminalProtocolClose(event.code ?? 0)) {
           current.terminal = true;
           const reason = event.reason ?? "";
@@ -1078,6 +1230,23 @@ const sources: Sources = {
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   createToken: () => createToken(),
+  // The session's conversations searched for a term: the answer arrives on the socket, under this request's ID.
+  searchSession: ([id, term]) => {
+    const runtime = runtimes.get(id);
+    const failed = (error: string): Found => ({ term, error, truncated: false, results: [] });
+    if (runtime === undefined) return failed("The session is not connected");
+    // What is searched is what the result names: the term without its outer spaces, at the length the server takes.
+    const asked = term.trim().slice(0, MAX_SEARCH_TERM_CHARACTERS);
+    if (asked === "") return failed("");
+    // Only the latest search is waited for.
+    failSearches(runtime);
+    const requestId = crypto.randomUUID();
+    return new Promise<Found>((settle) => {
+      const sent = sendFrame(runtime, { type: "session.search", requestId, term: asked });
+      if (sent) runtime.searches.set(requestId, { term: asked, settle });
+      else settle(failed(runtime.state.error ?? "The session is not connected"));
+    });
+  },
 };
 
 export const answer: Answer = (source, args, store, storage, native) =>

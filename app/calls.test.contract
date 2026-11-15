@@ -56,13 +56,12 @@ test "a failed call names its tool and its error in red without opening anything
   reload
   clock settle
   clock until state live.entries.4.id == 8 within 15000
-  expect text "failed-name-5-0" == "deploy"
-  expect text "failed-reason-5-0" == "Deploy refused"
-  expect tree missing "tool-5-0"
-  expect tree missing "failed-5-1"
-  expect tree missing "failed-3-0"
+  expect text "tool-name-5-0" == "deploy"
+  expect text "tool-status-5-0" == "Failed"
+  expect text "tool-out-5-0-0" == "Deploy refused"
+  expect tree missing "tool-5-1"
+  expect tree missing "tool-3-0"
   tap "fold-5"
-  expect tree missing "failed-5-0"
   expect text "tool-name-5-0" == "deploy"
   expect text "tool-status-5-0" == "Failed"
   expect text "tool-out-5-0-0" == "Deploy refused"
@@ -177,8 +176,8 @@ test "a message the relay tool refused shows as a failed tool with its error, no
   clock until state live.entries.length == 4 within 15000
   expect state live.entries.3.relays.length == 0
   expect tree missing "relay-6-0"
-  expect text "failed-name-6-0" == "subagent_message"
-  expect text "failed-reason-6-0" == "No running subagent named gone"
+  expect text "tool-name-6-0" == "subagent_message"
+  expect text "tool-out-6-0-0" == "No running subagent named gone"
 
 test "every kind of entry carries its label and its words, with blank lines splitting paragraphs"
   at "/chat/1"
@@ -213,9 +212,15 @@ test "an entry's time is that of its first message, and an entry with none shows
   clock until state live.entries.8.id == 10 within 15000
   expect state live.entries.0.timeIso == "2023-11-14T22:15:20.000Z"
   expect state live.entries.2.timeIso == "2023-11-14T22:17:20.000Z"
+  expect tree has "divider-2"
+  expect tree missing "time-2"
+  tap "text-2-0"
   expect tree has "time-2"
+  tap "text-4-0"
   expect tree has "time-4"
+  expect tree missing "time-2"
   expect state live.entries.5.timeIso == ""
+  expect tree missing "divider-7"
   expect tree missing "time-7"
   expect tree missing "time-8"
 
@@ -232,3 +237,21 @@ test "only a user's and an assistant's entries can be forked from"
   expect state live.entries.4.canFork == false
   expect state live.entries.5.canFork == false
   expect state live.entries.8.canFork == true
+
+test "a report from the agent's own work is a quiet line, and the model's time note is not shown"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-notes"}
+  reload
+  clock settle
+  clock until state live.entries.length == 5 within 15000
+  expect tree missing "message-3"
+  expect text "note-source-5" == "Free the runner's disk · #12"
+  expect state live.entries.2.detail == "ready"
+  expect state live.entries.2.paragraphs.0 == "Ready for review"
+  expect state live.entries.2.url == "https://github.com/acme/web/pull/35"
+  expect text "text-5-0" == "Ready for review"
+  expect text "note-source-7" == "README lacks a usage line · #5"
+  expect text "text-7-0" == "git push failed: Push rejected because it was not a simple fast-forward."
+  expect state live.entries.2.mine == false
+  expect tree missing "author-5"
+  expect text "text-2-0" == "Is the disk fix in?"

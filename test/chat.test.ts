@@ -339,6 +339,67 @@ describe("chat application", () => {
     socket.close(1000, "test complete");
   });
 
+  it("answers a person's search with the messages that contain the term, and refuses an empty one", async () => {
+    const sessionId = uniqueName("person-search");
+    await configureOfflineModel(sessionId);
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "search-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    type Result = {
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      matches?: { conversationId: number; role: string; snippet: string; at: number }[];
+      truncated?: boolean;
+      error?: { code: string };
+    };
+    const resultOf = (requestId: string) =>
+      messages.nextMatching<Result>(
+        (message) => message.type === "command.result" && message.requestId === requestId,
+      );
+
+    socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: "search-prompt",
+        conversationId: 1,
+        content: "Remember the word Aubergine",
+      }),
+    );
+    await resultOf("search-prompt");
+
+    socket.send(JSON.stringify({ type: "session.search", requestId: "find", term: "aubergine" }));
+    const found = await resultOf("find");
+    expect(found.ok).toBe(true);
+    expect(found.truncated).toBeUndefined();
+    expect(
+      found.matches?.map(({ conversationId, role }) => ({ conversationId, role })),
+    ).toContainEqual({ conversationId: 1, role: "user" });
+    expect(found.matches?.every(({ snippet }) => /aubergine/i.test(snippet))).toBe(true);
+    // The person's name is told apart from their words.
+    const asked = found.matches?.find(({ role }) => role === "user") as
+      | { author?: string; snippet: string }
+      | undefined;
+    expect(asked?.author).toBe("Alice");
+    expect(asked?.snippet).toBe("Remember the word Aubergine");
+    // Each match carries the time the message was written, for the line under its name.
+    expect(found.matches?.every(({ at }) => typeof at === "number" && at > 0)).toBe(true);
+
+    socket.send(JSON.stringify({ type: "session.search", requestId: "none", term: "zucchini" }));
+    expect((await resultOf("none")).matches).toEqual([]);
+
+    socket.send(JSON.stringify({ type: "session.search", requestId: "blank", term: "  " }));
+    // An invalid command is answered by an error frame, and the socket is closed.
+    const refused = await messages.nextMatching<Result>((message) => message.type === "error");
+    expect(refused.error?.code).toBe("invalid_command");
+  });
+
   it("deduplicates a retried prompt by request ID", async () => {
     const sessionId = uniqueName("retried-prompt");
     await configureOfflineModel(sessionId);
@@ -537,9 +598,13 @@ describe("chat application", () => {
     const sessionId = uniqueName("session-list-old");
     await env.SESSION_INDEX.getByName("index").touch("an-earlier-chat", 1_000, "An old chat");
 
+    // A row for the repository's session made before it was named by its repository.
+    await env.SESSION_INDEX.getByName("index").touch("repo", 1_000, "GitHub work on somewhere");
+
     const response = await fetchSession(sessionId, "https://example.com/api/sessions");
-    const { sessions } = await response.json<{ sessions: Array<{ id: string }> }>();
+    const { sessions } = await response.json<{ sessions: Array<{ id: string; title: string }> }>();
     expect(sessions.map(({ id }) => id)).toEqual(["repo"]);
+    expect(sessions[0]?.title).toBe(repoOf(sessionId));
   });
 
   it("lists no session while no repository is served", async () => {

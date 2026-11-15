@@ -80,12 +80,14 @@ describe("conversation search", () => {
             entryId: question.answer,
             role: "assistant",
             snippet: "Postgres with one database per tenant.",
+            at: expect.any(Number),
           },
           {
             conversationId: root.id,
             entryId: question.entry,
             role: "user",
             snippet: "Which DATABASE should we use?",
+            at: expect.any(Number),
           },
         ],
       });
@@ -171,18 +173,21 @@ describe("history search subagent", () => {
           entryId: rootDecision.answer,
           role: "assistant",
           snippet: "Decision: Postgres, one database per tenant.",
+          at: expect.any(Number),
         },
         {
           conversationId: asking.id,
           entryId: localDecision.answer,
           role: "assistant",
           snippet: "Postgres replicas should stay regional.",
+          at: expect.any(Number),
         },
         {
           conversationId: asking.id,
           entryId: localDecision.entry,
           role: "user",
           snippet: "Keep the Postgres replicas regional.",
+          at: expect.any(Number),
         },
       ]);
 

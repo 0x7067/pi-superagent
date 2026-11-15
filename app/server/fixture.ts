@@ -186,6 +186,7 @@ const sockets = new Set<Socket>();
 const send = (socket: Socket, value: unknown): void => socket.send(JSON.stringify(value));
 
 /** A conversation's view as a socket sends it on connect or when the conversation is opened. */
+let sendStage = 0;
 const view = (socket: Socket, conversationId: number): unknown => {
   let entries: unknown[] =
     conversationId === 2
@@ -317,6 +318,32 @@ const view = (socket: Socket, conversationId: number): unknown => {
       }),
     ];
   }
+  if (socket.data.id === "s-notes" && conversationId === 1) {
+    // What no person said: the time note the host adds for the model, and a report from a work item's worker.
+    entries = [
+      user(2, 1, "[kim]\nIs the disk fix in?"),
+      {
+        id: 3,
+        conversationId: 1,
+        kind: "pi.system",
+        model: [
+          { role: "system", content: "Current time: 2023-11-14T22:16Z.", timestamp: stamp(3) },
+        ],
+      },
+      assistant(4, 1, "The worker is on it."),
+      user(
+        5,
+        1,
+        '[work item #12 "Free the runner\'s disk"] ready for review: https://github.com/acme/web/pull/35',
+      ),
+      assistant(6, 1, "Pull request #35 is ready for your review."),
+      user(
+        7,
+        1,
+        '[work item #5 "README lacks a usage line"] failed: git push failed: Push rejected because it was not a simple fast-forward.',
+      ),
+    ];
+  }
   if (socket.data.id === "s-shot" && conversationId === 1) {
     // The sketch's main chat: a person's question, a failed tool, a relay to a worker, a teammate, then a proposal.
     entries = [
@@ -410,6 +437,21 @@ const view = (socket: Socket, conversationId: number): unknown => {
         { id: 9, mode: "write", content: "context only" },
       ],
     };
+  }
+  // s-send stages one sent message: 1 queued behind a run, 2 started with no text yet, 3 streaming, 4 committed.
+  if (socket.data.id === "s-send" && conversationId === 1 && sendStage > 0) {
+    const run = { taskId: 5, inputs: [2], turns: 0 };
+    if (sendStage === 1) {
+      docs["pi.live"] = { run, generation: { attempt: 1, message: message("") } };
+      docs["pi.inbox"] = { items: [{ id: 7, mode: "followUp", content: "Hello there" }] };
+    } else {
+      entries = [...entries, user(4, 1, "Hello there")];
+      if (sendStage === 2)
+        docs["pi.live"] = { run, generation: { attempt: 1, message: message("") } };
+      if (sendStage === 3)
+        docs["pi.live"] = { run, generation: { attempt: 1, message: message("Looking into it") } };
+      if (sendStage === 4) entries = [...entries, assistant(5, 1, "Looking into it. All good.")];
+    }
   }
   let before: number | undefined;
   if (socket.data.id === "s-history" && conversationId === 1) {
@@ -695,6 +737,41 @@ const handle = (socket: Socket, raw: string): void => {
   if (mode.deaf) return;
   received.set(command.type, (received.get(command.type) ?? 0) + 1);
   const result = { type: "command.result", command: command.type, requestId: command.requestId };
+  if (command.type === "session.search") {
+    // "disk" is found twice, "many" in more messages than are listed, "broken" fails, anything else is in no message.
+    const term = String(command.term).toLowerCase();
+    if (term === "broken") {
+      send(socket, { ...result, ok: false, error: { code: "failed", message: "Search failed" } });
+    } else {
+      const matches =
+        term === "disk" || term === "many"
+          ? [
+              {
+                conversationId: 1,
+                entryId: 2,
+                role: "user",
+                author: "kim",
+                snippet: "Is the disk fix in?",
+                at: 1_700_000_000_000,
+              },
+              {
+                conversationId: 2,
+                entryId: 4,
+                role: "assistant",
+                snippet: "…free the runner's disk before the export…",
+                at: 1_699_900_000_000,
+              },
+            ]
+          : [];
+      send(socket, {
+        ...result,
+        ok: true,
+        matches,
+        ...(term === "many" ? { truncated: true } : {}),
+      });
+    }
+    return;
+  }
   if (command.type === "conversation.entries") {
     // A page of the stored entries 2 to 21 in the range asked for, as many as the limit allows.
     const from = Math.max(2, command.minEntryId ?? 2);
@@ -739,6 +816,12 @@ const handle = (socket: Socket, raw: string): void => {
       return;
     }
     lastPrompt = `${command.conversationId}/${command.content}`;
+    if (socket.data.id === "s-send") {
+      sendStage = 1;
+      send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
+      send(socket, { ...result, ok: true, submissionId: 1 });
+      return;
+    }
     socket.data.next += 1;
     append(
       socket,
@@ -775,6 +858,7 @@ const server = Bun.serve<Data>({
             if (body.reset === true) {
               Object.assign(mode, defaults);
               lastTyping = undefined;
+              sendStage = 0;
               usernames.clear();
               received.clear();
               lastPrompt = undefined;
@@ -803,6 +887,14 @@ const server = Bun.serve<Data>({
       return request.json().then((body: { usernames: string[] }) => {
         for (const socket of sockets)
           send(socket, { type: "presence.typing", conversationId: 1, usernames: body.usernames });
+        return json({ ok: true });
+      });
+    }
+    if (url.pathname === "/test/stage" && request.method === "POST") {
+      return request.json().then((body: { n: number }) => {
+        sendStage = body.n;
+        for (const socket of sockets)
+          send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
         return json({ ok: true });
       });
     }

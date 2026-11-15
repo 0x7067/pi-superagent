@@ -8,10 +8,18 @@ test "a message's time is told in the viewer's zone, at that instant's own offse
   reload
   clock settle
   clock until state live.entries.2.id == 4 within 15000
+  expect text "divider-time-2" == "1:00 PM"
+  expect text "divider-date-2" == "Nov 4, 2023"
+  expect text "divider-time-3" == "2:15 PM"
+  expect tree missing "divider-date-3"
+  expect tree missing "time-2"
+  tap "bubble-2"
   expect text "time-2" == "1:00 PM"
   expect text "date-2" == "Nov 4, 2023"
+  tap "prose-3"
   expect text "time-3" == "2:15 PM"
   expect tree missing "date-3"
+  expect tree missing "time-2"
 
 test "a message made after the app launched is of today once the clock passes midnight"
   time-zone "UTC"
@@ -22,10 +30,12 @@ test "a message made after the app launched is of today once the clock passes mi
   reload
   clock settle
   clock until state live.entries.2.id == 4 within 15000
-  expect text "date-4" == "Nov 15, 2023"
+  expect text "divider-date-4" == "Nov 15, 2023"
   clock +1200000
+  expect text "divider-time-4" == "12:10 AM"
+  expect tree missing "divider-date-4"
+  tap "bubble-4"
   expect text "time-4" == "12:10 AM"
-  expect tree missing "date-4"
 
 test "a sleeping task's wake time is told in the viewer's zone"
   time-zone "America/Los_Angeles"
@@ -36,9 +46,11 @@ test "a sleeping task's wake time is told in the viewer's zone"
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "activity-toggle-chat"
+  tap "chat-back"
+  clock settle
+  tap "tab-activity"
   clock settle
   expect text "task-status-3" == "Sleeping until"
-  expect text "task-wake-date-3" == "11/14/23"
-  expect text "task-wake-3" == "3:13:20 PM"
-  expect text "task-wake-after-3" == " · backoff"
+  // The wake-up is today in the viewer's zone, so no date comes before the time.
+  expect tree missing "task-wake-date-3"
+  expect text "task-wake-3" == "3:13 PM"

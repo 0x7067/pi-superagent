@@ -55,21 +55,74 @@ One chat per repository, and what waits for a person comes first. Everything els
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation.
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
-  pull request #35"). It is absent when nothing waits.
+  pull request #35"). It is absent when nothing waits. The header carries the count above one ("Needs you · 12"); four
+  cards show, and a row ("Show 8 more") opens the rest in a region that scrolls. A waiting thing is said once: its
+  conversation is not listed again under Conversations (the main chat always is). The one orange on the screen is the dot
+  beside "Needs you".
 - Conversations follow, ordered by who needs the person, then what is running, then paused. Finished ones fold into
   "Done" with a count.
-- A decision is pinned above the composer as a question with one filled action and one plain one. Nothing runs until
-  the person presses the filled one.
-- Activity is a sheet on the phone and a panel on wide screens: running tasks as a tree of who started whom, then
-  waiting, then scheduled. Tokens and cost appear at its bottom and in no other place.
+- A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title with the sub
+  line under it, and the buttons, one filled and one plain. On a phone the sub line has its own full-width line and the
+  buttons sit in a row below it, right-aligned; on a wide window title and sub stack at the left with the buttons at the
+  right. Nothing runs until the person presses the
+  filled one. "Not now" shrinks the box to one line (52pt) in 160ms and fades in "Put off. It stays under Needs you."
+  with Undo (a text button with a 44pt target); a thin bar along the line's foot runs out over the 4 seconds Undo
+  lasts, then the line collapses to nothing in 160ms (the decision stays under Needs you). "Start" collapses the box
+  the same way at once. The transcript's end follows the box's height frame by frame, so nothing jumps.
+- Search finds the messages of the repository's conversations that contain a term; a found message opens its
+  conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
+  the snippet and the right-hand label is who wrote it, then when. On the phone a floating glass bar holds two tabs,
+  Chats and Activity (both panels stay mounted, so each keeps its scroll), with Search as a round button beside it, over an opaque strip so nothing reads through the glass; on
+  wide windows Search is the first row of the sidebar and shows as selected while it is open, and Activity is one
+  button in the conversation's header.
+- A lost connection is a glass strip with a 44-point Retry that floats and moves nothing: above the bar on the phone's
+  home (over the space the list keeps clear), under the header elsewhere. Connecting says nothing. While the first
+  snapshot loads, the home shows a header and as many card-height placeholders as the last visit had cards (kept on the
+  device; none on a quiet day, so nothing jumps) and three row placeholders at the real 52-point pitch.
+- Under the list sits a footer row outside the Conversations: "Connect another device" with a chevron and the caption
+  "Creates a token to paste into the app". The phone's tab bar marks the selected tab with a pill behind it, ink colour
+  and weight 600.
+- Activity rows use Home's 52-point row and 32-point tile; a task that waits on another sits one 20-point step in behind
+  a hairline, whatever its depth, and the spinner and pause glyphs share one column.
+- One format for every instant: the time alone for today, otherwise the date and the time ("Nov 14, 2026 10:15 PM").
+  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every pushed screen has
+  the same 60-point header and the same 44-point glass back circle (on the phone the route says `navigationBar="none"`, so the platform draws no second bar or "Back" beside it); the Activity tab titles the header "Activity" and
+  drops the "+".
+- What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
+  title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
+  line in red with the x), and the time note the host adds for the model is not shown.
+- Activity is the phone's second tab and a panel on wide screens: running tasks as a tree of who started whom, then
+  waiting, then scheduled, each with at most one plain status line, shown only when its group heading does not already say it ("Queued",
+  "Sleeping until 11:13 PM", "Waiting for #5 and #6"). A blocked task's reason replaces its status ("Blocked: task
+  migration failed") beside a 16-point pause glyph in the spinner's slot. Nesting is 16 points a level, two levels at
+  most. There is no count line: the tab's badge carries it. Red is for what failed. Tokens and cost appear at its bottom and in no other place.
 
 ### Transcript
 
 - The agent writes plain prose with no name and no box. People are bubbles: the person on the right, teammates on
   the left under their name.
-- Machine work folds to one line ("Used 4 tools"). A failure names the tool and the error in red, with a mark,
-  without opening anything. Open, the line is a timeline: each step with its command and the first line of its
-  output. A duration appears only when the Worker reports a real one.
+- Time is a centred divider before the first message and wherever more than ten minutes passed or the day changed
+  (the date only when it is not today). A tap on a message shows its exact time and "Branch from here" under it, a second tap
+  hides them (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a
+  message never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
+- A chat opens at its end: the transcript stays invisible until the first scroll to the end has run, then fades in.
+  A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line
+  with a spinner until there is text, then the text alone, so committing changes nothing. A queued message is a sent
+  bubble at 60% opacity, labelled "Queued" for assistive technology only. It sits after the last committed message
+  and above the reply being written, the slot it commits to, so only its opacity changes.
+- The space under the last message equals the measured height of what floats (decision and composer), in every state.
+- The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
+  square outline, and the bar takes a ring while the textarea itself holds focus (its own focus state, not one shared
+  with other fields). Send fills the moment there is text. The foot reads "<model> · thinking <level>" in mono 13pt.
+- The header (with the work item's chips under it) is glass over the transcript: the scroller runs behind it with a
+  top inset equal to its measured height, so a scrolled bubble passes under glass and is never cut at an edge. The
+  scroller's scroll padding keeps a revealed row or an opened fold clear of both the header and the composer.
+- What arrives conditionally (the offline strip, the Needs-you block, the work item's chips, a message's row, the
+  decision's box, the transcript's first paint) fades in over 160ms; nothing pops.
+- Machine work folds to one line ("Used 4 tools", a 44pt row on the phone). A failed step stays in place, as the same
+  row, whether the fold is open or not (its output in two lines when folded); opening adds the other steps around
+  it. Opening one at the end of the transcript scrolls its timeline into view. Open, the line is a timeline: each step with its command and the first line of its
+  output, all mono 13pt on one 20pt line rhythm, the status label never wrapping under the command. A duration appears only when the Worker reports a real one.
 - A message handed to a worker is one quiet line ("Messaged worker, Free the runner's disk").
 
 ### Colour
@@ -83,18 +136,20 @@ One chat per repository, and what waits for a person comes first. Everything els
 ### Type
 
 - Interface: Geist, in weights 400, 500 and 600.
-- Code and machine values (commands, output, ids, durations, tokens, cost, model, thinking level): Ioskeley Mono.
-- Six sizes. On the phone, body text is 17 points and nothing is set below 12.
+- Code and machine values (commands, output, ids, durations, tokens, cost): Ioskeley Mono. The composer's model and thinking level are mono 13pt secondary text.
+- Six sizes only: 12, 13, 15, 17, 22, 28. On the phone, body text is 17 points; metadata is 13 and nothing is set below 12.
 
 ### Shape and material
 
-- Four corner radii: small (inline code), medium (rows, code blocks), large (cards, the composer), full (buttons,
-  bubbles' short side).
+- Four corner radii only: 8 (controls, tiles, chips), 12 (cards, the selected row), 20 (sheets, the composer), 999 (pills).
 - One icon stroke width. Conversation icons say what the conversation is: a bubble for the chat, and GitHub's shapes
   for issue, branch and pull request.
 - Glass belongs only to what floats above content: bar buttons, the tab bar, the pinned decision and the composer.
   Content never sits on glass, and glass never sits on glass.
-- Touch targets are at least 44 points on the phone.
+- Touch targets are at least 44 points on the phone and 28 on wide windows. Text-bearing controls set a minimum height,
+  never a fixed one, so large text sizes do not clip.
+- The sign-in has one ink button: "Sign in again" on the web with a lapsed sign-in (the device token below it is a quiet
+  field with a bordered "Save"), "Save token" in the native app. A refused token's message is red above the field.
 
 ## Evidence on Hand
 

@@ -14,7 +14,8 @@ export { WorkspaceProxy } from "@cloudflare/computer";
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
 
-const repoSessionTitle = (repo: string): string => `GitHub work on ${repo}`;
+/** The repository names its session: it is the only one, so the name says which repository this is. */
+const repoSessionTitle = (repo: string): string => repo;
 
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
 
@@ -109,8 +110,10 @@ export default {
       }
       return json(
         {
+          // The title is the repository's name whatever the index stored: a row made before that reads otherwise.
           sessions: sessions.map((session) => ({
             ...session,
+            title: repoSessionTitle(env.GITHUB_REPO),
             url: `/chat/${ROOT_CONVERSATION_ID}`,
           })),
         },

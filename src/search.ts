@@ -12,6 +12,7 @@ import {
   type ToolRegistration,
   UserEntry,
 } from "@earendil-works/pi-durable";
+import type { SearchMatch } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 export const SEARCH_CONVERSATIONS_TOOL_NAME = "search_conversations";
@@ -21,12 +22,10 @@ const PAGE_SIZE = 50;
 const MAX_MATCHES = 20;
 const SNIPPET_RADIUS = 80;
 
-export type ConversationMatch = {
-  readonly conversationId: number;
-  readonly entryId: number;
-  readonly role: "user" | "assistant";
-  readonly snippet: string;
-};
+export type ConversationMatch = SearchMatch;
+
+/** The speaker the Session puts in front of a person's prompt: "[kim]\ncontent". */
+const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
 
 function messageText(message: Message | undefined): string {
   if (message === undefined || message.role === "toolResult") return "";
@@ -56,14 +55,19 @@ function invokesHistorySearch(entry: EntryRecord): boolean {
 function match(entry: EntryRecord, term: string): ConversationMatch | undefined {
   const role = UserEntry.is(entry) ? "user" : AssistantEntry.is(entry) ? "assistant" : undefined;
   if (role === undefined) return undefined;
-  const text = messageText(entry.model?.[0]);
+  const whole = messageText(entry.model?.[0]);
+  // A person's prompt is stored under their name; the name is told apart, so a snippet from deep in the message keeps it.
+  const spoken = role === "user" ? SPEAKER.exec(whole) : null;
+  const text = spoken === null ? whole : whole.slice(spoken[0].length);
   const index = text.toLowerCase().indexOf(term);
   if (index === -1) return undefined;
   return {
     conversationId: entry.conversationId,
     entryId: entry.id,
     role,
+    ...(spoken?.[1] === undefined ? {} : { author: spoken[1] }),
     snippet: snippet(text, index, term.length),
+    at: entry.model?.[0]?.timestamp ?? 0,
   };
 }
 
