@@ -449,7 +449,8 @@ component App
     if routed == ""
       nav = go(nav, "/chat/1")
   action toEnd
-    scrollIntoView("transcript-end", block="end")
+    // At once: an animated scroll would show the transcript travelling to its end while the screen slides in.
+    scrollIntoView("transcript-end", block="end", behavior="instant")
     endedFor = endKey
   action reveal(id: number)
     revealed = revealed == id ? 0 : id
@@ -806,18 +807,18 @@ component App
           if e.name == "chat"
             column navigationKey=`${e.id}` navigationBar=(wide ? "auto" : "none") navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"
               // A pushed route is laid out below the status bar already, so its header adds no top inset of its own.
-              // The header and the work item's chips are glass over the transcript: bubbles pass under them, and the scroller's top inset is their height.
-              header display="flex" align-items="center" gap=8 box-sizing="border-box" min-height=60 padding="0 16px" position="absolute" top=0 left=0 right=0 z-index=1 backgroundMaterial="glass" resize=headResized testId="chat-head"
+              // The header and the work item's chips are the page's own surface, so the transcript ends cleanly at their edge: as glass they let its text smear through behind the title.
+              header display="flex" align-items="center" gap=8 box-sizing="border-box" min-height=44 padding=(wide ? "0 16px" : "0 4px") position="absolute" top=0 left=0 right=0 z-index=1 background-color="surface.page" border-bottom="-exact-hairline solid line.hair" resize=headResized testId="chat-head"
                 if not wide
                   Back(ident="chat-back", go=back)
                 text live.activeTitle role="heading" aria-level=2 flex=1 min-width=0 text-align=(wide ? "left" : "center") font-size=15 font-weight=600 line-clamp=1 testId="conversation-heading"
                 if wide
-                  button press=openActivity buttonStyle="glass" min-height=36 testId="activity-toggle"
+                  button press=openActivity appearance="none" min-height=28 padding="0 10px" border-radius=8 font-size=13 font-weight=500 color="text.secondary" testId="activity-toggle"
                     text (live.activityCount > 0 ? `Activity · ${live.activityCount}` : "Activity")
                 else
                   row width=44 aria-hidden=true
               if live.itemIssue != "" or live.itemPr or live.itemGrant != ""
-                row gap=8 flex-wrap="wrap" align-items="center" position="absolute" top=headH left=0 right=0 z-index=1 backgroundMaterial="glass" padding="0 16px 8px" font-size=15 color="text.secondary" animation="fadein 160ms ease both" resize=chipsResized testId="work-item"
+                row gap=8 flex-wrap="wrap" align-items="center" position="absolute" top=headH left=0 right=0 z-index=1 background-color="surface.page" padding="0 16px 8px" font-size=15 color="text.secondary" animation="fadein 160ms ease both" resize=chipsResized testId="work-item"
                   if live.itemIssue != ""
                     if live.itemIssueUrl != ""
                       link href=live.itemIssueUrl display="flex" align-items="center" gap=6 min-height=(wide ? 36 : 44) padding="0 12px" border-radius=8 background-color="surface.well" testId="item-issue"
@@ -833,7 +834,7 @@ component App
                   if live.itemGrant != ""
                     text live.itemGrant color="text.tertiary" testId="item-grant"
               if lost
-                Strip(label=connectionLabel, top="64px", bottom="auto", retry=retryNow, ident="-chat")
+                Strip(label=connectionLabel, top="52px", bottom="auto", retry=retryNow, ident="-chat")
               scroll id="transcript" testId="transcript" position="absolute" inset=0 padding=`${headH + (chipsOn ? chipsH : 0) + 8}px 16px 0` scroll-padding-top=(headH + (chipsOn ? chipsH : 0) + 8) scroll-padding-bottom=(floatH + 16) opacity=(atEnd or live.error != "" or not live.loaded ? 1 : 0) transition="opacity 160ms ease"
                 column gap=14 width="100%" min-height="100%" max-width="42.5rem" margin="0 auto" justify-content="flex-end"
                   if live.error != ""
@@ -977,7 +978,7 @@ component App
                         Icon(kind="up", size=18)
           if e.name == "search"
             column navigationKey=`${e.id}` navigationBar=(wide ? "auto" : "none") navigationScroll="search-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="search-screen"
-              header display="flex" align-items="center" gap=8 box-sizing="border-box" min-height=60 padding="0 16px"
+              header display="flex" align-items="center" gap=8 box-sizing="border-box" min-height=44 padding=(wide ? "0 16px" : "0 4px")
                 if not wide
                   Back(ident="search-back", go=back)
                 text "Search" role="heading" aria-level=2 flex=1 min-width=0 text-align=(wide ? "left" : "center") font-size=15 font-weight=600 testId="search-heading"
@@ -1015,7 +1016,7 @@ component App
                         text "More messages match. Add a word to narrow it." font-size=13 color="text.tertiary" padding="12px 0" testId="search-more"
           if e.name == "activity"
             column navigationKey=`${e.id}` navigationPresentation="push" navigationScroll="activity-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-panel"
-              header display="flex" align-items="center" gap=8 min-height=60 padding="0 16px"
+              header display="flex" align-items="center" gap=8 min-height=44 padding=(wide ? "0 16px" : "0 4px")
                 text "Activity" role="heading" aria-level=2 flex=1 font-size=15 font-weight=600 testId="activity-heading"
                 button id="back" press=back buttonStyle="glass" min-width=28 min-height=28 aria-label="Close" testId="activity-close"
                   image "symbol:close"
@@ -1092,8 +1093,8 @@ component Back
     ident: string
     go: action
   view
-    button id="back" press=go appearance="none" aria-label="Back" width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" flex-shrink=0 backgroundMaterial="glass" testId=ident
-      Icon(kind="back", size=16)
+    button id="back" press=go appearance="none" aria-label="Back" width=44 height=44 display="flex" align-items="center" justify-content="center" flex-shrink=0 color="text.primary" testId=ident
+      Icon(kind="chevron-left", size=20)
 
 // A card of Needs you before it loads: 61pt, the height of a real one.
 component SkeletonCard
@@ -1312,6 +1313,8 @@ component Icon
       if kind == "issue"
         circle cx=8 cy=8 r=5.6
         circle cx=8 cy=8 r=1.5 fill="currentColor" stroke="none"
+      if kind == "chevron-left"
+        path d="M10 3.5L5.5 8 10 12.5"
       if kind == "chevron-right"
         path d="M6 3.5L10.5 8 6 12.5"
       if kind == "chevron-down"

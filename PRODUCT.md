@@ -86,7 +86,7 @@ One chat per repository, and what waits for a person comes first. Everything els
   a hairline, whatever its depth, and the spinner and pause glyphs share one column.
 - One format for every instant: the time alone for today, otherwise the date and the time ("Nov 14, 2026 10:15 PM").
   The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every pushed screen has
-  the same 60-point header and the same 44-point glass back circle (on the phone the route says `navigationBar="none"`, so the platform draws no second bar or "Back" beside it); the Activity tab titles the header "Activity" and
+  the same slim 44-point header and the same plain chevron in a 44-point target (on the phone the route says `navigationBar="none"`, so the platform draws no second bar or "Back" beside it); the Activity tab titles the header "Activity" and
   drops the "+".
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
@@ -114,9 +114,8 @@ One chat per repository, and what waits for a person comes first. Everything els
 - The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
   square outline, and the bar takes a ring while the textarea itself holds focus (its own focus state, not one shared
   with other fields). Send fills the moment there is text. The foot reads "<model> · thinking <level>" in mono 13pt.
-- The header (with the work item's chips under it) is glass over the transcript: the scroller runs behind it with a
-  top inset equal to its measured height, so a scrolled bubble passes under glass and is never cut at an edge. The
-  scroller's scroll padding keeps a revealed row or an opened fold clear of both the header and the composer.
+- The header (with the work item's chips under it) is the page's own solid surface with a hairline: the transcript
+  ends cleanly at its edge. A chat opens already at its end, with no travelling scroll.
 - What arrives conditionally (the offline strip, the Needs-you block, the work item's chips, a message's row, the
   decision's box, the transcript's first paint) fades in over 160ms; nothing pops.
 - Machine work folds to one line ("Used 4 tools", a 44pt row on the phone). A failed step stays in place, as the same
