@@ -46,7 +46,7 @@ test "a sleeping task's wake time is told in the viewer's zone"
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "chat-back"
+  back
   clock settle
   tap "tab-activity"
   clock settle

@@ -9,7 +9,7 @@ test "the app opens on the repository: its name, then its main chat, and nothing
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
   expect text "row-title-1" == "Main chat"
   expect tree missing "attention"
   expect tree missing "token-screen"
@@ -69,11 +69,11 @@ test "a refused request asks for a device token and keeps the one entered"
   type "token-input" "pst_fixture"
   tap "token-save"
   clock data
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
   reload
   clock settle
   clock data
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
   expect state token == "pst_fixture"
   clock until state live.status == "live" within 15000
   request POST "/test/mode" {"auth": false}
@@ -151,22 +151,22 @@ test "offline disables sending, and reconnecting restores it"
   expect text "text-3-0" == "Hello, I am here."
   request POST "/test/mode" {"reset": true}
 
-test "the offline strip has a Retry that reconnects at once, and it is gone when the socket is back"
+test "the offline row has a Retry that reconnects at once, and it is gone when the socket is back"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  expect tree missing "strip-chat"
+  expect tree missing "connection-row-chat"
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
-  expect tree has "strip-chat"
+  expect tree has "connection-row-chat"
   expect tree has "connection-retry-chat"
   request POST "/test/mode" {"offline": false}
   tap "connection-retry-chat"
   clock +1
   clock until state live.status == "live" within 15000
-  expect tree missing "strip-chat"
+  expect tree missing "connection-row-chat"
   request POST "/test/mode" {"reset": true}
 
 test "a server that stays down is tried again at a growing pace, up to a ceiling, and the pace starts over once a socket has stayed up"
@@ -280,7 +280,7 @@ test "a device token is created on the home and shown once"
   tap "create-token"
   clock data
   expect text "device-token" == "pst_minted_1"
-  expect text "device-token-hint" == "Paste this into the app. It expires in 90 days."
+  expect text "device-caption" == "Paste this into the app. It expires in 90 days."
   expect tree missing "token-error"
   reload
   clock settle
@@ -588,7 +588,8 @@ test "the phone's bar marks the selected tab, and Connect another device is a ro
   expect state tab == "activity"
   tap "tab-chats"
   expect state tab == "chats"
-  expect text "create-token" == "Connect another deviceCreates a token to paste into the app"
+  expect text "create-token" == "Connect another device"
+  expect text "device-caption" == "Creates a token to paste into the app"
 
 test "finished work items fold under Done with a count, until opened"
   at "/"
@@ -618,6 +619,7 @@ test "what waits for a person is one sentence each, starting with a verb"
   expect text "attention-heading" == "Needs you · 4"
   expect tree missing "needs-more"
   expect text "need-text-p-17" == "Start \"Rate limit\"?"
+  expect tree has "need-dot-p-17"
   expect text "need-sub-p-17" == "Main chat · proposed from issue #17"
   expect text "need-text-p-s-1" == "Start \"Slack idea\"?"
   expect text "need-sub-p-s-1" == "Main chat · proposed from Slack"
@@ -794,12 +796,11 @@ test "the composer tells the model and thinking level; tokens and cost are in Ac
   expect text "runtime-model" == "Provider default"
   expect text "runtime-thinking" == "off"
   // The Activity tab is the only place the usage is drawn; it is not on the home's first tab.
-  tap "chat-back"
+  back
   clock settle
   tap "tab-activity"
   clock settle
-  expect text "runtime-tokens" == "0 tokens"
-  expect text "runtime-cost" == "$0.00"
+  expect text "runtime-usage" == "This conversation: 0 tokens, $0.00"
 
 test "the active work item's detail line links its issue and pull request and tells its grant"
   at "/chat/2"
@@ -845,14 +846,13 @@ test "the activity sheet opens from the bar, counts the tasks and closes"
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "chat-back"
+  back
   clock settle
   tap "tab-activity"
   clock settle
-  expect state onActivity == true
+  expect state tab == "activity"
   expect text "activity-title" == "Activity"
-  expect tree missing "new-conversation"
-  expect text "activity-count-badge" == "9"
+  expect tree missing "activity-count-badge"
   expect tree missing "activity-count"
   expect tree has "tab-chats"
   tap "tab-chats"
@@ -891,7 +891,7 @@ test "the activity sheet groups running tasks as a tree by owner, then waiting, 
   expect state live.activityTasks.4.group == "waiting"
   expect state live.activityTasks.6.group == "waiting"
   expect state live.activityTasks.7.group == "waiting"
-  tap "chat-back"
+  back
   clock settle
   tap "tab-activity"
   clock settle
@@ -907,7 +907,7 @@ test "every task shows its kind, id, state, blocked reason, conversation, owner,
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "chat-back"
+  back
   clock settle
   tap "tab-activity"
   clock settle
@@ -924,7 +924,7 @@ test "every task shows its kind, id, state, blocked reason, conversation, owner,
   expect text "task-blocked-5" == "No installed task definition"
   expect text "task-blocked-7" == "Task definition too old"
   expect text "task-blocked-8" == "Task migration failed"
-  expect text "task-conversation-2" == "kind-2"
+  expect text "task-kind-2" == "kind-2"
   expect tree missing "task-owner-2"
   expect tree missing "task-background-2"
   expect tree missing "task-aborting-5"
@@ -937,7 +937,7 @@ test "scheduled tasks are listed in Activity, with when they run next and how of
   reload
   clock settle
   clock until state live.scheduled.length == 2 within 15000
-  tap "chat-back"
+  back
   clock settle
   tap "tab-activity"
   clock settle
@@ -955,13 +955,13 @@ test "scheduled tasks are listed in Activity, with when they run next and how of
   clock until state live.scheduled.length == 2 within 15000
   expect tree has "scheduled-sch2"
 
-test "a conversation link in Activity opens that conversation, and Back returns to the Activity tab"
+test "a conversation link in Activity opens that conversation in the Chats tab, and the Activity tab is where it was left"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "chat-back"
+  back
   clock settle
   tap "tab-activity"
   clock settle
@@ -971,11 +971,15 @@ test "a conversation link in Activity opens that conversation, and Back returns 
   clock until state live.active == 2 within 15000
   request GET "/test/opened/2"
   clock settle
-  expect tree missing "activity-panel"
+  expect state tab == "chats"
   expect state routed == "2"
-  tap "chat-back"
+  back
   clock settle
-  expect state onActivity == true
+  expect state tab == "chats"
+  expect tree has "repo-name"
+  tap "tab-activity"
+  clock settle
+  expect state tab == "activity"
   tap "task-conversation-8"
   clock +1
   clock +1
@@ -988,7 +992,7 @@ test "an activity update to no tasks shows that none are active; no graph yet sh
   reload
   clock settle
   clock until state live.activityCount == 9 within 15000
-  tap "chat-back"
+  back
   clock settle
   tap "tab-activity"
   clock settle
@@ -996,7 +1000,7 @@ test "an activity update to no tasks shows that none are active; no graph yet sh
   expect tree missing "activity-empty"
   request POST "/test/activity" {"tasks": "none"}
   clock until state live.activityCount == 0 within 15000
-  expect text "activity-count-badge" == ""
+  expect tree missing "activity-count-badge"
   expect text "activity-empty" == "No active tasks"
   request POST "/test/activity" {"tasks": "graph"}
   clock until state live.activityCount == 9 within 15000
@@ -1008,12 +1012,12 @@ test "the activity sheet says it is loading while the session has sent no graph"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "chat-back"
+  back
   clock settle
   tap "tab-activity"
   clock settle
   expect text "activity-loading" == "Loading activity…"
-  expect text "activity-count-badge" == ""
+  expect tree missing "activity-count-badge"
 
 test "a wide window shows the conversations beside the open one, on the main chat to begin with"
   at "/"
@@ -1129,7 +1133,7 @@ test "an Access redirect on the sessions request says the sign-in could not be c
   reload
   clock settle
   clock data
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
   expect tree missing "signin-hint"
 
 test "a failed sessions request says so and can be tried again"
@@ -1144,16 +1148,15 @@ test "a failed sessions request says so and can be tried again"
   tap "list-retry"
   clock data
   expect tree missing "list-error"
-  expect text "repo-name" == "acme/web"
+  expect text "repo-name" == "web"
 
-test "with more waiting items than a phone screen holds, the list scrolls by itself and the conversations and the device token stay in reach"
+test "with more waiting items than a phone screen holds, the rest opens from one row and the conversations and the device token stay in reach"
   at "/"
   size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-many"}
   reload
   clock settle
   clock until state live.needs.length == 12 within 15000
-  expect tree has "attention-scroll"
   expect text "need-text-p-40" == "Start \"Proposal 40\"?"
   expect text "attention-heading" == "Needs you · 12"
   expect text "needs-more" == "Show 8 more"
@@ -1166,19 +1169,20 @@ test "with more waiting items than a phone screen holds, the list scrolls by its
   clock data
   expect text "device-token" == "pst_minted_1"
 
-test "on a phone the bar opens Search, a search lists the messages that contain the term, and one opens its conversation"
+test "the Search tab holds the search field, a search lists the messages that contain the term, and one opens its conversation"
   at "/"
   size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
   reload
   clock settle
   clock until state live.rows.length == 3 within 15000
-  expect tree has "home-bar"
-  expect tree has "tab-chats"
-  tap "search-open"
+  tap "tab-search"
   clock +1
   clock +1
+  expect state tab == "search"
+  expect text "search-heading" == "Search"
   expect tree has "search-screen"
+  expect tree missing "hit-1-2"
   expect tree missing "search-empty"
   type "search-input" "disk"
   clock +300
@@ -1190,11 +1194,12 @@ test "on a phone the bar opens Search, a search lists the messages that contain 
   expect text "hit-title-2-4" == "Free the runner's disk"
   expect text "hit-who-2-4" == "Agent"
   expect text "hit-date-2-4" == "Nov 13, 2023"
-  expect tree missing "search-more"
+  expect text "search-more" == ""
   tap "hit-2-4"
   clock +1
   clock +1
   clock until state live.active == 2 within 15000
+  expect state tab == "chats"
   expect text "conversation-heading" == "Free the runner's disk"
 
 test "a search that finds nothing says so, one with more matches than listed says that, and a failed one shows its error"
@@ -1204,7 +1209,7 @@ test "a search that finds nothing says so, one with more matches than listed say
   reload
   clock settle
   clock until state live.rows.length == 3 within 15000
-  tap "search-open"
+  tap "tab-search"
   clock +1
   clock +1
   type "search-input" "zucchini"
@@ -1222,7 +1227,7 @@ test "a search that finds nothing says so, one with more matches than listed say
   expect text "search-error" == "Search failed"
   expect tree missing "hit-1-2"
 
-test "on a phone Activity opens from the bar"
+test "the tab bar switches between Chats, Activity and Search, and each tab shows its own heading"
   at "/"
   size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
@@ -1231,16 +1236,29 @@ test "on a phone Activity opens from the bar"
   clock until state live.rows.length == 3 within 15000
   tap "tab-activity"
   clock +1
-  expect state onActivity == true
-  expect tree has "activity-title"
-  expect tree missing "repo-name"
-  expect tree missing "activity-panel"
-  expect tree has "tab-chats"
-  expect tree has "home-bar"
+  expect state tab == "activity"
+  expect text "activity-title" == "Activity"
+  expect text "tab-activity" == "Activity"
+  tap "tab-search"
+  clock +1
+  expect state tab == "search"
+  expect text "search-heading" == "Search"
   tap "tab-chats"
   clock +1
+  expect state tab == "chats"
+  expect text "repo-name" == "web"
+  // A tab keeps its stack: the chat opened in Chats is still there after a visit to Activity.
+  tap "conversation-1"
+  clock +1
+  clock +1
+  clock until state live.active == 1 within 15000
+  expect state routed == "1"
+  back
+  clock settle
+  expect state routed == ""
+  expect tree has "tabs"
 
-test "on a wide window Search is a row of the sidebar and the phone's bar is absent"
+test "on a wide window the same three tabs lead, and the open conversation stays open across a visit to another tab"
   at "/"
   size 1200x800
   request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
@@ -1249,13 +1267,23 @@ test "on a wide window Search is a row of the sidebar and the phone's bar is abs
   clock until state live.status == "live" within 15000
   clock +1
   clock settle
-  expect tree missing "home-bar"
-  expect tree has "activity-toggle"
-  tap "search-open"
+  expect state routed == "1"
+  expect tree has "tabs"
+  tap "tab-search"
   clock +1
   clock +1
+  expect state tab == "search"
   expect tree has "search-screen"
-  expect tree missing "search-back"
+  tap "tab-activity"
+  clock +1
+  expect state tab == "activity"
+  expect text "activity-title" == "Activity"
+  tap "tab-chats"
+  clock +1
+  clock settle
+  expect state tab == "chats"
+  expect state routed == "1"
+  expect tree has "composer"
 
 test "a message sent shows queued behind a run, then a quiet Thinking line, then its text alone, then commits in place"
   at "/chat/1"
@@ -1328,4 +1356,117 @@ test "on a phone the decision shows its title, its sub line and both buttons, an
   clock settle
   expect state isGone == true
   expect state boxH == 0
+  request POST "/test/mode" {"reset": true}
+
+test "the Activity tab carries no badge, whatever runs"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.activityCount == 9 within 15000
+  expect state running.length == 2
+  expect tree missing "activity-count-badge"
+  expect text "tab-activity" == "Activity"
+  request POST "/test/mode" {"reset": true}
+
+test "a task is indented only under an owner listed in its own section, two levels at most"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.activityCount == 9 within 15000
+  // 1 runs; 2 and 3 wait on it from the other section, so they start at the edge; 4 is under 3, 5 and 6 under 4.
+  expect state live.activityTasks.0.level == 0
+  expect state live.activityTasks.1.level == 0
+  expect state live.activityTasks.2.level == 0
+  expect state live.activityTasks.3.level == 1
+  expect state live.activityTasks.4.level == 2
+  expect state live.activityTasks.5.level == 2
+  expect state live.activityTasks.6.level == 2
+  expect state live.activityTasks.8.level == 0
+  request POST "/test/mode" {"reset": true}
+
+test "the composer's foot names a long model and its thinking level"
+  at "/chat/2"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.active == 2 within 15000
+  expect text "runtime-model" == "openrouter/deepseek/deepseek-v4.1-flash-1017"
+  expect text "runtime-thinking" == "high"
+  expect tree has "send"
+  request POST "/test/mode" {"reset": true}
+
+test "the Chats title is the repository's name without its owner on a phone"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "repo-name" == "web"
+  request POST "/test/mode" {"reset": true}
+
+test "the Chats title is the repository's full name on a wide window"
+  at "/"
+  size 1200x800
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "repo-name" == "acme/web"
+  request POST "/test/mode" {"reset": true}
+
+test "on a wide window pressing the Chats tab again keeps the open conversation"
+  at "/"
+  size 1200x800
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock settle
+  expect state routed == "1"
+  tap "tab-activity"
+  clock +1
+  tap "tab-chats"
+  clock +1
+  tap "tab-chats"
+  clock +1
+  expect state tab == "chats"
+  expect state routed == "1"
+  expect tree has "composer"
+  request POST "/test/mode" {"reset": true}
+
+test "a lost connection is the first row of the visible tab's list, with a Retry that reconnects, and it goes when the socket is back"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect tree missing "connection-row"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  expect text "connection" == "Offline. Reconnecting…"
+  expect tree has "connection-retry"
+  tap "tab-activity"
+  clock +1
+  expect text "connection-activity" == "Offline. Reconnecting…"
+  tap "tab-search"
+  clock +1
+  expect text "connection-search" == "Offline. Reconnecting…"
+  tap "tab-activity"
+  clock +1
+  request POST "/test/mode" {"offline": false}
+  tap "connection-retry-activity"
+  clock +1
+  clock until state live.status == "live" within 15000
+  expect tree missing "connection-row-activity"
+  tap "tab-chats"
+  clock +1
+  expect tree missing "connection-row"
   request POST "/test/mode" {"reset": true}
