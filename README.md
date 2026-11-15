@@ -190,8 +190,10 @@ CLOUDFLARE_ACCOUNT_ID=<id> NIMBUS_JWT_SECRET=<hex> nimbus/deploy.sh   # sandbox 
 pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Worker and its web app
 ```
 
-Every push to `main` deploys the agent Worker through `.github/workflows/deploy.yml`, with the repository secret
-`CLOUDFLARE_API_TOKEN`. Secrets and the Nimbus Worker still go up by hand.
+Every push to `main` deploys the agent Worker through `.github/workflows/deploy.yml` once CI passes, with the
+repository secret `CLOUDFLARE_API_TOKEN`. It ships the web app CI built for that commit and builds the sandbox image
+only when `sandbox/` changed: `scripts/pin-sandbox-image.mjs` tags the image with the directory's git tree hash and
+points the deploy at the pushed image by digest. Secrets and the Nimbus Worker still go up by hand.
 
 `nimbus/deploy.sh` prints `NIMBUS_RUNTIME_CATALOG_SHA256`; set it in `nimbus/wrangler.jsonc` and deploy that Worker
 again.

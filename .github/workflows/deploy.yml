@@ -1,24 +1,33 @@
 name: deploy
 
-# Every push to main deploys the agent Worker. The Nimbus sandbox Worker (nimbus/) still deploys by hand.
+# Deploys the agent Worker after CI passes on a push to main, with the web app CI built for it. The Nimbus sandbox
+# Worker (nimbus/) still deploys by hand. To deploy again, re-run this workflow's run.
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: deploy-main
   cancel-in-progress: false
 
 jobs:
   deploy:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: 84ae5df2f38a0c49e03729133b1ba2aa
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
       # pnpm/action-setup v6.1.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       # actions/setup-node v7.1.0
@@ -26,34 +35,16 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      # oven-sh/setup-bun v2: Exact, which builds the web app in app/, runs on Bun.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
       - run: pnpm install --frozen-lockfile
-      # The runner's disk holds the Exact toolchain and the sandbox image build together only with these
-      # preinstalled toolchains, which nothing here uses, removed: without it the image export ran out of space.
-      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/lib/android
-      - id: pin
-        run: echo "sha=$(tr -d '[:space:]' < app/EXACT_COMMIT)" >> "$GITHUB_OUTPUT"
-      # The Exact toolchain that CI's `app` job saves on main. Read only: without it the build sets Exact up from
-      # nothing, which takes about twenty minutes.
-      - uses: actions/cache/restore@v4
+      # The web app, built for this Worker's address by CI's `app` job on the same commit.
+      - uses: actions/download-artifact@v4
         with:
-          path: |
-            .exact
-            !.exact/target/debug/incremental
-            ~/.cargo
-            !~/.cargo/registry/src
-            ~/.rustup
-            !~/.rustup/toolchains/stable-*
-            ~/.cache/ms-playwright
-            ~/.cache/exact
-          key: exact-${{ runner.os }}-${{ steps.pin.outputs.sha }}
-      # Builds the Exact app for this Worker's address (package.json's deploy script names it) and
-      # sandbox/Dockerfile (Docker is on the runner), then deploys with wrangler.jsonc's vars.
-      - run: pnpm run deploy
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: 84ae5df2f38a0c49e03729133b1ba2aa
-          EXACT_FEEDBACK: "0"
+          name: app-dist
+          path: app/dist
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - run: pnpm clean && pnpm exec vite build
+      # Builds and pushes the sandbox image only when sandbox/ changed (Docker is on the runner), and pins the deploy
+      # config to it.
+      - run: node scripts/pin-sandbox-image.mjs
+      - run: node scripts/assert-deploy-target.mjs pi-superagent && pnpm exec wrangler deploy
