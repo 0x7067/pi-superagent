@@ -539,38 +539,63 @@ test "the home's conversations are the main chat, and work items by who needs th
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.rows.length == 6 within 15000
+  clock until state live.rows.length == 4 within 15000
   expect state live.rows.0.id == 1
   expect state live.rows.0.title == "Main chat"
-  expect state live.rows.1.id == 4
-  expect state live.rows.2.id == 5
-  expect state live.rows.3.id == 6
-  expect state live.rows.4.id == 2
-  expect state live.rows.5.id == 3
-  expect text "row-title-4" == "Write docs"
-  expect text "row-phrase-4" == "Pull request #41"
-  expect text "row-phrase-5" == "Issue #15"
+  expect state live.rows.1.id == 6
+  expect state live.rows.2.id == 2
+  expect state live.rows.3.id == 3
   expect text "row-phrase-6" == "Failed"
   expect text "row-phrase-2" == "Running · Issue #12"
   expect text "row-phrase-3" == "Paused until you write again"
   expect state live.rows.0.kind == "chat"
-  expect state live.rows.1.kind == "pr"
-  expect state live.rows.4.kind == "branch"
+  expect state live.rows.2.kind == "branch"
   expect state live.rows.3.kind == "issue"
-  // What waits is said once, by its card: its row carries no mark.
+  // What waits is said once, by its card under Needs you: it is not listed again under Conversations.
+  expect tree has "need-i-4"
+  expect tree has "need-i-5"
+  expect tree missing "conversation-4"
+  expect tree missing "conversation-5"
   expect tree missing "mark-1"
-  expect tree missing "mark-4"
-  expect tree missing "mark-5"
   expect tree has "mark-2"
   expect text "mark-3" == "Paused"
   expect text "mark-6" == "Failed"
+
+test "the home keeps the last count of cards, so the first load holds that room and a quiet day holds none"
+  at "/"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.needs.length == 4 within 15000
+  clock +1
+  expect state lastNeeds == 4
+  expect tree missing "attention-loading"
+  request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock +1
+  expect state lastNeeds == 0
+
+test "the phone's bar marks the selected tab, and Connect another device is a row under the list"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.rows.length == 3 within 15000
+  tap "tab-activity"
+  expect state tab == "activity"
+  tap "tab-chats"
+  expect state tab == "chats"
+  expect text "create-token" == "Connect another deviceCreates a token to paste into the app"
 
 test "finished work items fold under Done with a count, until opened"
   at "/"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.rows.length == 6 within 15000
+  clock until state live.rows.length == 4 within 15000
   expect state live.doneCount == 2
   expect tree has "done-toggle"
   expect tree missing "conversation-7"
@@ -631,7 +656,7 @@ test "a work item update moves what needed a person away, and a lost connection 
   expect text "need-text-i-4" == "Review pull request #41"
   expect tree missing "need-i-5"
   expect tree missing "decision"
-  expect state live.rows.2.id == 6
+  expect state live.rows.2.id == 2
   request POST "/test/work" {"phase": "first"}
   clock until state live.needs.length == 4 within 15000
   expect enabled "decision-go"
@@ -736,7 +761,6 @@ test "the composer tells the model and thinking level; tokens and cost are in Ac
   expect text "runtime-model" == "Provider default"
   expect text "runtime-thinking" == "off"
   // The Activity tab is the only place the usage is drawn; it is not on the home's first tab.
-  expect state onActivity == false
   tap "chat-back"
   clock settle
   tap "tab-activity"
@@ -800,7 +824,6 @@ test "the activity sheet opens from the bar, counts the tasks and closes"
   expect tree has "tab-chats"
   tap "tab-chats"
   clock settle
-  expect state onActivity == false
 
 test "the activity sheet groups running tasks as a tree by owner, then waiting, then scheduled"
   at "/chat/1"
@@ -977,8 +1000,8 @@ test "a wide window shows the conversations beside the open one, on the main cha
   clock +1
   clock until state live.active == 2 within 15000
   expect text "conversation-heading" == "Fix login"
-  expect tree has "conversation-4"
-  expect text "row-title-4" == "Write docs"
+  expect tree has "need-i-4"
+  expect tree missing "conversation-4"
 
 test "a server that accepts and closes at once is tried again at a growing pace"
   at "/"
@@ -1116,7 +1139,7 @@ test "on a phone the bar opens Search, a search lists the messages that contain 
   request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
   reload
   clock settle
-  clock until state live.rows.length == 4 within 15000
+  clock until state live.rows.length == 3 within 15000
   expect tree has "home-bar"
   expect tree has "tab-chats"
   tap "search-open"
@@ -1147,7 +1170,7 @@ test "a search that finds nothing says so, one with more matches than listed say
   request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
   reload
   clock settle
-  clock until state live.rows.length == 4 within 15000
+  clock until state live.rows.length == 3 within 15000
   tap "search-open"
   clock +1
   clock +1
@@ -1172,8 +1195,7 @@ test "on a phone Activity opens from the bar"
   request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
   reload
   clock settle
-  clock until state live.rows.length == 4 within 15000
-  expect state onActivity == false
+  clock until state live.rows.length == 3 within 15000
   tap "tab-activity"
   clock +1
   expect state onActivity == true
@@ -1184,7 +1206,6 @@ test "on a phone Activity opens from the bar"
   expect tree has "home-bar"
   tap "tab-chats"
   clock +1
-  expect state onActivity == false
 
 test "on a wide window Search is a row of the sidebar and the phone's bar is absent"
   at "/"

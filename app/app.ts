@@ -553,7 +553,7 @@ const foundOf = (
   truncated: boolean,
 ): Found => {
   const state = runtime.state;
-  const { rows, doneRows } = homeOf(state, itemsByConversation(state.workItems));
+  const { rows, doneRows } = homeOf(state, itemsByConversation(state.workItems), true);
   const named = new Map([...rows, ...doneRows].map((row) => [row.id, row]));
   return {
     term,
@@ -790,6 +790,7 @@ const chatTitle = ({ id, parent }: ConversationSummary): string =>
 const homeOf = (
   state: SessionState,
   items: Map<number, WorkItemSummary>,
+  withWaiting = false,
 ): { rows: Row[]; doneRows: Row[] } => {
   const rows: Row[] = [];
   const done: Row[] = [];
@@ -829,6 +830,8 @@ const homeOf = (
       phrase: phraseOf(item),
       mark: markOf(item),
     };
+    // A work item that waits for a person has its card under Needs you; it is said once, so the list leaves it out.
+    if (waitsForPerson(item) && !withWaiting) continue;
     (rankOf(item) === 5 ? done : rows).push(row);
   }
   return { rows, doneRows: done };

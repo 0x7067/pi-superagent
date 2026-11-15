@@ -57,7 +57,8 @@ One chat per repository, and what waits for a person comes first. Everything els
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
   pull request #35"). It is absent when nothing waits. The header carries the count above one ("Needs you · 12"); four
   cards show, and a row ("Show 8 more") opens the rest in a region that scrolls. A waiting thing is said once: its
-  conversation's row carries no dot and no "waits" phrase, only its plain state ("Pull request #35").
+  conversation is not listed again under Conversations (the main chat always is). The one orange on the screen is the dot
+  beside "Needs you".
 - Conversations follow, ordered by who needs the person, then what is running, then paused. Finished ones fold into
   "Done" with a count.
 - A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title with the sub
@@ -74,8 +75,13 @@ One chat per repository, and what waits for a person comes first. Everything els
   button in the conversation's header.
 - A lost connection is a glass strip with a 44-point Retry that floats and moves nothing: above the bar on the phone's
   home (over the space the list keeps clear), under the header elsewhere. Connecting says nothing. While the first
-  snapshot loads, the home shows a header, two card-height placeholders and three row placeholders, so the
-  Conversations header stays where it will be.
+  snapshot loads, the home shows a header and as many card-height placeholders as the last visit had cards (kept on the
+  device; none on a quiet day, so nothing jumps) and three row placeholders at the real 52-point pitch.
+- Under the list sits a footer row outside the Conversations: "Connect another device" with a chevron and the caption
+  "Creates a token to paste into the app". The phone's tab bar marks the selected tab with a pill behind it, ink colour
+  and weight 600.
+- Activity rows use Home's 52-point row and 32-point tile; a task that waits on another sits one 20-point step in behind
+  a hairline, whatever its depth, and the spinner and pause glyphs share one column.
 - One format for every instant: the time alone for today, otherwise a short date and the time ("Nov 14, 10:15 PM"), with
   the year only when it is not this year's. Dividers, Activity, Search and the reveal use it. Every pushed screen has
   the same 60-point header and the same 44-point glass back circle (on the phone the route says `navigationBar="none"`, so the platform draws no second bar or "Back" beside it); the Activity tab titles the header "Activity" and
@@ -121,13 +127,12 @@ One chat per repository, and what waits for a person comes first. Everything els
 ### Type
 
 - Interface: Geist, in weights 400, 500 and 600.
-- Code and machine values (commands, output, ids, durations, tokens, cost): Ioskeley Mono. The composer's model and thinking level are plain 12pt secondary text.
-- Six sizes. On the phone, body text is 17 points and nothing is set below 12.
+- Code and machine values (commands, output, ids, durations, tokens, cost): Ioskeley Mono. The composer's model and thinking level are plain 13pt secondary text.
+- Six sizes only: 12, 13, 15, 17, 22, 28. On the phone, body text is 17 points; metadata is 13 and nothing is set below 12.
 
 ### Shape and material
 
-- Four corner radii: small (inline code), medium (rows, code blocks), large (cards, the composer), full (buttons,
-  bubbles' short side).
+- Four corner radii only: 8 (controls, tiles, chips), 12 (cards, the selected row), 20 (sheets, the composer), 999 (pills).
 - One icon stroke width. Conversation icons say what the conversation is: a bubble for the chat, and GitHub's shapes
   for issue, branch and pull request.
 - Glass belongs only to what floats above content: bar buttons, the tab bar, the pinned decision and the composer.
