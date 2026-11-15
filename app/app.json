@@ -32,7 +32,7 @@
       "ios": "0"
     }
   },
-  "env": ["AGENT_URL", "AGENT_SOCKET_URL"],
+  "env": ["AGENT_URL", "AGENT_SOCKET_URL", "APP_BUILD"],
   "commands": {
     "server": ["bun", "server/fixture.ts"]
   },

@@ -2209,6 +2209,9 @@ export function createRepositoryExtension(options: {
           "names what will be made. When they answer a worker's question or want running work changed, pass " +
           "their words on with work_item_message. When they want work stopped, use work_item_drop. Act only on " +
           "what a person in this chat asked; never start or stop work on your own.\n" +
+          "- Work that needs the repository's files or history is a work item, or a look of your own with " +
+          "repository_file and work_item_changes. A subagent has no access to the repository, so never give it " +
+          "such work.\n" +
           "- Speak only when a person must act or can use a result.",
         { tag: false },
       ),

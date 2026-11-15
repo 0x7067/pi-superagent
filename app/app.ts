@@ -43,6 +43,8 @@ import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts"
 // by scripts/exact-build.mjs, because a grant is read at build time and cannot compute one from the other.
 const AGENT: string = import.meta.env.AGENT_URL ?? "";
 const SOCKET: string = import.meta.env.AGENT_SOCKET_URL ?? "";
+// The build this client is, as scripts/exact-build.mjs named it (the commit); a build made another way says so.
+const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
 export const grants = `net.fetch ${AGENT}\nnet.websocket ${SOCKET}`;
 
 /** A `conversation.entries` command waiting for its result: the earlier page or the gap it fills. */
@@ -61,6 +63,10 @@ type Runtime = {
   windows: Map<number, TranscriptWindow>;
   /** Pages asked for and not yet answered, by request ID. */
   pages: Map<string, PendingPage>;
+  /** Failures of this client to tell the Worker of: held until a socket is open, each told once. */
+  reports: ClientReport[];
+  /** What was already reported, so a failure that repeats is told once. */
+  reported: Set<string>;
   /** Searches asked for and not yet answered, by request ID. */
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
   outbox: CommandOutbox;
@@ -214,6 +220,8 @@ const newRuntime = (conversation: number, username: string): Runtime => ({
   views: new Map(),
   windows: new Map(),
   pages: new Map(),
+  reports: [],
+  reported: new Set(),
   searches: new Map(),
   outbox: new CommandOutbox(),
   socket: undefined,
@@ -247,6 +255,71 @@ const showView = (runtime: Runtime, conversationId: number, view: ConversationVi
     view: windowOf(runtime, conversationId).merge(view),
   });
 };
+
+type ClientReport = Extract<ClientCommand, { type: "client.report" }>;
+
+/** The most a client tells in one visit: a failure that loops must not flood the log. */
+const MAX_REPORTS = 10;
+
+/** Sends what is held, when a socket is open to carry it. */
+const flushReports = (runtime: Runtime): void => {
+  if (runtime.socket === undefined || !runtime.open) return;
+  for (const report of runtime.reports.splice(0)) runtime.socket.send(JSON.stringify(report));
+};
+
+/**
+ * Tells the Worker of a failure of this client, once per distinct failure: the Worker cannot see a browser's error
+ * or a screen that stayed blank, and its log is where such a thing is looked for.
+ */
+const report = (
+  runtime: Runtime,
+  kind: ClientReport["kind"],
+  message: string,
+  detail: string,
+  route: string,
+): void => {
+  const key = `${kind}|${message}`;
+  if (runtime.reported.has(key) || runtime.reported.size >= MAX_REPORTS) return;
+  runtime.reported.add(key);
+  runtime.reports.push({ type: "client.report", kind, message, detail, build: BUILD, route });
+  flushReports(runtime);
+};
+
+const here = (): string => {
+  const location = (globalThis as { location?: { pathname?: string } }).location;
+  return location?.pathname ?? "";
+};
+
+// An error nothing caught, and a promise nothing handled: a browser tells its window, and the app tells the Worker.
+const listen = (
+  globalThis as { addEventListener?: (type: string, listener: (event: unknown) => void) => void }
+).addEventListener;
+if (typeof listen === "function") {
+  const told = (event: unknown): void => {
+    const runtime = runtimes.values().next().value;
+    if (runtime === undefined) return;
+    const { message, error, reason, filename, lineno } = event as {
+      message?: unknown;
+      error?: unknown;
+      reason?: unknown;
+      filename?: unknown;
+      lineno?: unknown;
+    };
+    const cause = error ?? reason;
+    const said =
+      typeof message === "string" && message !== ""
+        ? message
+        : cause instanceof Error
+          ? cause.message
+          : String(cause ?? "unknown error");
+    const stack = cause instanceof Error ? (cause.stack ?? "") : "";
+    const at =
+      typeof filename === "string" && filename !== "" ? `${filename}:${String(lineno)}` : "";
+    report(runtime, "error", said, [at, stack].filter((part) => part !== "").join("\n"), here());
+  };
+  listen.call(globalThis, "error", told);
+  listen.call(globalThis, "unhandledrejection", told);
+}
 
 const sendFrame = (runtime: Runtime, command: ClientCommand): boolean => {
   const socket = runtime.socket;
@@ -1072,6 +1145,7 @@ const follow = (
         current.socket = socket;
         current.open = true;
         current.lost = false;
+        flushReports(current);
         // A socket that opens is a working connection again: what ended the last one is over.
         current.terminal = false;
         current.failureMessage = DEFAULT_FAILURE;
@@ -1251,6 +1325,13 @@ const sources: Sources = {
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   createToken: () => createToken(),
+  // The screen tells of a failure only it can see, such as a loaded conversation whose transcript stayed hidden.
+  reportFailure: ([id, kind, message, route]) => {
+    const runtime = runtimes.get(id);
+    if (runtime !== undefined && kind === "hidden-transcript")
+      report(runtime, kind, message, "", route);
+    return ack(true);
+  },
   // The session's conversations searched for a term: the answer arrives on the socket, under this request's ID.
   searchSession: ([id, term]) => {
     const runtime = runtimes.get(id);

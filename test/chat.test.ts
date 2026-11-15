@@ -20,7 +20,13 @@ import { alarmOnceSettled } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
-import { MAX_CLIENT_FRAME_CHARACTERS, queuedInputs } from "../src/protocol.ts";
+import {
+  InvalidClientCommand,
+  MAX_CLIENT_FRAME_CHARACTERS,
+  MAX_CLIENT_REPORT,
+  parseClientCommand,
+  queuedInputs,
+} from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
 import { sessionTitle } from "../src/session-index.ts";
@@ -336,6 +342,54 @@ describe("chat application", () => {
 
     // Whatever the submit path armed, `onWake` deletes the alarm once nothing can run.
     expect(await alarmOnceSettled(stub, null)).toBeNull();
+    socket.close(1000, "test complete");
+  });
+
+  it("takes a client's report of its own failure without an answer, cut to its limits, and refuses an unknown kind", async () => {
+    const report = (over: Record<string, unknown>) =>
+      JSON.stringify({
+        type: "client.report",
+        kind: "error",
+        message: "boom",
+        detail: "at app.js:1",
+        build: "abc1234",
+        route: "/chat/1",
+        ...over,
+      });
+    expect(
+      parseClientCommand(report({ detail: "x".repeat(MAX_CLIENT_REPORT.detail + 50) })),
+    ).toEqual({
+      type: "client.report",
+      kind: "error",
+      message: "boom",
+      detail: "x".repeat(MAX_CLIENT_REPORT.detail),
+      build: "abc1234",
+      route: "/chat/1",
+    });
+    expect(parseClientCommand(report({ kind: "hidden-transcript" }))).toMatchObject({
+      kind: "hidden-transcript",
+    });
+    expect(() => parseClientCommand(report({ kind: "gossip" }))).toThrow(InvalidClientCommand);
+    expect(() => parseClientCommand(report({ message: " " }))).toThrow(InvalidClientCommand);
+
+    // The Session logs it and says nothing back: the next command's result is the next frame of that kind.
+    const sessionId = uniqueName("client-report");
+    await configureOfflineModel(sessionId);
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "report-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    socket.send(report({}));
+    socket.send(JSON.stringify({ type: "session.search", requestId: "after", term: "nothing" }));
+    const next = await messages.nextMatching<{ type: string; requestId?: string; ok?: boolean }>(
+      (message) => message.type === "command.result" || message.type === "error",
+    );
+    expect(next).toMatchObject({ type: "command.result", requestId: "after", ok: true });
     socket.close(1000, "test complete");
   });
 

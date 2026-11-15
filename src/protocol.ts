@@ -155,7 +155,26 @@ export interface SearchMatch {
   readonly at: number;
 }
 
+/** What a client may report about its own failure, and how long each part may be. */
+export const CLIENT_REPORT_KINDS = ["error", "hidden-transcript"] as const;
+export type ClientReportKind = (typeof CLIENT_REPORT_KINDS)[number];
+export const MAX_CLIENT_REPORT = { message: 500, detail: 4000, build: 80, route: 200 } as const;
+
 export type ClientCommand =
+  | {
+      /**
+       * The client tells of a failure of its own, so that it is in the Worker's log: an uncaught error, or a loaded
+       * conversation whose transcript stayed hidden. It asks for nothing and gets no answer.
+       */
+      readonly type: "client.report";
+      readonly kind: ClientReportKind;
+      readonly message: string;
+      readonly detail: string;
+      /** The build the client runs, as its build named it. */
+      readonly build: string;
+      /** Where in the app it happened: the location's path. */
+      readonly route: string;
+    }
   | {
       readonly type: "presence.typing";
       readonly conversationId: number;
@@ -198,7 +217,7 @@ export type ClientCommand =
       readonly requestId: string;
       readonly term: string;
     };
-export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing">;
+export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing" | "client.report">;
 
 export type CommandResult =
   | {
@@ -530,6 +549,28 @@ export function parseClientCommand(message: string): ClientCommand {
       type: value.type,
       conversationId: requireId(value.conversationId, "conversationId"),
       typing: value.typing,
+    };
+  }
+
+  if (value.type === "client.report") {
+    const text = (name: keyof typeof MAX_CLIENT_REPORT): string => {
+      const part = value[name];
+      if (typeof part !== "string") throw new InvalidClientCommand(`${name} must be a string`);
+      // A report is cut to its limit: a long stack is still a report.
+      return part.slice(0, MAX_CLIENT_REPORT[name]);
+    };
+    const kind = CLIENT_REPORT_KINDS.find((each) => each === value.kind);
+    if (kind === undefined) throw new InvalidClientCommand("kind is not a report kind");
+    if (typeof value.message !== "string" || value.message.trim() === "") {
+      throw new InvalidClientCommand("message must contain text");
+    }
+    return {
+      type: value.type,
+      kind,
+      message: text("message"),
+      detail: text("detail"),
+      build: text("build"),
+      route: text("route"),
     };
   }
 

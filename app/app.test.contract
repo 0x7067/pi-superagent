@@ -1470,3 +1470,19 @@ test "a lost connection is the first row of the visible tab's list, with a Retry
   clock +1
   expect tree missing "connection-row"
   request POST "/test/mode" {"reset": true}
+
+test "a conversation that opens and shows reports no failure to the Worker"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.rows.length == 3 within 15000
+  tap "conversation-1"
+  clock +1
+  clock +1
+  clock settle
+  expect state atEnd == true
+  clock +4000
+  clock settle
+  request GET "/test/received/client.report/0"
