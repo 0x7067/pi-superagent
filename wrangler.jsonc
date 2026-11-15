@@ -70,10 +70,11 @@
       "enabled": true,
     },
   },
-  // The verification copy (see .claude/skills/verify-pi-superagent): `pnpm run deploy:verify` makes the Worker
-  // pi-superagent-verify with its own Durable Objects and its own container application
-  // (pi-superagent-linuxsandbox-verify). Environments inherit no bindings, so every one is repeated; the service
-  // binding only reads the production Nimbus Worker. No Cloudflare Access sits in front of the copy.
+  // Local development and verification (see .claude/skills/verify-pi-superagent): `pnpm dev` runs this environment,
+  // and `pnpm run deploy:verify` deploys it as the Worker pi-superagent-verify with its own Durable Objects and its own
+  // container application (pi-superagent-linuxsandbox-verify). Environments inherit no bindings, so every one is
+  // repeated; the service binding only reads the production Nimbus Worker, remotely when local. No Cloudflare Access,
+  // and its own test repository, so it never answers production's.
   "env": {
     "verify": {
       "containers": [
@@ -90,13 +91,13 @@
           { "name": "SESSION_INDEX", "class_name": "SessionIndex" },
         ],
       },
-      "services": [{ "binding": "NIMBUS", "service": "pi-superagent-nimbus" }],
+      "services": [{ "binding": "NIMBUS", "service": "pi-superagent-nimbus", "remote": true }],
       "vars": {
         "MAIN_MODEL": "deepseek/deepseek-v4.1-flash-1017",
         "WORKER_MODEL": "deepseek/deepseek-v4.1-flash-1017",
         "ACCESS_TEAM_DOMAIN": "",
         "ACCESS_AUD": "",
-        "GITHUB_REPO": "0x7067/pi-superagent-playground",
+        "GITHUB_REPO": "0x7067/pi-superagent-local",
         "GITHUB_BOT_LOGIN": "0x7067-superagent",
       },
       "observability": { "enabled": true },

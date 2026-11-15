@@ -1,7 +1,9 @@
 # Linux sandbox
 
 Needs the test repository from [github-flow.md](github-flow.md) with `sandbox: linux` in `.pi/superagent.yml`, a Go
-package with a failing test, and a failing `node --test` suite.
+package with a failing test, and a failing `node --test` suite (`0x7067/pi-superagent-local` has all three). Locally,
+Docker must give containers FUSE (the README's "Run it locally"); without it `computerd` refuses `ignore` and the
+container never answers its health check.
 
 ```sh
 R=<owner>/<test-repo>; BOT=<bot-login>

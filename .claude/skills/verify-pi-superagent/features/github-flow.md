@@ -1,7 +1,8 @@
 # GitHub mention to pull request
 
-Needs a test repository with `.pi/superagent.yml`, the bot invited with write access, and the webhook pointing at the
-deployed agent Worker (see the README's "Serve a repository").
+Needs a test repository with `.pi/superagent.yml` and the bot invited with write access (see the README's "Serve a
+repository"), and its webhooks reaching the Worker: the forwarder from the skill's local setup, or a repository webhook
+for a deployed copy. Locally the repository is `0x7067/pi-superagent-local`.
 
 ```sh
 R=<owner>/<test-repo>; BOT=<bot-login>
@@ -17,8 +18,9 @@ Pass:
 1. The asking comment carries one eyes reaction from the bot.
 2. The bot's only comment is `✅ PR: <url>`, and the pull request from `superagent/<issue>` is authored by the bot.
 3. A second mention on the same issue ends in `✅ Updated the PR: <same url>` and adds a commit to that pull request.
-4. An unallowed author or a comment without the mention gets nothing: the delivery's response body (repository
-   Settings, Webhooks, Recent Deliveries) says `skipped: …` with the reason.
+4. An unallowed author or a comment without the mention gets nothing: the delivery's response body (the forwarder's
+   output locally; repository Settings, Webhooks, Recent Deliveries on a deployed copy) says `skipped: …` with the
+   reason.
 5. Redelivering a delivery answers `duplicate` and adds no comment.
 6. Closing the issue answers `closed`.
 
