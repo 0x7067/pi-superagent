@@ -632,15 +632,41 @@ describe("session state", () => {
     expect(initial.workItems).toEqual([item]);
 
     const done = { ...item, status: "done", prUrl: "https://github.com/acme/widgets/pull/4" };
+    const proposal = {
+      id: "9",
+      title: "Rate limit",
+      plan: "Add a limiter.",
+      source: { kind: "issue", issue: 9 },
+    };
     const state = sessionReducer(initial, {
       type: "event",
-      event: event({ type: "session.work-items", workItems: [done] }),
+      event: event({ type: "session.work-items", workItems: [done], proposals: [proposal] }),
     });
     expect(state.workItems).toEqual([done]);
+    expect(state.proposals).toEqual([proposal]);
 
     expect(() =>
-      event({ type: "session.work-items", workItems: [{ ...item, status: "paused" }] }),
+      event({
+        type: "session.work-items",
+        workItems: [{ ...item, status: "paused" }],
+        proposals: [],
+      }),
     ).toThrow("Work item is invalid");
+    // A proposal is not a work item: the old status is refused, and a proposal says where it came from.
+    expect(() =>
+      event({
+        type: "session.work-items",
+        workItems: [{ ...item, status: "proposed" }],
+        proposals: [],
+      }),
+    ).toThrow("Work item is invalid");
+    expect(() =>
+      event({
+        type: "session.work-items",
+        workItems: [],
+        proposals: [{ ...proposal, source: { kind: "email" } }],
+      }),
+    ).toThrow("Proposal source is invalid");
   });
 
   it("rejects command results without a valid command discriminator", () => {

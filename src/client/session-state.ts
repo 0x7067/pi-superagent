@@ -21,6 +21,7 @@ import {
   type ConnectionStatus,
   type ConversationSummary,
   type ScheduledSummary,
+  type ProposalSummary,
   type WorkItemSummary,
   type QueuedInput,
   type ServerEvent,
@@ -130,6 +131,7 @@ export interface SessionState {
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
   readonly activity?: TaskGraph;
   readonly workItems: readonly WorkItemSummary[];
+  readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
   readonly error?: string;
 }
@@ -148,6 +150,7 @@ export const initialSessionState: SessionState = {
   conversations: [],
   snapshots: {},
   workItems: [],
+  proposals: [],
   scheduled: [],
 };
 
@@ -190,13 +193,14 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         activeConversationId,
         ...(event.session.activity === undefined ? {} : { activity: event.session.activity }),
         workItems: event.session.workItems ?? [],
+        proposals: event.session.proposals ?? [],
         scheduled: event.session.scheduled ?? [],
       };
     }
     case "session.scheduled":
       return { ...state, scheduled: event.scheduled };
     case "session.work-items":
-      return { ...state, workItems: event.workItems };
+      return { ...state, workItems: event.workItems, proposals: event.proposals };
     case "conversation.created": {
       const conversations = [
         ...state.conversations.filter(({ id }) => id !== event.conversation.id),

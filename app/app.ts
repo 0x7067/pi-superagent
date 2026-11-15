@@ -21,7 +21,7 @@ import {
 import {
   conversationLabel,
   itemsByConversation,
-  proposalsOf,
+  proposalOrigin,
   startPrompt,
   workItemDetail,
 } from "./shared/client/work-items.ts";
@@ -34,6 +34,7 @@ import {
   parseServerEventEnvelope,
   type ClientCommand,
   type ConversationSummary,
+  type ProposalSummary,
   type SearchMatch,
   type WorkItemSummary,
   type WorkStage,
@@ -842,8 +843,6 @@ const phraseOf = (item: WorkItemSummary): string => {
     }
     case "answer":
       return issue === "" ? "Asked a question" : issue;
-    case "proposed":
-      return plain("Proposed");
     // The red mark says it failed; the phrase says what starts it again.
     case "failed":
       return "Paused until you write again";
@@ -858,7 +857,6 @@ const phraseOf = (item: WorkItemSummary): string => {
 
 /** Where each stage stands in the list: waiting for a person, failed, queued or running, then folded under Done. */
 const RANK: Readonly<Record<WorkStage, number>> = {
-  proposed: 0,
   answer: 0,
   review: 0,
   failed: 1,
@@ -937,44 +935,49 @@ const homeOf = (
 };
 
 /** What waits for a person, one sentence each, starting with a verb. */
-const needsOf = (items: readonly WorkItemSummary[]): Result<"follow">["needs"] => [
-  ...proposalsOf(items).map((proposal) => ({
+const needsOf = (
+  items: readonly WorkItemSummary[],
+  proposals: readonly ProposalSummary[],
+): Result<"follow">["needs"] => [
+  ...proposals.map((proposal) => ({
     key: `p-${proposal.id}`,
     sentence: `Start "${proposal.title}"?`,
-    sub: `Main chat · proposed from ${proposal.issue === undefined ? "Slack" : `issue #${proposal.issue}`}`,
+    sub: `Main chat · proposed from ${proposalOrigin(proposal)}`,
     conversationId: ROOT_CONVERSATION_ID,
   })),
-  ...items
-    .filter((item) => item.status !== "proposed" && waits(item))
-    .map((item) => ({
-      key: `i-${item.conversationId}`,
-      sentence:
-        workStage(item) === "review" ? `Review ${pullRequestOf(item)}` : `Answer "${item.title}"`,
-      sub:
-        workStage(item) === "review"
-          ? item.title
-          : item.issue === undefined
-            ? "Asked in the chat"
-            : `Issue #${item.issue}`,
-      conversationId: item.conversationId,
-    })),
+  ...items.filter(waits).map((item) => ({
+    key: `i-${item.conversationId}`,
+    sentence:
+      workStage(item) === "review" ? `Review ${pullRequestOf(item)}` : `Answer "${item.title}"`,
+    sub:
+      workStage(item) === "review"
+        ? item.title
+        : item.issue === undefined
+          ? "Asked in the chat"
+          : `Issue #${item.issue}`,
+    conversationId: item.conversationId,
+  })),
 ];
 
 /** The decisions of the open conversation, pinned above its composer: the first one not put off shows. */
 const decisionsOf = (
   activeId: number,
   items: readonly WorkItemSummary[],
+  proposals: readonly ProposalSummary[],
 ): Result<"follow">["decisions"] => {
   if (activeId === ROOT_CONVERSATION_ID) {
-    return proposalsOf(items).map((proposal) => ({
-      key: `p-${proposal.id}`,
-      kind: "start",
-      title: `Start "${proposal.title}"?`,
-      sub: `Proposed from ${proposal.issue === undefined ? "Slack" : `issue #${proposal.issue}`}. Nothing runs until you start it.`,
-      label: "Start",
-      prompt: startPrompt(proposal),
-      url: "",
-    }));
+    return proposals.map((proposal) => {
+      const origin = proposalOrigin(proposal);
+      return {
+        key: `p-${proposal.id}`,
+        kind: "start",
+        title: `Start "${proposal.title}"?`,
+        sub: `Proposed from ${origin}. Nothing runs until you start it.`,
+        label: "Start",
+        prompt: startPrompt(proposal),
+        url: "",
+      };
+    });
   }
   return items
     .filter((item) => item.conversationId === activeId && waits(item))
@@ -1057,11 +1060,11 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
         ? ""
         : `${active.failure.kind} failed: ${active.failure.message}`,
     typing: typingLabel(active?.typing ?? []),
-    needs: needsOf(state.workItems),
+    needs: needsOf(state.workItems, state.proposals),
     rows,
     doneRows,
     doneCount: doneRows.length,
-    decisions: decisionsOf(activeId, state.workItems),
+    decisions: decisionsOf(activeId, state.workItems, state.proposals),
     itemIssue: detail?.issue ?? "",
     itemIssueUrl: detail?.issueUrl ?? "",
     itemPr: detail?.hasPr ?? false,

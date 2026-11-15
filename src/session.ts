@@ -39,6 +39,7 @@ import {
   proposeWorkItem,
   WORK_ITEMS_KIND,
   WorkItems,
+  proposalSummaries,
   workItemSummaries,
   type WorkItemsState,
 } from "./workitems.ts";
@@ -307,6 +308,7 @@ export class Session extends DurableObject<Env> {
               this.#broadcast({
                 type: "session.work-items",
                 workItems: workItemSummaries(state),
+                proposals: proposalSummaries(state),
               });
               continue;
             }
@@ -911,6 +913,7 @@ export class Session extends DurableObject<Env> {
     const conversations = await this.#sessionSnapshot();
     const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
     const workItems = workItemSummaries(state);
+    const proposals = proposalSummaries(state);
     const scheduled = this.#scheduled.list();
     return {
       type: "session.snapshot",
@@ -918,6 +921,7 @@ export class Session extends DurableObject<Env> {
         conversations,
         activity: this.#activity.value,
         ...(workItems.length === 0 ? {} : { workItems }),
+        ...(proposals.length === 0 ? {} : { proposals }),
         ...(scheduled.length === 0 ? {} : { scheduled }),
       },
     };

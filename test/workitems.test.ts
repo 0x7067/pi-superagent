@@ -13,6 +13,7 @@ import {
 import {
   Harness,
   MemoryStorage,
+  defineDoc,
   ROOT_CONVERSATION_ID,
   type Storage,
 } from "@earendil-works/pi-durable";
@@ -37,7 +38,9 @@ import {
   proposeWorkItem,
   PromptIdentitiesDoc,
   unverified,
+  proposalSummaries,
   workItemSummaries,
+  WORK_ITEMS_KIND,
   WorkItems,
 } from "../src/workitems.ts";
 import type { Grant } from "../src/grant.ts";
@@ -1040,17 +1043,24 @@ describe("GitHub work items", () => {
       const state = await harness.snapshot(WorkItems, context);
       expect(state?.proposals).toEqual({
         7: {
-          issue: 7,
           title: "greet() misspells Hello",
           plan: "change Helo to Hello in src/greet.js",
+          from: { kind: "issue", issue: 7 },
         },
       });
       // Recorded only: no work item, no sandbox, nothing on GitHub.
       expect(state?.items).toEqual({});
       expect(w.sandboxes.calls).toEqual([]);
       expect(w.github.comments.size).toBe(0);
-      expect(workItemSummaries(state)).toMatchObject([
-        { id: "7", issue: 7, status: "proposed", plan: "change Helo to Hello in src/greet.js" },
+      // A proposal is listed apart from the work items: it has no conversation, worker or branch.
+      expect(workItemSummaries(state)).toEqual([]);
+      expect(proposalSummaries(state)).toEqual([
+        {
+          id: "7",
+          title: "greet() misspells Hello",
+          plan: "change Helo to Hello in src/greet.js",
+          source: { kind: "issue", issue: 7 },
+        },
       ]);
 
       // Someone asks for the work: the proposal becomes a work item.
@@ -1223,6 +1233,60 @@ describe("GitHub work items", () => {
       expect(summary).toMatchObject({ status: "done" });
       expect(summary.prReady).toBeUndefined();
       expect(workStage(summary)).toBe("finished");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("reads proposals stored before they said where they came from in one field", async () => {
+    // Version 1 of the document, as an earlier deploy wrote it.
+    const WorkItemsV1 = defineDoc<{
+      maxConcurrent: number;
+      items: Record<string, never>;
+      proposals: Record<
+        string,
+        {
+          issue?: number;
+          slack?: { channel: string; ts: string };
+          text?: string;
+          title: string;
+          plan: string;
+        }
+      >;
+    }>({
+      kind: WORK_ITEMS_KIND,
+      version: 1,
+      scope: "session",
+      initial: () => ({ maxConcurrent: 1, items: {}, proposals: {} }),
+      checkpointWhen: () => false,
+    });
+    const { harness } = await open(() => say("Noted."), world());
+    try {
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItemsV1)).proposals = {
+          7: { issue: 7, title: "Typo in README", plan: "fix it" },
+          "slack:C1:1.1": {
+            slack: { channel: "C1", ts: "1.1" },
+            text: "the README says Helo",
+            title: "the README says Helo",
+            plan: "fix the typo",
+          },
+        };
+      }, context);
+
+      const state = await harness.snapshot(WorkItems, context);
+      expect(state?.proposals).toEqual({
+        7: { title: "Typo in README", plan: "fix it", from: { kind: "issue", issue: 7 } },
+        "slack:C1:1.1": {
+          title: "the README says Helo",
+          plan: "fix the typo",
+          from: { kind: "slack", channel: "C1", ts: "1.1", text: "the README says Helo" },
+        },
+      });
+      expect(proposalSummaries(state).map(({ id, source }) => ({ id, source }))).toEqual([
+        { id: "7", source: { kind: "issue", issue: 7 } },
+        { id: "slack:C1:1.1", source: { kind: "slack" } },
+      ]);
     } finally {
       await harness.close(context);
     }
@@ -1806,7 +1870,7 @@ describe("the grant an item keeps", () => {
     try {
       await harness.commit(async (tx) => {
         (await tx.doc(WorkItems)).proposals = {
-          7: { issue: 7, title: "Typo in README", plan: "fix it" },
+          7: { title: "Typo in README", plan: "fix it", from: { kind: "issue", issue: 7 } },
         };
       }, context);
       await tell("start", { issue: 7 });
@@ -2223,14 +2287,18 @@ describe("Slack channel triage", () => {
       const state = await harness.snapshot(WorkItems, context);
       expect(state?.proposals).toEqual({
         [REF]: {
-          slack: { channel: "C1", ts: "100.1" },
-          text: "the README says Helo",
           title: "the README says Helo",
           plan: "fix the typo in README.md",
+          from: { kind: "slack", channel: "C1", ts: "100.1", text: "the README says Helo" },
         },
       });
-      expect(workItemSummaries(state)).toMatchObject([
-        { id: REF, status: "proposed", title: "the README says Helo" },
+      expect(proposalSummaries(state)).toEqual([
+        {
+          id: REF,
+          title: "the README says Helo",
+          plan: "fix the typo in README.md",
+          source: { kind: "slack" },
+        },
       ]);
       expect(state?.items).toEqual({});
       expect(w.slack.posts).toEqual([]);
