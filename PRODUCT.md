@@ -56,7 +56,8 @@ One chat per repository, and what waits for a person comes first. Everything els
 ### Structure
 
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
-- A person writes in the repository's main chat. Work items branch from it, each as its own conversation.
+- A person writes in the repository's main chat. Work items branch from it, each as its own conversation. The app
+  offers no way to start a separate conversation: the only other chat is a branch a person makes from a message.
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
   pull request #35"). It is the first section of the Chats list and absent when nothing waits. The section header
   carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its

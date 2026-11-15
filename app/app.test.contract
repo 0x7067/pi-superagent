@@ -15,21 +15,6 @@ test "the app opens on the repository: its name, then its main chat, and nothing
   expect tree missing "token-screen"
   expect tree missing "connection"
 
-test "a new conversation from the home opens it"
-  at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  tap "new-conversation"
-  clock +1
-  clock +1
-  clock until state live.active == 3 within 15000
-  clock settle
-  expect state routed == "3"
-  expect tree has "empty"
-  expect text "conversation-heading" == "Conversation 3"
-
 test "a session shows its transcript from a snapshot and one streamed event"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
@@ -142,7 +127,6 @@ test "offline disables sending, and reconnecting restores it"
   expect text "connection-chat" == "Offline. Reconnecting…"
   expect disabled "composer"
   expect disabled "send"
-  expect disabled "new-conversation"
   request POST "/test/mode" {"offline": false}
   clock +10000
   clock until state live.status == "live" within 15000
@@ -402,7 +386,7 @@ test "choosing a conversation names it in the location, on the same socket"
   clock until state live.active == 1 within 15000
   expect text "text-2-0" == "Hello agent"
 
-test "opening a conversation and creating one switch the transcript"
+test "opening a conversation switches the transcript"
   at "/"
   request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
   reload
@@ -413,14 +397,10 @@ test "opening a conversation and creating one switch the transcript"
   clock +1
   clock until state live.active == 2 within 15000
   expect text "text-2-0" == "Question in the second conversation"
+  // The home offers no way to start a separate conversation: a person writes in the main chat.
   back
   clock data
-  tap "new-conversation"
-  clock +1
-  clock +1
-  clock until state live.active == 3 within 15000
-  expect tree has "empty"
-  expect tree has "conversation-3"
+  expect tree missing "new-conversation"
 
 test "a link to a conversation opens it"
   at "/chat/2"
