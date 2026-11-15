@@ -706,13 +706,15 @@ component App
                       if live.needs.length > 0
                         section testId="attention"
                           header
-                            text (live.needs.length > 1 ? `Needs you · ${live.needs.length} ` : "Needs you ") testId="attention-heading"
-                              text "●" color="signal.wait" aria-hidden=true
+                            text (live.needs.length > 1 ? `Needs you · ${live.needs.length}` : "Needs you") testId="attention-heading"
                           // Four rows at most until the rest is asked for, so the conversations stay near.
                           for n in (needsOpen ? live.needs : live.needs.slice(0, 4)) key=n.key
                             link href=path("chat", `${n.conversationId}`) testId=`need-${n.key}`
                               column flex=1 min-width=0 gap=2 padding-top=6 padding-bottom=6
-                                text n.sentence font-weight=500 testId=`need-text-${n.key}`
+                                // The orange that says "this waits for you" leads the sentence: a section's header is one text, drawn by the platform.
+                                row gap=8 align-items="center"
+                                  row width=7 height=7 border-radius=999 background-color="signal.wait" flex-shrink=0 aria-hidden=true testId=`need-dot-${n.key}`
+                                  text n.sentence flex=1 min-width=0 font-weight=500 testId=`need-text-${n.key}`
                                 text n.sub font-size=13 color="text.secondary" line-clamp=1 testId=`need-sub-${n.key}`
                               image "symbol:forward-chevron"
                           if live.needs.length > 4
