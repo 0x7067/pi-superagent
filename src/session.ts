@@ -108,12 +108,13 @@ const ConversationCommandReceipts = defineDocFamily<
   checkpointWhen: () => false,
 });
 
+/** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
   readonly username: string;
   /** Who the Worker verified for this connection; absent when it verified nobody. */
   readonly identity?: string;
-  readonly conversationId?: number;
-  readonly typing?: true;
+  /** The conversation the socket watches, and whether its person is typing there. */
+  readonly watching?: { readonly conversationId: number; readonly typing: boolean };
 };
 
 type LegacyPartyServerAttachment = {
@@ -122,29 +123,46 @@ type LegacyPartyServerAttachment = {
 
 type WSMessage = string | ArrayBuffer;
 
-const isSessionConnectionState = (value: unknown): value is SessionConnectionState => {
-  if (typeof value !== "object" || value === null || !("username" in value)) return false;
+const isConversationId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+/**
+ * The connection state an attachment holds, or null. An attachment written before `watching` existed keeps the
+ * conversation and typing flag at its top level, and typing counts only with a conversation.
+ */
+const parseConnectionState = (value: unknown): SessionConnectionState | null => {
+  if (typeof value !== "object" || value === null) return null;
   const state = value as Record<string, unknown>;
-  return (
-    typeof state.username === "string" &&
-    (state.identity === undefined || typeof state.identity === "string") &&
-    (state.conversationId === undefined ||
-      (typeof state.conversationId === "number" &&
-        Number.isSafeInteger(state.conversationId) &&
-        state.conversationId > 0)) &&
-    (state.typing === undefined || state.typing === true)
-  );
+  if (typeof state.username !== "string") return null;
+  if (state.identity !== undefined && typeof state.identity !== "string") return null;
+  const base = {
+    username: state.username,
+    ...(state.identity === undefined ? {} : { identity: state.identity }),
+  };
+  const watching = state.watching;
+  if (watching !== undefined) {
+    if (typeof watching !== "object" || watching === null) return null;
+    const { conversationId, typing } = watching as Record<string, unknown>;
+    if (!isConversationId(conversationId) || typeof typing !== "boolean") return null;
+    return { ...base, watching: { conversationId, typing } };
+  }
+  if (state.conversationId === undefined) return base;
+  if (!isConversationId(state.conversationId)) return null;
+  return {
+    ...base,
+    watching: { conversationId: state.conversationId, typing: state.typing === true },
+  };
 };
 
 const connectionState = (socket: WebSocket): SessionConnectionState | null => {
   const attachment: unknown = socket.deserializeAttachment();
+  const state = parseConnectionState(attachment);
+  if (state !== null) return state;
   // Hibernated sockets can survive a deployment from the former PartyServer implementation.
-  if (isSessionConnectionState(attachment)) return attachment;
   if (typeof attachment !== "object" || attachment === null || !("__user" in attachment)) {
     return null;
   }
-  const legacy = attachment as LegacyPartyServerAttachment;
-  return isSessionConnectionState(legacy.__user) ? legacy.__user : null;
+  return parseConnectionState((attachment as LegacyPartyServerAttachment).__user);
 };
 
 const setConnectionState = (socket: WebSocket, state: SessionConnectionState): void => {
@@ -196,7 +214,6 @@ export class Session extends DurableObject<Env> {
   /** Instructions waiting for their time, by schedule id; kept current from the commits. */
   readonly #scheduled = new ScheduledList();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
-  readonly #typingConnections = new Set<WebSocket>();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   #alarmWrites: Promise<void> = Promise.resolve();
 
@@ -705,7 +722,7 @@ export class Session extends DurableObject<Env> {
         );
         return;
       case "presence.typing":
-        if (connectionState(socket)?.conversationId === command.conversationId) {
+        if (connectionState(socket)?.watching?.conversationId === command.conversationId) {
           this.#setTyping(socket, command.typing);
         }
         return;
@@ -959,10 +976,8 @@ export class Session extends DurableObject<Env> {
     setConnectionState(socket, {
       username,
       ...identified,
-      conversationId,
-      ...(restoreTyping ? { typing: true } : {}),
+      watching: { conversationId, typing: restoreTyping },
     });
-    if (restoreTyping) this.#typingConnections.add(socket);
     this.#send(socket, { type: "conversation.view", conversationId, view: view.value });
     view.start(async (call) => {
       if (this.#views.get(socket) !== view || call.kind !== "value") return;
@@ -983,10 +998,13 @@ export class Session extends DurableObject<Env> {
 
   async #restoreViews(): Promise<void> {
     for (const socket of this.#connections()) {
-      const attachment = connectionState(socket);
-      if (attachment?.conversationId !== undefined) {
-        const conversationId = attachment.conversationId as ConversationId;
-        await this.#watchConversation(socket, conversationId, attachment.typing === true);
+      const watching = connectionState(socket)?.watching;
+      if (watching !== undefined) {
+        await this.#watchConversation(
+          socket,
+          watching.conversationId as ConversationId,
+          watching.typing,
+        );
       }
     }
   }
@@ -1021,28 +1039,22 @@ export class Session extends DurableObject<Env> {
 
   #setTyping(socket: WebSocket, typing: boolean): void {
     const state = connectionState(socket);
-    if (state === null || state.conversationId === undefined) return;
-    const conversationId = state.conversationId;
-    const changed = typing
-      ? !this.#typingConnections.has(socket)
-      : this.#typingConnections.delete(socket);
-    if (typing) this.#typingConnections.add(socket);
+    const watching = state?.watching;
+    if (state === null || watching === undefined || watching.typing === typing) return;
+    // A closed socket keeps its attachment; it leaves the typers by leaving the open connections.
     if (socket.readyState === WebSocket.READY_STATE_OPEN) {
-      setConnectionState(socket, {
-        username: state.username,
-        ...(state.identity === undefined ? {} : { identity: state.identity }),
-        conversationId,
-        ...(typing ? { typing: true } : {}),
-      });
+      setConnectionState(socket, { ...state, watching: { ...watching, typing } });
     }
-    if (changed) this.#broadcastTyping(conversationId as ConversationId);
+    this.#broadcastTyping(watching.conversationId as ConversationId);
   }
 
   #broadcastTyping(conversationId: ConversationId): void {
     const connections = this.#connections().filter(
-      (connection) => connectionState(connection)?.conversationId === conversationId,
+      (connection) => connectionState(connection)?.watching?.conversationId === conversationId,
     );
-    const typers = connections.filter((connection) => this.#typingConnections.has(connection));
+    const typers = connections.filter(
+      (connection) => connectionState(connection)?.watching?.typing === true,
+    );
     for (const receiver of connections) {
       const usernames = [
         ...new Set(

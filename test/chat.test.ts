@@ -846,6 +846,58 @@ describe("chat application", () => {
     bobSocket.close(1000, "test complete");
   });
 
+  it("restores typing from a socket attachment written before it carried `watching`", async () => {
+    const sessionId = uniqueName("typing-flat-attachment");
+    const open = async (name: string) => {
+      const response = await fetchSession(
+        sessionId,
+        sessionSocketUrl(sessionId, name, `flat-${name.toLowerCase()}`),
+        { headers: { Upgrade: "websocket" } },
+      );
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      await messages.skipConnectFrames();
+      return { socket, messages };
+    };
+    const alice = await open("Alice");
+    const bob = await open("Bob");
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+
+    // Alice's socket hibernated across a deploy: its attachment has the conversation and typing at its top level.
+    await runInDurableObject(stub, (_instance, state) => {
+      for (const socket of state.getWebSockets()) {
+        const attached = socket.deserializeAttachment() as { username: string };
+        if (attached.username === "Alice") {
+          socket.serializeAttachment({ username: "Alice", conversationId: 1, typing: true });
+        }
+      }
+    });
+    await evictDurableObject(stub);
+    bob.socket.send(
+      JSON.stringify({ type: "conversation.open", requestId: "wake-flat", conversationId: 1 }),
+    );
+
+    await expect(
+      bob.messages.nextMatching<ProtocolMessage>(
+        (message) =>
+          message.type === "presence.typing" &&
+          message.conversationId === 1 &&
+          message.usernames?.includes("Alice") === true,
+      ),
+    ).resolves.toMatchObject({ usernames: ["Alice"] });
+    // Restored, the attachment is written in the current shape.
+    const attachments = await runInDurableObject(stub, (_instance, state) =>
+      state.getWebSockets().map((socket) => socket.deserializeAttachment() as unknown),
+    );
+    expect(attachments).toContainEqual(
+      expect.objectContaining({ username: "Alice", watching: { conversationId: 1, typing: true } }),
+    );
+
+    alice.socket.close(1000, "test complete");
+    bob.socket.close(1000, "test complete");
+  });
+
   it("closes the WebSocket after a malformed command frame", async () => {
     const response = await fetchSession(
       "malformed-frame",
