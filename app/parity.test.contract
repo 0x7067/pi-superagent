@@ -9,14 +9,14 @@ test "forking from an entry asks the server and opens the fork"
   clock until state live.entries.1.text == "Hello, I am here." within 15000
   expect tree missing "fork-2"
   tap "bubble-2"
-  expect text "fork-2" == "Fork"
+  expect text "fork-2" == "Branch from here"
   tap "fork-2"
   clock until state live.active == 3 within 15000
   request GET "/test/forked/1/2"
   clock settle
   expect state routed == "3"
   expect text "conversation-heading" == "Fork of conversation 1"
-  expect text "empty" == "Send a message to begin. You can fork the conversation from any user or assistant message."
+  expect text "empty" == "Send a message to begin. You can branch the conversation from any user or assistant message."
 
 test "the open conversation has its heading and its model and thinking level in the composer"
   at "/chat/1"

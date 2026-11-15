@@ -65,8 +65,10 @@ One chat per repository, and what waits for a person comes first. Everything els
   line under it, and the buttons, one filled and one plain. On a phone the sub line has its own full-width line and the
   buttons sit in a row below it, right-aligned; on a wide window title and sub stack at the left with the buttons at the
   right. Nothing runs until the person presses the
-  filled one. "Not now" leaves a section of the same height in its place ("Put off. It stays under Needs you.", with
-  Undo, a text button with a 44pt target), so nothing moves: both sit in one box and cross-fade over 120ms.
+  filled one. "Not now" shrinks the box to one line (52pt) in 160ms and fades in "Put off. It stays under Needs you."
+  with Undo (a text button with a 44pt target); a thin bar along the line's foot runs out over the 4 seconds Undo
+  lasts, then the line collapses to nothing in 160ms (the decision stays under Needs you). "Start" collapses the box
+  the same way at once. The transcript's end follows the box's height frame by frame, so nothing jumps.
 - Search finds the messages of the repository's conversations that contain a term; a found message opens its
   conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
   the snippet and the right-hand label is who wrote it, then when. On the phone a floating glass bar holds two tabs,
@@ -100,8 +102,9 @@ One chat per repository, and what waits for a person comes first. Everything els
 - The agent writes plain prose with no name and no box. People are bubbles: the person on the right, teammates on
   the left under their name.
 - Time is a centred divider before the first message and wherever more than ten minutes passed or the day changed
-  (the date only when it is not today). A tap on a message shows its exact time and Fork under it, a second tap
-  hides them (Fork is 44pt tall on the phone). There is no hover form: a tap is the one gesture on every device.
+  (the date only when it is not today). A tap on a message shows its exact time and "Branch from here" under it, a second tap
+  hides them (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a
+  message never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
 - A chat opens at its end: the transcript stays invisible until the first scroll to the end has run, then fades in.
   A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line
   with a spinner until there is text, then the text alone, so committing changes nothing. A queued message is a sent
@@ -109,11 +112,17 @@ One chat per repository, and what waits for a person comes first. Everything els
   and above the reply being written, the slot it commits to, so only its opacity changes.
 - The space under the last message equals the measured height of what floats (decision and composer), in every state.
 - The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
-  square outline, and the bar takes a ring while it holds focus.
+  square outline, and the bar takes a ring while the textarea itself holds focus (its own focus state, not one shared
+  with other fields). Send fills the moment there is text. The foot reads "<model> · thinking <level>" in mono 13pt.
+- The header (with the work item's chips under it) is glass over the transcript: the scroller runs behind it with a
+  top inset equal to its measured height, so a scrolled bubble passes under glass and is never cut at an edge. The
+  scroller's scroll padding keeps a revealed row or an opened fold clear of both the header and the composer.
+- What arrives conditionally (the offline strip, the Needs-you block, the work item's chips, a message's row, the
+  decision's box, the transcript's first paint) fades in over 160ms; nothing pops.
 - Machine work folds to one line ("Used 4 tools", a 44pt row on the phone). A failed step stays in place, as the same
   row, whether the fold is open or not (its output in two lines when folded); opening adds the other steps around
-  it. Open, the line is a timeline: each step with its command and the first line of its
-  output. A duration appears only when the Worker reports a real one.
+  it. Opening one at the end of the transcript scrolls its timeline into view. Open, the line is a timeline: each step with its command and the first line of its
+  output, all mono 13pt on one 20pt line rhythm, the status label never wrapping under the command. A duration appears only when the Worker reports a real one.
 - A message handed to a worker is one quiet line ("Messaged worker, Free the runner's disk").
 
 ### Colour
@@ -127,7 +136,7 @@ One chat per repository, and what waits for a person comes first. Everything els
 ### Type
 
 - Interface: Geist, in weights 400, 500 and 600.
-- Code and machine values (commands, output, ids, durations, tokens, cost): Ioskeley Mono. The composer's model and thinking level are plain 13pt secondary text.
+- Code and machine values (commands, output, ids, durations, tokens, cost): Ioskeley Mono. The composer's model and thinking level are mono 13pt secondary text.
 - Six sizes only: 12, 13, 15, 17, 22, 28. On the phone, body text is 17 points; metadata is 13 and nothing is set below 12.
 
 ### Shape and material
