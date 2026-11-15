@@ -281,8 +281,9 @@ const report = (
   const key = `${kind}|${said}`;
   if (reported.has(key) || reported.size >= MAX_REPORTS) return;
   reported.add(key);
+  // Held here, and sent on the socket's next turn (`flushReports`): a socket sends only inside one of the app's own
+  // turns, and an error event is the browser's turn.
   reports.push({ type: "client.report", kind, message: said, detail, build: BUILD, route });
-  for (const runtime of runtimes.values()) flushReports(runtime);
 };
 
 const here = (): string => {
@@ -1154,6 +1155,7 @@ const follow = (
       }
       if (attempt < current.generation) return snapshotOf(current);
       if (event.type === "message" && socket !== undefined) {
+        flushReports(current);
         receive(current, socket, event.data);
         return snapshotOf(current);
       }
@@ -1326,7 +1328,11 @@ const sources: Sources = {
   // The screen tells of a failure only it can see, such as a loaded conversation whose transcript stayed hidden.
   reportFailure: ([id, kind, message, route]) => {
     const runtime = runtimes.get(id);
-    if (runtime !== undefined && kind === "hidden-transcript") report(kind, message, "", route);
+    if (runtime !== undefined && kind === "hidden-transcript") {
+      report(kind, message, "", route);
+      // This call is one of the app's own turns, so what is held goes out now.
+      flushReports(runtime);
+    }
     return ack(true);
   },
   // The session's conversations searched for a term: the answer arrives on the socket, under this request's ID.
