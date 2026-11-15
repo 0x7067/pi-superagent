@@ -866,9 +866,9 @@ component App
                           if live.failure != ""
                             text live.failure role="alert" color="signal.fail" testId="failure"
                           // What floats over the end of the transcript is as tall as the floating column measured itself to be.
-                          row id="transcript-end" flex-shrink=0 height=`calc(var(--exact-safe-area-inset-bottom) + ${floatH + 16}px)`
+                          row id="transcript-end" flex-shrink=0 height=(floatH + 28)
                       // The decision and the composer are one glass surface floating over the transcript: a sibling of the scroller, which is what the glass bends.
-                      column position="absolute" left=0 right=0 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 padding="0 16px" align-items="center" resize=floatResized
+                      column position="absolute" left=0 right=0 bottom=12 z-index=1 padding="0 16px" align-items="center" resize=floatResized
                         column width="100%" box-sizing="border-box" max-width="44.5rem" border-radius=20 border-width=1 border-style="solid" border-color=(composing ? "text.secondary" : "line.hair") transition="border-color 120ms ease" backgroundMaterial="glass" box-shadow="0 4px 18px rgba(0,0,0,0.08)" overflow="hidden" testId="composer-surface"
                           for d, i in pinned key=d.key
                             // The decision and its put-off sentence share one box and cross-fade: neither moves, the other is only faded out.
@@ -1009,13 +1009,13 @@ component App
           button role="tab" aria-controls="panel-chats" aria-selected=(nav.tab == "chats") press=pick("chats") testId="tab-chats" flex=1
             image "symbol:messages"
             text "Chats"
-          button role="tab" aria-controls="panel-activity" aria-selected=(nav.tab == "activity") press=pick("activity") aria-label=(live.activityCount > 0 ? `Activity, ${live.activityCount} running` : "Activity") testId="tab-activity" flex=1
+          button role="tab" aria-controls="panel-activity" aria-selected=(nav.tab == "activity") press=pick("activity") aria-label=(running.length > 0 ? `Activity, ${running.length} running` : "Activity") testId="tab-activity" flex=1
             image "symbol:activity"
             text "Activity"
             // The badge is the count of running tasks, and absent at zero.
-            if live.activityCount > 0
+            if running.length > 0
               row background-color="fill.ink" border-radius=12 testId="activity-count-badge"
-                text `${live.activityCount}` color="ink.on-fill" font-variant-numeric="tabular-nums"
+                text `${running.length}` color="ink.on-fill" font-variant-numeric="tabular-nums"
           button role="tab" rel="search" aria-controls="panel-search" aria-selected=(nav.tab == "search") press=pick("search") testId="tab-search" flex=1
             image "symbol:search"
             text "Search"
