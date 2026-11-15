@@ -18,7 +18,6 @@ import {
   ROOT_CONVERSATION_ID,
   parseScheduledInstruction,
   queuedInputs,
-  type ConnectionStatus,
   type ConversationSummary,
   type ScheduledSummary,
   type ProposalSummary,
@@ -125,7 +124,6 @@ export interface ConversationSnapshot {
 }
 
 export interface SessionState {
-  readonly status: ConnectionStatus;
   readonly conversations: readonly ConversationSummary[];
   readonly activeConversationId?: number;
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
@@ -137,7 +135,6 @@ export interface SessionState {
 }
 
 export type SessionAction =
-  | { readonly type: "connection"; readonly status: ConnectionStatus }
   | { readonly type: "select"; readonly conversationId: number }
   | { readonly type: "event"; readonly event: ServerEvent }
   /** A conversation's view with the client's whole transcript (`ConversationTranscript.merge()`). */
@@ -146,7 +143,6 @@ export type SessionAction =
   | { readonly type: "clear-error" };
 
 export const initialSessionState: SessionState = {
-  status: "connecting",
   conversations: [],
   snapshots: {},
   workItems: [],
@@ -156,8 +152,6 @@ export const initialSessionState: SessionState = {
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
   switch (action.type) {
-    case "connection":
-      return { ...state, status: action.status };
     case "select":
       return { ...state, activeConversationId: action.conversationId, error: undefined };
     case "error":

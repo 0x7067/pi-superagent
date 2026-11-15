@@ -81,8 +81,6 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
   return items;
 }
 
-export type ConnectionStatus = "connecting" | "connected" | "failed";
-
 export interface ConversationSummary {
   readonly id: number;
   readonly parent?: {
