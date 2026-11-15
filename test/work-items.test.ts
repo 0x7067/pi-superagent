@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { WorkItemSummary } from "../src/protocol.ts";
+import { waitsForPerson, workStage, type WorkItemSummary } from "../src/protocol.ts";
 import {
   conversationLabel,
   itemsByConversation,
@@ -59,6 +59,22 @@ describe("proposals", () => {
   });
 });
 
+describe("workStage", () => {
+  it.each([
+    [{ status: "proposed" }, "proposed", true],
+    [{ status: "queued", held: true }, "queued", false],
+    [{ status: "running", held: true }, "running", false],
+    [{ status: "needs-human", held: true }, "answer", true],
+    [{ status: "done", prReady: true }, "review", true],
+    [{ status: "done" }, "finished", false],
+    [{ status: "failed", held: true }, "failed", false],
+    [{ status: "closed", held: true }, "closed", false],
+  ] as const)("reads %o as %s", (fields, stage, waits) => {
+    expect(workStage(item({ id: "7", ...fields }))).toBe(stage);
+    expect(waitsForPerson(workStage(item({ id: "7", ...fields })))).toBe(waits);
+  });
+});
+
 describe("workItemDetail", () => {
   it("links the issue and pull request and tells the grant", () => {
     const detail = workItemDetail(
@@ -70,7 +86,6 @@ describe("workItemDetail", () => {
       }),
     );
     expect(detail).toEqual({
-      status: "Running",
       issue: "Issue #12",
       issueUrl: "https://github.com/acme/web/issues/12",
       hasPr: true,
@@ -81,7 +96,6 @@ describe("workItemDetail", () => {
 
   it("leaves out what the item lacks", () => {
     expect(workItemDetail(item({ id: "c2", status: "needs-human" }))).toEqual({
-      status: "Needs you",
       issue: "",
       issueUrl: "",
       hasPr: false,

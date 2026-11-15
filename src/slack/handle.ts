@@ -110,7 +110,7 @@ export async function handleSlack(
       : { number, title: existing.title, labels: existing.labels },
   );
   if (!decision.act) {
-    if (decision.reason === `author ${login} not in allow list`) {
+    if (decision.why === "not allowed") {
       if (!mention) return "ignored: author not allowed";
       await explain("not-allowed");
       return "refused: user not allowed";

@@ -63,8 +63,8 @@ One chat per repository, and what waits for a person comes first. Everything els
   carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its
   conversation is not listed again under Conversations (the main chat always is). The only orange on the screen is the dot
   that leads each waiting sentence.
-- Conversations follow, ordered by who needs the person, then what is running, then paused. Finished ones fold into
-  "Done" with a count.
+- Conversations follow, ordered by who needs the person, then what failed (paused until a person writes again), then
+  what is running or queued. Finished ones fold into "Done" with a count.
 - A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title with the sub
   line under it, and the buttons, one filled and one plain. On a phone the sub line has its own full-width line and the
   buttons sit in a row below it, right-aligned; on a wide window title and sub stack at the left with the buttons at the

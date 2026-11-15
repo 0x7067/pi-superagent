@@ -3,7 +3,7 @@
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
-import { buildActivity, type ActivityRow } from "./shared/client/activity-tree.ts";
+import { BLOCKED_REASON, buildActivity, type ActivityRow } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
 import {
   initialSessionState,
@@ -36,6 +36,9 @@ import {
   type ConversationSummary,
   type SearchMatch,
   type WorkItemSummary,
+  type WorkStage,
+  waitsForPerson,
+  workStage,
 } from "./shared/protocol.ts";
 import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
 
@@ -757,10 +760,10 @@ const costFormatter = new Intl.NumberFormat(undefined, {
 });
 
 const groupOf = (row: ActivityRow): "running" | "waiting" =>
-  row.sleep !== undefined ||
-  row.status.startsWith("Waiting") ||
-  row.status.startsWith("Pending") ||
-  row.blocked !== ""
+  row.state === "sleeping" ||
+  row.state === "waiting" ||
+  row.state === "pending" ||
+  row.blockedBy !== undefined
     ? "waiting"
     : "running";
 
@@ -818,60 +821,58 @@ const pullRequestOf = (item: WorkItemSummary): string => {
 };
 
 /** Whether a work item waits for a person: it asked something, or its pull request is ready for review. */
-const waitsForPerson = (item: WorkItemSummary): boolean =>
-  item.status !== "closed" && (item.status === "needs-human" || item.prReady === true);
+const waits = (item: WorkItemSummary): boolean => waitsForPerson(workStage(item));
 
-/** The icon that says what a work item is: its pull request, a running branch, or the issue. */
+/** The icon that says what a work item is: a running branch, its pull request, or the issue. */
 const kindOf = (item: WorkItemSummary): string =>
-  item.prReady === true || (item.prUrl !== undefined && item.status !== "running")
-    ? "pr"
-    : item.status === "running"
-      ? "branch"
-      : "issue";
+  workStage(item) === "running" ? "branch" : item.prUrl !== undefined ? "pr" : "issue";
 
-/** A work item's state as one short phrase: what is true of it now, from the fields the session already sends. */
+/** A work item's state as one short phrase: what is true of it now. */
 const phraseOf = (item: WorkItemSummary): string => {
   const issue = item.issue === undefined ? "" : `Issue #${item.issue}`;
-  if (item.status === "closed") return issue === "" ? "Closed" : `${issue} · closed`;
-  // What waits for a person is said once, by its card under Needs you; the row names the state plainly.
-  if (item.prReady === true && item.status !== "needs-human")
-    return `${pullRequestOf(item)[0]!.toUpperCase()}${pullRequestOf(item).slice(1)}`;
-  if (item.status === "needs-human") return issue === "" ? "Asked a question" : issue;
-  if (item.held === true) return "Paused until you write again";
-  const word =
-    item.status === "running"
-      ? "Running"
-      : item.status === "queued"
-        ? "Queued"
-        : item.status === "failed"
-          ? "Failed"
-          : "Finished";
-  return issue === "" ? word : `${word} · ${issue}`;
+  const plain = (word: string): string => (issue === "" ? word : `${word} · ${issue}`);
+  const stage = workStage(item);
+  switch (stage) {
+    case "closed":
+      return issue === "" ? "Closed" : `${issue} · closed`;
+    // What waits for a person is said once, by its card under Needs you; the row names the state plainly.
+    case "review": {
+      const pull = pullRequestOf(item);
+      return `${pull[0]!.toUpperCase()}${pull.slice(1)}`;
+    }
+    case "answer":
+      return issue === "" ? "Asked a question" : issue;
+    case "proposed":
+      return plain("Proposed");
+    // The red mark says it failed; the phrase says what starts it again.
+    case "failed":
+      return "Paused until you write again";
+    case "queued":
+      return plain("Queued");
+    case "running":
+      return plain("Running");
+    case "finished":
+      return plain("Finished");
+  }
 };
 
-/** Where a work item stands in the list: waiting for a person, failed, running, paused, or finished. */
-const rankOf = (item: WorkItemSummary): number =>
-  item.status === "closed" || (item.status === "done" && !waitsForPerson(item))
-    ? 5
-    : waitsForPerson(item)
-      ? 0
-      : item.status === "failed"
-        ? 1
-        : item.held === true
-          ? 3
-          : 2;
+/** Where each stage stands in the list: waiting for a person, failed, queued or running, then folded under Done. */
+const RANK: Readonly<Record<WorkStage, number>> = {
+  proposed: 0,
+  answer: 0,
+  review: 0,
+  failed: 1,
+  queued: 2,
+  running: 2,
+  finished: 3,
+  closed: 3,
+};
+const DONE_RANK = 3;
 
+/** The mark at a row's end: a spinner while it runs, the word Failed, or nothing. */
 const markOf = (item: WorkItemSummary): string => {
-  const rank = rankOf(item);
-  return rank === 0
-    ? ""
-    : rank === 1
-      ? "failed"
-      : rank === 3
-        ? "paused"
-        : rank === 2 && item.status === "running"
-          ? "running"
-          : "";
+  const stage = workStage(item);
+  return stage === "failed" ? "failed" : stage === "running" ? "running" : "";
 };
 
 /** The last thing the agent said in a conversation, shortened to a line, when its transcript is held. */
@@ -919,7 +920,7 @@ const homeOf = (
   }
   const work = [...items.values()]
     .map((item, index) => ({ item, index }))
-    .sort((a, b) => rankOf(a.item) - rankOf(b.item) || a.index - b.index);
+    .sort((a, b) => RANK[workStage(a.item)] - RANK[workStage(b.item)] || a.index - b.index);
   for (const { item } of work) {
     const row: Row = {
       id: item.conversationId,
@@ -929,8 +930,8 @@ const homeOf = (
       mark: markOf(item),
     };
     // A work item that waits for a person has its card under Needs you; it is said once, so the list leaves it out.
-    if (waitsForPerson(item) && !withWaiting) continue;
-    (rankOf(item) === 5 ? done : rows).push(row);
+    if (waits(item) && !withWaiting) continue;
+    (RANK[workStage(item)] === DONE_RANK ? done : rows).push(row);
   }
   return { rows, doneRows: done };
 };
@@ -944,15 +945,13 @@ const needsOf = (items: readonly WorkItemSummary[]): Result<"follow">["needs"] =
     conversationId: ROOT_CONVERSATION_ID,
   })),
   ...items
-    .filter((item) => item.status !== "proposed" && waitsForPerson(item))
+    .filter((item) => item.status !== "proposed" && waits(item))
     .map((item) => ({
       key: `i-${item.conversationId}`,
       sentence:
-        item.prReady === true && item.status !== "needs-human"
-          ? `Review ${pullRequestOf(item)}`
-          : `Answer "${item.title}"`,
+        workStage(item) === "review" ? `Review ${pullRequestOf(item)}` : `Answer "${item.title}"`,
       sub:
-        item.prReady === true && item.status !== "needs-human"
+        workStage(item) === "review"
           ? item.title
           : item.issue === undefined
             ? "Asked in the chat"
@@ -978,9 +977,9 @@ const decisionsOf = (
     }));
   }
   return items
-    .filter((item) => item.conversationId === activeId && waitsForPerson(item))
+    .filter((item) => item.conversationId === activeId && waits(item))
     .map((item) =>
-      item.prReady === true && item.status !== "needs-human"
+      workStage(item) === "review"
         ? {
             key: `i-${item.conversationId}`,
             kind: "review",
@@ -1079,7 +1078,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       status: plainStatus(row),
       group,
       wakeAt: row.sleep?.until ?? 0,
-      blocked: reasonOf(row.blocked),
+      blocked: reasonOf(row),
       conversationId: row.conversationId,
       owns: [...row.owns],
     })),
@@ -1096,19 +1095,27 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
 const joined = (ids: readonly string[]): string =>
   ids.length < 2 ? (ids[0] ?? "") : `${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`;
 
-/** Why a task cannot run, as a sentence that starts in capitals: "No installed task definition". */
-const reasonOf = (blocked: string): string => {
-  const reason = blocked.replace(/^Blocked · /, "");
+/** Why a task cannot run, as a sentence that starts in capitals: "No installed task definition"; "" when it can. */
+const reasonOf = ({ blockedBy }: ActivityRow): string => {
+  if (blockedBy === undefined) return "";
+  const reason = BLOCKED_REASON[blockedBy];
   return `${reason.slice(0, 1).toUpperCase()}${reason.slice(1)}`;
 };
 
 /** A task's state as one plain status: what it does now, with none of the engine's phases or policies. */
 const plainStatus = (row: ActivityRow): string => {
-  if (row.sleep !== undefined) return "Sleeping until";
-  if (row.aborting || row.status.startsWith("Finishing")) return "Stopping";
-  const waiting = /^Waiting for ([^·]+?)(?: ·|$)/.exec(row.status);
-  if (waiting?.[1] !== undefined) return `Waiting for ${joined(waiting[1].split(", "))}`;
-  return row.status.startsWith("Pending") ? "Queued" : "Running";
+  if (row.state === "sleeping") return "Sleeping until";
+  if (row.aborting) return "Stopping";
+  switch (row.state) {
+    case "completing":
+      return "Stopping";
+    case "waiting":
+      return `Waiting for ${joined(row.waitingOn.map((id) => `#${id}`))}`;
+    case "pending":
+      return "Queued";
+    case "running":
+      return "Running";
+  }
 };
 
 /** The error of a location that names no conversation the server could be asked for. */

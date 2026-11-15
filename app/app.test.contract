@@ -514,7 +514,7 @@ test "a running turn shows its text alone, with no title, and the retry in progr
   expect text "live-text" == "Thinking"
   expect text "live-retry" == "Retrying: rate limited"
 
-test "the home's conversations are the main chat, and work items by who needs the person, then what runs, then what is paused"
+test "the home's conversations are the main chat, and work items by who needs the person, then what failed, then what is running or queued"
   at "/"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
@@ -525,9 +525,10 @@ test "the home's conversations are the main chat, and work items by who needs th
   expect state live.rows.1.id == 6
   expect state live.rows.2.id == 2
   expect state live.rows.3.id == 3
-  expect text "row-phrase-6" == "Failed"
+  // A failed item is paused until a person writes; once one has, its request is queued, not paused.
+  expect text "row-phrase-6" == "Paused until you write again"
   expect text "row-phrase-2" == "Running · Issue #12"
-  expect text "row-phrase-3" == "Paused until you write again"
+  expect text "row-phrase-3" == "Queued · Issue #13"
   expect state live.rows.0.kind == "chat"
   expect state live.rows.2.kind == "branch"
   expect state live.rows.3.kind == "issue"
@@ -538,7 +539,7 @@ test "the home's conversations are the main chat, and work items by who needs th
   expect tree missing "conversation-5"
   expect tree missing "mark-1"
   expect tree has "mark-2"
-  expect text "mark-3" == "Paused"
+  expect tree missing "mark-3"
   expect text "mark-6" == "Failed"
 
 test "the home keeps the last count of cards, so the first load holds that room and a quiet day holds none"

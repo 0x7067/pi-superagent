@@ -105,18 +105,27 @@ describe("who may dispatch work", () => {
       trigger({ author: "Alice" }),
       { act: true, reason: "mentioned by allowed user", allowedBy: "allow" },
     ],
-    [trigger({ author: "mallory" }), { act: false, reason: "author mallory not in allow list" }],
-    [trigger({ author: "widget-bot" }), { act: false, reason: "own comment" }],
-    [trigger({ body: "looks good to me" }), { act: false, reason: "no mention" }],
+    [
+      trigger({ author: "mallory" }),
+      { act: false, why: "not allowed", reason: "author mallory not in allow list" },
+    ],
+    [trigger({ author: "widget-bot" }), { act: false, why: "own comment", reason: "own comment" }],
+    [
+      trigger({ body: "looks good to me" }),
+      { act: false, why: "no mention", reason: "no mention" },
+    ],
     [
       trigger({ body: "looks good", labels: ["agent-ok"] }),
       { act: true, reason: "rule: label agent-ok", allowedBy: "allow", label: "agent-ok" },
     ],
     [
       trigger({ author: "mallory", body: "do it", labels: ["agent-ok"] }),
-      { act: false, reason: "author mallory not in allow list" },
+      { act: false, why: "not allowed", reason: "author mallory not in allow list" },
     ],
-    [trigger({ labels: ["no-agent", "agent-ok"] }), { act: false, reason: "ignored by rule" }],
+    [
+      trigger({ labels: ["no-agent", "agent-ok"] }),
+      { act: false, why: "ignored by rule", reason: "ignored by rule" },
+    ],
   ])("decides %#", (input, decision) => {
     expect(decide(input, config)).toEqual(decision);
   });
@@ -163,12 +172,12 @@ describe("write access may dispatch work", () => {
     [
       trigger({ author: "mallory", writer: false }),
       withWriters,
-      { act: false, reason: "author mallory not in allow list" },
+      { act: false, why: "not allowed", reason: "author mallory not in allow list" },
     ],
     [
       trigger({ author: "mallory", writer: true }),
       config,
-      { act: false, reason: "author mallory not in allow list" },
+      { act: false, why: "not allowed", reason: "author mallory not in allow list" },
     ],
   ])("decides %#", (input, settings, decision) => {
     expect(decide(input, settings)).toEqual(decision);

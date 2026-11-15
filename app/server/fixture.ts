@@ -35,7 +35,7 @@
 // s-zone holds three user and assistant entries at 2023-11-04 20:00, 2023-11-14 22:15 and 2023-11-15 00:10 UTC.
 // s-dupe holds one assistant entry whose two tool calls share an id.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
-// Work items: s-work holds a main conversation and seven work items (running, paused, done with a pull request ready, needs-human,
+// Work items: s-work holds a main conversation and seven work items (running, queued, done with a pull request ready, needs-human,
 // failed, closed, done), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
 // session.work-items in which the needs-human item runs and the proposals are gone ("first" sends the first list again).
 // s-many holds twelve proposals, more than a phone's first screen shows.
@@ -507,7 +507,7 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     prUrl: "https://github.com/acme/web/pull/40",
     grant,
   },
-  // Paused: the worker gave up, and waits until a person writes again.
+  // Queued: the worker gave up, a person wrote again, and the request waits for a free worker.
   {
     id: "13",
     conversationId: 3,
@@ -537,7 +537,15 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     status: phase === "first" ? "needs-human" : "running",
     grant: { source: "slack", by: "ada", strength: "inferred", allowedBy: "allow" },
   },
-  { id: "c6", conversationId: 6, title: "Tidy the chat", repo: "acme/web", status: "failed" },
+  // Failed: the harness gave up, and automatic feedback waits until a person writes again.
+  {
+    id: "c6",
+    conversationId: 6,
+    title: "Tidy the chat",
+    repo: "acme/web",
+    status: "failed",
+    held: true,
+  },
   // A repository and a pull request address the view must not link: the server's strings are not trusted to be addresses.
   {
     id: "16",
@@ -602,7 +610,7 @@ const quietItems = (): unknown[] => [
   },
 ];
 
-/** s-shot: two things wait (a proposal, a pull request), one runs, one is paused, one is done. */
+/** s-shot: two things wait (a proposal, a pull request), one runs, one is queued, one is done. */
 const shotItems = (): unknown[] => [
   {
     id: "12",

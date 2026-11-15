@@ -118,7 +118,10 @@ export interface WorkItemSummary {
   readonly repo: string;
   readonly status: WorkStatus;
   readonly prUrl?: string;
-  /** The worker gave up or failed: automatic feedback waits until a person writes again. */
+  /**
+   * The worker gave up or failed: automatic feedback waits until a person writes again. It decides no stage: an item
+   * at rest with it has failed or asked, and one queued or running with it has a person's request to work on.
+   */
   readonly held?: true;
   /** The worker finished and its pull request is ready, not a draft: it waits for a person's review. */
   readonly prReady?: true;
@@ -127,6 +130,47 @@ export interface WorkItemSummary {
   /** For a proposed item: what the agent would do. */
   readonly plan?: string;
 }
+
+/**
+ * Where a work item stands for a person: what it does now, and whether it waits for them. Every view of an item, the
+ * app's and the main agent's, reads it from `workStage` and nowhere else.
+ */
+export type WorkStage =
+  /** The agent could take it; nothing runs until a person starts it. */
+  | "proposed"
+  /** A request waits for a free worker. */
+  | "queued"
+  | "running"
+  /** The worker asked, or could not prove its change: it waits for a person's answer. */
+  | "answer"
+  /** Its pull request is ready: it waits for a person's review. */
+  | "review"
+  /** The worker or the harness gave up; it waits until a person writes again. */
+  | "failed"
+  /** Done, and nothing waits: the pull request was closed or merged before it was ready. */
+  | "finished"
+  | "closed";
+
+export const workStage = ({
+  status,
+  prReady,
+}: {
+  readonly status: WorkStatus;
+  readonly prReady?: boolean;
+}): WorkStage => {
+  switch (status) {
+    case "needs-human":
+      return "answer";
+    case "done":
+      return prReady === true ? "review" : "finished";
+    default:
+      return status;
+  }
+};
+
+/** The stages in which an item waits for a person to act. */
+export const waitsForPerson = (stage: WorkStage): boolean =>
+  stage === "proposed" || stage === "answer" || stage === "review";
 
 /** An instruction the session will deliver to itself later: one a person may want to see or cancel. */
 export interface ScheduledSummary {

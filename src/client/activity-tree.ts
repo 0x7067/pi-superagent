@@ -1,9 +1,10 @@
 import type { BlockedReason, TaskGraph, TaskGraphNode } from "@earendil-works/pi-durable";
 
-export const BLOCKED_REASON_LABEL: Readonly<Record<BlockedReason, string>> = {
-  missing_task: "Blocked · no installed task definition",
-  task_too_old: "Blocked · task definition too old",
-  migration_failed: "Blocked · task migration failed",
+/** Why a task cannot run, in words. */
+export const BLOCKED_REASON: Readonly<Record<BlockedReason, string>> = {
+  missing_task: "no installed task definition",
+  task_too_old: "task definition too old",
+  migration_failed: "task migration failed",
 };
 
 export interface StatusOptions {
@@ -47,7 +48,13 @@ export interface ActivityRow {
   /** How deeply the task is nested under the one that owns it; 0 for a root. */
   readonly depth: number;
   readonly kind: string;
+  /** What the task does now, as the engine says it; `status` is the same in words. */
+  readonly state: TaskGraphNode["state"]["status"];
   readonly status: string;
+  /** The tasks a waiting task waits for; empty for any other. */
+  readonly waitingOn: readonly number[];
+  /** Why the task cannot run, when it cannot; `blocked` is the same in words, or "". */
+  readonly blockedBy?: BlockedReason;
   readonly blocked: string;
   readonly conversationId: number;
   readonly owner: number | undefined;
@@ -105,8 +112,11 @@ export const buildActivity = (
       id: node.id,
       depth,
       kind: node.kind,
+      state: node.state.status,
       status: taskStatus(node, options),
-      blocked: node.blocked === undefined ? "" : BLOCKED_REASON_LABEL[node.blocked],
+      waitingOn: node.state.status === "waiting" ? [...node.state.on] : [],
+      ...(node.blocked === undefined ? {} : { blockedBy: node.blocked }),
+      blocked: node.blocked === undefined ? "" : `Blocked · ${BLOCKED_REASON[node.blocked]}`,
       conversationId: node.conversationId,
       owner: node.owner,
       background: node.background,

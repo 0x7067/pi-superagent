@@ -19,7 +19,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { AUTOMATED_NOTICE, type GitHubPort } from "./github/client.ts";
-import type { WorkItemSummary, WorkStatus } from "./protocol.ts";
+import { workStage, type WorkItemSummary, type WorkStage, type WorkStatus } from "./protocol.ts";
 import type { SuperagentConfig } from "./github/config.ts";
 import { stripMention, type Trigger } from "./github/decide.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
@@ -269,6 +269,13 @@ async function personOfTurn(tx: Tx, conversationId: ConversationId): Promise<str
 const proposalRef = (proposal: Proposal): string =>
   proposal.slack === undefined ? String(proposal.issue) : slackProposalKey(proposal.slack);
 
+/**
+ * Where a stored item stands for a person. An item stored before `prReady` existed has it absent: a finished one with
+ * a pull request was waiting for review.
+ */
+export const stageOf = (item: WorkItem): WorkStage =>
+  workStage({ status: item.status, prReady: item.prReady ?? item.prUrl !== undefined });
+
 /** The work items as the chat lists them, by issue number, and after them the issues the agent proposes to take. */
 export const workItemSummaries = (
   state: Pick<WorkItemsState, "items" | "proposals" | "triage"> | undefined,
@@ -287,10 +294,7 @@ export const workItemSummaries = (
         ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
         ...(item.held === true ? { held: true as const } : {}),
         // Only a finished item: a later request starts the worker again, and the pull request waits no more.
-        // An item stored before the field existed has it absent: a finished one with a pull request was waiting for review.
-        ...(item.status === "done" && (item.prReady ?? item.prUrl !== undefined)
-          ? { prReady: true as const }
-          : {}),
+        ...(stageOf(item) === "review" ? { prReady: true as const } : {}),
         ...(item.grant === undefined ? {} : { grant: item.grant }),
       }))
       .sort(
@@ -506,18 +510,32 @@ const requestLine = (item: WorkItem, job: Job): string =>
           .map((line) => `> ${line}`)
           .join("\n");
 
+/** A stage as the main agent reads it. */
+const STAGE_WORDS: Readonly<Record<WorkStage, string>> = {
+  proposed: "proposed",
+  queued: "queued",
+  running: "running",
+  answer: "needs an answer",
+  review: "ready for review",
+  failed: "failed",
+  finished: "finished, its pull request no longer open",
+  closed: "closed",
+};
+
 /** One line for the main agent on how a request ended. */
 export function outcomeReport(item: WorkItem): string {
   const heading = `[work item ${itemName(item)} "${item.title}"]`;
-  switch (item.status) {
-    case "done":
-      return `${heading} ready for review: ${item.prUrl ?? "no pull request"}`;
-    case "needs-human":
-      return `${heading} needs an answer: ${truncate(item.summary ?? "", REPORT_MAX_CHARS)}`;
+  const stage = stageOf(item);
+  switch (stage) {
+    case "review":
+    case "finished":
+      return `${heading} ${STAGE_WORDS[stage]}: ${item.prUrl ?? "no pull request"}`;
+    case "answer":
+      return `${heading} ${STAGE_WORDS[stage]}: ${truncate(item.summary ?? "", REPORT_MAX_CHARS)}`;
     case "failed":
-      return `${heading} failed: ${truncate(item.error ?? "unknown error", REPORT_MAX_CHARS)}`;
+      return `${heading} ${STAGE_WORDS[stage]}: ${truncate(item.error ?? "unknown error", REPORT_MAX_CHARS)}`;
     default:
-      return `${heading} is ${item.status}.`;
+      return `${heading} is ${STAGE_WORDS[stage]}.`;
   }
 }
 
@@ -1823,7 +1841,7 @@ type CallContext = Parameters<ToolRegistration["execute"]>[2];
 
 const describeItem = (item: WorkItem): string =>
   [
-    `${itemName(item)} "${item.title}": ${item.status}`,
+    `${itemName(item)} "${item.title}": ${STAGE_WORDS[stageOf(item)]}`,
     `branch ${item.branch}`,
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [`${item.pending.length} request(s) waiting`]),
@@ -1866,7 +1884,7 @@ export function createRepositoryExtension(options: {
   const listTool: ToolRegistration = {
     name: "work_items",
     description:
-      "List this repository's work items: name, title, status, branch, pull request and waiting requests.",
+      "List this repository's work items: name, title, stage (queued, running, needs an answer, ready for review, failed, finished, closed), branch, pull request and waiting requests.",
     parameters: obj({}),
     replay: "safe",
     execute: async (_args, api, context) => {

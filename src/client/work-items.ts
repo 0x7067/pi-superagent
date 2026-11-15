@@ -3,18 +3,7 @@ import {
   ROOT_CONVERSATION_ID,
   type ConversationSummary,
   type WorkItemSummary,
-  type WorkStatus,
 } from "../protocol.ts";
-
-export const WORK_STATUS_LABEL: Readonly<Record<WorkStatus, string>> = {
-  queued: "Queued",
-  running: "Running",
-  done: "Done",
-  "needs-human": "Needs you",
-  failed: "Failed",
-  closed: "Closed",
-  proposed: "Proposed",
-};
 
 /**
  * A conversation's label: its work item's issue number and title; "Chat" for the main conversation of a session that
@@ -59,7 +48,6 @@ export const startPrompt = (proposal: { id: string; issue?: number }): string =>
 
 /** What the active work item's detail line shows; a link or the grant is "" when the item has none. */
 export interface WorkItemDetail {
-  readonly status: string;
   readonly issue: string;
   /** "" unless the repository is an `owner/name` GitHub allows: the text shows, with no link. */
   readonly issueUrl: string;
@@ -89,7 +77,6 @@ const githubPullRequest = (value: string): string => {
 };
 
 export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
-  status: WORK_STATUS_LABEL[item.status],
   issue: item.issue === undefined ? "" : `Issue #${item.issue}`,
   issueUrl:
     item.issue === undefined || !GITHUB_REPOSITORY.test(item.repo)
