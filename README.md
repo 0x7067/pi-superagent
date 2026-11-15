@@ -163,6 +163,29 @@ AGENT_URL=http://localhost:5173 pnpm app:build    # the web app, built for the a
 pnpm dev
 ```
 
+`pnpm dev` runs the agent Worker in workerd with the `verify` environment of `wrangler.jsonc`: no Cloudflare Access,
+the test repository `0x7067/pi-superagent-local`, and the deployed `pi-superagent-nimbus` Worker through a remote
+binding, which needs Cloudflare credentials (`wrangler login` or `CLOUDFLARE_API_TOKEN`).
+
+The Linux sandbox runs `sandbox/Dockerfile` in local Docker, and its container needs FUSE. Miniflare grants it when
+Docker runs in a VM (Docker Desktop, Colima, WSL) or, on Linux, when Docker is rootless and `/dev/fuse` exists
+([Cloudflare's local development guide](https://developers.cloudflare.com/containers/guides/local-dev/#fuse-support)).
+Rootful Docker on Linux gets none. Install rootless Docker with `dockerd-rootless-setuptool.sh install` and start the
+Worker against it with `DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock pnpm dev`. Two settings of the rootless
+daemon matter when it runs next to a rootful one:
+
+- workerd listens for its container sidecar on the Docker bridge's gateway address and falls back to loopback when
+  that address is not on the host. Give the rootless bridge a subnet no host interface uses and route host-gateway to
+  the host's loopback: `{"bip": "192.168.215.1/24", "host-gateway-ips": ["10.0.2.2"]}` in
+  `~/.config/docker/daemon.json` and `DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=false` on the service.
+- Tailscale 1.98 and newer sets `net.ipv4.conf.all.src_valid_mark=1` on the host, every new container inherits it, and
+  the sidecar's traffic is dropped ([tailscale#19796](https://github.com/tailscale/tailscale/issues/19796)). The
+  sidecar starts and the sandbox never does. To clear it for rootless containers only, set
+  `net.core.devconf_inherit_init_net=3` (new namespaces inherit from their creator) in `/etc/sysctl.d`, run the
+  daemon inside rootlesskit's namespace (`DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false`), and after it starts set
+  `src_valid_mark=0` there:
+  `nsenter -U --preserve-credentials -n -t "$(cat $XDG_RUNTIME_DIR/dockerd-rootless/child_pid)" sysctl -w net.ipv4.conf.all.src_valid_mark=0`.
+
 The interface is one [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the screens and
 `app.ts` the data logic, which reuses the session reducer in `src/client/`. The first `pnpm app:*` command fetches
 Exact at the commit in `app/EXACT_COMMIT` into `.exact/` and sets up its toolchain (Rust and Chromium), which takes
@@ -248,13 +271,15 @@ to be delivered, each with its `title`, `nextAt` and, for a recurring one, `ever
 
 ## Verify
 
-`pnpm test` runs the suite in workerd with a scripted model and an in-memory sandbox. For a deployed copy, follow
+`pnpm test` runs the suite in workerd with a scripted model and an in-memory sandbox. End-to-end verification, with
+the real model, both sandboxes and GitHub, runs against `pnpm dev`; a deployed copy is only for Cloudflare Access, the
+deploy and the container platform. Follow
 [`.claude/skills/verify-pi-superagent`](.claude/skills/verify-pi-superagent/SKILL.md).
 
 ## Commands
 
 ```sh
-pnpm dev        # local development
+pnpm dev        # local development and end-to-end verification
 pnpm test       # test suite
 pnpm lint       # test guards: no real clocks, timers, network, retries, mocks or snapshots in tests
 pnpm test:repeat  # every test 20 more times in a shuffled order
