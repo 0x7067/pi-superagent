@@ -15,6 +15,8 @@ import {
   Harness,
   MemoryStorage,
   type Storage,
+  defineDoc,
+  type JsonObject,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
@@ -321,9 +323,9 @@ describe("background subagents", () => {
       release.resolve();
       await settle(harness, main, ["sa1", "sa2"]);
       expect(await states()).toEqual(["done", "done"]);
-      expect(Object.values(await agents(harness, main)).map((record) => record.result)).toEqual([
-        "First reviewed.",
-        "Second reviewed.",
+      expect(Object.values(await agents(harness, main))).toMatchObject([
+        { state: "done", result: "First reviewed." },
+        { state: "done", result: "Second reviewed." },
       ]);
     } finally {
       release.resolve();
@@ -445,6 +447,54 @@ describe("background subagents", () => {
       await settle(harness, main, ["sa1"]);
     } finally {
       release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("reads records stored before a result, an error and the flush had their own state", async () => {
+    // Version 1 of the document, as an earlier deploy wrote it.
+    const SubagentsV1 = defineDoc<{ count: number; agents: JsonObject }>({
+      kind: "app.subagents",
+      version: 1,
+      scope: "conversation",
+      history: "latest",
+      fork: "initial",
+      initial: () => ({ count: 0, agents: {} }),
+      checkpointWhen: () => false,
+    });
+    const record = (id: string, fields: JsonObject): JsonObject => ({
+      id,
+      label: id,
+      task: "Index",
+      conversationId: 9,
+      sandboxId: `box-${id}`,
+      reports: [],
+      spawnedBy: 1,
+      lastProgressAt: 0,
+      ...fields,
+    });
+    const held = { status: "progress", summary: "step 2", at: 5, byTask: 7 };
+    const { harness, main } = await open(() => say("Noted."));
+    try {
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(SubagentsV1, main.id);
+        doc.count = 4;
+        doc.agents = {
+          sa1: record("sa1", { state: "done", result: "Indexed." }),
+          sa2: record("sa2", { state: "failed" }),
+          sa3: record("sa3", { state: "running", heldProgress: held, flushing: true }),
+          sa4: record("sa4", { state: "stopped", error: "left over", heldProgress: held }),
+        };
+      }, context);
+
+      expect(await agents(harness, main)).toEqual({
+        sa1: record("sa1", { state: "done", result: "Indexed." }),
+        sa2: record("sa2", { state: "failed", error: "unknown error" }),
+        sa3: record("sa3", { state: "running", flush: { held } }),
+        // A held report with no flush waiting would never have been delivered, and a stopped one keeps no error.
+        sa4: record("sa4", { state: "stopped" }),
+      });
+    } finally {
       await harness.close(context);
     }
   });

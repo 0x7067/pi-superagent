@@ -47,28 +47,92 @@ export type Report = {
   byTask: TaskId;
 };
 
-export type SubagentRecord = {
+type SubagentBase = {
   id: string;
   label: string;
   task: string;
   conversationId: ConversationId;
   sandboxId: string;
-  state: SubagentState;
   reports: Report[];
-  result?: string;
-  error?: string;
   /** The tool call that spawned it, so a rerun of the call finds it instead of spawning another. */
   spawnedBy: TaskId;
   lastProgressAt: number;
+  /**
+   * Present while a flush task waits for the throttle window to pass; `held` is the newest progress report it will
+   * deliver, absent once a later report went out on its own.
+   */
+  flush?: { held?: Report };
+};
+
+/** Where a subagent is in its life: a finished one carries its result, a failed one its error. */
+export type SubagentOutcome =
+  | { state: "queued" }
+  | { state: "running" }
+  | { state: "done"; result: string }
+  | { state: "failed"; error: string }
+  | { state: "stopped" };
+
+export type SubagentRecord = SubagentBase & SubagentOutcome;
+
+/** The record in a new state, with nothing kept from the state it leaves. */
+const moved = (record: SubagentRecord, outcome: SubagentOutcome): SubagentRecord => ({
+  id: record.id,
+  label: record.label,
+  task: record.task,
+  conversationId: record.conversationId,
+  sandboxId: record.sandboxId,
+  reports: record.reports,
+  spawnedBy: record.spawnedBy,
+  lastProgressAt: record.lastProgressAt,
+  ...(record.flush === undefined ? {} : { flush: record.flush }),
+  ...outcome,
+});
+
+/** A record as version 1 stored it: the state, with a result, an error and the flush in optional fields. */
+type StoredSubagentV1 = SubagentBase & {
+  state: SubagentState;
+  result?: string;
+  error?: string;
   heldProgress?: Report;
-  /** A flush task is waiting to deliver `heldProgress`. */
   flushing?: true;
 };
 
+const subagentFromV1 = (stored: StoredSubagentV1): SubagentRecord => {
+  const { state, result, error, heldProgress, flushing, flush: _flush, ...base } = stored;
+  const outcome: SubagentOutcome =
+    state === "done"
+      ? { state, result: result ?? "" }
+      : state === "failed"
+        ? { state, error: error ?? "unknown error" }
+        : { state };
+  // A held report without a waiting flush was never written; the flush is what delivers it.
+  return {
+    ...base,
+    ...(flushing === true
+      ? { flush: heldProgress === undefined ? {} : { held: heldProgress } }
+      : {}),
+    ...outcome,
+  };
+};
+
+type SubagentsState = { count: number; agents: Record<string, SubagentRecord> };
+
 /** The main conversation's subagents. */
-export const Subagents = defineDoc<{ count: number; agents: Record<string, SubagentRecord> }>({
+export const Subagents = defineDoc<SubagentsState>({
   kind: "app.subagents",
-  version: 1,
+  version: 2,
+  // Version 2 keeps a result only on a finished subagent and an error only on a failed one, and the flush in one field.
+  migrate: (value, fromVersion): SubagentsState => {
+    // The stored value is untyped JSON; version 1 differs from SubagentsState only in its records.
+    const stored = value as unknown as { count: number; agents: Record<string, StoredSubagentV1> };
+    if (fromVersion >= 2) return stored as unknown as SubagentsState;
+    return {
+      count: stored.count,
+      agents: Object.fromEntries(
+        Object.entries(stored.agents).map(([id, record]) => [id, subagentFromV1(record)]),
+      ),
+    };
+  },
   scope: "conversation",
   history: "latest",
   // A fork of the main conversation starts without subagents.
@@ -176,11 +240,8 @@ const ProgressFlush = defineTask<{ id: string; at: number }, FlushState, null>({
     take: async (task, runtime, context) => {
       await runtime.commit(async (tx) => {
         const record = (await tx.doc(Subagents, runtime.conversationId)).agents[task.input.id];
-        const held = record?.heldProgress;
-        if (record !== undefined) {
-          delete record.flushing;
-          delete record.heldProgress;
-        }
+        const held = record?.flush?.held;
+        if (record !== undefined) delete record.flush;
         // A finished subagent's final result supersedes its held progress.
         if (record === undefined || held === undefined || record.state !== "running") {
           return { status: "running", checkpoint: { phase: "send" } };
@@ -322,7 +383,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
     for (const record of records) {
       if (running >= options.maxConcurrent) return;
       if (record.state !== "queued") continue;
-      record.state = "running";
+      agents[record.id] = moved(record, { state: "running" });
       running++;
       await tx.createTask(
         SubagentRun,
@@ -372,19 +433,18 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
             if (settled?.status === "done" && settled.type === "input") {
               const answer = await tx.entry(AssistantEntry, settled.answer);
               const result = textOf(answer?.model?.[0] as AssistantMessage | undefined);
-              current.state = "done";
-              current.result = result;
+              agents[current.id] = moved(current, { state: "done", result });
               report =
                 `${heading(current)} done:\n` +
                 `${truncate(result || "(no final text)", RESULT_MAX_CHARS)}\n` +
                 `Full log: subagent_result id=${current.id} log=true`;
             } else {
-              current.state = "failed";
-              current.error =
+              const error =
                 settled === undefined
                   ? "subagent conversation is missing"
                   : `subagent did not answer (${settled.status})`;
-              report = `${heading(current)} failed:\nerror: ${current.error}`;
+              agents[current.id] = moved(current, { state: "failed", error });
+              report = `${heading(current)} failed:\nerror: ${error}`;
             }
           }
           // A stopped subagent reports nothing; either way its slot is free.
@@ -465,7 +525,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
             report: `${heading(record)} ${report.status}: ${report.summary}${ask}`,
           };
         }
-        if (existing !== undefined && record.heldProgress?.byTask !== api.taskId) {
+        if (existing !== undefined && record.flush?.held?.byTask !== api.taskId) {
           // Already delivered, or superseded by a newer held report.
           return record.lastProgressAt === report.at
             ? { wake: false, report: `${heading(record)} progress: ${report.summary}` }
@@ -475,12 +535,12 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
         if (report.at >= due) {
           record.lastProgressAt = report.at;
           // A report still held is older than this one: a flush that has not run yet then finds nothing to send.
-          delete record.heldProgress;
+          if (record.flush !== undefined) delete record.flush.held;
           return { wake: false, report: `${heading(record)} progress: ${report.summary}` };
         }
-        record.heldProgress = report;
-        if (record.flushing === undefined) {
-          record.flushing = true;
+        if (record.flush !== undefined) record.flush.held = report;
+        else {
+          record.flush = { held: report };
           await tx.createTask(
             ProgressFlush,
             { id: record.id, at: due },
@@ -654,10 +714,13 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
     execute: async (args, api, context) => {
       const { id } = args as { id: string };
       const before = await api.commit(async (tx) => {
-        const record = (await tx.doc(Subagents, api.conversationId)).agents[id];
+        const { agents } = await tx.doc(Subagents, api.conversationId);
+        const record = agents[id];
         if (record === undefined) throw new Error(`no subagent ${id}`);
         const state = record.state;
-        if (state === "queued" || state === "running") record.state = "stopped";
+        if (state === "queued" || state === "running") {
+          agents[id] = moved(record, { state: "stopped" });
+        }
         return { state, conversationId: record.conversationId };
       }, context);
       if (before.state !== "queued" && before.state !== "running") {
@@ -689,8 +752,10 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
       if (log !== true) {
         return text(
           record.state === "done"
-            ? truncate(record.result ?? "", max)
-            : `${id} is ${record.state}${record.error === undefined ? "" : `: ${record.error}`}`,
+            ? truncate(record.result, max)
+            : record.state === "failed"
+              ? `${id} is failed: ${record.error}`
+              : `${id} is ${record.state}`,
         );
       }
       return text(await transcriptTail(api, record.conversationId, max, context));
