@@ -1,7 +1,8 @@
 name: deploy
 
 # Deploys the agent Worker after CI passes on a push to main, with the web app CI built for it. The Nimbus sandbox
-# Worker (nimbus/) still deploys by hand. To deploy again, re-run this workflow's run.
+# Worker (nimbus/) still deploys by hand. To deploy a commit again, re-run this workflow's run while CI's artifact
+# lasts (90 days), or re-run CI on that commit, which builds the app again and triggers this workflow.
 on:
   workflow_run:
     workflows: [CI]
