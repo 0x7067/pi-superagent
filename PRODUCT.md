@@ -32,11 +32,14 @@ person, and a healthy state takes no space.
 
 ## Capabilities and Constraints
 
-- Screens: Sign in (device token), Sessions, Session (name prompt, conversation, activity).
-- Session parts: Needs you, Proposed, the conversation switcher, the work item, Activity, the transcript with tool
-  calls, the composer.
+- Three tabs, each with its own stack: Chats (the repository's list, then a conversation), Activity and Search. Sign
+  in (device token), the name prompt, the list's error and "no repository" are plain screens before the tabs.
+- A conversation holds the work item's links, the transcript with tool calls, the pinned decision and the composer.
 - Every function, text and `testId` of the contract is fixed by the tests in `app/*.test.contract`.
-- Bars, sheets and menus are the platform's. Surfaces of the app's own use Exact's materials: on macOS and iOS they
+- Navigation bars, the tab bar, lists, the search field, sheets and menus are the platform's: the contract writes a
+  plain `header`, a `list` and a `tablist`, and each host draws its own (on iOS a large title, the Back button and the
+  floating tab bar with Search apart; on the Mac and wide web the tabs lead the sidebar, then the list, then the
+  conversation). The app measures no bar and pads for none. Surfaces of the app's own use Exact's materials: on macOS and iOS they
   are Apple's Liquid Glass, on the web and Linux a blur that approximates it.
 
 ## Brand Commitments
@@ -55,10 +58,10 @@ One chat per repository, and what waits for a person comes first. Everything els
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation.
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
-  pull request #35"). It is absent when nothing waits. The header carries the count above one ("Needs you · 12"); four
-  cards show, and a row ("Show 8 more") opens the rest in a region that scrolls. A waiting thing is said once: its
-  conversation is not listed again under Conversations (the main chat always is). The one orange on the screen is the dot
-  beside "Needs you".
+  pull request #35"). It is the first section of the Chats list and absent when nothing waits. The section header
+  carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its
+  conversation is not listed again under Conversations (the main chat always is). The only orange on the screen is the dot
+  that leads each waiting sentence.
 - Conversations follow, ordered by who needs the person, then what is running, then paused. Finished ones fold into
   "Done" with a count.
 - A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title with the sub
@@ -71,31 +74,30 @@ One chat per repository, and what waits for a person comes first. Everything els
   the same way at once. The transcript's end follows the box's height frame by frame, so nothing jumps.
 - Search finds the messages of the repository's conversations that contain a term; a found message opens its
   conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
-  the snippet and the right-hand label is who wrote it, then when. On the phone a floating glass bar holds two tabs,
-  Chats and Activity (both panels stay mounted, so each keeps its scroll), with Search as a round button beside it, over an opaque strip so nothing reads through the glass; on
-  wide windows Search is the first row of the sidebar and shows as selected while it is open, and Activity is one
-  button in the conversation's header.
-- A lost connection is a glass strip with a 44-point Retry that floats and moves nothing: above the bar on the phone's
-  home (over the space the list keeps clear), under the header elsewhere. Connecting says nothing. While the first
-  snapshot loads, the home shows a header and as many card-height placeholders as the last visit had cards (kept on the
+  the snippet and the right-hand label is who wrote it, then when. Search is the third tab: its field is the platform's
+  search field in the tab's header and the results are a list. A found message opens its conversation in the Chats tab.
+- The tab bar is the platform's: Chats, Activity and Search, each a symbol and a label, every tab keeping its stack and
+  its scroll. Activity's badge is the number of running tasks and is absent at zero. A conversation pushed on the phone
+  covers the tab bar.
+- A lost connection is the first row of the visible tab's list ("Offline. Reconnecting…" with Retry), and the first
+  row of an open conversation's content. Connecting says nothing. While the first
+  snapshot loads, the list shows as many placeholder rows under Needs you as the last visit had (kept on the
   device; none on a quiet day, so nothing jumps) and three row placeholders at the real 52-point pitch.
-- Under the list sits a footer row outside the Conversations: "Connect another device" with a chevron and the caption
-  "Creates a token to paste into the app". The phone's tab bar marks the selected tab with a pill behind it, ink colour
-  and weight 600.
+- The list's last section is one row, "Connect another device", with the caption "Creates a token to paste into the
+  app" under it.
 - Activity rows use Home's 52-point row and 32-point tile; a task that waits on another sits one 20-point step in behind
   a hairline, whatever its depth, and the spinner and pause glyphs share one column.
 - One format for every instant: the time alone for today, otherwise the date and the time ("Nov 14, 2026 10:15 PM").
-  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every pushed screen has
-  the same slim 44-point header and the same plain chevron in a 44-point target (on the phone the route says `navigationBar="none"`, so the platform draws no second bar or "Back" beside it); the Activity tab titles the header "Activity" and
-  drops the "+".
+  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name with one "+" on Chats,
+  "Activity", "Search", and a conversation's title with the platform's Back.
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
   line in red with the x), and the time note the host adds for the model is not shown.
-- Activity is the phone's second tab and a panel on wide screens: running tasks as a tree of who started whom, then
+- Activity is the second tab, one list: running tasks as a tree of who started whom, then
   waiting, then scheduled, each with at most one plain status line, shown only when its group heading does not already say it ("Queued",
   "Sleeping until 11:13 PM", "Waiting for #5 and #6"). A blocked task's reason replaces its status ("Blocked: task
   migration failed") beside a 16-point pause glyph in the spinner's slot. Nesting is 16 points a level, two levels at
-  most. There is no count line: the tab's badge carries it. Red is for what failed. Tokens and cost appear at its bottom and in no other place.
+  most. There is no count line: the tab's badge carries it. Red is for what failed. Tokens and cost are the list's footer and appear in no other place.
 
 ### Transcript
 
@@ -114,9 +116,9 @@ One chat per repository, and what waits for a person comes first. Everything els
 - The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
   square outline, and the bar takes a ring while the textarea itself holds focus (its own focus state, not one shared
   with other fields). Send fills the moment there is text. The foot reads "<model> · thinking <level>" in mono 13pt.
-- The header (with the work item's chips under it) is the page's own solid surface with a hairline: the transcript
-  ends cleanly at its edge. A chat opens already at its end, with no travelling scroll.
-- What arrives conditionally (the offline strip, the Needs-you block, the work item's chips, a message's row, the
+- The header is the platform's navigation bar and holds the title only. The work item's Issue and Pull request links
+  are the first row of the transcript's content. A chat opens already at its end, with no travelling scroll.
+- What arrives conditionally (the offline row, the Needs-you section, the work item's chips, a message's row, the
   decision's box, the transcript's first paint) fades in over 160ms; nothing pops.
 - Machine work folds to one line ("Used 4 tools", a 44pt row on the phone). A failed step stays in place, as the same
   row, whether the fold is open or not (its output in two lines when folded); opening adds the other steps around
@@ -143,7 +145,7 @@ One chat per repository, and what waits for a person comes first. Everything els
 - Four corner radii only: 8 (controls, tiles, chips), 12 (cards, the selected row), 20 (sheets, the composer), 999 (pills).
 - One icon stroke width. Conversation icons say what the conversation is: a bubble for the chat, and GitHub's shapes
   for issue, branch and pull request.
-- Glass belongs only to what floats above content: bar buttons, the tab bar, the pinned decision and the composer.
+- Glass belongs only to what floats above content: the platform's bars, and the pinned decision with the composer.
   Content never sits on glass, and glass never sits on glass.
 - Touch targets are at least 44 points on the phone and 28 on wide windows. Text-bearing controls set a minimum height,
   never a fixed one, so large text sizes do not clip.
