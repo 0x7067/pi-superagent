@@ -684,7 +684,7 @@ component App
                       for n in (needsOpen ? live.needs : live.needs.slice(0, 4)) key=n.key
                         link href=path("chat", `${n.conversationId}`) display="flex" align-items="center" gap=8 background-color="surface.well" border-radius=12 margin="0 16px 6px 16px" padding="10px 14px" testId=`need-${n.key}`
                           column flex=1 min-width=0 gap=2
-                            text n.sentence font-size=(wide ? 13 : 17) font-weight=500 testId=`need-text-${n.key}`
+                            text n.sentence font-size=body font-weight=500 testId=`need-text-${n.key}`
                             text n.sub font-size=13 color="text.tertiary" line-clamp=1 testId=`need-sub-${n.key}`
                           Icon(kind="chevron-right", size=12)
                       if live.needs.length > 4
@@ -700,7 +700,7 @@ component App
                         Skeleton()
                         Skeleton()
                     for r in live.rows key=r.id
-                      link href=path("chat", `${r.id}`) border-bottom="-exact-hairline solid line.hair" testId=`conversation-${r.id}`
+                      link href=path("chat", `${r.id}`) border-radius=12 border-bottom="-exact-hairline solid line.hair" testId=`conversation-${r.id}`
                         ConversationRow(r=r, selected=(wide and top(nav).name == "chat" and routed == `${r.id}`))
                     if live.doneCount > 0
                       row press=toggleDone role="button" aria-expanded=doneOpen gap=6 align-items="center" min-height=44 margin="0 -16px" padding="0 16px" border-bottom="-exact-hairline solid line.hair" font-size=13 font-weight=600 color="text.secondary" testId="done-toggle"
@@ -737,13 +737,9 @@ component App
                 row position="absolute" left=16 right=16 bottom="calc(var(--exact-safe-area-inset-bottom) + 12px)" z-index=1 align-items="center" justify-content="space-between" testId="home-bar"
                   row role="tablist" appearance="none" gap=2 padding=4 border-radius=999 backgroundMaterial="glass"
                     row role="tab" aria-selected=(not onActivity) aria-controls="panel-chats" aria-label="Chats" press=showTab("chats") gap=6 align-items="center" justify-content="center" min-width=96 min-height=44 padding="0 14px" border-radius=999 background-color=(onActivity ? "transparent" : "surface.chip") transition="background-color 160ms ease, color 120ms ease" color=(onActivity ? "text.secondary" : "text.primary") testId="tab-chats"
-                      :hover
-                        background-color="surface.chip"
                       Icon(kind="chat", size=16)
                       text "Chats" font-size=13 font-weight=(onActivity ? 500 : 600)
                     row role="tab" aria-selected=onActivity aria-controls="panel-activity" aria-label=(live.activityCount > 0 ? `Activity, ${live.activityCount} running` : "Activity") press=showTab("activity") gap=6 align-items="center" justify-content="center" min-width=96 min-height=44 padding="0 14px" border-radius=999 background-color=(onActivity ? "surface.chip" : "transparent") transition="background-color 160ms ease, color 120ms ease" color=(onActivity ? "text.primary" : "text.secondary") testId="tab-activity"
-                      :hover
-                        background-color="surface.chip"
                       Icon(kind="activity", size=16)
                       text "Activity" font-size=13 font-weight=(onActivity ? 600 : 500)
                       // The count has its width from the first frame, so the label does not move when it arrives.
@@ -1046,7 +1042,7 @@ component ConversationRow
     r: Row
     selected: bool
   view
-    row gap=12 align-items="center" flex=1 min-width=0 min-height=52 margin=(selected ? "0 -8px" : "0 -16px") padding=(selected ? "0 8px" : "0") border-radius=12 background-color=(selected ? "surface.chip" : "transparent") aria-current=selected
+    row gap=12 align-items="center" flex=1 min-width=0 min-height=52 margin="0 -16px" padding="0" aria-current=selected
       row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true
         Icon(kind=r.kind, size=18)
       column flex=1 min-width=0
