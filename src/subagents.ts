@@ -520,7 +520,9 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
       "Start a background subagent (a separate agent with its own sandbox: files, shell, git, node, python) on a " +
       "self-contained task. Returns immediately; you keep working and chatting. Its milestone reports and final " +
       "result arrive later as messages: do not poll or wait. Write a complete task prompt: the subagent sees none " +
-      "of this conversation.",
+      "of this conversation. Its sandbox holds no GitHub credentials and no copy of a repository this session " +
+      "serves: it cannot read a private repository, push or open a pull request, so give it only work that needs " +
+      "none of that.",
     parameters: obj({
       task: str({ description: "Complete, self-contained instructions" }),
       label: opt(str({ description: "Short name shown in status" })),

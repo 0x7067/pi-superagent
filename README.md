@@ -108,6 +108,11 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 
 The chat API refuses every request that carries neither a valid Cloudflare Access token, a device token nor the admin token.
 
+The app tells the Worker of its own failures, since the Worker cannot see a browser's error or a screen that stayed
+blank: an uncaught error, and a loaded conversation whose transcript is still hidden after three seconds, go over
+the session's socket as `client.report` and into the Worker's log as "Client reported a failure", with the build's
+commit and the location. Each distinct failure is told once, ten at most per visit.
+
 A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access, press **Create device token** on the landing page, and paste the token into the client. A token expires 90 days after it is issued, and a device token cannot create another one. Rotating `PERSON_TOKEN_SECRET` revokes every device token at once.
 
 ## Why a request was accepted

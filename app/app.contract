@@ -301,6 +301,7 @@ component App
   mutation named as shape Name then afterName
   mutation submitted as shape Ack then afterSubmit
   mutation typed as shape Ack queue
+  mutation reported as shape Ack queue
   mutation opened as shape Ack then afterOpened
   mutation made as shape Ack then afterAsked
   mutation earlierAsked as shape Ack
@@ -407,6 +408,10 @@ component App
   // A put-off line stays 4 s, which its bar shows, then collapses; the decision stays under Needs you.
   task dismissing when isPassed and not isGone key=`${pinKey} ${passed}`
     after(4000, dismissPassed)
+  // A loaded conversation whose transcript is still hidden after three seconds is a failure nobody would hear of:
+  // the Worker's log is told, with the conversation and what the reveal was waiting for.
+  task hidden when top(nav).name == "chat" and live.loaded and live.error == "" and not atEnd key=endKey
+    after(3000, tellHidden)
   // A start that did not take shows the decision again.
   task unstarting when starting != "" key=starting
     after(4000, clearStarting)
@@ -452,6 +457,8 @@ component App
     landed = true
     if routed == "" and nav.tab == "chats"
       nav = go(nav, "/chat/1")
+  action tellHidden
+    send reported = reportFailure(openId, "hidden-transcript", `conversation ${live.active}: shown for "${endedFor}", wanted "${endKey}"`, `/chat/${live.active}`)
   action toEnd
     // At once: an animated scroll would show the transcript travelling to its end while the screen slides in.
     scrollIntoView("transcript-end", block="end", behavior="instant")

@@ -636,7 +636,7 @@ export class Session extends DurableObject<Env> {
       await this.#handleCommand(socket, command);
     } catch (error) {
       reportError("Session command failed", error, { command: command.type });
-      if (command.type === "presence.typing") return;
+      if (command.type === "presence.typing" || command.type === "client.report") return;
       this.#send(socket, {
         type: "command.result",
         command: command.type,
@@ -688,6 +688,20 @@ export class Session extends DurableObject<Env> {
 
   async #handleCommand(socket: WebSocket, command: ClientCommand): Promise<void> {
     switch (command.type) {
+      case "client.report":
+        // The record of a failure the Worker cannot see: it goes to the log, with who was there.
+        console.error(
+          JSON.stringify({
+            message: "Client reported a failure",
+            kind: command.kind,
+            report: command.message,
+            detail: command.detail,
+            build: command.build,
+            route: command.route,
+            username: connectionState(socket)?.username ?? "",
+          }),
+        );
+        return;
       case "presence.typing":
         if (connectionState(socket)?.conversationId === command.conversationId) {
           this.#setTyping(socket, command.typing);

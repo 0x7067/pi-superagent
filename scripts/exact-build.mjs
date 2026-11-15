@@ -55,6 +55,10 @@ const setup = spawnSync("node", [resolve(root, "scripts/exact-setup.mjs")], {
 if (setup.status !== 0) fail("the Exact checkout is not ready (see above)");
 const exact = setup.stdout.trim().split("\n").at(-1);
 
+// The build names itself by its commit, so a failure a client reports says which build it was.
+const commit = spawnSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8" });
+const build = process.env.APP_BUILD ?? (commit.status === 0 ? commit.stdout.trim() : "unnamed");
+
 const result = spawnSync("bun", ["exact.mjs", ...exactVerb, ...rest], {
   cwd: resolve(root, "app"),
   stdio: "inherit",
@@ -64,6 +68,7 @@ const result = spawnSync("bun", ["exact.mjs", ...exactVerb, ...rest], {
     EXACT_FEEDBACK: "0",
     AGENT_URL: origin,
     AGENT_SOCKET_URL: socketOrigin,
+    APP_BUILD: build,
   },
 });
 process.exit(result.status ?? 1);
