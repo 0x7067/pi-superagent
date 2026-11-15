@@ -10,6 +10,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Whether this change can affect the web app (scripts/app-changed.mjs follows the app's imports). Most changes don't,
+  # and the app tests take about ten minutes.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - id: diff
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then app=$(node scripts/app-changed.mjs "$BASE"); else app=true; fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+
   check:
     runs-on: ubuntu-latest
     steps:
@@ -36,8 +59,11 @@ jobs:
       - run: pnpm test
 
   # Beside `test`: a cold Exact toolchain (Rust, wasm tools, Chromium) takes minutes and a warm cache still restores
-  # gigabytes, which would slow the required `test` job.
+  # gigabytes, which would slow the required `test` job. It runs when the app may have changed, and on every push to
+  # main, where it builds the web app that the deploy workflow ships.
   app:
+    needs: changes
+    if: needs.changes.outputs.app == 'true' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -74,10 +100,17 @@ jobs:
             ~/.cache/ms-playwright
             ~/.cache/exact
           key: exact-${{ runner.os }}-${{ steps.pin.outputs.sha }}
-      - run: pnpm app:test
+      - if: needs.changes.outputs.app == 'true'
+        run: pnpm app:test
+      # Built for production's address (package.json's deploy script names it), so main's build is the one deployed.
       - run: pnpm app:build
         env:
-          AGENT_URL: https://agent.example.com
+          AGENT_URL: https://pi-superagent.pedroguimaraes.workers.dev
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-dist
+          path: app/dist
       # Saved only after the tests and the build pass: a cache key is written once, so a partial cache from a
       # cancelled or failed run would keep every later run cold.
       - if: steps.exact-cache.outputs.cache-hit != 'true'
