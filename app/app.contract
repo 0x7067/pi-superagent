@@ -757,7 +757,7 @@ component App
                         Skeleton()
                     for r in live.rows key=r.id
                       link href=path("chat", `${r.id}`) border-radius=12 border-bottom="-exact-hairline solid line.hair" testId=`conversation-${r.id}`
-                        ConversationRow(r=r, selected=(wide and top(nav).name == "chat" and routed == `${r.id}`))
+                        ConversationRow(r=r, selected=(wide and top(nav).name == "chat" and routed == `${r.id}`), bleed=(mac ? 0 : 16))
                     if live.doneCount > 0
                       row press=toggleDone role="button" aria-expanded=doneOpen gap=6 align-items="center" min-height=44 margin="0 -16px" padding="0 16px" border-bottom="-exact-hairline solid line.hair" font-size=13 font-weight=600 color="text.secondary" testId="done-toggle"
                         text `Done · ${live.doneCount}`
@@ -765,7 +765,7 @@ component App
                       if doneOpen
                         for r in live.doneRows key=r.id
                           link href=path("chat", `${r.id}`) border-bottom="-exact-hairline solid line.hair" testId=`conversation-${r.id}`
-                            ConversationRow(r=r, selected=(wide and top(nav).name == "chat" and routed == `${r.id}`))
+                            ConversationRow(r=r, selected=(wide and top(nav).name == "chat" and routed == `${r.id}`), bleed=(mac ? 0 : 16))
                   section testId="device"
                     // A footer row, outside the conversations: an action with its caption and a chevron.
                     button press=createToken disabled=pending(minted) appearance="none" display="flex" align-items="center" gap=12 justify-content="flex-start" min-height=56 margin="8px -16px 0" padding="0 16px" width="calc(100% + 32px)" box-sizing="border-box" text-align="left" color="text.primary" testId="create-token"
@@ -805,8 +805,9 @@ component App
                     Icon(kind="search", size=16)
           if e.name == "chat"
             column navigationKey=`${e.id}` navigationBar=(wide ? "auto" : "none") navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column"
+              // A pushed route is laid out below the status bar already, so its header adds no top inset of its own.
               // The header and the work item's chips are glass over the transcript: bubbles pass under them, and the scroller's top inset is their height.
-              header display="flex" align-items="center" gap=8 box-sizing="border-box" min-height=(wide ? 60 : "calc(60px + var(--exact-safe-area-inset-top))") padding=(wide ? "0 16px" : "var(--exact-safe-area-inset-top) 16px 0") position="absolute" top=0 left=0 right=0 z-index=1 backgroundMaterial="glass" resize=headResized testId="chat-head"
+              header display="flex" align-items="center" gap=8 box-sizing="border-box" min-height=60 padding="0 16px" position="absolute" top=0 left=0 right=0 z-index=1 backgroundMaterial="glass" resize=headResized testId="chat-head"
                 if not wide
                   Back(ident="chat-back", go=back)
                 text live.activeTitle role="heading" aria-level=2 flex=1 min-width=0 text-align=(wide ? "left" : "center") font-size=15 font-weight=600 line-clamp=1 testId="conversation-heading"
@@ -976,7 +977,7 @@ component App
                         Icon(kind="up", size=18)
           if e.name == "search"
             column navigationKey=`${e.id}` navigationBar=(wide ? "auto" : "none") navigationScroll="search-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="search-screen"
-              header display="flex" align-items="center" gap=8 box-sizing="border-box" min-height=(wide ? 60 : "calc(60px + var(--exact-safe-area-inset-top))") padding=(wide ? "0 16px" : "var(--exact-safe-area-inset-top) 16px 0")
+              header display="flex" align-items="center" gap=8 box-sizing="border-box" min-height=60 padding="0 16px"
                 if not wide
                   Back(ident="search-back", go=back)
                 text "Search" role="heading" aria-level=2 flex=1 min-width=0 text-align=(wide ? "left" : "center") font-size=15 font-weight=600 testId="search-heading"
@@ -1106,8 +1107,10 @@ component ConversationRow
   props
     r: Row
     selected: bool
+    // How far the row reaches past the list's own inset on each side: the Mac's list has none to reach into.
+    bleed: number
   view
-    row gap=12 align-items="center" flex=1 min-width=0 min-height=52 margin="0 -16px" padding="0" aria-current=selected
+    row gap=12 align-items="center" flex=1 min-width=0 min-height=52 margin=`0 -${bleed}px` padding="0" aria-current=selected
       row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true
         Icon(kind=r.kind, size=18)
       column flex=1 min-width=0
