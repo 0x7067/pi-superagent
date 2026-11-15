@@ -561,9 +561,7 @@ export function parseClientCommand(message: string): ClientCommand {
     };
     const kind = CLIENT_REPORT_KINDS.find((each) => each === value.kind);
     if (kind === undefined) throw new InvalidClientCommand("kind is not a report kind");
-    if (typeof value.message !== "string" || value.message.trim() === "") {
-      throw new InvalidClientCommand("message must contain text");
-    }
+    // A report with no words is still a report: refusing it would close the socket of the client that failed.
     return {
       type: value.type,
       kind,

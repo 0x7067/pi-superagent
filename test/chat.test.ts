@@ -370,7 +370,9 @@ describe("chat application", () => {
       kind: "hidden-transcript",
     });
     expect(() => parseClientCommand(report({ kind: "gossip" }))).toThrow(InvalidClientCommand);
-    expect(() => parseClientCommand(report({ message: " " }))).toThrow(InvalidClientCommand);
+    // A report with no words is taken: refusing it would close the socket of the client that failed.
+    expect(parseClientCommand(report({ message: "" }))).toMatchObject({ message: "" });
+    expect(() => parseClientCommand(report({ message: 7 }))).toThrow(InvalidClientCommand);
 
     // The Session logs it and says nothing back: the next command's result is the next frame of that kind.
     const sessionId = uniqueName("client-report");

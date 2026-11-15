@@ -63,10 +63,6 @@ type Runtime = {
   windows: Map<number, TranscriptWindow>;
   /** Pages asked for and not yet answered, by request ID. */
   pages: Map<string, PendingPage>;
-  /** Failures of this client to tell the Worker of: held until a socket is open, each told once. */
-  reports: ClientReport[];
-  /** What was already reported, so a failure that repeats is told once. */
-  reported: Set<string>;
   /** Searches asked for and not yet answered, by request ID. */
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
   outbox: CommandOutbox;
@@ -220,8 +216,6 @@ const newRuntime = (conversation: number, username: string): Runtime => ({
   views: new Map(),
   windows: new Map(),
   pages: new Map(),
-  reports: [],
-  reported: new Set(),
   searches: new Map(),
   outbox: new CommandOutbox(),
   socket: undefined,
@@ -261,10 +255,15 @@ type ClientReport = Extract<ClientCommand, { type: "client.report" }>;
 /** The most a client tells in one visit: a failure that loops must not flood the log. */
 const MAX_REPORTS = 10;
 
+// The reports belong to the visit, not to a session's runtime: an error while the app starts happens before any
+// runtime exists, and is told once a socket opens.
+const reports: ClientReport[] = [];
+const reported = new Set<string>();
+
 /** Sends what is held, when a socket is open to carry it. */
 const flushReports = (runtime: Runtime): void => {
   if (runtime.socket === undefined || !runtime.open) return;
-  for (const report of runtime.reports.splice(0)) runtime.socket.send(JSON.stringify(report));
+  for (const each of reports.splice(0)) runtime.socket.send(JSON.stringify(each));
 };
 
 /**
@@ -272,17 +271,18 @@ const flushReports = (runtime: Runtime): void => {
  * or a screen that stayed blank, and its log is where such a thing is looked for.
  */
 const report = (
-  runtime: Runtime,
   kind: ClientReport["kind"],
   message: string,
   detail: string,
   route: string,
 ): void => {
-  const key = `${kind}|${message}`;
-  if (runtime.reported.has(key) || runtime.reported.size >= MAX_REPORTS) return;
-  runtime.reported.add(key);
-  runtime.reports.push({ type: "client.report", kind, message, detail, build: BUILD, route });
-  flushReports(runtime);
+  // An error may carry no words; the report still says that something failed.
+  const said = message.trim() === "" ? "error with no message" : message;
+  const key = `${kind}|${said}`;
+  if (reported.has(key) || reported.size >= MAX_REPORTS) return;
+  reported.add(key);
+  reports.push({ type: "client.report", kind, message: said, detail, build: BUILD, route });
+  for (const runtime of runtimes.values()) flushReports(runtime);
 };
 
 const here = (): string => {
@@ -296,8 +296,6 @@ const listen = (
 ).addEventListener;
 if (typeof listen === "function") {
   const told = (event: unknown): void => {
-    const runtime = runtimes.values().next().value;
-    if (runtime === undefined) return;
     const { message, error, reason, filename, lineno } = event as {
       message?: unknown;
       error?: unknown;
@@ -311,11 +309,11 @@ if (typeof listen === "function") {
         ? message
         : cause instanceof Error
           ? cause.message
-          : String(cause ?? "unknown error");
+          : String(cause ?? "");
     const stack = cause instanceof Error ? (cause.stack ?? "") : "";
     const at =
       typeof filename === "string" && filename !== "" ? `${filename}:${String(lineno)}` : "";
-    report(runtime, "error", said, [at, stack].filter((part) => part !== "").join("\n"), here());
+    report("error", said, [at, stack].filter((part) => part !== "").join("\n"), here());
   };
   listen.call(globalThis, "error", told);
   listen.call(globalThis, "unhandledrejection", told);
@@ -1328,8 +1326,7 @@ const sources: Sources = {
   // The screen tells of a failure only it can see, such as a loaded conversation whose transcript stayed hidden.
   reportFailure: ([id, kind, message, route]) => {
     const runtime = runtimes.get(id);
-    if (runtime !== undefined && kind === "hidden-transcript")
-      report(runtime, kind, message, "", route);
+    if (runtime !== undefined && kind === "hidden-transcript") report(kind, message, "", route);
     return ack(true);
   },
   // The session's conversations searched for a term: the answer arrives on the socket, under this request's ID.
