@@ -303,7 +303,6 @@ component App
   mutation typed as shape Ack queue
   mutation reported as shape Ack queue
   mutation opened as shape Ack then afterOpened
-  mutation made as shape Ack then afterAsked
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
   mutation forked as shape Ack then afterAsked
@@ -590,7 +589,7 @@ component App
     shownToken = ""
     mintFailure = ""
   action afterAsked
-    expecting = match made { case some(r) => r.ok, case none => false } or match forked { case some(r) => r.ok, case none => false }
+    expecting = match forked { case some(r) => r.ok, case none => false }
   action fork(entryId: number)
     if canSend
       send forked = forkConversation(openId, live.active, entryId)
@@ -633,9 +632,6 @@ component App
     focus("composer")
   action toggleDone
     doneOpen = not doneOpen
-  action newConversation
-    if canSend
-      send made = createConversation(openId)
   action loadEarlier
     if canSend
       send earlierAsked = loadEarlier(openId, live.active)
@@ -702,8 +698,6 @@ component App
                   column navigationKey=`${e.id}` navigationSplit="320" navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
                     header display="flex" align-items="center" gap=8 padding="8px 16px"
                       text (wide ? repoName : repoShort) role="heading" aria-level=1 flex=1 testId="repo-name"
-                      button press=newConversation disabled=(not canSend) aria-label="New conversation" testId="new-conversation"
-                        image "symbol:add"
                     list id="home-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if lost
                         section testId="connection-section"

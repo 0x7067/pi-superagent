@@ -464,7 +464,7 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
       acknowledged !== undefined &&
       parsed.ok &&
       parsed.conversationId !== undefined &&
-      (acknowledged.type === "conversation.create" || acknowledged.type === "conversation.fork")
+      acknowledged.type === "conversation.fork"
     ) {
       runtime.selectedConversation = parsed.conversationId;
     }
@@ -1285,16 +1285,7 @@ const sources: Sources = {
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
-  createConversation: ([id]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendRetriable(runtime, {
-      type: "conversation.create",
-      requestId: crypto.randomUUID(),
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  // A fork starts a conversation from an entry; the server's result makes it the watched one, as for a new one.
+  // A fork starts a conversation from an entry; the server's result makes it the watched one.
   forkConversation: ([id, conversationId, entryId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");

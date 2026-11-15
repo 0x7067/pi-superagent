@@ -808,11 +808,6 @@ const handle = (socket: Socket, raw: string): void => {
     });
     send(socket, { type: "conversation.view", conversationId: id, view: view(socket, id) });
     send(socket, { ...result, ok: true, conversationId: id });
-  } else if (command.type === "conversation.create") {
-    const id = 3;
-    send(socket, { type: "conversation.created", conversation: { id } });
-    send(socket, { type: "conversation.view", conversationId: id, view: view(socket, id) });
-    send(socket, { ...result, ok: true, conversationId: id });
   } else if (command.type === "prompt.submit") {
     if (command.content === "fail") {
       send(socket, {
