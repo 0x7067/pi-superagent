@@ -18,13 +18,11 @@ shape Session
   title: string
   activeAt: number
 
-// unauthorized is a 401: the device token is missing or refused. signin is a redirect, which Cloudflare Access answers
-// when the cookie has expired: the sign-in could not be confirmed. error is any other failure, in words ("" when none).
-// sessions is empty when no repository is served.
+// state is what the list said: ok (sessions holds the repository's session); none (no repository is served); token (a
+// 401: the device token is missing or refused); signin (a redirect, which Cloudflare Access answers when the cookie has
+// expired: the sign-in could not be confirmed); error (any other failure). sessions is empty unless state is ok.
 shape SessionList
-  unauthorized: bool
-  signin: bool
-  error: string
+  state: string
   sessions: Session[]
 
 shape Viewport
@@ -316,17 +314,17 @@ component App
   derive tab = nav.tab
   derive chatsStack = match nav.tabs.filter(t => t.name == "chats").at(0) { case some(t) => t.stack, case none => [] }
   derive routed = match chatsStack.filter(e => e.name == "chat" or e.name == "session").at(-1) { case some(e) => e.name == "chat" ? e.params.id : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation")), case none => "" }
-  derive needsToken = not pending(list) and list.unauthorized
+  derive needsToken = not pending(list) and list.state == "token"
   derive hits = match found { case some(r) => r.results, case none => [] }
   derive searched = match found { case some(r) => r.term, case none => "" }
   derive searchError = match found { case some(r) => r.error, case none => "" }
   derive searchMore = match found { case some(r) => r.truncated, case none => false }
   // On the web a 401 with no device token held means the Access sign-in lapsed: the API paths let a device token
   // through without Access, so Access no longer answers them with its redirect.
-  derive needsSignin = not pending(list) and (list.signin or (list.unauthorized and token == "" and page.navigationType != ""))
+  derive needsSignin = not pending(list) and (list.state == "signin" or (list.state == "token" and token == "" and page.navigationType != ""))
   derive blocked = needsToken or needsSignin
   // The repository is the one session the Worker lists; none listed is none served.
-  derive noRepo = not pending(list) and list.error == "" and not list.unauthorized and not list.signin and list.sessions.length == 0
+  derive noRepo = not pending(list) and list.state == "none"
   derive repoName = match first(list.sessions) { case some(s) => s.title, case none => "" }
   // The stored name is read when the identity is asked for, after `with`: a launch with one makes no request.
   resource identity = loadIdentity(token) with username when not blocked and not noRepo as shape Identity else empty()
@@ -343,7 +341,7 @@ component App
   derive today = formatDate(time.epochAtZero + clock, time.utcOffset, "iso")
   // The conversation the location names is taken once, when the session opens: choosing another conversation changes the
   // location afterwards, and that must not open a new socket.
-  resource live = follow(openId, token, who, attempt, linked) when started and who != "" and not pending(list) and not list.unauthorized and not list.signin and list.error == "" and list.sessions.length > 0 as shape Live else empty()
+  resource live = follow(openId, token, who, attempt, linked) when started and who != "" and not pending(list) and list.state == "ok" as shape Live else empty()
   derive waiting = live.status == "" or live.status == "connecting"
   // Offline, or an attempt given up that nothing has answered since.
   derive down = started and (live.status == "offline" or (stalled and waiting))
@@ -668,9 +666,9 @@ component App
           else
             button press=saveToken appearance="none" min-height=44 padding="0 20px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="token-save"
               text "Save token"
-      else if list.error != ""
+      else if list.state == "error"
         Gate(ident="list-screen")
-          text list.error color="signal.fail" testId="list-error"
+          text "Could not load sessions." color="signal.fail" testId="list-error"
           button press=retryList buttonStyle="bordered" min-height=44 testId="list-retry"
             text "Retry"
       else if pending(list)

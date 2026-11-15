@@ -126,12 +126,16 @@ const titleOf = (title: unknown): string =>
 const redirected = (response: Response): boolean =>
   response.status === 0 || (response.status >= 300 && response.status < 400);
 
+/**
+ * What the sessions list said: the repository's session (ok), no repository served (none), a device token missing or
+ * refused (token), a sign-in Cloudflare Access could not confirm (signin), or any other failure (error).
+ */
+type ListState = "ok" | "none" | "token" | "signin" | "error";
+
 const listSessions = async (token: string): Promise<Result<"listSessions">> => {
   // A failed or redirected list is never an empty one: the person is told, and gets a way on.
-  const failure = (signin: boolean): Result<"listSessions"> => ({
-    unauthorized: false,
-    signin,
-    error: signin ? "" : "Could not load sessions.",
+  const failure = (state: Exclude<ListState, "ok">): Result<"listSessions"> => ({
+    state,
     sessions: [],
   });
   let response: Response;
@@ -142,19 +146,18 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
       redirect: "manual",
     });
   } catch {
-    return failure(false);
+    return failure("error");
   }
-  if (redirected(response)) return failure(true);
-  if (response.status === 401) return { ...failure(false), unauthorized: true, error: "" };
+  if (redirected(response)) return failure("signin");
+  if (response.status === 401) return failure("token");
   // No repository is served: the Worker lists none (or answers 404), which is not a failure.
-  if (response.status === 404)
-    return { unauthorized: false, signin: false, error: "", sessions: [] };
-  if (!response.ok) return failure(false);
+  if (response.status === 404) return failure("none");
+  if (!response.ok) return failure("error");
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    return failure(false);
+    return failure("error");
   }
   const listed =
     typeof body === "object" && body !== null && "sessions" in body && Array.isArray(body.sessions)
@@ -173,7 +176,7 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
         ]
       : [],
   );
-  return { unauthorized: false, signin: false, error: "", sessions };
+  return sessions.length === 0 ? failure("none") : { state: "ok", sessions };
 };
 
 /** A device token for a client that cannot sign in through Access, as the React client's DeviceToken asks for it. */
