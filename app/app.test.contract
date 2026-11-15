@@ -688,6 +688,9 @@ test "Not now leaves a quiet section of the same place with Undo; Start asks the
   expect text "decision-title" == "Start \"Rate limit\"?"
   tap "decision-later"
   expect enabled "decision-undo"
+  // What is faded out cannot be pressed, by pointer or by keyboard.
+  expect disabled "decision-go"
+  expect disabled "decision-later"
   expect tree has "decision-passed"
   expect tree has "decision-undo"
   expect tree has "composer-bar"

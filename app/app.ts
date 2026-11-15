@@ -1051,6 +1051,9 @@ const follow = (
         current.socket = socket;
         current.open = true;
         current.lost = false;
+        // A socket that opens is a working connection again: what ended the last one is over.
+        current.terminal = false;
+        current.failureMessage = DEFAULT_FAILURE;
         current.conversationOpened = false;
         dispatch(current, { type: "connection", status: "connected" });
         dispatch(current, { type: "clear-error" });

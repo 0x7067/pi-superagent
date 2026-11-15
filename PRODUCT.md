@@ -84,8 +84,8 @@ One chat per repository, and what waits for a person comes first. Everything els
   and weight 600.
 - Activity rows use Home's 52-point row and 32-point tile; a task that waits on another sits one 20-point step in behind
   a hairline, whatever its depth, and the spinner and pause glyphs share one column.
-- One format for every instant: the time alone for today, otherwise a short date and the time ("Nov 14, 10:15 PM"), with
-  the year only when it is not this year's. Dividers, Activity, Search and the reveal use it. Every pushed screen has
+- One format for every instant: the time alone for today, otherwise the date and the time ("Nov 14, 2026 10:15 PM").
+  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every pushed screen has
   the same 60-point header and the same 44-point glass back circle (on the phone the route says `navigationBar="none"`, so the platform draws no second bar or "Back" beside it); the Activity tab titles the header "Activity" and
   drops the "+".
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's

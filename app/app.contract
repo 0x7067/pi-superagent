@@ -833,7 +833,7 @@ component App
                     text live.itemGrant color="text.tertiary" testId="item-grant"
               if lost
                 Strip(label=connectionLabel, top="64px", bottom="auto", retry=retryNow, ident="-chat")
-              scroll id="transcript" testId="transcript" position="absolute" inset=0 padding=`${headH + (chipsOn ? chipsH : 0) + 8}px 16px 0` scroll-padding-top=(headH + (chipsOn ? chipsH : 0) + 8) scroll-padding-bottom=(floatH + 16) opacity=(atEnd ? 1 : 0) transition="opacity 160ms ease"
+              scroll id="transcript" testId="transcript" position="absolute" inset=0 padding=`${headH + (chipsOn ? chipsH : 0) + 8}px 16px 0` scroll-padding-top=(headH + (chipsOn ? chipsH : 0) + 8) scroll-padding-bottom=(floatH + 16) opacity=(atEnd or live.error != "" or not live.loaded ? 1 : 0) transition="opacity 160ms ease"
                 column gap=14 width="100%" min-height="100%" max-width="42.5rem" margin="0 auto" justify-content="flex-end"
                   if live.error != ""
                     text live.error color="signal.fail" testId="live-error"
@@ -934,7 +934,7 @@ component App
                     column position="relative" height=boxH overflow="hidden" transition="height 160ms ease" animation="fadein 160ms ease both" testId="decision-box"
                       row gap=12 align-items="center" position="absolute" left=0 right=0 top=0 height=52 padding="0 16px" box-sizing="border-box" opacity=(isPassed and not isGone ? 1 : 0) pointer-events=(isPassed and not isGone ? "auto" : "none") aria-hidden=(not isPassed or isGone) transition="opacity 120ms ease" testId="decision-passed"
                         text "Put off. It stays under Needs you." flex=1 min-width=0 font-size=15 line-height="20px" color="text.primary" line-clamp=1
-                        button press=undoPutOff(d.key) appearance="none" min-height=44 min-width=44 padding="0 8px" margin-right=-8 font-size=15 font-weight=600 color="text.primary" testId="decision-undo"
+                        button press=undoPutOff(d.key) disabled=(not isPassed or isGone) appearance="none" min-height=44 min-width=44 padding="0 8px" margin-right=-8 font-size=15 font-weight=600 color="text.primary" testId="decision-undo"
                           text "Undo"
                         // The Undo runs out as this bar does: 4 s.
                         row position="absolute" left=0 right=0 bottom=0 height=2 overflow="hidden" aria-hidden=true testId="decision-drain"
@@ -946,19 +946,19 @@ component App
                           text d.sub font-size=13 color="text.secondary" line-clamp=2 testId="decision-sub"
                         row gap=8 align-items="center" justify-content="flex-end" flex-shrink=0
                           if d.kind == "start"
-                            button press=putOff(d.key) appearance="none" min-height=44 padding="0 14px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" font-weight=500 testId="decision-later"
+                            button press=putOff(d.key) disabled=isPassed appearance="none" min-height=44 padding="0 14px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" font-weight=500 testId="decision-later"
                               text "Not now"
-                            button press=startProposal(d.key, d.prompt) disabled=(live.status != "live" or pending(submitted)) appearance="none" min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
+                            button press=startProposal(d.key, d.prompt) disabled=(isPassed or live.status != "live" or pending(submitted)) appearance="none" min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
                               text d.label
                           if d.kind == "review"
-                            if d.url != ""
+                            if d.url != "" and not isPassed
                               link href=d.url display="flex" align-items="center" gap=8 min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
                                 text d.label
                                 Icon(kind="external", size=14)
                             else
                               text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
                           if d.kind == "answer"
-                            button press=replyNow appearance="none" min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
+                            button press=replyNow disabled=isPassed appearance="none" min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
                               text d.label
                       row position="absolute" left=0 right=0 bottom=0 height="-exact-hairline" background-color="line.hair" testId="decision-rule"
                   column gap=4 padding="12px 12px 12px 16px" testId="composer-bar"
@@ -1185,7 +1185,7 @@ component Step
           text x.summary font-family="Ioskeley Mono" font-size=13 line-height="20px" color="text.secondary" line-clamp=1 flex=1 min-width=0 testId=`tool-summary-${mid}-${i}`
         if x.status != "completed"
           text x.statusLabel font-size=13 line-height="20px" flex-shrink=0 white-space="nowrap" color=(x.status == "failed" ? "signal.fail" : "text.secondary") testId=`tool-status-${mid}-${i}`
-      if argsOpen and open
+      if argsOpen
         text x.args white-space="pre-wrap" font-family="Ioskeley Mono" font-size=13 line-height="20px" color="text.secondary" padding-left=22 testId=`part-${mid}-${i}-args-body`
       // A failed step's output shows in the folded line too, in two lines; open, all of it.
       for q, j in x.paragraphs key=j
@@ -1254,12 +1254,11 @@ component Stamp
     seconds: bool
   derive iso = formatDate(at, offset, "iso")
   derive timed = seconds or timeId != ""
-  // "Nov 14" in this year, "Nov 14, 2022" in another; a comma follows it when a time does, "Nov 14, 10:15 PM".
-  derive shortDate = iso.slice(0, 4) == day.slice(0, 4) ? formatDate(at, offset, "medium").replaceAll(`, ${iso.slice(0, 4)}`, "") : formatDate(at, offset, "medium")
   view
     row gap=4
       if iso != day
-        text (timed ? `${shortDate},` : shortDate) testId=dateId
+        // The platform formats the date at the timestamp's own zone offset, which a daylight-saving change moves.
+        time datetime=at format="date-medium" testId=dateId
       if seconds
         time datetime=at format="time-medium" testId=timeId
       else if timed or iso == day
