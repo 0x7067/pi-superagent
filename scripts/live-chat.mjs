@@ -1,18 +1,14 @@
-// Drives a deployed superagent through its chat socket and prints the transcripts.
-// Usage: AGENT_URL=https://... node scripts/live-chat.mjs "prompt" ["follow-up prompt" ...]
-// Credentials: CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET (a Cloudflare Access service token) when Access is in
-// front of the Worker, otherwise ADMIN_TOKEN.
+// Drives a superagent through its chat socket and prints the transcripts.
+// Usage: AGENT_URL=https://... ADMIN_TOKEN=... node scripts/live-chat.mjs "prompt" ["follow-up prompt" ...]
+// ADMIN_TOKEN is the admin token or a device token. Cloudflare Access lets the socket's path through untouched, so the
+// Worker checks the token itself, with or without Access in front.
 const base = process.env.AGENT_URL;
 const token = process.env.ADMIN_TOKEN;
-const access = process.env.CF_ACCESS_CLIENT_ID
-  ? {
-      "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID,
-      "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET ?? "",
-    }
-  : undefined;
 const prompts = process.argv.slice(2);
-if (!base || (!token && !access) || prompts.length === 0) {
-  throw new Error("AGENT_URL, a prompt, and an Access service token or ADMIN_TOKEN are required");
+if (!base || !token || prompts.length === 0) {
+  throw new Error(
+    "AGENT_URL, ADMIN_TOKEN (the admin token or a device token) and a prompt are required",
+  );
 }
 const deadline = Date.now() + Number(process.env.TIMEOUT_MS ?? 420_000);
 
@@ -20,11 +16,9 @@ const deadline = Date.now() + Number(process.env.TIMEOUT_MS ?? 420_000);
 const sessionId = "repo";
 console.log(`session ${sessionId}`);
 
-// Node's WebSocket takes request headers as a second argument. The admin token rides in the query instead.
-const query = access ? "" : `&token=${encodeURIComponent(token)}`;
+// A browser's WebSocket sends no Authorization header, so the Worker reads the token from the query.
 const socket = new WebSocket(
-  `${base.replace(/^http/, "ws")}/api/sessions/${sessionId}?username=verify${query}`,
-  access ? { headers: access } : undefined,
+  `${base.replace(/^http/, "ws")}/api/sessions/${sessionId}?username=verify&token=${encodeURIComponent(token)}`,
 );
 const pending = new Map();
 const children = new Set();
@@ -38,10 +32,13 @@ await new Promise((resolve, reject) => {
   socket.addEventListener("open", resolve, { once: true });
   socket.addEventListener("error", () => reject(new Error("socket failed")), { once: true });
 });
+// The session keeps a receipt per request id and answers a repeated id with the first result, so each run needs ids
+// of its own: a second run that reused `verify-1` would get the first run's conversation back.
+const run = crypto.randomUUID();
 let sequence = 0;
 const command = (body) =>
   new Promise((resolve, reject) => {
-    const requestId = `verify-${++sequence}`;
+    const requestId = `verify-${run}-${++sequence}`;
     pending.set(requestId, (result) =>
       result.ok ? resolve(result) : reject(new Error(JSON.stringify(result.error))),
     );
