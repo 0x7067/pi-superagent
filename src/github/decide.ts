@@ -24,7 +24,10 @@ export type Decision =
       readonly allowedBy: "allow" | "writer";
       readonly label?: string;
     }
-  | { readonly act: false; readonly reason: string };
+  | { readonly act: false; readonly why: Refusal; readonly reason: string };
+
+/** Why a request was not acted on; `reason` says the same in words. */
+export type Refusal = "own comment" | "ignored by rule" | "not allowed" | "no mention";
 
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -40,18 +43,20 @@ export function stripMention(body: string, mention: string): string {
 export function decide(trigger: Trigger, config: SuperagentConfig): Decision {
   const author = trigger.author.toLowerCase();
   if (author === config.mention.slice(1).toLowerCase()) {
-    return { act: false, reason: "own comment" };
+    return { act: false, why: "own comment", reason: "own comment" };
   }
   const has = (action: "work" | "ignore") =>
     config.rules.find((rule) => rule.action === action && trigger.labels.includes(rule.label));
-  if (has("ignore") !== undefined) return { act: false, reason: "ignored by rule" };
+  if (has("ignore") !== undefined) {
+    return { act: false, why: "ignored by rule", reason: "ignored by rule" };
+  }
   const allowedBy = config.allow.includes(author)
     ? "allow"
     : config.allowWriters && trigger.writer === true
       ? "writer"
       : undefined;
   if (allowedBy === undefined) {
-    return { act: false, reason: `author ${trigger.author} not in allow list` };
+    return { act: false, why: "not allowed", reason: `author ${trigger.author} not in allow list` };
   }
   if (mentions(trigger.body, config.mention)) {
     return { act: true, reason: "mentioned by allowed user", allowedBy };
@@ -60,5 +65,5 @@ export function decide(trigger: Trigger, config: SuperagentConfig): Decision {
   if (work !== undefined) {
     return { act: true, reason: `rule: label ${work.label}`, allowedBy, label: work.label };
   }
-  return { act: false, reason: "no mention" };
+  return { act: false, why: "no mention", reason: "no mention" };
 }

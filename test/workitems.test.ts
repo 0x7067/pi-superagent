@@ -44,7 +44,7 @@ import type { Grant } from "../src/grant.ts";
 import type { SlackPort } from "../src/slack/client.ts";
 import type { SlackEvent } from "../src/slack/events.ts";
 import { handleSlack } from "../src/slack/handle.ts";
-import { InvalidClientCommand, parseClientCommand } from "../src/protocol.ts";
+import { InvalidClientCommand, parseClientCommand, workStage } from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
@@ -97,6 +97,8 @@ class FakeGitHub implements GitHubPort {
   branchExists = async (branch: string) => this.branches.has(branch);
   /** Numbers of the pull requests still in draft. */
   readonly drafts = new Set<number>();
+  /** Numbers of the pull requests a person merged. */
+  readonly merged = new Set<number>();
   createPullRequest: GitHubPort["createPullRequest"] = async ({
     branch,
     base,
@@ -122,7 +124,7 @@ class FakeGitHub implements GitHubPort {
     return {
       title: pull.title,
       body: pull.body,
-      state: this.drafts.has(number) ? "draft" : "open",
+      state: this.merged.has(number) ? "merged" : this.drafts.has(number) ? "draft" : "open",
       branch,
       additions: 1,
       deletions: 1,
@@ -798,8 +800,8 @@ describe("GitHub work items", () => {
         await (await main.submit({ type: "input", content, requestId }, context)).wait(context);
       }
       expect(toolResults).toEqual([
-        '#7 "Typo in README": done · branch superagent/7 · PR https://github.com/acme/widgets/pull/1',
-        '#7 "Typo in README": done · branch superagent/7 · PR https://github.com/acme/widgets/pull/1\n\nSwitched to color everywhere.',
+        '#7 "Typo in README": ready for review · branch superagent/7 · PR https://github.com/acme/widgets/pull/1',
+        '#7 "Typo in README": ready for review · branch superagent/7 · PR https://github.com/acme/widgets/pull/1\n\nSwitched to color everywhere.',
       ]);
 
       // It looks at the work itself: the pull request with its checks and diff, and a file on the branch.
@@ -1193,6 +1195,34 @@ describe("GitHub work items", () => {
         prUrl: "https://github.com/acme/widgets/pull/1",
       });
       expect(summary!.prReady).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("tells the main conversation a merged pull request is no longer open, not ready for review", async () => {
+    const w = world();
+    const reports: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) {
+        reports.push(text);
+        return say("Noted.");
+      }
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+      return say("Done.\n\nVERIFIED");
+    }, w);
+    try {
+      // A person merges the pull request before its checks are looked at.
+      w.github.merged.add(1);
+      await dispatch(trigger());
+      await settle(harness);
+      expect(reports).toEqual([
+        '[work item #7 "Typo in README"] finished, its pull request no longer open: https://github.com/acme/widgets/pull/1',
+      ]);
+      const summary = workItemSummaries(await harness.snapshot(WorkItems, context))[0]!;
+      expect(summary).toMatchObject({ status: "done" });
+      expect(summary.prReady).toBeUndefined();
+      expect(workStage(summary)).toBe("finished");
     } finally {
       await harness.close(context);
     }

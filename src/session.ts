@@ -552,7 +552,7 @@ export class Session extends DurableObject<Env> {
     const decision = decide({ ...event.trigger, writer }, config);
     if (
       !decision.act &&
-      decision.reason === `author ${event.trigger.author} not in allow list` &&
+      decision.why === "not allowed" &&
       mentions(event.trigger.body, config.mention)
     ) {
       await explain(() =>

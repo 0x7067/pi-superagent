@@ -474,6 +474,8 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
         const due = record.lastProgressAt + (options.progressThrottleMs ?? PROGRESS_THROTTLE_MS);
         if (report.at >= due) {
           record.lastProgressAt = report.at;
+          // A report still held is older than this one: a flush that has not run yet then finds nothing to send.
+          delete record.heldProgress;
           return { wake: false, report: `${heading(record)} progress: ${report.summary}` };
         }
         record.heldProgress = report;

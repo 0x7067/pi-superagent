@@ -138,8 +138,12 @@ describe("POST /api/slack/events", () => {
       };
       const first = await post(event, { repo });
       expect(first.status).toBe(500);
+      expect(await first.json()).toEqual({ error: "event not taken" });
+      // The 500 is the failed read of the team's config, not an earlier refusal: one read was made, and it failed.
+      expect(reads).toBe(1);
       const second = await post(event, { repo });
       expect(second.status).toBe(200);
+      expect(reads).toBe(2);
       // Nothing was claimed by the failed delivery: the redelivery opens the item instead of finding a duplicate.
       expect(await second.json()).toEqual({ result: "dry-run" });
       expect(await (await post(event, { repo })).json()).toEqual({ result: "duplicate" });

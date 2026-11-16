@@ -140,7 +140,7 @@ shape Need
   conversationId: number
 
 // One conversation of the list. kind is what it is (chat, issue, branch or pr), phrase its state in one line, and mark what
-// it asks of the person: waiting, running, paused, failed or "" for nothing.
+// it asks of the person: running, failed or "" for nothing.
 shape Row
   id: number
   kind: string
@@ -1071,8 +1071,6 @@ component ConversationRow
       if r.mark == "running"
         row width=24 height=24 align-items="center" justify-content="center" flex-shrink=0 aria-label="Running" testId=`mark-${r.id}`
           Spin()
-      if r.mark == "paused"
-        text "Paused" font-size=13 color="text.tertiary" flex-shrink=0 testId=`mark-${r.id}`
       if r.mark == "failed"
         text "Failed" font-size=13 color="signal.fail" flex-shrink=0 testId=`mark-${r.id}`
 
