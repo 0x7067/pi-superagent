@@ -26,7 +26,12 @@ import type { SlackEvent } from "./slack/events.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import { githubGrant } from "./grant.ts";
 import { decide, mentions } from "./github/decide.ts";
-import { REPO_SESSION_ID, type GitHubEvent } from "./github/webhook.ts";
+import {
+  REPO_SESSION_ID,
+  REPO_SESSION_PREFIX,
+  repoSessionName,
+  type GitHubEvent,
+} from "./github/webhook.ts";
 import { sessionIndex, sessionTitle } from "./session-index.ts";
 import {
   admitPrompt,
@@ -388,10 +393,17 @@ export class Session extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** The GitHub client of the one repository this deployment serves; `undefined` while it is not configured. */
+  /**
+   * The GitHub client of the one repository this deployment serves; `undefined` while it is not configured, and in
+   * the session of a repository the deployment served before: its alarms still fire, and its work items belong to
+   * that repository, so it gets no client for another one.
+   */
   #github(): GitHubPort | undefined {
     const { GITHUB_REPO: repo, GITHUB_TOKEN: token } = this.env;
-    return repo === "" || token === undefined || token === ""
+    const name = this.ctx.id.name;
+    const formerRepository =
+      name !== undefined && name.startsWith(REPO_SESSION_PREFIX) && name !== repoSessionName(repo);
+    return repo === "" || token === undefined || token === "" || formerRepository
       ? undefined
       : githubClient({ repo, token });
   }
