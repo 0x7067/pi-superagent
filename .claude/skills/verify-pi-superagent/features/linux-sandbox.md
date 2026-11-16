@@ -15,9 +15,9 @@ gh pr view "$(gh pr list -R $R --head superagent/$N --json number --jq '.[0].num
 
 Pass:
 
-1. The pull request body reports `go test ./...` as `ok` and `node --test` as passing (`pass 1, fail 0`), before and
-   after the fix. Nimbus can run neither. The worker then puts its evidence on the pull request itself, in a comment
-   from the bot.
+1. The pull request body reports each suite failing before the fix and passing after it: `go test ./...` as `ok` and
+   `node --test` as `pass 1, fail 0`. Nimbus can run neither. The worker then puts its evidence on the pull request
+   itself, in a comment from the bot.
 2. Wait until the item's container stops: ten idle minutes, then `docker ps` (the local Docker) no longer lists its
    `workerd-…-LinuxSandbox-…` container. Mention the bot again on the same issue with a concrete change. It answers
    `✅ Updated the PR: <same url>` and the pull request gains a commit: the repository survived the stop.
