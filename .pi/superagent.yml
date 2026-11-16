@@ -1,0 +1,10 @@
+repo: 0x7067/pi-superagent-rehearsal
+mention: "@0x7067-superagent"
+allow:
+  - 0x7067
+baseBranch: main
+maxConcurrent: 2
+dryRun: false
+sandbox: linux
+triage: start
+merge: auto

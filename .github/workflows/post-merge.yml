@@ -1,0 +1,15 @@
+name: deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Stands in for a deploy that checks itself: a commit carrying this file is refused.
+      - run: |
+          if [ -f BREAK_DEPLOY ]; then
+            echo "::error::Deploy check failed: BREAK_DEPLOY exists in this commit, and the deploy refuses a commit that carries it."
+            exit 1
+          fi
