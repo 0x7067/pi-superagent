@@ -1,4 +1,9 @@
-import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
+import {
+  env,
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IDENTITY_HEADER, withVerifiedIdentity } from "../src/auth.ts";
 import { githubGrant, grantSentence, parseGrant, type Grant } from "../src/grant.ts";
@@ -13,6 +18,40 @@ const grant = (overrides: Partial<Grant> = {}): Grant => ({
   strength: "explicit",
   allowedBy: "allow",
   ...overrides,
+});
+
+describe("a repository's session", () => {
+  it("stops acting once the deployment serves another repository", async () => {
+    type Holder = { env: Record<string, string | undefined> };
+    const former = `acme/${uniqueName("former")}`;
+    const served = `acme/${uniqueName("served")}`;
+    const stub = env.SESSIONS.getByName(repoSessionName(former));
+    const closed = () =>
+      stub.github(
+        parseEvent("issues", {
+          action: "closed",
+          repository: { full_name: served },
+          issue: { number: 1 },
+        }),
+      );
+    const serve = async (repo: string | undefined, token: string | undefined) => {
+      await runInDurableObject(stub, async (instance) => {
+        (instance as unknown as Holder).env.GITHUB_REPO = repo;
+        (instance as unknown as Holder).env.GITHUB_TOKEN = token;
+      });
+      await evictDurableObject(stub);
+    };
+    const mutable = env as unknown as Record<string, string | undefined>;
+    const saved = { repo: mutable.GITHUB_REPO, token: mutable.GITHUB_TOKEN };
+    try {
+      await serve(served, "test-token");
+      // Its alarms still fire with the deployment's new repository in the environment.
+      await runDurableObjectAlarm(stub);
+      expect(await closed()).toEqual({ result: "github not configured" });
+    } finally {
+      await serve(saved.repo, saved.token);
+    }
+  });
 });
 
 describe("the grant sentence", () => {

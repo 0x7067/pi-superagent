@@ -48,4 +48,75 @@ jobs:
       # Builds and pushes the sandbox image only when sandbox/ changed (Docker is on the runner), and pins the deploy
       # config to it.
       - run: node scripts/pin-sandbox-image.mjs
-      - run: node scripts/assert-deploy-target.mjs pi-superagent && pnpm exec wrangler deploy
+      # The version to return to, read before anything changes.
+      - id: previous
+        run: |
+          # wrangler itself: `pnpm exec` writes its own lines to the same output.
+          version=$(node_modules/.bin/wrangler deployments status --json --name pi-superagent | jq -er '.versions | max_by(.percentage) | .version_id')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Tagged with its commit, which the Worker reports back. Durable Objects take the new code at once, so the
+      # check below meets it; by default an active object keeps its old code for up to five minutes.
+      - id: tag
+        run: echo "tag=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+      - run: >
+          node scripts/assert-deploy-target.mjs pi-superagent &&
+          pnpm exec wrangler deploy --tag "${{ steps.tag.outputs.tag }}" --message "$(git log -1 --format=%s)"
+          --durable-objects-code-update-mode immediate
+      # The new version must answer as itself: the session list names this commit, and the repository's session
+      # opens and sends its snapshot. Lives here, not in scripts/, so that only a person can change it.
+      - id: check
+        env:
+          AGENT_URL: https://pi-superagent.pedroguimaraes.workers.dev
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          node --input-type=module <<'JS'
+          const { AGENT_URL, ADMIN_TOKEN, TAG } = process.env;
+          const once = async () => {
+            const response = await fetch(`${AGENT_URL}/api/sessions`, {
+              headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
+              signal: AbortSignal.timeout(20_000),
+            });
+            if (response.status !== 200) throw new Error(`session list answered ${response.status}`);
+            const { version } = await response.json();
+            if (version !== TAG) throw new Error(`version "${version}" answers, expected "${TAG}"`);
+            const socket = new WebSocket(
+              `${AGENT_URL.replace(/^http/, "ws")}/api/sessions/repo?username=deploy&token=${encodeURIComponent(ADMIN_TOKEN)}`,
+            );
+            try {
+              await new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error("the session sent no snapshot in 20 seconds")), 20_000);
+                socket.addEventListener("message", ({ data }) => {
+                  if (JSON.parse(data).type === "session.snapshot") resolve(clearTimeout(timer));
+                });
+                socket.addEventListener("error", () => reject(new Error("the session socket failed")));
+                socket.addEventListener("close", ({ code }) => reject(new Error(`the session socket closed (${code})`)));
+              });
+            } finally {
+              socket.close();
+            }
+          };
+          // A new version takes a moment to reach every location.
+          let failure;
+          for (let attempt = 1; attempt <= 6; attempt++) {
+            try {
+              await once();
+              console.log(`Version ${TAG} answers and its session opens`);
+              process.exit(0);
+            } catch (error) {
+              failure = error;
+              console.log(`Attempt ${attempt}: ${error.message}`);
+              await new Promise((resolve) => setTimeout(resolve, 10_000));
+            }
+          }
+          console.error(`Deploy check failed: ${failure.message}`);
+          process.exit(1);
+          JS
+      # A version that fails the check is taken out again, so the agent stays reachable to fix what broke it. The job
+      # still fails. Cloudflare refuses a rollback across a Durable Object class change, and a rollback leaves the
+      # sandbox image where the deploy put it; both leave the job failed for a person or the agent to act on.
+      - if: failure() && steps.check.conclusion == 'failure'
+        run: >
+          pnpm exec wrangler rollback "${{ steps.previous.outputs.version }}" --name pi-superagent --yes
+          --message "Deploy check failed for ${{ steps.tag.outputs.tag }}"
+          --durable-objects-code-update-mode immediate

@@ -228,6 +228,13 @@ repository secret `CLOUDFLARE_API_TOKEN`. It ships the web app CI built for that
 only when `sandbox/` changed: `scripts/pin-sandbox-image.mjs` tags the image with the directory's git tree hash and
 points the deploy at the pushed image by digest. Secrets and the Nimbus Worker still go up by hand.
 
+A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version for
+the session list, which names the tag it runs (`version`), and opens the repository's session. When either fails, it
+rolls back to the version that was live before and the job fails, so the agent stays reachable. The check uses the
+repository secret `ADMIN_TOKEN`, the same value as the Worker's. Durable Objects take the new code at once
+(`--durable-objects-code-update-mode immediate`), so open chats reconnect on a deploy. Cloudflare refuses a rollback
+across a Durable Object class change, and a rollback leaves the sandbox image where the deploy put it.
+
 `nimbus/deploy.sh` prints `NIMBUS_RUNTIME_CATALOG_SHA256`; set it in `nimbus/wrangler.jsonc` and deploy that Worker
 again.
 
