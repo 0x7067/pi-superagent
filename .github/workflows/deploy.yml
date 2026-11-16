@@ -51,7 +51,8 @@ jobs:
       # The version to return to, read before anything changes.
       - id: previous
         run: |
-          version=$(pnpm exec wrangler deployments status --json --name pi-superagent | jq -er '.versions | max_by(.percentage) | .version_id')
+          # wrangler itself: `pnpm exec` writes its own lines to the same output.
+          version=$(node_modules/.bin/wrangler deployments status --json --name pi-superagent | jq -er '.versions | max_by(.percentage) | .version_id')
           echo "version=$version" >> "$GITHUB_OUTPUT"
       # Tagged with its commit, which the Worker reports back. Durable Objects take the new code at once, so the
       # check below meets it; by default an active object keeps its old code for up to five minutes.
