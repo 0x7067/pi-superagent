@@ -665,7 +665,15 @@ describe("chat application", () => {
 
   it("lists no session while no repository is served", async () => {
     const response = await worker.fetch(new Request("https://example.com/api/sessions"), env);
-    expect(await response.json()).toEqual({ sessions: [] });
+    expect(await response.json()).toEqual({ sessions: [], version: "" });
+  });
+
+  it("says which version answers: the tag its deploy gave it", async () => {
+    const response = await worker.fetch(new Request("https://example.com/api/sessions"), {
+      ...env,
+      VERSION: { ...env.VERSION, tag: "0123456789ab" },
+    });
+    expect(await response.json()).toMatchObject({ version: "0123456789ab" });
   });
 
   it("creates no session: a chat without a repository does not exist", async () => {

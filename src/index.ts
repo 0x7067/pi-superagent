@@ -100,7 +100,9 @@ export default {
         return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
       }
       // The one session is the served repository's. Rows an index kept of earlier chats stay stored and unlisted.
-      if (env.GITHUB_REPO === "") return json({ sessions: [] }, 200);
+      // The version's tag is its commit (the deploy workflow sets it); a build deployed another way has none.
+      const version = env.VERSION.tag ?? "";
+      if (env.GITHUB_REPO === "") return json({ sessions: [], version }, 200);
       const index = sessionIndex(env);
       let sessions = (await index.list()).filter(({ id }) => id === REPO_SESSION_ID);
       // It exists from the first delivery on; list it before anyone opens it.
@@ -116,6 +118,7 @@ export default {
             title: repoSessionTitle(env.GITHUB_REPO),
             url: `/chat/${ROOT_CONVERSATION_ID}`,
           })),
+          version,
         },
         200,
       );
