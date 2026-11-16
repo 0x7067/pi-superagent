@@ -16,11 +16,11 @@ curl -s $BASE/app.version.json                                  # the build that
 
 In a browser at `$BASE`:
 
-1. The token screen shows. Paste `$TOKEN`; the repository's session opens (the only session there is) and the header names the token's person.
-2. The address is `/sessions/repo` and the status reads Connected. There is no way to create another session.
+1. The token screen shows. Paste `$TOKEN`; the repository's session opens (the only session there is), no name prompt shows and the header names the repository.
+2. The address is `/chat/1` (a phone-width window stays on the list at `/`; open Main chat there) and no connection line shows. There is no way to create another session.
 3. Send `Reply with the single word: ok`; the message appears at once, then the answer streams in.
 4. Reload; the same session and transcript return with no token prompt.
-5. Open the activity panel; it lists the conversation, and choosing one closes the panel.
+5. Open the Activity tab; it lists what runs, waits and is scheduled, and choosing a task opens its conversation in the Chats tab.
 
 Pass: every step shows what it says, and the browser console holds no error.
 

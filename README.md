@@ -47,7 +47,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   change stays a draft and waits for a person.
 - **Triage.** With `triage: true` in `.pi/superagent.yml`, each new issue is assessed once by a conversation with no
   tools: could the agent resolve it alone with one small pull request? A yes is recorded as a proposal with a
-  one-sentence plan and shown in the repository session's "Proposed" list. Nothing starts and nothing is written on
+  one-sentence plan and shown under "Needs you" in the web UI. Nothing starts and nothing is written on
   GitHub; a person starts one with its Start button or by telling the main agent.
 - **Feedback.** What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
@@ -97,7 +97,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 | `NIMBUS_JWT_SECRET`                | secret | Signs sandbox tokens; the same value is the Nimbus Worker's `JWT_SECRET`.                                      |
 | `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                    |
 | `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                               |
-| `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. Only the clone and push the harness runs receive it. |
+| `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. The harness's clone and push and workers receive it. |
 | `GITHUB_WEBHOOK_SECRET`            | secret | Verifies GitHub's deliveries to `/api/github/webhook`.                                                         |
 | `GITHUB_REPO`, `GITHUB_BOT_LOGIN`  | var    | The one repository this deployment serves (`owner/name`) and the bot's login.                                  |
 | `SLACK_SIGNING_SECRET`             | secret | Verifies Slack's events to `/api/slack/events`.                                                                |
@@ -113,7 +113,7 @@ blank: an uncaught error, and a loaded conversation whose transcript is still hi
 the session's socket as `client.report` and into the Worker's log as "Client reported a failure", with the build's
 commit and the location. Each distinct failure is told once, ten at most per visit.
 
-A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access, press **Create device token** on the landing page, and paste the token into the client. A token expires 90 days after it is issued, and a device token cannot create another one. Rotating `PERSON_TOKEN_SECRET` revokes every device token at once.
+A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access, press **Connect another device** on the landing page, and paste the token into the client. A token expires 90 days after it is issued, and a device token cannot create another one. Rotating `PERSON_TOKEN_SECRET` revokes every device token at once.
 
 ## Why a request was accepted
 
@@ -143,7 +143,7 @@ A mention from someone unmapped or not allowed gets one explanation in its threa
 thread a work item owns, count; other channel messages and direct messages are ignored.
 
 With `triage: true` in `.pi/superagent.yml`, a top-level channel message from an allowed, mapped person that mentions
-nobody and sits in no working thread is assessed like a new issue: a yes appears under Proposed in the web UI, with
+nobody and sits in no working thread is assessed like a new issue: a yes appears under Needs you in the web UI, with
 Start, and nothing is posted to Slack. Starting it opens a work item that owns that thread, and the thread gets the
 one reply when the result is ready.
 
@@ -264,7 +264,7 @@ Then put Cloudflare Access in front of the agent Worker:
 The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older `/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A chat without a repository does not exist, so
 `GET /api/sessions` lists that one session and nothing else, any other session id answers 404, and there is no call
 that creates a session. Rows the session index kept of earlier chats stay stored and are not listed. The session holds
-one conversation per work item, each with its transcript, and an Activity panel.
+one conversation per work item, each with its transcript, and an Activity tab.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
 failed, so automatic feedback waits for a person) and when its pull request is `prReady` (the worker finished and the
@@ -286,6 +286,6 @@ pnpm test       # test suite
 pnpm lint       # test guards: no real clocks, timers, network, retries, mocks or snapshots in tests
 pnpm test:repeat  # every test 20 more times in a shuffled order
 pnpm check      # formatting, types, build, and deploy dry run
-pnpm deploy     # build and deploy the agent Worker
+pnpm run deploy  # build and deploy the agent Worker
 pnpm run deploy:verify  # build and deploy the verification copy, pi-superagent-verify
 ```

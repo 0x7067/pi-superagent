@@ -89,14 +89,14 @@ One chat per repository, and what waits for a person comes first. Everything els
 - Activity rows use Home's 52-point row and 32-point tile. A task sits 16 points in per level only under an owner listed
   in its own section; any other starts at the edge with no rule, so the spinner and pause glyphs share one column.
 - One format for every instant: the time alone for today, otherwise the date and the time ("Nov 14, 2026 10:15 PM").
-  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name with one "+" on Chats (without its owner on the phone, the full name on a wide window),
+  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name on Chats (without its owner on the phone, the full name on a wide window),
   "Activity", "Search", and a conversation's title with the platform's Back.
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
   line in red with the x), and the time note the host adds for the model is not shown.
 - Activity is the second tab, one list: running tasks as a tree of who started whom, then
   waiting, then scheduled, each with at most one plain status line, shown only when its group heading does not already say it ("Queued",
-  "Sleeping until 11:13 PM", "Waiting for #5 and #6"). A blocked task's reason replaces its status ("Blocked: task
+  "Sleeping until 11:13 PM", "Waiting for #5 and #6"). A blocked task's reason replaces its status ("Task
   migration failed") beside a 16-point pause glyph in the spinner's slot. Nesting is 16 points a level, two levels at
   most. There is no count line and no badge. Red is for what failed. Tokens and cost are the list's footer and appear in no other place.
 

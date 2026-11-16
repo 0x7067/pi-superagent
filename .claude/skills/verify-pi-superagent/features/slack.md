@@ -32,8 +32,8 @@ a new event id, `ts` `200.1`, no `thread_ts`) from the mapped, allowed user, wit
 change and mentions nobody. Send it again, and a copy with another event id and the same `ts`. Send one with
 `thread_ts` set to another value, and one from an unmapped user.
 
-Pass: `/sessions/repo` lists one item under Proposed with the message's first line as its title and the plan; the
-stand-in has recorded no `chat.postMessage`. Press Start: the main agent starts it, the item is listed with
-`Proposed by triage, approved by <your Access email> on the chat`, and when the worker ends the stand-in has recorded
-one `chat.postMessage` for `C1` with `thread_ts` `200.1`. The Proposed entry is gone. With triage off, the same message
-creates nothing.
+Pass: the main chat (`/sessions/repo`) pins one decision, `Start "<the message's first line>"?`, also listed under Needs
+you; the stand-in has recorded no `chat.postMessage`. Press Start: the main agent starts it, the item's conversation
+shows `Proposed by triage, approved by <the device token's email> on the chat`, and when the worker ends the stand-in
+has recorded one `chat.postMessage` for `C1` with `thread_ts` `200.1`. The decision is gone. With triage off, the same
+message creates nothing.
