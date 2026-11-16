@@ -95,7 +95,7 @@ One chat per repository, and what waits for a person comes first. Everything els
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
   line in red with the x), and the time note the host adds for the model is not shown.
 - Activity is the second tab, one list: running tasks as a tree of who started whom, then
-  waiting, then scheduled, each with at most one plain status line, shown only when its group heading does not already say it ("Queued",
+  waiting, then scheduled, each with at most one plain status line, shown only when its group heading does not already say it ("Stopping",
   "Sleeping until 11:13 PM", "Waiting for #5 and #6"). A blocked task's reason replaces its status ("Task
   migration failed") beside a 16-point pause glyph in the spinner's slot. Nesting is 16 points a level, two levels at
   most. There is no count line and no badge. Red is for what failed. Tokens and cost are the list's footer and appear in no other place.
