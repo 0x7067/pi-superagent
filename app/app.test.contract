@@ -685,6 +685,40 @@ test "Not now leaves a quiet section of the same place with Undo; Start asks the
   expect state boxH == 0
   clock until state live.entries.length == 3 within 15000
 
+test "a proposal's row under Needs you pins that proposal, and brings it back after Not now"
+  at "/"
+  size 1280x800
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.needs.length == 4 within 15000
+  tap "need-p-s-1"
+  clock +1
+  clock +1
+  clock until state live.active == 1 within 15000
+  expect text "decision-title" == "Start \"Slack idea\"?"
+  expect enabled "decision-go"
+  tap "decision-later"
+  clock +200
+  // The proposal the row asked for keeps its put-off line and its Undo for their 4 s.
+  expect state pinKey == "p-s-1"
+  expect state isPassed == true
+  expect enabled "decision-undo"
+  tap "decision-undo"
+  clock +200
+  expect text "decision-title" == "Start \"Slack idea\"?"
+  expect state isPassed == false
+  tap "decision-later"
+  clock +4000
+  expect text "decision-title" == "Start \"Rate limit\"?"
+  expect state live.needs.length == 4
+  tap "need-p-s-1"
+  clock +1
+  clock +1
+  expect text "decision-title" == "Start \"Slack idea\"?"
+  expect state isPassed == false
+  expect enabled "decision-go"
+
 test "the composer's ring follows the textarea's own focus and the send button fills as soon as text exists"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
@@ -1313,7 +1347,7 @@ test "a tap on a message shows its time and Branch from here under it, and a sec
   expect tree missing "fork-3"
   request POST "/test/mode" {"reset": true}
 
-test "on a phone the decision shows its title, its sub line and both buttons, and Not now then Undo restores it"
+test "on a phone the decision shows its title, its sub line and both buttons, Not now then Undo restores it, and a run-out Not now pins the next"
   at "/chat/1"
   size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
@@ -1335,8 +1369,10 @@ test "on a phone the decision shows its title, its sub line and both buttons, an
   expect enabled "decision-go"
   tap "decision-later"
   clock settle
-  expect state isGone == true
-  expect state boxH == 0
+  expect text "decision-title" == "Start \"Slack idea\"?"
+  expect state isPassed == false
+  expect state boxH == 116
+  expect enabled "decision-go"
   request POST "/test/mode" {"reset": true}
 
 test "the Activity tab carries no badge, whatever runs"

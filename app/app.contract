@@ -365,8 +365,11 @@ component App
   derive running = live.activityTasks.filter(t => t.group == "running")
   derive waitingTasks = live.activityTasks.filter(t => t.group == "waiting")
   derive searchTerm = searchDraft.trim()
-  // The conversation's first decision: pinned in the composer's surface, or, put off, a quiet section of the same size.
-  derive pinned = live.decisions.slice(0, 1)
+  // The decision a Needs you row asked for: its key is the location's ?decision=.
+  derive wanted = searchParam(top(nav), "decision")
+  // The conversation's decision pinned in the composer's surface, or, put off, a quiet section of the same size: the one
+  // a Needs you row asked for, else the first. Once a put-off line runs out, the next decision not put off is pinned.
+  derive pinned = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not gone.includes(`|${d.key}|`)).slice(0, 1)
   derive chipsOn = live.itemIssue != "" or live.itemPr or live.itemGrant != ""
   derive pinKey = match pinned.at(0) { case some(d) => d.key, case none => "" }
   derive isPassed = pinKey != "" and passed.includes(`|${pinKey}|`)
@@ -402,9 +405,12 @@ component App
     after(1, showRevealed)
   task folding when foldLast != 0 key=`${foldSeq}`
     after(1, showFold)
-  // A put-off line stays 4 s, which its bar shows, then collapses; the decision stays under Needs you.
+  // A put-off line stays 4 s, which its bar shows, then gives way to the next decision; it stays under Needs you.
   task dismissing when isPassed and not isGone key=`${pinKey} ${passed}`
     after(4000, dismissPassed)
+  // Following a Needs you row brings its decision back, though it was put off.
+  task recalling when wanted != "" key=`${top(nav).id}`
+    after(1, recall)
   // A loaded conversation whose transcript is still hidden after three seconds is a failure nobody would hear of:
   // the Worker's log is told, with the conversation and what the reveal was waiting for.
   task hidden when top(nav).name == "chat" and live.loaded and live.error == "" and not atEnd key=endKey
@@ -475,7 +481,13 @@ component App
   action showFold
     scrollIntoView(`timeline-${foldLast}`, block="nearest")
   action dismissPassed
+    // Once its Undo has run out, the location stops asking for it, so its Needs you row brings it back again.
+    if pinKey == wanted
+      nav = replace(nav, path("chat", `${live.active}`))
     gone = `${gone}${pinKey}|`
+  action recall
+    passed = passed.replaceAll(`|${wanted}|`, "|")
+    gone = gone.replaceAll(`|${wanted}|`, "|")
   action clearStarting
     starting = ""
   action composerIn
@@ -714,7 +726,7 @@ component App
                             text (live.needs.length > 1 ? `Needs you · ${live.needs.length}` : "Needs you") testId="attention-heading"
                           // Four rows at most until the rest is asked for, so the conversations stay near.
                           for n in (needsOpen ? live.needs : live.needs.slice(0, 4)) key=n.key
-                            link href=path("chat", `${n.conversationId}`) testId=`need-${n.key}`
+                            link href=(path("chat", `${n.conversationId}`) + `?decision=${n.key}`) testId=`need-${n.key}`
                               column flex=1 min-width=0 gap=2 padding-top=6 padding-bottom=6
                                 // The orange that says "this waits for you" leads the sentence: a section's header is one text, drawn by the platform.
                                 row gap=8 align-items="center"
