@@ -36,6 +36,8 @@ import { sessionIndex, sessionTitle } from "./session-index.ts";
 import {
   admitPrompt,
   closeWorkItem,
+  dispatchRunFailure,
+  placementOf,
   dispatchFeedback,
   dispatchWorkItem,
   explainEnded,
@@ -501,8 +503,14 @@ export class Session extends DurableObject<Env> {
       author.toLowerCase() === config.mention.slice(1).toLowerCase();
     if (event.kind === "opened") {
       // Work nobody asked for needs a rule the team wrote, and here it only records what the agent would do.
-      if (!config.triage) return { result: "ignored: triage is off" };
-      if (own(event.issue.author)) return { result: "ignored: own issue" };
+      if (config.triage === "off") return { result: "ignored: triage is off" };
+      // Under `triage: start` the team lets the agent begin what it could take, for an author who may ask for work
+      // and for issues the agent filed itself. Anyone else's issue is only proposed.
+      const starts =
+        config.triage === "start" &&
+        !config.dryRun &&
+        (own(event.issue.author) || (await admittedBy(event.issue.author)) !== undefined);
+      if (own(event.issue.author) && !starts) return { result: "ignored: own issue" };
       const ignored = config.rules.find(
         (rule) => rule.action === "ignore" && event.issue.labels.includes(rule.label),
       );
@@ -512,6 +520,22 @@ export class Session extends DurableObject<Env> {
           this.#harness,
           this.#agent.workItems,
           event.issue,
+          BACKGROUND_CONTEXT,
+          starts ? placementOf(config) : undefined,
+        ),
+      };
+    }
+    if (event.kind === "run-failed") {
+      if (event.run.branch !== config.baseBranch) {
+        return { result: `ignored: run on ${event.run.branch}` };
+      }
+      return {
+        result: await dispatchRunFailure(
+          this.#harness,
+          this.#agent.workItems,
+          deps,
+          config,
+          event.run,
           BACKGROUND_CONTEXT,
         ),
       };

@@ -49,7 +49,7 @@ export async function handleSlack(
   // What nobody addressed to the agent and no item owns is offered to triage, when the team turned it on.
   const unowned = !owned;
   if (unowned) {
-    if (!config.triage) return "ignored: thread has no work item";
+    if (config.triage === "off") return "ignored: thread has no work item";
     if (event.threadTs !== event.ts) return "ignored: reply in a thread without a work item";
     // A message that names someone is addressed, perhaps to the bot: its mention event decides.
     if (/<@[A-Z0-9]+/.test(event.text)) return "ignored: addressed message";

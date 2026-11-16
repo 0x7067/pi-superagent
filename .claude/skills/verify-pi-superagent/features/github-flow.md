@@ -52,3 +52,24 @@ Pass:
 7. With `allowWriters: false`, a write collaborator not on the allow list who mentions the bot gets one reply saying
    why, and a second mention adds none. An author without write access gets nothing (`skipped: author … not in allow
    list`). With `allowWriters: true` the write collaborator's mention opens work instead.
+
+## The agent on its own: `triage: start` and `merge: auto`
+
+Set both in the test repository's `.pi/superagent.yml`, and give it a workflow that runs on pushes to the base branch
+and one that runs on pull requests. The webhook also needs the Workflow runs event (the local forwarder:
+`--events …,workflow_run`).
+
+Pass:
+
+1. A new issue by an allowed author that states a small concrete defect answers `{"result":"assessing"}`, and with no
+   mention anywhere the bot opens a pull request from `superagent/<issue>` whose first line reads
+   `Opened by @<author> as #<issue>; triage started it under the team's rule.` The issue gets one comment from the bot.
+2. Once the pull request's checks pass, the bot merges it (squash, authored by the bot) and the issue's comment reads
+   `✅ Merged: <url>`. The item detail's grant line reads `Opened by <author> on GitHub, started by triage under the
+   team's rule`.
+3. An issue by someone who may not ask for work is only proposed under "Needs you"; with `triage: true` the allowed
+   author's issue is only proposed too.
+4. Make the push workflow fail on the merge commit (for example a step that fails when a file the change adds
+   exists). Its delivery answers `{"result":"opened"}`, and a work item `run-<first seven of the commit>` appears,
+   whose worker is given the run's address; a failed run on a commit a person merged answers `no work item`, and one
+   on another branch `ignored: run on <branch>`.

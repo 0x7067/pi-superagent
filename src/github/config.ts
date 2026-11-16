@@ -28,8 +28,17 @@ export type SuperagentConfig = {
   readonly dryRun: boolean;
   /** Where work items run: `nimbus` (default), or `linux` for any runtime and test runner. */
   readonly sandbox: SandboxKind;
-  /** Assess each new issue and record, without acting or writing anywhere, whether the agent could take it. */
-  readonly triage: boolean;
+  /**
+   * What the agent does with requests nobody addressed to it. `propose`: assess each and list, without acting or
+   * writing anywhere, the ones it could take. `start`: also start the issues it could take, when their author may
+   * ask for work or is the agent itself.
+   */
+  readonly triage: "off" | "propose" | "start";
+  /**
+   * Who merges a work item's pull request: `person` (default), or `auto`, where the agent merges it itself once its
+   * checks pass and its worker proved the change.
+   */
+  readonly merge: "person" | "auto";
   /** Slack as a second message source; absent when the file has no `slack` key. */
   readonly slack?: { readonly users: Readonly<Record<string, string>> };
 };
@@ -82,6 +91,20 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
   if (sandbox !== "nimbus" && sandbox !== "linux") {
     throw new ConfigError("superagent.yml: `sandbox` must be nimbus or linux");
   }
+  const merge = config.merge ?? "person";
+  if (merge !== "person" && merge !== "auto") {
+    throw new ConfigError("superagent.yml: `merge` must be person or auto");
+  }
+  // `true` and `false` are how the file said propose and off before `start` existed.
+  const triage =
+    config.triage === undefined || config.triage === "false" || config.triage === false
+      ? "off"
+      : config.triage === "true" || config.triage === true
+        ? "propose"
+        : config.triage;
+  if (triage !== "off" && triage !== "propose" && triage !== "start") {
+    throw new ConfigError("superagent.yml: `triage` must be false, true or start");
+  }
   const maxConcurrent = Number(config.maxConcurrent ?? 1);
   return {
     repo,
@@ -93,7 +116,8 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     rules: parsedRules,
     dryRun: config.dryRun === true || config.dryRun === "true",
     sandbox,
-    triage: config.triage === true || config.triage === "true",
+    triage,
+    merge,
     ...(config.slack === undefined ? {} : { slack: slackConfig(config.slack) }),
   };
 }
