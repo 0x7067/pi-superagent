@@ -21,7 +21,7 @@ Pass:
 4. An unallowed author or a comment without the mention gets nothing: the delivery's response body (the forwarder's
    output locally; repository Settings, Webhooks, Recent Deliveries on a deployed copy) says `skipped: …` with the
    reason.
-5. Redelivering a delivery answers `duplicate` and adds no comment.
+5. Redelivering a delivery answers `duplicate: …` and adds no comment.
 6. Closing the issue answers `closed`.
 
 7. A write collaborator not on the allow list who mentions the bot gets one reply saying why (a second mention adds none); an author without write access gets nothing.

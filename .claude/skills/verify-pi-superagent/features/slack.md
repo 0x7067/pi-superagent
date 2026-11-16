@@ -1,7 +1,8 @@
 # Slack requests
 
-Drive this on a deployed copy with signed synthetic events and a stand-in Slack API, so no real workspace is needed.
-Set `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN=xoxb-test` and `SLACK_API_URL=$STANDIN` on the deployment, and map a user
+Drive this on the local Worker, or on a deployed copy, with signed synthetic events and a stand-in Slack API, so no real
+workspace is needed. Set `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN=xoxb-test` and `SLACK_API_URL=$STANDIN` in
+`.dev.vars` (restart `pnpm dev`) or as the copy's secrets, and map a user
 in `.pi/superagent.yml` (`slack: {users: {U1: <allowed login>}}`). `$STANDIN` is any endpoint that answers
 `POST /chat.postMessage` with `{"ok":true,"ts":"1.1"}` and records the request bodies.
 
@@ -11,7 +12,7 @@ Sign and send an event (the timestamp must be within 5 minutes of now):
 BODY='{"type":"event_callback","event_id":"Ev1","team_id":"T1","event":{"type":"app_mention","channel":"C1","user":"U1","text":"<@UBOT> fix the typo in the README","ts":"100.1"}}'
 TS=$(date +%s)
 SIG="v0=$(printf 'v0:%s:%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SLACK_SIGNING_SECRET" -hex | sed 's/^.* //')"
-curl -sS -X POST "$URL/api/slack/events" -H "X-Slack-Request-Timestamp: $TS" -H "X-Slack-Signature: $SIG" -d "$BODY"
+curl -sS -X POST "$AGENT_URL/api/slack/events" -H "X-Slack-Request-Timestamp: $TS" -H "X-Slack-Signature: $SIG" -d "$BODY"
 ```
 
 Then send the same body again, and the `message` twin (`"type":"message","channel_type":"channel"`, event id `Ev2`,

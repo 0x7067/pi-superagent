@@ -76,17 +76,26 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 
 ## Layout
 
+- [`src/index.ts`](src/index.ts): the Worker's routes: webhooks, Slack events, sessions, identity, tokens and the socket.
 - [`src/chat.ts`](src/chat.ts): models, extensions and the default agent.
 - [`src/subagents.ts`](src/subagents.ts): subagent records, the run and report tasks, and the `subagent_*` tools.
 - [`src/sandbox/`](src/sandbox): the sandbox port, the pi-durable execution environment over it, and the Nimbus client.
 - [`src/workitems.ts`](src/workitems.ts): GitHub work items: dispatch, the durable run task, close.
 - [`src/github/`](src/github): the config file, dispatch rules, webhook verification and the REST client.
+- [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
+- [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
+- [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions and the `schedule` tool.
+- [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
-- [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used and what it was first asked.
+- [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used.
 - [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox
   Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
+- [`src/protocol.ts`](src/protocol.ts): the commands, summaries and limits the Worker and the app share.
+- [`src/client/`](src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.
+- [`src/identity.ts`](src/identity.ts), [`request-ids.ts`](src/request-ids.ts), [`serial.ts`](src/serial.ts): a
+  person's name, the host's request ids and a per-key queue.
 - [`nimbus/`](nimbus): the Nimbus sandbox Worker, deployed separately and reached through a service binding.
 
 ## Configuration
@@ -195,6 +204,7 @@ several minutes once.
   which holds every state a real session only reaches now and then.
 - `AGENT_URL=<origin> pnpm app:build` writes the web build to `app/dist`, which the Worker serves. An Exact app
   calls absolute addresses only, so each deployment has its own build; `pnpm run deploy` sets the address itself.
+- `AGENT_URL=<origin> pnpm app:dev` runs the web app and rebuilds it on save.
 - `AGENT_URL=<origin> pnpm app:agent "<operation>"` drives the built app as a coding agent does (`tree`, `tap`,
   `state`).
 - The same app builds for macOS and iOS with Exact's `mac` and `ios` verbs on a Mac with Xcode 27.1 or newer. A

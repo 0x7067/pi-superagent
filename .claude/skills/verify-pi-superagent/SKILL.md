@@ -51,7 +51,9 @@ production.
 
 1. Keep the copy's secrets in a mode 600 file outside the repo, fresh per copy: `ADMIN_TOKEN=$(openssl rand -hex 24)`
    and `PERSON_TOKEN_SECRET=$(openssl rand -hex 32)`, plus `OPENROUTER_API_KEY` and `NIMBUS_JWT_SECRET` from `.dev.vars`.
-   Never put production's `ADMIN_TOKEN` or `PERSON_TOKEN_SECRET` on the copy.
+   The GitHub features also need the bot's `GITHUB_TOKEN` and a `GITHUB_WEBHOOK_SECRET` the repository webhook shares;
+   Slack needs the variables in [features/slack.md](features/slack.md). Never put production's `ADMIN_TOKEN` or
+   `PERSON_TOKEN_SECRET` on the copy.
 2. Deploy the sandbox Worker once if it is missing: `CLOUDFLARE_ACCOUNT_ID=… NIMBUS_JWT_SECRET=… nimbus/deploy.sh`.
    Copy the `NIMBUS_RUNTIME_CATALOG_SHA256` it prints into `nimbus/wrangler.jsonc` and run `npx wrangler deploy` there.
 3. Build and deploy the copy with `pnpm run deploy:verify`. `wrangler` prints `Deployed pi-superagent-verify` and the
