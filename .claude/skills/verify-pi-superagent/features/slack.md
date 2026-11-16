@@ -4,7 +4,8 @@ Drive this on the local Worker, or on a deployed copy, with signed synthetic eve
 workspace is needed. Set `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN=xoxb-test` and `SLACK_API_URL=$STANDIN` in
 `.dev.vars` (restart `pnpm dev`) or as the copy's secrets, and map a user
 in `.pi/superagent.yml` (`slack: {users: {U1: <allowed login>}}`). `$STANDIN` is any endpoint that answers
-`POST /chat.postMessage` with `{"ok":true,"ts":"1.1"}` and records the request bodies.
+`GET /conversations.replies` with `{"ok":true,"messages":[]}` (the agent reads a thread before it replies, so a rerun
+posts once) and `POST /chat.postMessage` with `{"ok":true,"ts":"1.1"}`, and records the request bodies.
 
 Sign and send an event (the timestamp must be within 5 minutes of now):
 
