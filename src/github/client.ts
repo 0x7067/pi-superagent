@@ -21,6 +21,8 @@ export interface GitHubPort {
   }): Promise<string>;
   /** Marks a draft pull request ready for review; one that is ready stays as it is. */
   markReady(number: number): Promise<void>;
+  /** Merges an open pull request into its base as one commit and returns that commit; one already merged stays as it is. */
+  merge(number: number): Promise<string>;
   /** Title of an issue or pull request; `null` when it does not exist. */
   issueTitle(number: number): Promise<string | null>;
   /** An issue or pull request as a mention names it; `null` when the number does not exist. */
@@ -189,6 +191,19 @@ export function githubClient(options: {
           `mark pull request #${number} ready failed: ${result.errors[0]!.message}`,
         );
       }
+    },
+    merge: async (number) => {
+      const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
+      const pull = (await found.json()) as { merged?: boolean; merge_commit_sha?: string };
+      if (pull.merged === true && pull.merge_commit_sha !== undefined) return pull.merge_commit_sha;
+      const merged = await ok(
+        await call(`/pulls/${number}/merge`, {
+          method: "PUT",
+          body: JSON.stringify({ merge_method: "squash" }),
+        }),
+        `merge pull request #${number}`,
+      );
+      return ((await merged.json()) as { sha: string }).sha;
     },
     issueTitle: async (number) => {
       const response = await call(`/issues/${number}`);

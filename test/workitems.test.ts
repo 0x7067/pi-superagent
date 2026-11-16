@@ -36,6 +36,9 @@ import {
   admitPrompt,
   proposedPlan,
   proposeWorkItem,
+  placementOf,
+  dispatchRunFailure,
+  type FailedRun,
   PromptIdentitiesDoc,
   unverified,
   proposalSummaries,
@@ -117,6 +120,18 @@ class FakeGitHub implements GitHubPort {
   };
   markReady = async (number: number) => {
     this.drafts.delete(number);
+  };
+  /** Numbers of the pull requests the agent merged itself, in order. */
+  readonly agentMerged: number[] = [];
+  failNextMerge = false;
+  merge = async (number: number) => {
+    if (this.failNextMerge) {
+      this.failNextMerge = false;
+      throw new Error("405 Pull Request is not mergeable");
+    }
+    this.agentMerged.push(number);
+    this.merged.add(number);
+    return `${number}`.padEnd(40, "a");
   };
   /** What the checks say each time the pull request is read; once used up, they pass. */
   readonly checkResults: Array<PullRequest["checks"]> = [];
@@ -302,7 +317,16 @@ async function open(
   const feedback = (input: Feedback) => dispatchFeedback(harness, agent.workItems, input, context);
   const dispatch = (input: Trigger, rules = config(), by: Grant = GRANT) =>
     dispatchWorkItem(harness, agent.workItems, agent.workItemDeps!, rules, input, by, context);
-  const propose = (issue: NewIssue) => proposeWorkItem(harness, agent.workItems, issue, context);
+  const propose = (issue: NewIssue, start?: SuperagentConfig) =>
+    proposeWorkItem(
+      harness,
+      agent.workItems,
+      issue,
+      context,
+      start === undefined ? undefined : placementOf(start),
+    );
+  const runFailed = (run: FailedRun, rules = config("merge: auto\n")) =>
+    dispatchRunFailure(harness, agent.workItems, agent.workItemDeps!, rules, run, context);
   const slackEvent = (event: SlackMessage, rules = slackConfig()) =>
     handleSlack(
       {
@@ -316,7 +340,7 @@ async function open(
       },
       context,
     );
-  return { harness, dispatch, feedback, propose, slackEvent };
+  return { harness, dispatch, feedback, propose, runFailed, slackEvent };
 }
 
 type World = {
@@ -874,6 +898,181 @@ describe("GitHub work items", () => {
       expect(reports).toEqual([
         '[work item #7 "Typo in README"] ready for review: https://github.com/acme/widgets/pull/1',
       ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("merges a proven pull request itself under merge: auto, and leaves it to a person when GitHub refuses", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\n"));
+      await settle(harness);
+      expect(w.github.agentMerged).toEqual([1]);
+      expect(await item(harness)).toMatchObject({
+        status: "done",
+        merge: "auto",
+        mergedSha: "1".padEnd(40, "a"),
+      });
+      expect(w.github.visible(7)).toEqual([
+        "✅ Merged: https://github.com/acme/widgets/pull/1\n\nFixed the typo in README.md; no tests exist.",
+      ]);
+
+      w.github.failNextMerge = true;
+      await dispatch(
+        trigger({ issue: 8, commentId: 200, title: "Another typo" }),
+        config("merge: auto\n"),
+      );
+      await settle(harness, 8);
+      expect(w.github.agentMerged).toEqual([1]);
+      expect(await item(harness, 8)).toMatchObject({ status: "needs-human" });
+      expect((await item(harness, 8))!.mergedSha).toBeUndefined();
+      expect(w.github.visible(8)).toEqual([
+        "⚠️ I could not merge the PR, so it waits for you: https://github.com/acme/widgets/pull/2\n\n405 Pull Request is not mergeable",
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("leaves an unproven or failing pull request unmerged under merge: auto, and merges nothing without the rule", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user")
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+      return say(
+        text.includes("change") ? "Changed it.\nUNVERIFIED: no test covers it" : "unexpected",
+      );
+    }, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\n"));
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "needs-human" });
+      expect(w.github.agentMerged).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+    const plain = world();
+    const second = await open(fixer, plain);
+    try {
+      await second.dispatch(trigger());
+      await settle(second.harness);
+      expect(await item(second.harness)).toMatchObject({ status: "done" });
+      expect(plain.github.agentMerged).toEqual([]);
+    } finally {
+      await second.harness.close(context);
+    }
+  });
+
+  it("gives a workflow that failed on its own merge to a new worker, and to a person after three fixes in a row", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const { harness, dispatch, runFailed } = await open(({ role, text }) => {
+      if (role === "user" && !isReport(text)) prompts.push(text);
+      return fixer({ role, text });
+    }, w);
+    const run = (number: number): FailedRun => ({
+      id: 900 + number,
+      workflow: "Deploy",
+      branch: "main",
+      sha: `${number}`.padEnd(40, "a"),
+      url: `https://github.com/acme/widgets/actions/runs/${900 + number}`,
+    });
+    const key = (number: number) => `run-${run(number).sha.slice(0, 7)}`;
+    try {
+      // A failure on a commit the agent did not merge is nobody's work item.
+      expect(await runFailed(run(1))).toBe("no work item");
+      await dispatch(trigger(), config("merge: auto\n"));
+      await settle(harness);
+
+      expect(await runFailed(run(1))).toBe("opened");
+      expect(await runFailed(run(1))).toBe("duplicate");
+      await settle(harness, key(1));
+      expect(prompts.at(-1)).toContain(
+        [
+          "The Deploy workflow failed on main at " + run(1).sha + ": " + run(1).url,
+          "",
+          "That commit is your own merge of https://github.com/acme/widgets/pull/1. When the workflow deploys, the deploy was rolled back and the previous version is serving.",
+          "",
+          "Read the failed step (`gh run view 901 --log-failed`), find the cause and fix it in a new pull request. This is automatic fix 1 of 3.",
+        ].join("\n"),
+      );
+      expect(prompts.at(-1)).toContain("opened because a workflow run failed after a merge:");
+      // The fix is a work item of its own, merged by the agent as the first was.
+      expect(await item(harness, key(1))).toMatchObject({
+        status: "done",
+        runRound: 1,
+        branch: `superagent/${key(1)}`,
+        grant: { source: "github", by: "github-actions", strength: "explicit", allowedBy: "rule" },
+      });
+      expect(w.github.pulls.get(`superagent/${key(1)}`)!.body).toContain(
+        `Opened by a failed workflow run: ${run(1).url}`,
+      );
+      expect(w.github.agentMerged).toEqual([1, 2]);
+
+      // Each fix whose own merge fails is the next round; the fourth failure waits for a person.
+      expect(await runFailed(run(2))).toBe("opened");
+      await settle(harness, key(2));
+      expect(await runFailed(run(3))).toBe("opened");
+      await settle(harness, key(3));
+      expect(await item(harness, key(3))).toMatchObject({ status: "done", runRound: 3 });
+      const before = prompts.length;
+      expect(await runFailed(run(4))).toBe("round limit");
+      await drain(harness);
+      expect(prompts).toHaveLength(before);
+      expect(await item(harness, key(4))).toMatchObject({
+        status: "needs-human",
+        held: true,
+        runRound: 4,
+        error: `Deploy still fails after 3 automatic fixes: ${run(4).url}`,
+      });
+      expect(await listed(harness, key(4))).toMatchObject({ status: "needs-human", held: true });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("starts an issue triage could take under triage: start, and answers on the issue", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const { harness, propose } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.startsWith("Issue #")) {
+        return say(text.includes("misspells") ? "yes: change Helo to Hello" : "no: needs a design");
+      }
+      if (role === "user") prompts.push(text);
+      return fixer({ role, text });
+    }, w);
+    const rules = config("triage: start\n");
+    const issue = (number: number, title: string): NewIssue => ({
+      issue: number,
+      title,
+      body: "It says Helo.",
+      author: "alice",
+      labels: [],
+    });
+    try {
+      expect(await propose(issue(7, "greet() misspells Hello"), rules)).toBe("assessing");
+      expect(await propose(issue(8, "Rethink the API"), rules)).toBe("assessing");
+      await settle(harness);
+
+      const state = await harness.snapshot(WorkItems, context);
+      // The yes started; the no left nothing behind, and nothing waits for a person's approval.
+      expect(Object.keys(state!.items)).toEqual(["7"]);
+      expect(state?.proposals ?? {}).toEqual({});
+      expect(state?.items[7]).toMatchObject({
+        status: "done",
+        branch: "superagent/7",
+        grant: { source: "github", by: "alice", strength: "inferred", allowedBy: "rule" },
+      });
+      expect(prompts[0]).toContain(
+        'Work item from issue #7 ("greet() misspells Hello"), requested by @alice:\n\ngreet() misspells Hello\n\nIt says Helo.',
+      );
+      expect(w.github.pulls.get("superagent/7")!.body).toContain(
+        "Opened by @alice as #7; triage started it under the team's rule.",
+      );
+      expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
     } finally {
       await harness.close(context);
     }

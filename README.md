@@ -48,12 +48,20 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - **Triage.** With `triage: true` in `.pi/superagent.yml`, each new issue is assessed once by a conversation with no
   tools: could the agent resolve it alone with one small pull request? A yes is recorded as a proposal with a
   one-sentence plan and shown under "Needs you" in the web UI. Nothing starts and nothing is written on
-  GitHub; a person starts one with its Start button or by telling the main agent.
+  GitHub; a person starts one with its Start button or by telling the main agent. With `triage: start` the team
+  decided ahead: a yes starts the work item at once, for an issue whose author may ask for work and for an issue the
+  agent filed itself, and the answer is posted on the issue. Anyone else's issue is still only proposed.
 - **Feedback.** What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
   starts the rounds over. Feedback after the work item ended with its closed issue gets one reply naming the issue to
-  mention. People merge: the agent never merges under its own account.
+  mention. People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request
+  itself once its checks pass and its worker did not call the change unproven. The rule exists so a repository can be
+  kept by the agent alone, as this one is; a merge GitHub refuses waits for a person.
+- **A failed run after its own merge.** When a workflow fails on the base branch at a commit the agent merged (a
+  deploy that rolled back, a check that only runs there), the run goes to a new work item with the run's address and
+  the pull request it came from, and its fix is merged the same way. A fix whose own merge fails again is the next
+  round; after three in a row the fourth opens under "Needs you" and no worker starts.
 - **Pushing, and giving up.** A work item's worker pushes its own branch with `git` and uses `gh`, signed in as the
   agent's account, as in dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request
   once the branch is on GitHub. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent
@@ -127,7 +135,7 @@ A device token lets a script or app act as you without a browser sign-in. Sign i
 ## Why a request was accepted
 
 A work item keeps a grant: who asked, where (GitHub, Slack or the chat), whether a person asked or triage proposed
-and a person approved, and what let them in. It is written once, when the item opens, and the item detail shows it
+and a person or the team's rule approved, and what let them in. It is written once, when the item opens, and the item detail shows it
 as one line. A config change leaves running work alone; each new comment, review or message is checked against the
 current config. A start from the web chat records the Cloudflare Access email, or `admin token`, of the person
 whose message asked for it. Work the agent starts from a schedule or a subagent report records no person.
@@ -266,7 +274,8 @@ Then put Cloudflare Access in front of the agent Worker:
    maxConcurrent: 1
    dryRun: true # record work items only; set false when you trust it
    sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
-   triage: false # true: assess new issues and list the ones the agent could take; it starts none
+   triage: false # true: assess new issues and list the ones the agent could take; start: also start them
+   merge: person # auto: the agent merges its own proven pull requests once their checks pass
    rules:
      - { label: agent-ok, action: work } # allowed users' comments trigger work without a mention
      - { label: no-agent, action: ignore } # never act on these
@@ -274,7 +283,7 @@ Then put Cloudflare Access in front of the agent Worker:
 
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
    webhook secret, and the events Issue comments, Issues, Pull requests, Pull request reviews and Pull request
-   review comments.
+   review comments; with `merge: auto`, Workflow runs too.
 4. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
    let `/api/github/webhook` through; the signature is its authentication.
 

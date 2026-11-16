@@ -81,6 +81,17 @@ describe("the grant sentence", () => {
     expect(
       grantSentence(grant({ source: "chat", by: "dana@example.com", strength: "inferred" })),
     ).toBe("Proposed by triage, approved by dana@example.com on the chat");
+    expect(
+      grantSentence({ source: "github", by: "kim", strength: "inferred", allowedBy: "rule" }),
+    ).toBe("Opened by kim on GitHub, started by triage under the team's rule");
+    expect(
+      grantSentence({
+        source: "github",
+        by: "github-actions",
+        strength: "explicit",
+        allowedBy: "rule",
+      }),
+    ).toBe("Asked by github-actions on GitHub, allowed by the team's rule");
   });
 
   it("reads a grant back and refuses anything else", () => {
@@ -186,8 +197,31 @@ describe("the grant a GitHub delivery records", () => {
       socket.close(1000, "done");
       return snapshot.session?.workItems ?? [];
     };
-    return { mention, items };
+    const runFailed = (branch: string) =>
+      stub.github(
+        parseEvent("workflow_run", {
+          action: "completed",
+          repository: { full_name: repo },
+          workflow_run: {
+            id: 901,
+            name: "Deploy",
+            head_branch: branch,
+            head_sha: "abc123",
+            html_url: `https://github.com/${repo}/actions/runs/901`,
+            event: "push",
+            conclusion: "failure",
+          },
+        }),
+      );
+    return { mention, items, runFailed };
   }
+
+  it("takes a failed workflow only on the base branch, and only for a commit the agent merged", async () => {
+    const { runFailed, items } = await serve("read");
+    expect(await runFailed("feature")).toEqual({ result: "ignored: run on feature" });
+    expect(await runFailed("main")).toEqual({ result: "no work item" });
+    expect(await items()).toEqual([]);
+  });
 
   it("records the allow list for an allow-listed author", async () => {
     const { mention, items } = await serve("read");
