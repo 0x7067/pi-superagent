@@ -16,15 +16,19 @@ in `features/` is one behavior with the command that drives it and what a pass l
 `0x7067/pi-superagent-local` (production keeps `0x7067/pi-superagent-playground` to itself), and the `NIMBUS`
 binding set to `remote: true`, so subagent tools run in the deployed `pi-superagent-nimbus` Worker.
 
-1. `.dev.vars` (from `.dev.vars.example`) holds `OPENROUTER_API_KEY`, production's `NIMBUS_JWT_SECRET`, any
-   `ADMIN_TOKEN`, the bot's `GITHUB_TOKEN` and any `GITHUB_WEBHOOK_SECRET`. Cloudflare credentials (`wrangler login`
-   or `CLOUDFLARE_API_TOKEN`) let the remote Nimbus binding connect.
+1. `.dev.vars` (from `.dev.vars.example`) holds `OPENROUTER_API_KEY`, production's `NIMBUS_JWT_SECRET`, an
+   `ADMIN_TOKEN` (any value; without Access the Worker refuses every call that lacks it), a `PERSON_TOKEN_SECRET`
+   (any value; device tokens and the web app need it), the bot's `GITHUB_TOKEN` and a `GITHUB_WEBHOOK_SECRET`.
+   Cloudflare credentials (`wrangler login` or `CLOUDFLARE_API_TOKEN`) let the remote Nimbus binding connect.
 2. Docker must give containers FUSE (see the README's "Run it locally"). On Linux that is rootless Docker:
-   `DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock pnpm dev`. The first start builds `sandbox/Dockerfile` (about
-   four minutes); later starts take about 15 seconds. Export `AGENT_URL` as the `Local:` address it prints
-   (`http://localhost:5173` unless that port is taken).
+   `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev` (the rootless daemon's socket; a terminal such as
+   Rex can point `XDG_RUNTIME_DIR` elsewhere). The first start builds `sandbox/Dockerfile` (about four minutes);
+   later starts take about 15 seconds. Export `AGENT_URL` as the `Local:` address it prints
+   (`http://localhost:5173` unless that port is taken), and build the web app for it:
+   `AGENT_URL=$AGENT_URL pnpm app:build` ([features/ui.md](features/ui.md)).
 3. For the GitHub features, forward the test repository's webhooks to the local Worker, as yourself rather than the
-   bot (a shell that sourced `.dev.vars` has the bot's `GITHUB_TOKEN`; unset it first):
+   bot (a shell that sourced `.dev.vars` has the bot's `GITHUB_TOKEN`; unset it first). The forwarder prints nothing;
+   [features/github-flow.md](features/github-flow.md) reads each delivery's answer from its hook:
 
    ```sh
    gh webhook forward --repo=0x7067/pi-superagent-local --url=$AGENT_URL/api/github/webhook \
@@ -35,22 +39,35 @@ binding set to `remote: true`, so subagent tools run in the deployed `pi-superag
    A repository takes one forwarder. `Hook already exists` means a stale one: delete the `cli` hook from
    `gh api repos/0x7067/pi-superagent-local/hooks` and start again.
 
-4. Export `ADMIN_TOKEN` and leave `CF_ACCESS_CLIENT_ID` unset: with it the scripts send the Access service token,
-   which the local Worker does not check, instead of the admin token. The scripts authenticate by
-   `Authorization: Bearer $ADMIN_TOKEN` or, on a WebSocket, `?token=`.
+4. Export `ADMIN_TOKEN`. The `curl` checks send it as `Authorization: Bearer $ADMIN_TOKEN`; `scripts/live-chat.mjs`
+   sends `ADMIN_TOKEN` in the socket's `?token=`, so a device token works in its place.
 
-Close the issues and pull requests a campaign opened in the test repository, and stop the forwarder.
+Doctor, before the first feature and after anything unexpected:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $ADMIN_TOKEN" "$AGENT_URL/api/sessions"  # 200
+DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock docker info --format '{{.SecurityOptions}}'  # name=rootless
+ls /dev/fuse
+env -u GITHUB_TOKEN gh api repos/0x7067/pi-superagent-local/hooks --jq '.[]|.name'                    # cli, once
+```
+
+`live-chat.mjs` opens a conversation per run, which the app lists as `Conversation <n>`; the local Worker keeps them
+in the worktree's `.wrangler/`. A feature that changes `.pi/superagent.yml` commits to the test repository's base
+branch; put the file back when it is done. Close the issues and pull requests a campaign opened in the test
+repository, and stop the forwarder.
 
 ## Deployed copy
 
-Only Cloudflare proves Cloudflare Access ([features/auth.md](features/auth.md)), the deploy itself and the container
-platform's own behavior. For those, deploy the copy `pi-superagent-verify` from the same `env.verify`, never
+Only Cloudflare proves the deploy itself and the container platform's own behavior. The copy has no Cloudflare Access
+either: [features/auth.md](features/auth.md) checks Access on production after merge, with requests that change
+nothing. For the rest, deploy the copy `pi-superagent-verify` from the same `env.verify`, never
 production (`pi-superagent`). It gets its own Durable Objects and container application
 (`pi-superagent-linuxsandbox-verify`). Every secret command carries the verify target; leave it off and you hit
 production.
 
-1. Keep the copy's secrets in a mode 600 file outside the repo, fresh per copy: `ADMIN_TOKEN=$(openssl rand -hex 24)`
-   and `PERSON_TOKEN_SECRET=$(openssl rand -hex 32)`, plus `OPENROUTER_API_KEY` and `NIMBUS_JWT_SECRET` from `.dev.vars`.
+1. Keep the copy's secrets in a mode 600 file outside the repo, fresh per copy, with a new `ADMIN_TOKEN` and
+   `PERSON_TOKEN_SECRET` plus `OPENROUTER_API_KEY` and `NIMBUS_JWT_SECRET` from `.dev.vars`:
+   `printf 'ADMIN_TOKEN=%s\nPERSON_TOKEN_SECRET=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" >> <file>`.
    The GitHub features also need the bot's `GITHUB_TOKEN` and a `GITHUB_WEBHOOK_SECRET` the repository webhook shares;
    Slack needs the variables in [features/slack.md](features/slack.md). Never put production's `ADMIN_TOKEN` or
    `PERSON_TOKEN_SECRET` on the copy.
@@ -77,7 +94,8 @@ unchanged. When it ends, delete the copy: `pnpm exec wrangler delete pi-superage
 - [features/linux-sandbox.md](features/linux-sandbox.md): a repository with `sandbox: linux` runs Go and `node --test`.
 - [features/grant.md](features/grant.md): each work item says who asked for it and what let them in.
 - [features/slack.md](features/slack.md): a Slack mention or a triaged channel message becomes a work item.
-- [features/auth.md](features/auth.md): the chat API refuses callers without Cloudflare Access or the admin token.
+- [features/auth.md](features/auth.md): the chat API refuses callers without the admin token, a device token or an
+  Access sign-in.
 - [features/device-tokens.md](features/device-tokens.md): a signed device token admits a named person to the API and the socket.
 - [features/ui.md](features/ui.md): the Exact web app loads, signs in with a device token and follows a session live.
 
