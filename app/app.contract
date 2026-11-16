@@ -481,6 +481,9 @@ component App
   action showFold
     scrollIntoView(`timeline-${foldLast}`, block="nearest")
   action dismissPassed
+    // Once its Undo has run out, the location stops asking for it, so its Needs you row brings it back again.
+    if pinKey == wanted
+      nav = replace(nav, path("chat", `${live.active}`))
     gone = `${gone}${pinKey}|`
   action recall
     passed = passed.replaceAll(`|${wanted}|`, "|")
@@ -635,9 +638,6 @@ component App
       send submitted = submitPrompt(openId, 1, prompt)
   action putOff(key: string)
     passed = `${passed}${key}|`
-    // The location stops asking for it, so its Needs you row brings it back again.
-    if key == wanted
-      nav = replace(nav, path("chat", `${live.active}`))
   action replyNow
     focus("composer")
   action toggleDone

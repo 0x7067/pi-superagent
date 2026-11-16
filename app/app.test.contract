@@ -699,6 +699,16 @@ test "a proposal's row under Needs you pins that proposal, and brings it back af
   expect text "decision-title" == "Start \"Slack idea\"?"
   expect enabled "decision-go"
   tap "decision-later"
+  clock +200
+  // The proposal the row asked for keeps its put-off line and its Undo for their 4 s.
+  expect state pinKey == "p-s-1"
+  expect state isPassed == true
+  expect enabled "decision-undo"
+  tap "decision-undo"
+  clock +200
+  expect text "decision-title" == "Start \"Slack idea\"?"
+  expect state isPassed == false
+  tap "decision-later"
   clock +4000
   expect text "decision-title" == "Start \"Rate limit\"?"
   expect state live.needs.length == 4
