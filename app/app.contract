@@ -164,7 +164,7 @@ shape Sched
   nextAt: number
   cadence: string
 
-// One task of the activity panel, depth first: depth is how far it nests under the task that owns it, level how far under
+// One task of the Activity tab, depth first: depth is how far it nests under the task that owns it, level how far under
 // owners listed in its own section (0 when its owner is in the other section or it has none, 2 at most); group is running or
 // waiting; status and blocked are in plain words ("" when there is none: Running, Queued, Stopping, Waiting for #5 and #6); a
 // sleeping task's status ends before its wake-up, wakeAt (0 when none), which the view tells; owns lists the conversations it owns.
@@ -1188,8 +1188,8 @@ component TaskRow
             if t.wakeAt != 0 and t.blocked == ""
               Stamp(at=t.wakeAt, day=day, offset=offset, dateId=`task-wake-date-${t.id}`, timeId=`task-wake-${t.id}`, seconds=false)
 
-// One format for every instant, in the viewer's zone: the time alone for today, otherwise a short date and the time, with the year
-// only when it is not this year's; an empty timeId leaves the time out of a date. day is today's key and offset the zone's now, which only decide what shows.
+// One format for every instant, in the viewer's zone: the time alone for today, otherwise the platform's medium date, year
+// included, and the time; an empty timeId leaves the time out of a date. day is today's key and offset the zone's now, which only decide what shows.
 component Stamp
   props
     at: number

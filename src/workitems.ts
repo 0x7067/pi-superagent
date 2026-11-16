@@ -1492,7 +1492,7 @@ export async function dispatchWorkItem(
   }, context);
 }
 
-/** Has a new issue assessed for the Proposed list. Nothing starts, and nothing is written on GitHub. */
+/** Has a new issue assessed as a proposal under Needs you. Nothing starts, and nothing is written on GitHub. */
 export async function proposeWorkItem(
   harness: Harness,
   workItems: WorkItemExtension,
@@ -1505,7 +1505,7 @@ export async function proposeWorkItem(
   return asked ? "assessing" : "duplicate";
 }
 
-/** Has a Slack message assessed for the Proposed list. Nothing starts, and nothing is posted to Slack. */
+/** Has a Slack message assessed as a proposal under Needs you. Nothing starts, and nothing is posted to Slack. */
 export async function proposeSlackMessage(
   harness: Harness,
   workItems: WorkItemExtension,

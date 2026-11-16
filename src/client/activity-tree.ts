@@ -76,7 +76,7 @@ export interface Activity {
 }
 
 /**
- * The activity panel's content. Nodes are sorted by id; a task nests under the task that owns it, else under the task
+ * The Activity tab's content. Nodes are sorted by id; a task nests under the task that owns it, else under the task
  * that owns its conversation; a task with no such parent (or that would be its own) is a root.
  */
 export const buildActivity = (
