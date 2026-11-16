@@ -6,7 +6,7 @@ A Nimbus-powered Cloudflare Worker.
 
 ```bash
 npm install
-CLOUDFLARE_ACCOUNT_ID=<account-id> npx @nimbus-sh/cli setup cloudflare --name nimbus
+CLOUDFLARE_ACCOUNT_ID=<account-id> npx @nimbus-sh/cli setup cloudflare --name pi-superagent-nimbus
 # add the NIMBUS_RUNTIME_CATALOG_SHA256 that setup prints to "vars" in wrangler.jsonc
 npx wrangler secret put JWT_SECRET      # paste a 32+ char hex secret
 npx wrangler deploy
@@ -34,7 +34,7 @@ For user-owned Cloudflare Workers AI quota, create a Cloudflare OAuth client:
 Use this redirect URL:
 
 ```
-https://nimbus.your-account.workers.dev/api/nimbus/oauth/callback
+https://pi-superagent-nimbus.your-account.workers.dev/api/nimbus/oauth/callback
 ```
 
 Set the non-secret values in `wrangler.jsonc`:
@@ -82,7 +82,7 @@ Embed in a React app:
 import { NimbusTerminal } from "@nimbus-sh/react";
 
 <NimbusTerminal
-  endpoint="https://nimbus.your-account.workers.dev"
+  endpoint="https://pi-superagent-nimbus.your-account.workers.dev"
   token={jwt}
   tenant="acme"
   sub="alice"

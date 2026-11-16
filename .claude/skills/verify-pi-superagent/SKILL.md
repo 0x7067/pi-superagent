@@ -73,6 +73,8 @@ unchanged. When it ends, delete the copy: `pnpm exec wrangler delete pi-superage
 - [features/subagents.md](features/subagents.md): the main agent spawns a background subagent and wakes on its result.
 - [features/github-flow.md](features/github-flow.md): an allowed mention on an issue becomes a pull request.
 - [features/linux-sandbox.md](features/linux-sandbox.md): a repository with `sandbox: linux` runs Go and `node --test`.
+- [features/grant.md](features/grant.md): each work item says who asked for it and what let them in.
+- [features/slack.md](features/slack.md): a Slack mention or a triaged channel message becomes a work item.
 - [features/auth.md](features/auth.md): the chat API refuses callers without Cloudflare Access or the admin token.
 - [features/device-tokens.md](features/device-tokens.md): a signed device token admits a named person to the API and the socket.
 - [features/ui.md](features/ui.md): the Exact web app loads, signs in with a device token and follows a session live.
