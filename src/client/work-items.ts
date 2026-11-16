@@ -2,6 +2,7 @@ import { grantSentence } from "../grant.ts";
 import {
   ROOT_CONVERSATION_ID,
   type ConversationSummary,
+  type ProposalSummary,
   type WorkItemSummary,
 } from "../protocol.ts";
 
@@ -24,27 +25,24 @@ export const conversationLabel = (
   return `Conversation (id: ${id})`;
 };
 
-/** A proposal is an issue the agent could take; it has no conversation of its own. */
-export const proposalsOf = (items: readonly WorkItemSummary[]): WorkItemSummary[] =>
-  items.filter((item) => item.status === "proposed");
-
 /** The work items that have a conversation, by that conversation. */
 export const itemsByConversation = (
   items: readonly WorkItemSummary[],
-): Map<number, WorkItemSummary> =>
-  new Map(
-    items.filter((item) => item.status !== "proposed").map((item) => [item.conversationId, item]),
-  );
+): Map<number, WorkItemSummary> => new Map(items.map((item) => [item.conversationId, item]));
+
+/** Where a proposal came from, as a noun: "issue #17", or "Slack". */
+export const proposalOrigin = ({ source }: ProposalSummary): string =>
+  source.kind === "issue" ? `issue #${source.issue}` : "Slack";
 
 /** What a proposal shows as its title: where it came from, then what it is. */
-export const proposalHeading = (proposal: WorkItemSummary): string =>
-  `${proposal.issue === undefined ? "Slack" : `#${proposal.issue}`} ${proposal.title}`;
+export const proposalHeading = (proposal: ProposalSummary): string =>
+  `${proposal.source.kind === "issue" ? `#${proposal.source.issue}` : "Slack"} ${proposal.title}`;
 
 /** The prompt that starts a proposal, sent to the main conversation. */
-export const startPrompt = (proposal: { id: string; issue?: number }): string =>
-  proposal.issue === undefined
-    ? `Start the work proposed from Slack, reference ${proposal.id}.`
-    : `Start work on issue #${proposal.issue}.`;
+export const startPrompt = ({ id, source }: ProposalSummary): string =>
+  source.kind === "issue"
+    ? `Start work on issue #${source.issue}.`
+    : `Start the work proposed from Slack, reference ${id}.`;
 
 /** What the active work item's detail line shows; a link or the grant is "" when the item has none. */
 export interface WorkItemDetail {

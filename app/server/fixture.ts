@@ -565,38 +565,32 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     status: "done",
     prUrl: "https://github.com/acme/web/pull/38",
   },
-  ...(phase === "first"
+];
+/** s-work's proposals: an issue and a Slack message, gone once started ("later"). */
+const workProposals = (phase: "first" | "later"): unknown[] =>
+  phase === "first"
     ? [
         {
           id: "17",
-          conversationId: 1,
-          issue: 17,
           title: "Rate limit",
-          repo: "acme/web",
-          status: "proposed",
           plan: "Add a limiter to the API.",
+          source: { kind: "issue", issue: 17 },
         },
         {
           id: "s-1",
-          conversationId: 1,
           title: "Slack idea",
-          repo: "acme/web",
-          status: "proposed",
           plan: "Look into the report.",
+          source: { kind: "slack" },
         },
       ]
-    : []),
-];
+    : [];
 /** s-many: twelve proposals wait for a person, more than a phone's first screen holds. */
-const manyItems = (): unknown[] =>
+const manyProposals = (): unknown[] =>
   Array.from({ length: 12 }, (_, index) => ({
     id: String(40 + index),
-    conversationId: 1,
-    issue: 40 + index,
     title: `Proposal ${40 + index}`,
-    repo: "acme/web",
-    status: "proposed",
     plan: "Take it on.",
+    source: { kind: "issue", issue: 40 + index },
   }));
 /** s-quiet: one work item that runs, and nothing that waits for a person. */
 const quietItems = (): unknown[] => [
@@ -647,14 +641,13 @@ const shotItems = (): unknown[] => [
     status: "done",
     prUrl: "https://github.com/acme/web/pull/30",
   },
+];
+const shotProposals = (): unknown[] => [
   {
     id: "17",
-    conversationId: 1,
-    issue: 17,
     title: "Add retry to deploy",
-    repo: "acme/web",
-    status: "proposed",
     plan: "Retry the deploy step once.",
+    source: { kind: "issue", issue: 17 },
   },
 ];
 
@@ -723,11 +716,18 @@ const connect = (socket: Socket): void => {
     type: "session.snapshot",
     session: {
       conversations: conversationsOf(socket.data.id),
-      ...(socket.data.id === "s-work" ? { workItems: workItems("first") } : {}),
-      ...(socket.data.id === "s-shot"
-        ? { workItems: shotItems(), activity: activityGraph(), scheduled: scheduledTwo() }
+      ...(socket.data.id === "s-work"
+        ? { workItems: workItems("first"), proposals: workProposals("first") }
         : {}),
-      ...(socket.data.id === "s-many" ? { workItems: manyItems() } : {}),
+      ...(socket.data.id === "s-shot"
+        ? {
+            workItems: shotItems(),
+            proposals: shotProposals(),
+            activity: activityGraph(),
+            scheduled: scheduledTwo(),
+          }
+        : {}),
+      ...(socket.data.id === "s-many" ? { proposals: manyProposals() } : {}),
       ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
         ? { workItems: quietItems() }
         : {}),
@@ -925,7 +925,11 @@ const server = Bun.serve<Data>({
     if (url.pathname === "/test/work" && request.method === "POST") {
       return request.json().then((body: { phase: "first" | "later" }) => {
         for (const socket of sockets)
-          send(socket, { type: "session.work-items", workItems: workItems(body.phase) });
+          send(socket, {
+            type: "session.work-items",
+            workItems: workItems(body.phase),
+            proposals: workProposals(body.phase),
+          });
         return json({ ok: true });
       });
     }

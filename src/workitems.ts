@@ -19,7 +19,13 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { AUTOMATED_NOTICE, type GitHubPort } from "./github/client.ts";
-import { workStage, type WorkItemSummary, type WorkStage, type WorkStatus } from "./protocol.ts";
+import {
+  workStage,
+  type ProposalSummary,
+  type WorkItemSummary,
+  type WorkStage,
+  type WorkStatus,
+} from "./protocol.ts";
 import type { SuperagentConfig } from "./github/config.ts";
 import { stripMention, type Trigger } from "./github/decide.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
@@ -149,13 +155,13 @@ export type WorkItemsState = {
   slackSeen?: string[];
 };
 
-/** Work the agent could take: an issue, or a Slack message (then `slack` says where, and `text` what was written). */
+/** Work the agent could take: an issue, or a Slack message, with where it was written and what it said. */
 export type Proposal = {
-  issue?: number;
-  slack?: { channel: string; ts: string };
-  text?: string;
   title: string;
   plan: string;
+  from:
+    | { kind: "issue"; issue: number }
+    | { kind: "slack"; channel: string; ts: string; text: string };
 };
 
 /** A new issue, as triage reads it. */
@@ -176,11 +182,41 @@ export const itemName = (item: WorkItem): string =>
 
 export const WORK_ITEMS_KIND = "app.work-items";
 
+/** A proposal as version 1 stored it: an issue, or a Slack message, told apart by which optional fields were set. */
+type StoredProposalV1 = {
+  issue?: number;
+  slack?: { channel: string; ts: string };
+  text?: string;
+  title: string;
+  plan: string;
+};
+
+const proposalFromV1 = ({ issue, slack, text, title, plan }: StoredProposalV1): Proposal => ({
+  title,
+  plan,
+  from:
+    slack === undefined
+      ? { kind: "issue", issue: issue! }
+      : { kind: "slack", channel: slack.channel, ts: slack.ts, text: text ?? "" },
+});
+
 export const WorkItems = defineDoc<WorkItemsState>({
   kind: WORK_ITEMS_KIND,
-  version: 1,
+  version: 2,
   scope: "session",
   initial: () => ({ maxConcurrent: 1, items: {} }),
+  // Version 2 says where a proposal came from in one field.
+  migrate: (value, fromVersion): WorkItemsState => {
+    // The stored value is untyped JSON; version 1 differs from WorkItemsState only in its proposals.
+    const stored = value as unknown as Omit<WorkItemsState, "proposals"> & {
+      proposals?: Record<string, StoredProposalV1>;
+    };
+    if (fromVersion >= 2 || stored.proposals === undefined) return stored as WorkItemsState;
+    const proposals = Object.fromEntries(
+      Object.entries(stored.proposals).map(([key, proposal]) => [key, proposalFromV1(proposal)]),
+    );
+    return { ...stored, proposals };
+  },
   checkpointWhen: () => false,
 });
 
@@ -266,8 +302,12 @@ async function personOfTurn(tx: Tx, conversationId: ConversationId): Promise<str
 }
 
 /** What a proposal is stored and listed under: its issue number, or its Slack message. */
-const proposalRef = (proposal: Proposal): string =>
-  proposal.slack === undefined ? String(proposal.issue) : slackProposalKey(proposal.slack);
+const proposalRef = ({ from }: Proposal): string =>
+  from.kind === "issue" ? String(from.issue) : slackProposalKey(from);
+
+/** An issue proposal's number, for ordering; Slack proposals come after the issues. */
+const proposalIssue = ({ from }: Proposal): number =>
+  from.kind === "issue" ? from.issue : Number.MAX_SAFE_INTEGER;
 
 /**
  * Where a stored item stands for a person. An item stored before `prReady` existed has it absent: a finished one with
@@ -276,51 +316,49 @@ const proposalRef = (proposal: Proposal): string =>
 export const stageOf = (item: WorkItem): WorkStage =>
   workStage({ status: item.status, prReady: item.prReady ?? item.prUrl !== undefined });
 
-/** The work items as the chat lists them, by issue number, and after them the issues the agent proposes to take. */
+/** The work items as the chat lists them, by issue number. */
 export const workItemSummaries = (
-  state: Pick<WorkItemsState, "items" | "proposals" | "triage"> | undefined,
-): WorkItemSummary[] => {
-  const items = Object.values(state?.items ?? {});
-  const triage = state?.triage?.conversationId;
-  return [
-    ...items
-      .map((item) => ({
-        id: itemKey(item),
-        conversationId: item.conversationId,
-        ...(item.issue === undefined ? {} : { issue: item.issue }),
-        title: item.title,
-        repo: item.repo,
-        status: item.status,
-        ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
-        ...(item.held === true ? { held: true as const } : {}),
-        // Only a finished item: a later request starts the worker again, and the pull request waits no more.
-        ...(stageOf(item) === "review" ? { prReady: true as const } : {}),
-        ...(item.grant === undefined ? {} : { grant: item.grant }),
-      }))
-      .sort(
-        (left, right) =>
-          (left.issue ?? Number.MAX_SAFE_INTEGER) - (right.issue ?? Number.MAX_SAFE_INTEGER) ||
-          left.conversationId - right.conversationId,
-      ),
-    ...(triage === undefined
-      ? []
-      : Object.values(state?.proposals ?? {})
-          .sort(
-            (left, right) =>
-              (left.issue ?? Number.MAX_SAFE_INTEGER) - (right.issue ?? Number.MAX_SAFE_INTEGER) ||
-              proposalRef(left).localeCompare(proposalRef(right)),
-          )
-          .map((proposal) => ({
-            id: proposalRef(proposal),
-            conversationId: triage,
-            ...(proposal.issue === undefined ? {} : { issue: proposal.issue }),
-            title: proposal.title,
-            repo: items[0]?.repo ?? "",
-            status: "proposed" as const,
-            plan: proposal.plan,
-          }))),
-  ];
-};
+  state: Pick<WorkItemsState, "items"> | undefined,
+): WorkItemSummary[] =>
+  Object.values(state?.items ?? {})
+    .map((item) => ({
+      id: itemKey(item),
+      conversationId: item.conversationId,
+      ...(item.issue === undefined ? {} : { issue: item.issue }),
+      title: item.title,
+      repo: item.repo,
+      status: item.status,
+      ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
+      ...(item.held === true ? { held: true as const } : {}),
+      // Only a finished item: a later request starts the worker again, and the pull request waits no more.
+      ...(stageOf(item) === "review" ? { prReady: true as const } : {}),
+      ...(item.grant === undefined ? {} : { grant: item.grant }),
+    }))
+    .sort(
+      (left, right) =>
+        (left.issue ?? Number.MAX_SAFE_INTEGER) - (right.issue ?? Number.MAX_SAFE_INTEGER) ||
+        left.conversationId - right.conversationId,
+    );
+
+/** The work the agent proposes to take, issues by number and then Slack messages. */
+export const proposalSummaries = (
+  state: Pick<WorkItemsState, "proposals"> | undefined,
+): ProposalSummary[] =>
+  Object.values(state?.proposals ?? {})
+    .sort(
+      (left, right) =>
+        proposalIssue(left) - proposalIssue(right) ||
+        proposalRef(left).localeCompare(proposalRef(right)),
+    )
+    .map((proposal) => ({
+      id: proposalRef(proposal),
+      title: proposal.title,
+      plan: proposal.plan,
+      source:
+        proposal.from.kind === "issue"
+          ? { kind: "issue" as const, issue: proposal.from.issue }
+          : { kind: "slack" as const },
+    }));
 
 export type WorkItemDeps = {
   readonly github: GitHubPort;
@@ -512,7 +550,6 @@ const requestLine = (item: WorkItem, job: Job): string =>
 
 /** A stage as the main agent reads it. */
 const STAGE_WORDS: Readonly<Record<WorkStage, string>> = {
-  proposed: "proposed",
   queued: "queued",
   running: "running",
   answer: "needs an answer",
@@ -1232,16 +1269,24 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (state.proposals === undefined) state.proposals = {};
           if ("channel" in input) {
             state.proposals[slackProposalKey(input)] = {
-              slack: { channel: input.channel, ts: input.ts },
-              text: truncate(input.text, 4000),
               title: slackProposalTitle(input.text),
               plan,
+              from: {
+                kind: "slack",
+                channel: input.channel,
+                ts: input.ts,
+                text: truncate(input.text, 4000),
+              },
             };
             return done;
           }
           const taken = state.items[input.issue];
           if (taken === undefined || taken.status === "closed") {
-            state.proposals[input.issue] = { issue: input.issue, title: input.title, plan };
+            state.proposals[input.issue] = {
+              title: input.title,
+              plan,
+              from: { kind: "issue", issue: input.issue },
+            };
           }
           return done;
         }, context);
@@ -1892,7 +1937,7 @@ export function createRepositoryExtension(options: {
       const items = Object.values(state?.items ?? {}).map(describeItem);
       const proposed = Object.values(state?.proposals ?? {}).map(
         (proposal) =>
-          `${proposal.issue === undefined ? `proposal ${proposalRef(proposal)}` : `#${proposal.issue}`} "${proposal.title}": proposed, not started · would: ${proposal.plan}`,
+          `${proposal.from.kind === "issue" ? `#${proposal.from.issue}` : `proposal ${proposalRef(proposal)}`} "${proposal.title}": proposed, not started · would: ${proposal.plan}`,
       );
       const lines = [...items, ...proposed];
       return text(lines.length === 0 ? "No work items." : lines.join("\n"));
@@ -2077,26 +2122,24 @@ export function createRepositoryExtension(options: {
             return `Not started. Ask ${requestedBy} for their GitHub login once, then call again with githubLogin.`;
           }
           const key = issue === undefined ? undefined : String(issue);
-          const fromSlack = proposal === undefined ? undefined : state.proposals?.[proposal]?.slack;
+          const proposed = proposal === undefined ? undefined : state.proposals?.[proposal];
+          const fromSlack = proposed?.from.kind === "slack" ? proposed.from : undefined;
           if (proposal !== undefined && fromSlack === undefined) {
             return `No Slack proposal ${proposal}: it was started already or is not listed.`;
           }
           // Read before `openItem` deletes the proposal.
-          const proposed =
+          const fromProposal =
             fromSlack !== undefined || (key !== undefined && state.proposals?.[key] !== undefined);
           const job = chatJob(
             state,
             request,
             requestedBy.trim(),
             api.taskId,
-            await chatGrant(tx, api, proposed ? "inferred" : "explicit"),
+            await chatGrant(tx, api, fromProposal ? "inferred" : "explicit"),
           );
-          const proposedText =
-            proposal === undefined ? undefined : state.proposals?.[proposal]?.text;
           if (fromSlack !== undefined) {
             job.thread = { channel: fromSlack.channel, ts: fromSlack.ts };
-            if (proposedText !== undefined)
-              job.request += `\n\nThe Slack message:\n${proposedText}`;
+            if (fromSlack.text !== "") job.request += `\n\nThe Slack message:\n${fromSlack.text}`;
           }
           const known = Object.values(state.items).find((item) =>
             item.pending.some((pending) => pending.id === job.id),
@@ -2106,7 +2149,7 @@ export function createRepositoryExtension(options: {
           if (key === undefined) {
             const number = (state.chatSequence ?? 0) + 1;
             state.chatSequence = number;
-            const named = proposal === undefined ? undefined : state.proposals?.[proposal]?.title;
+            const named = proposed?.title;
             spec = {
               key: `c${number}`,
               title: named ?? heading!,

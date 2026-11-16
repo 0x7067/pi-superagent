@@ -21,7 +21,7 @@ import {
 import {
   conversationLabel,
   itemsByConversation,
-  proposalsOf,
+  proposalOrigin,
   startPrompt,
   workItemDetail,
 } from "./shared/client/work-items.ts";
@@ -34,6 +34,7 @@ import {
   parseServerEventEnvelope,
   type ClientCommand,
   type ConversationSummary,
+  type ProposalSummary,
   type SearchMatch,
   type WorkItemSummary,
   type WorkStage,
@@ -56,6 +57,28 @@ type PendingPage = { readonly conversationId: number } & (
   | { readonly kind: "gap"; readonly gap: TranscriptGap }
 );
 
+/**
+ * Where the session's socket stands. Connecting until a socket first opens; open while one carries frames (`ending`
+ * is the failure that already decided to close it); lost after it dropped, while the next attempt is retried; failed
+ * when the server ended it for good, until a socket opens again.
+ */
+type Connection =
+  | { readonly kind: "connecting" }
+  | { readonly kind: "open"; readonly socket: StreamSocket; readonly ending?: string }
+  | { readonly kind: "lost" }
+  | { readonly kind: "failed"; readonly message: string };
+
+/** The socket that can carry a frame now, if any. */
+const openSocket = (runtime: Runtime): StreamSocket | undefined =>
+  runtime.connection.kind === "open" ? runtime.connection.socket : undefined;
+
+/** Marks the open socket as ending for good with this message; the close that follows makes it failed. */
+const endFor = (runtime: Runtime, message: string): void => {
+  if (runtime.connection.kind === "open") {
+    runtime.connection = { ...runtime.connection, ending: message };
+  }
+};
+
 // A session's runtime outlives its sockets, as the React hook's state outlives PartySocket's reconnects, and is
 // released when the session is left (`leave`).
 type Runtime = {
@@ -69,17 +92,13 @@ type Runtime = {
   /** Searches asked for and not yet answered, by request ID. */
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
   outbox: CommandOutbox;
-  socket: StreamSocket | undefined;
+  connection: Connection;
   /** The attempt whose socket is current; frames of an older one are ignored. */
   generation: number;
-  open: boolean;
-  lost: boolean;
   /** Consecutive attempts that did not stay up, for the backoff; a socket that stayed open for 5 s resets it. */
   failures: number;
   /** The attempt whose failure `failures` already counts, since a failed socket reports an error and a close. */
   countedAttempt: number;
-  terminal: boolean;
-  failureMessage: string;
   conversationOpened: boolean;
   selectedConversation: number;
   /** The name this client joined as: the speaker of its own messages. */
@@ -107,12 +126,16 @@ const titleOf = (title: unknown): string =>
 const redirected = (response: Response): boolean =>
   response.status === 0 || (response.status >= 300 && response.status < 400);
 
+/**
+ * What the sessions list said: the repository's session (ok), no repository served (none), a device token missing or
+ * refused (token), a sign-in Cloudflare Access could not confirm (signin), or any other failure (error).
+ */
+type ListState = "ok" | "none" | "token" | "signin" | "error";
+
 const listSessions = async (token: string): Promise<Result<"listSessions">> => {
   // A failed or redirected list is never an empty one: the person is told, and gets a way on.
-  const failure = (signin: boolean): Result<"listSessions"> => ({
-    unauthorized: false,
-    signin,
-    error: signin ? "" : "Could not load sessions.",
+  const failure = (state: Exclude<ListState, "ok">): Result<"listSessions"> => ({
+    state,
     sessions: [],
   });
   let response: Response;
@@ -123,19 +146,18 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
       redirect: "manual",
     });
   } catch {
-    return failure(false);
+    return failure("error");
   }
-  if (redirected(response)) return failure(true);
-  if (response.status === 401) return { ...failure(false), unauthorized: true, error: "" };
+  if (redirected(response)) return failure("signin");
+  if (response.status === 401) return failure("token");
   // No repository is served: the Worker lists none (or answers 404), which is not a failure.
-  if (response.status === 404)
-    return { unauthorized: false, signin: false, error: "", sessions: [] };
-  if (!response.ok) return failure(false);
+  if (response.status === 404) return failure("none");
+  if (!response.ok) return failure("error");
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    return failure(false);
+    return failure("error");
   }
   const listed =
     typeof body === "object" && body !== null && "sessions" in body && Array.isArray(body.sessions)
@@ -154,7 +176,7 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
         ]
       : [],
   );
-  return { unauthorized: false, signin: false, error: "", sessions };
+  return sessions.length === 0 ? failure("none") : { state: "ok", sessions };
 };
 
 /** A device token for a client that cannot sign in through Access, as the React client's DeviceToken asks for it. */
@@ -221,14 +243,10 @@ const newRuntime = (conversation: number, username: string): Runtime => ({
   pages: new Map(),
   searches: new Map(),
   outbox: new CommandOutbox(),
-  socket: undefined,
+  connection: { kind: "connecting" },
   generation: 0,
-  open: false,
-  lost: false,
   failures: 0,
   countedAttempt: -1,
-  terminal: false,
-  failureMessage: DEFAULT_FAILURE,
   conversationOpened: false,
   selectedConversation: conversation,
   username,
@@ -265,8 +283,9 @@ const reported = new Set<string>();
 
 /** Sends what is held, when a socket is open to carry it. */
 const flushReports = (runtime: Runtime): void => {
-  if (runtime.socket === undefined || !runtime.open) return;
-  for (const each of reports.splice(0)) runtime.socket.send(JSON.stringify(each));
+  const socket = openSocket(runtime);
+  if (socket === undefined) return;
+  for (const each of reports.splice(0)) socket.send(JSON.stringify(each));
 };
 
 /**
@@ -324,8 +343,8 @@ if (typeof listen === "function") {
 }
 
 const sendFrame = (runtime: Runtime, command: ClientCommand): boolean => {
-  const socket = runtime.socket;
-  if (socket === undefined || !runtime.open) {
+  const socket = openSocket(runtime);
+  if (socket === undefined) {
     dispatch(runtime, { type: "error", message: "The session is not connected" });
     return false;
   }
@@ -375,8 +394,7 @@ const requestPage = (
 /** One frame of the session socket, as usePiSession's message listener handles it. */
 const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void => {
   if (typeof data !== "string") {
-    runtime.terminal = true;
-    runtime.failureMessage = "Server sent a binary protocol frame.";
+    endFor(runtime, "Server sent a binary protocol frame.");
     socket.close(3000, "Binary protocol frame");
     return;
   }
@@ -384,8 +402,7 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   try {
     parsed = parseServerEventEnvelope(data);
   } catch {
-    runtime.terminal = true;
-    runtime.failureMessage = "Server sent an invalid protocol frame.";
+    endFor(runtime, "Server sent an invalid protocol frame.");
     socket.close(3000, "Invalid protocol frame");
     return;
   }
@@ -434,8 +451,7 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
       parsed.error.code === "invalid_command" ||
       parsed.error.code === "frame_too_large")
   ) {
-    runtime.terminal = true;
-    runtime.failureMessage = parsed.error.message;
+    endFor(runtime, parsed.error.message);
   }
   dispatch(runtime, { type: "event", event: parsed });
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
@@ -489,14 +505,18 @@ const compactionLabel = (compactions: ConversationSnapshot["compactions"]): stri
       ? "Compacting context before responding…"
       : "Compacting context in the background…";
 
-const connectionOf = (runtime: Runtime): string =>
-  runtime.terminal
-    ? "failed"
-    : runtime.state.status === "connected"
-      ? "live"
-      : runtime.lost
-        ? "offline"
-        : "connecting";
+const connectionOf = ({ connection }: Runtime): string => {
+  switch (connection.kind) {
+    case "open":
+      return connection.ending === undefined ? "live" : "failed";
+    case "lost":
+      return "offline";
+    case "failed":
+      return "failed";
+    case "connecting":
+      return "connecting";
+  }
+};
 
 const emptyLive = (status: string): Result<"follow"> => ({
   status,
@@ -842,8 +862,6 @@ const phraseOf = (item: WorkItemSummary): string => {
     }
     case "answer":
       return issue === "" ? "Asked a question" : issue;
-    case "proposed":
-      return plain("Proposed");
     // The red mark says it failed; the phrase says what starts it again.
     case "failed":
       return "Paused until you write again";
@@ -858,7 +876,6 @@ const phraseOf = (item: WorkItemSummary): string => {
 
 /** Where each stage stands in the list: waiting for a person, failed, queued or running, then folded under Done. */
 const RANK: Readonly<Record<WorkStage, number>> = {
-  proposed: 0,
   answer: 0,
   review: 0,
   failed: 1,
@@ -937,44 +954,49 @@ const homeOf = (
 };
 
 /** What waits for a person, one sentence each, starting with a verb. */
-const needsOf = (items: readonly WorkItemSummary[]): Result<"follow">["needs"] => [
-  ...proposalsOf(items).map((proposal) => ({
+const needsOf = (
+  items: readonly WorkItemSummary[],
+  proposals: readonly ProposalSummary[],
+): Result<"follow">["needs"] => [
+  ...proposals.map((proposal) => ({
     key: `p-${proposal.id}`,
     sentence: `Start "${proposal.title}"?`,
-    sub: `Main chat · proposed from ${proposal.issue === undefined ? "Slack" : `issue #${proposal.issue}`}`,
+    sub: `Main chat · proposed from ${proposalOrigin(proposal)}`,
     conversationId: ROOT_CONVERSATION_ID,
   })),
-  ...items
-    .filter((item) => item.status !== "proposed" && waits(item))
-    .map((item) => ({
-      key: `i-${item.conversationId}`,
-      sentence:
-        workStage(item) === "review" ? `Review ${pullRequestOf(item)}` : `Answer "${item.title}"`,
-      sub:
-        workStage(item) === "review"
-          ? item.title
-          : item.issue === undefined
-            ? "Asked in the chat"
-            : `Issue #${item.issue}`,
-      conversationId: item.conversationId,
-    })),
+  ...items.filter(waits).map((item) => ({
+    key: `i-${item.conversationId}`,
+    sentence:
+      workStage(item) === "review" ? `Review ${pullRequestOf(item)}` : `Answer "${item.title}"`,
+    sub:
+      workStage(item) === "review"
+        ? item.title
+        : item.issue === undefined
+          ? "Asked in the chat"
+          : `Issue #${item.issue}`,
+    conversationId: item.conversationId,
+  })),
 ];
 
 /** The decisions of the open conversation, pinned above its composer: the first one not put off shows. */
 const decisionsOf = (
   activeId: number,
   items: readonly WorkItemSummary[],
+  proposals: readonly ProposalSummary[],
 ): Result<"follow">["decisions"] => {
   if (activeId === ROOT_CONVERSATION_ID) {
-    return proposalsOf(items).map((proposal) => ({
-      key: `p-${proposal.id}`,
-      kind: "start",
-      title: `Start "${proposal.title}"?`,
-      sub: `Proposed from ${proposal.issue === undefined ? "Slack" : `issue #${proposal.issue}`}. Nothing runs until you start it.`,
-      label: "Start",
-      prompt: startPrompt(proposal),
-      url: "",
-    }));
+    return proposals.map((proposal) => {
+      const origin = proposalOrigin(proposal);
+      return {
+        key: `p-${proposal.id}`,
+        kind: "start",
+        title: `Start "${proposal.title}"?`,
+        sub: `Proposed from ${origin}. Nothing runs until you start it.`,
+        label: "Start",
+        prompt: startPrompt(proposal),
+        url: "",
+      };
+    });
   }
   return items
     .filter((item) => item.conversationId === activeId && waits(item))
@@ -1057,11 +1079,11 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
         ? ""
         : `${active.failure.kind} failed: ${active.failure.message}`,
     typing: typingLabel(active?.typing ?? []),
-    needs: needsOf(state.workItems),
+    needs: needsOf(state.workItems, state.proposals),
     rows,
     doneRows,
     doneCount: doneRows.length,
-    decisions: decisionsOf(activeId, state.workItems),
+    decisions: decisionsOf(activeId, state.workItems, state.proposals),
     itemIssue: detail?.issue ?? "",
     itemIssueUrl: detail?.issueUrl ?? "",
     itemPr: detail?.hasPr ?? false,
@@ -1145,18 +1167,14 @@ const follow = (
   // A WebSocket is a fetch of a ws: URL with exactStream, opened synchronously.
   return fetch(`${SOCKET}/api/sessions/${encodeURIComponent(id)}?${query.toString()}`, {
     exactStream(event, socket) {
-      if (event.type === "open") {
+      // An open that hands over no socket carries nothing; the attempt's close or its abandonment follows.
+      if (event.type === "open" && socket !== undefined) {
         // A newer attempt supersedes an older one.
         current.generation = attempt;
-        current.socket = socket;
-        current.open = true;
-        current.lost = false;
-        flushReports(current);
         // A socket that opens is a working connection again: what ended the last one is over.
-        current.terminal = false;
-        current.failureMessage = DEFAULT_FAILURE;
+        current.connection = { kind: "open", socket };
+        flushReports(current);
         current.conversationOpened = false;
-        dispatch(current, { type: "connection", status: "connected" });
         dispatch(current, { type: "clear-error" });
         return snapshotOf(current);
       }
@@ -1167,28 +1185,30 @@ const follow = (
         return snapshotOf(current);
       }
       if (event.type === "close" || event.type === "error") {
-        current.open = false;
+        const was = current.connection;
         current.pages.clear();
         failSearches(current);
-        if (event.type === "close" && terminalProtocolClose(event.code ?? 0)) {
-          current.terminal = true;
-          const reason = event.reason ?? "";
-          if (current.failureMessage === DEFAULT_FAILURE && reason.length > 0) {
-            current.failureMessage = reason;
-          }
-        }
-        if (current.terminal) {
+        // Ended for good: by a failure this client found, by the server's protocol close, or still failed.
+        const reason = event.type === "close" ? (event.reason ?? "") : "";
+        const ended =
+          was.kind === "open" && was.ending !== undefined
+            ? was.ending
+            : event.type === "close" && terminalProtocolClose(event.code ?? 0)
+              ? reason || DEFAULT_FAILURE
+              : was.kind === "failed"
+                ? was.message
+                : undefined;
+        if (ended !== undefined) {
+          current.connection = { kind: "failed", message: ended };
           current.outbox.clear();
-          dispatch(current, { type: "connection", status: "failed" });
-          dispatch(current, { type: "error", message: current.failureMessage });
+          dispatch(current, { type: "error", message: ended });
         } else {
           // Every failed attempt counts once, whether it opened or not, so the delay grows to its ceiling.
           if (current.countedAttempt !== attempt) {
             current.failures += 1;
             current.countedAttempt = attempt;
           }
-          current.lost = true;
-          dispatch(current, { type: "connection", status: "connecting" });
+          current.connection = { kind: "lost" };
         }
         return snapshotOf(current);
       }
@@ -1204,7 +1224,11 @@ const sources: Sources = {
   // A socket that stayed open for 5 s starts the backoff over (partysocket's minUptime); one that dropped sooner does not.
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);
-    if (runtime !== undefined && runtime.open && runtime.generation === attempt)
+    if (
+      runtime !== undefined &&
+      openSocket(runtime) !== undefined &&
+      runtime.generation === attempt
+    )
       runtime.failures = 0;
     return ack(true);
   },
@@ -1253,8 +1277,9 @@ const sources: Sources = {
   },
   setTyping: ([id, conversationId, typing]) => {
     const runtime = runtimes.get(id);
-    if (runtime?.socket !== undefined && runtime.open) {
-      runtime.socket.send(
+    const socket = runtime === undefined ? undefined : openSocket(runtime);
+    if (socket !== undefined) {
+      socket.send(
         JSON.stringify({
           type: "presence.typing",
           conversationId,

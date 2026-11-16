@@ -81,8 +81,6 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
   return items;
 }
 
-export type ConnectionStatus = "connecting" | "connected" | "failed";
-
 export interface ConversationSummary {
   readonly id: number;
   readonly parent?: {
@@ -102,8 +100,6 @@ export const WORK_STATUSES = [
   "needs-human",
   "failed",
   "closed",
-  // Not yet a work item: an issue the agent has only said it could take.
-  "proposed",
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
 
@@ -127,8 +123,16 @@ export interface WorkItemSummary {
   readonly prReady?: true;
   /** Why the request that opened the item was accepted. */
   readonly grant?: Grant;
-  /** For a proposed item: what the agent would do. */
-  readonly plan?: string;
+}
+
+/** Work the agent could take and nobody has started: it has no conversation, worker or branch yet. */
+export interface ProposalSummary {
+  /** What starts it: the issue number, or the Slack message's reference (`slack:…`). */
+  readonly id: string;
+  readonly title: string;
+  /** What the agent would do, in one sentence. */
+  readonly plan: string;
+  readonly source: { readonly kind: "issue"; readonly issue: number } | { readonly kind: "slack" };
 }
 
 /**
@@ -136,8 +140,6 @@ export interface WorkItemSummary {
  * app's and the main agent's, reads it from `workStage` and nowhere else.
  */
 export type WorkStage =
-  /** The agent could take it; nothing runs until a person starts it. */
-  | "proposed"
   /** A request waits for a free worker. */
   | "queued"
   | "running"
@@ -170,7 +172,7 @@ export const workStage = ({
 
 /** The stages in which an item waits for a person to act. */
 export const waitsForPerson = (stage: WorkStage): boolean =>
-  stage === "proposed" || stage === "answer" || stage === "review";
+  stage === "answer" || stage === "review";
 
 /** An instruction the session will deliver to itself later: one a person may want to see or cancel. */
 export interface ScheduledSummary {
@@ -296,6 +298,8 @@ export type ServerEvent =
         readonly activity?: TaskGraph;
         /** Absent while the session holds no work item. */
         readonly workItems?: readonly WorkItemSummary[];
+        /** Absent while nothing is proposed. */
+        readonly proposals?: readonly ProposalSummary[];
         /** Absent while nothing is scheduled. */
         readonly scheduled?: readonly ScheduledSummary[];
       };
@@ -306,9 +310,10 @@ export type ServerEvent =
       readonly scheduled: readonly ScheduledSummary[];
     }
   | {
-      /** The session's work items after one of them changed. */
+      /** The session's work items and proposals after one of them changed. */
       readonly type: "session.work-items";
       readonly workItems: readonly WorkItemSummary[];
+      readonly proposals: readonly ProposalSummary[];
     }
   | {
       readonly type: "conversation.created";
@@ -552,7 +557,6 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       typeof item.repo !== "string" ||
       !isWorkStatus(item.status) ||
       (item.prUrl !== undefined && typeof item.prUrl !== "string") ||
-      (item.plan !== undefined && typeof item.plan !== "string") ||
       (item.grant !== undefined && parseGrant(item.grant) === undefined)
     ) {
       throw new Error("Work item is invalid");
@@ -568,8 +572,38 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.held === true ? { held: true as const } : {}),
       ...(item.prReady === true ? { prReady: true as const } : {}),
-      ...(item.plan === undefined ? {} : { plan: item.plan }),
       ...(grant === undefined ? {} : { grant }),
+    };
+  });
+};
+
+const parseProposals = (value: unknown): ProposalSummary[] => {
+  if (!Array.isArray(value)) throw new Error("Proposals payload is invalid");
+  return value.map((proposal: unknown) => {
+    if (
+      !isRecord(proposal) ||
+      typeof proposal.id !== "string" ||
+      typeof proposal.title !== "string" ||
+      typeof proposal.plan !== "string" ||
+      !isRecord(proposal.source)
+    ) {
+      throw new Error("Proposal is invalid");
+    }
+    const { source } = proposal;
+    if (source.kind === "slack") {
+      return {
+        id: proposal.id,
+        title: proposal.title,
+        plan: proposal.plan,
+        source: { kind: "slack" },
+      };
+    }
+    if (source.kind !== "issue") throw new Error("Proposal source is invalid");
+    return {
+      id: proposal.id,
+      title: proposal.title,
+      plan: proposal.plan,
+      source: { kind: "issue", issue: requireId(source.issue, "proposal.source.issue") },
     };
   });
 };
@@ -725,6 +759,9 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.workItems === undefined
             ? {}
             : { workItems: parseWorkItems(value.session.workItems) }),
+          ...(value.session.proposals === undefined
+            ? {}
+            : { proposals: parseProposals(value.session.proposals) }),
           ...(value.session.scheduled === undefined
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
@@ -734,7 +771,11 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
     case "session.scheduled":
       return { type: value.type, scheduled: parseScheduled(value.scheduled) };
     case "session.work-items":
-      return { type: value.type, workItems: parseWorkItems(value.workItems) };
+      return {
+        type: value.type,
+        workItems: parseWorkItems(value.workItems),
+        proposals: parseProposals(value.proposals),
+      };
     case "conversation.created":
       return { type: value.type, conversation: parseConversationSummary(value.conversation) };
     case "session.activity":

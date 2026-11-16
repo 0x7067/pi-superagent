@@ -18,9 +18,9 @@ import {
   ROOT_CONVERSATION_ID,
   parseScheduledInstruction,
   queuedInputs,
-  type ConnectionStatus,
   type ConversationSummary,
   type ScheduledSummary,
+  type ProposalSummary,
   type WorkItemSummary,
   type QueuedInput,
   type ServerEvent,
@@ -124,18 +124,17 @@ export interface ConversationSnapshot {
 }
 
 export interface SessionState {
-  readonly status: ConnectionStatus;
   readonly conversations: readonly ConversationSummary[];
   readonly activeConversationId?: number;
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
   readonly activity?: TaskGraph;
   readonly workItems: readonly WorkItemSummary[];
+  readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
   readonly error?: string;
 }
 
 export type SessionAction =
-  | { readonly type: "connection"; readonly status: ConnectionStatus }
   | { readonly type: "select"; readonly conversationId: number }
   | { readonly type: "event"; readonly event: ServerEvent }
   /** A conversation's view with the client's whole transcript (`ConversationTranscript.merge()`). */
@@ -144,17 +143,15 @@ export type SessionAction =
   | { readonly type: "clear-error" };
 
 export const initialSessionState: SessionState = {
-  status: "connecting",
   conversations: [],
   snapshots: {},
   workItems: [],
+  proposals: [],
   scheduled: [],
 };
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
   switch (action.type) {
-    case "connection":
-      return { ...state, status: action.status };
     case "select":
       return { ...state, activeConversationId: action.conversationId, error: undefined };
     case "error":
@@ -190,13 +187,14 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         activeConversationId,
         ...(event.session.activity === undefined ? {} : { activity: event.session.activity }),
         workItems: event.session.workItems ?? [],
+        proposals: event.session.proposals ?? [],
         scheduled: event.session.scheduled ?? [],
       };
     }
     case "session.scheduled":
       return { ...state, scheduled: event.scheduled };
     case "session.work-items":
-      return { ...state, workItems: event.workItems };
+      return { ...state, workItems: event.workItems, proposals: event.proposals };
     case "conversation.created": {
       const conversations = [
         ...state.conversations.filter(({ id }) => id !== event.conversation.id),

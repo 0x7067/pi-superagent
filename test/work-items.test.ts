@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { waitsForPerson, workStage, type WorkItemSummary } from "../src/protocol.ts";
+import {
+  waitsForPerson,
+  workStage,
+  type ProposalSummary,
+  type WorkItemSummary,
+} from "../src/protocol.ts";
 import {
   conversationLabel,
-  itemsByConversation,
   proposalHeading,
-  proposalsOf,
+  proposalOrigin,
   startPrompt,
   workItemDetail,
 } from "../src/client/work-items.ts";
@@ -40,28 +44,31 @@ describe("conversationLabel", () => {
 });
 
 describe("proposals", () => {
-  const items = [
-    item({ id: "12", issue: 12 }),
-    item({ id: "17", issue: 17, conversationId: 1, status: "proposed", title: "Rate limit" }),
-    item({ id: "s1", conversationId: 1, status: "proposed", title: "Idea" }),
-  ];
-
-  it("are the proposed items, which have no conversation of their own", () => {
-    expect(proposalsOf(items).map(({ id }) => id)).toEqual(["17", "s1"]);
-    expect([...itemsByConversation(items).keys()]).toEqual([2]);
-  });
+  const issue: ProposalSummary = {
+    id: "17",
+    title: "Rate limit",
+    plan: "Add a limiter.",
+    source: { kind: "issue", issue: 17 },
+  };
+  const slack: ProposalSummary = {
+    id: "slack:C1:1.1",
+    title: "Idea",
+    plan: "Look into it.",
+    source: { kind: "slack" },
+  };
 
   it("show where they came from and start with the prompt for it", () => {
-    expect(proposalHeading(items[1]!)).toBe("#17 Rate limit");
-    expect(proposalHeading(items[2]!)).toBe("Slack Idea");
-    expect(startPrompt({ id: "17", issue: 17 })).toBe("Start work on issue #17.");
-    expect(startPrompt({ id: "s1" })).toBe("Start the work proposed from Slack, reference s1.");
+    expect(proposalHeading(issue)).toBe("#17 Rate limit");
+    expect(proposalHeading(slack)).toBe("Slack Idea");
+    expect(proposalOrigin(issue)).toBe("issue #17");
+    expect(proposalOrigin(slack)).toBe("Slack");
+    expect(startPrompt(issue)).toBe("Start work on issue #17.");
+    expect(startPrompt(slack)).toBe("Start the work proposed from Slack, reference slack:C1:1.1.");
   });
 });
 
 describe("workStage", () => {
   it.each([
-    [{ status: "proposed" }, "proposed", true],
     [{ status: "queued", held: true }, "queued", false],
     [{ status: "running", held: true }, "running", false],
     [{ status: "needs-human", held: true }, "answer", true],
