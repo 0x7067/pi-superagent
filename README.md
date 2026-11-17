@@ -59,6 +59,19 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   thread. A post that fails is retried in the background until it goes through; one still pending when the result
   is due is posted just before it. Bots, failing checks, failed runs and triage get none, and neither does the chat,
   where the main agent confirms a request itself. A quick question is answered directly instead.
+- **Questions.** When a decision only a person can make holds up part of the work, the worker calls `work_item_ask`
+  with one concrete question and goes on with what is unambiguous and authorized. The harness records the question
+  on the work item and posts it once where the person of the message the worker is on wrote (the issue, the pull
+  request, the line comment's review thread or the Slack thread), or, when a bot, a check or a rule raised it, where
+  the item's request was made, as its grant records. The worker can name an earlier person's message instead, such as
+  the original request, by the id its follow-up prompt lists (`m1`, `m2`, …); the harness records each person's
+  message and where it was written, and refuses an id it does not know. A question for work from the chat goes to the
+  main conversation, which asks it there. Delivery
+  is retried like an acknowledgement's, and comes after the acknowledgement of the same request. The same question
+  again changes nothing, and a different one replaces it. A turn that ends with the question open posts nothing else
+  and opens no pull request: the item waits for the answer. The answer reaches the worker as a follow-up that names
+  the open question, and the worker clears it with `work_item_ask` and no question once answered or no longer needed;
+  a ready result clears it too. `BLOCKED` stays for when no work can go on until a person acts.
 - **Feedback.** What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
@@ -121,7 +134,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 
 | Name                               | Kind   | Purpose                                                                                                        |
 | ---------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
-| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter.                                                                               |
+| `OPENDESIGN_API_KEY`               | secret | Model access through OpenDesign GO, for models named `opendesign/...`.                                         |
+| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                            |
 | `NIMBUS_JWT_SECRET`                | secret | Signs sandbox tokens; the same value is the Nimbus Worker's `JWT_SECRET`.                                      |
 | `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                    |
 | `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                               |
@@ -131,7 +145,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 | `SLACK_SIGNING_SECRET`             | secret | Verifies Slack's events to `/api/slack/events`.                                                                |
 | `SLACK_BOT_TOKEN`                  | secret | The Slack bot's token; without it Slack events are ignored.                                                    |
 | `SLACK_API_URL`                    | var    | Optional base URL standing in for `https://slack.com/api`, for tests and stand-in endpoints.                   |
-| `MAIN_MODEL`, `WORKER_MODEL`       | var    | OpenRouter model ids of the main agent and of subagents and workers. Both think at level `high`.               |
+| `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of workers; both think at `high`.                                |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                            |
 
 The chat API refuses every request that carries neither a valid Cloudflare Access token, a device token nor the admin token.

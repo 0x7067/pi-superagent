@@ -101,10 +101,30 @@ export type AckTarget =
  */
 export type OwedAck = { key: string; to: AckTarget; text?: string; by?: TaskId; posting?: true };
 
+/** Where a worker's question goes: where a person wrote, or the chat, where the main agent asks it. */
+export type QuestionTarget = AckTarget | { readonly kind: "chat" };
+
+/**
+ * A question the worker asked a person while it went on with the rest of the work, as DeepSeek's `human_action`. It
+ * stays open until the worker clears it or the item is ready; `by` is its delivery task, `posting` marks a post in
+ * flight and `sent` a post that went through.
+ */
+export type OpenQuestion = {
+  key: string;
+  text: string;
+  to: QuestionTarget;
+  by?: TaskId;
+  posting?: true;
+  sent?: true;
+};
+
 /** Where a delivery task is: waiting to claim its next try (not before `at`), or posting. */
-type AckDeliveryState =
+type DeliveryState =
   | { phase: "claim"; attempts: number; at?: number }
-  | { phase: "post"; attempts: number; to: AckTarget; text: string };
+  | { phase: "post"; attempts: number; to: QuestionTarget; text: string };
+
+/** What a delivery task posts for a worker: its acknowledgement, or its question. */
+type Notice = "ack" | "question";
 
 /**
  * Where the worker acknowledges a request: where a person wrote it. Bots, checks, failed runs and the team's rules
@@ -129,6 +149,73 @@ function ackTarget(item: WorkItem, job: Job): AckTarget | undefined {
   }
   return undefined;
 }
+
+/**
+ * Where the request that opened an item was made, as its grant records: its Slack thread, its issue, or the chat. A
+ * Slack thread that joined an item opened on GitHub is not its source. An item stored before grants falls back to its
+ * issue, then its Slack thread.
+ */
+function sourceOf(item: WorkItem): QuestionTarget {
+  const origin = item.grant?.source;
+  const slack = item.slackThread;
+  if (origin === "slack" && slack !== undefined) {
+    return { kind: "slack", channel: slack.channel, ts: slack.threadTs };
+  }
+  if (origin !== "chat" && item.issue !== undefined) return { kind: "comment", on: item.issue };
+  if (origin !== "chat" && slack !== undefined) {
+    return { kind: "slack", channel: slack.channel, ts: slack.threadTs };
+  }
+  return { kind: "chat" };
+}
+
+/**
+ * Where the person who wrote `job` did: where they read an acknowledgement, or the chat. A bot, a check or a rule
+ * wrote nothing a person must answer where it was written.
+ */
+function personTarget(item: WorkItem, job: Job): QuestionTarget | undefined {
+  const person = ackTarget(item, job);
+  if (person !== undefined) return person;
+  if (job.grant?.source === "chat" && job.auto !== true && job.bot !== true) {
+    return { kind: "chat" };
+  }
+  return undefined;
+}
+
+/**
+ * A person's message this item received, which the worker's question can be for, as DeepSeek's
+ * `question_for_trigger_id`: `id` is what the worker's prompts name it by, `to` is where its person wrote.
+ */
+export type PersonMessage = { id: string; key: string; author: string; to: QuestionTarget };
+
+/** People's messages an item keeps: the first, which is usually the request, and the newest. */
+const MAX_PERSON_MESSAGES = 20;
+
+/** Records the person's message the worker is now on, once, under the next id. */
+function recordMessage(item: WorkItem, job: Job, to: QuestionTarget): void {
+  const messages = item.messages ?? [];
+  const key = jobKey(job);
+  if (messages.some((message) => message.key === key)) return;
+  const last = Number(messages.at(-1)?.id.slice(1) ?? 0);
+  messages.push({ id: `m${last + 1}`, key, author: job.author, to });
+  item.messages =
+    messages.length > MAX_PERSON_MESSAGES
+      ? [messages[0]!, ...messages.slice(-(MAX_PERSON_MESSAGES - 1))]
+      : messages;
+}
+
+/** Whether two questions go to the same place. */
+const sameTarget = (left: QuestionTarget, right: QuestionTarget): boolean =>
+  JSON.stringify(left) === JSON.stringify(right);
+
+/** Where a message was written, as the worker reads it. */
+const placeWords = (to: QuestionTarget): string =>
+  to.kind === "comment"
+    ? `on #${to.on}`
+    : to.kind === "review"
+      ? `in a review thread of #${to.pull}`
+      : to.kind === "slack"
+        ? "on Slack"
+        : "in the chat";
 
 /** A piece of the agent's work: one conversation, one sandbox, one branch, at most one pull request. */
 export type WorkItem = {
@@ -198,6 +285,17 @@ export type WorkItem = {
    * acknowledgement goes. Set when the request is taken, cleared once it is acknowledged or the worker's turn ends.
    */
   owedAck?: OwedAck;
+  /**
+   * Where a question the worker asks goes by default, for the request it is on: where its person wrote, or where the
+   * item's request was made. Set when the request is taken.
+   */
+  askAt?: QuestionTarget;
+  /** People's messages this item received, by the ids the worker's question can name. */
+  messages?: PersonMessage[];
+  /** The worker's open question: posted once, and cleared by the worker or by a ready result. */
+  question?: OpenQuestion;
+  /** Questions the worker has asked on this item, which numbers the next one. */
+  asked?: number;
   /** Why the request that opened this item was accepted. Written once, when the item is created. */
   grant?: Grant;
 };
@@ -455,13 +553,13 @@ const ACK_RETRY_MAX_MS = 60_000;
 const ACK_WAIT_MS = 1_000;
 const REPO_DIR = "repo";
 /** The worker's way out when it cannot go on: one line the harness turns into the single message people read. */
-const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
+const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you and no other work can go on meanwhile, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
 const SUMMARY_MAX_CHARS = 3000;
 
 const tail = (text: string, max = SUMMARY_MAX_CHARS): string =>
   text.length > max ? `…${text.slice(-max)}` : text;
 
-const marker = (kind: "result" | "ack", commentId: number | string): string =>
+const marker = (kind: "result" | Notice, commentId: number | string): string =>
   `<!-- superagent:${kind}:${commentId} -->`;
 /** Marks the agent's reason for declining an automated reviewer's finding, so a thread is explained once. */
 const DECLINED_MARK = "<!-- superagent:declined -->";
@@ -510,6 +608,31 @@ const ACK_QUEUED =
   "Accepted for delivery: the harness posts it where the person wrote, and retries until it is posted. Do not call again or post it another way; go on with the work.";
 /** How the worker acknowledges a person's message, as DeepSeek's workers do. */
 const ACK_RULE = `Before substantial investigation or changes, call ${ACK_TOOL} once with one brief sentence specific to this request, in its language, that names the concrete object and the intended result, such as "On it: changing the settings page's “Save changes” button to “Save”." The harness posts it as a reply where the person wrote, so never repeat or quote their message, and never write a generic "I'll do it". Answer a quick question directly in your OUTCOME line, without an acknowledgement; thanks and ordinary discussion get none either. Acknowledge only through ${ACK_TOOL}, never with gh.`;
+/** The worker's tool for asking a person one question while it goes on with the work. */
+const ASK_TOOL = "work_item_ask";
+/** The most words a question may have: a message to a person stays under 100 words. */
+const QUESTION_MAX_WORDS = 100;
+/** How the worker asks for a person's decision and keeps working, as DeepSeek's workers do. */
+const ASK_RULE = `When a concrete decision only a person can make holds up part of the work, call ${ASK_TOOL} with one concrete question and go on with the work that is unambiguous and authorized. The harness posts it where the person whose message you are on wrote, or else where the request was made; when the decision belongs to the person of an earlier message, such as the original request, pass that message's id as for_message so it is asked where they wrote. Never leave the question only in your summary, on GitHub or in this conversation and wait. Write it in the request's language, under ${QUESTION_MAX_WORDS} words, without file paths, library names or implementation details. Never ask permission for authorized work, a routine implementation preference or a decision already asked. The same question again changes nothing; a different one replaces it. The question stays open until you call ${ASK_TOOL} without one, once its answer has reached you or you no longer need it; later progress alone does not settle it. A turn that ends with it open waits for the answer and posts nothing else. Use BLOCKED only when no work can go on until a person acts.`;
+/** The people's messages a question can be for, when there is one besides the message the worker is on. */
+const messagesLine = (item: WorkItem, job: Job): string => {
+  const messages = item.messages ?? [];
+  const current = jobKey(job);
+  if (!messages.some((message) => message.key !== current)) return "";
+  const listed = messages
+    .map(
+      (message) =>
+        `${message.id} (${message.author} ${placeWords(message.to)}${message.key === current ? ", this message" : ""})`,
+    )
+    .join(", ");
+  return `People's messages on this work item, for ${ASK_TOOL}'s for_message: ${listed}.`;
+};
+
+/** What the worker is reminded of while its question is open. */
+const openQuestionLine = (item: WorkItem): string =>
+  item.question === undefined
+    ? ""
+    : `Your question is still open: "${item.question.text}" If this message answers it, act on the answer and clear it with ${ASK_TOOL} without a question; otherwise leave it open. `;
 
 /**
  * The worker's own verdict, from the last line of its answer: what is missing when it says the change is not proven.
@@ -709,7 +832,7 @@ export function workerPrompt(item: WorkItem, job: Job): string {
       : []),
     "- Commit your work with clear messages (git add + git commit), then push the branch yourself: `git push origin <branch>`. You work as the agent's GitHub account, so git and gh are signed in. Never force-push. If a push is rejected or anything else fails, work out why and fix it (fetch, rebase or merge what is on origin, resolve conflicts keeping both changes' intent, push again) and keep going until it works. The harness opens the pull request as a draft once your branch is pushed.",
     "- Never touch credentials, never use sudo.",
-    "- If the request is unclear or needs a human decision, make no commits and make your OUTCOME line that one short, concrete question.",
+    `- ${ASK_RULE}`,
     "- End with a 2-5 line summary of what you changed and how you verified it. That summary is posted to the PR, which the harness opens after you finish: leave the PR out of it.",
     "- Then one line `OUTCOME: <one sentence>`: what the person who asked can now see, use or decide, in plain words and in the language of the request. Leave out file paths, library names, technology choices, commit hashes, test counts and commands, and how you got there. People read only this sentence and the pull request link; the summary stays on the pull request.",
     `- The last line of your answer is your verdict: \`${VERIFIED}\` when the evidence proves the change, or \`${UNVERIFIED}: <what is missing>\` when it does not. Never claim more than you ran.`,
@@ -810,7 +933,8 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     "",
     job.request,
     "",
-    `Same rules as before: ${DATA_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE}`,
+    ...(messagesLine(item, job) === "" ? [] : [messagesLine(item, job)]),
+    `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE}`,
   ].join("\n");
 
 type RunState =
@@ -853,6 +977,8 @@ type RunState =
       ack?: "taken" | "sent";
       /** Looks at an acknowledgement whose delivery task was posting it; each one is a new checkpoint. */
       ackLooks?: number;
+      /** The worker's open question is this request's answer: it is posted already, so nothing else is. */
+      asked?: true;
     }
   | { phase: "report"; commentId?: number; key?: string; report: string };
 
@@ -972,18 +1098,38 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     return settled.length > 0 ? [id] : [];
   };
 
-  /** Posts a worker's acknowledgement where the person wrote, unless it is there already, so a rerun posts once. */
-  const postAck = async (owed: OwedAck, sentence: string): Promise<void> => {
+  /**
+   * Posts a worker's acknowledgement or question where it goes, unless it is there already, so a rerun posts once. A
+   * question for the chat goes to the main conversation, which asks the person.
+   */
+  const postNotice = async (
+    notice: Notice,
+    key: string,
+    to: QuestionTarget,
+    sentence: string,
+    item: WorkItem,
+    runtime: Parameters<typeof wake>[0],
+    context: Parameters<typeof wake>[4],
+  ): Promise<void> => {
+    if (to.kind === "chat") {
+      await wake(
+        runtime,
+        ROOT_CONVERSATION_ID,
+        `[work item ${itemName(item)} "${item.title}"] asks: ${sentence}`,
+        `${HOST_REQUEST_PREFIX.workItemQuestion}${key}`,
+        context,
+      );
+      return;
+    }
     const { github, slack } = need();
-    const mark = marker("ack", owed.key);
-    const { to } = owed;
+    const mark = marker(notice, key);
     if (to.kind === "slack") {
       if (slack === undefined) throw new Error("Slack is not configured for this session");
       await postOnce(slack, {
         channel: to.channel,
         threadTs: to.ts,
         text: sentence,
-        key: `ack:${owed.key}`,
+        key: `${notice}:${key}`,
       });
       return;
     }
@@ -1004,88 +1150,112 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     await commentOnce(github, to.kind === "review" ? to.pull : to.on, mark, sentence);
   };
 
+  /** What a delivery task delivers: the item's owed acknowledgement, or its open question. */
+  const owedOf = (notice: Notice, item: WorkItem | undefined): OwedAck | OpenQuestion | undefined =>
+    notice === "ack" ? item?.owedAck : item?.question;
+
   /**
-   * Delivers an acknowledgement the worker handed over, retrying with a growing wait until it is posted. It stops when
-   * the item ends or the reply phase takes the acknowledgement over to post it before the result.
+   * Delivers an acknowledgement or a question the worker handed over, retrying with a growing wait until it is posted.
+   * It stops when the item ends, when the worker clears or replaces its question, or when the reply phase takes an
+   * acknowledgement over to post it before the result. A question waits for an acknowledgement still owed, so a person
+   * reads that first.
    */
-  const AckDelivery = defineTask<{ item: string; ack: string }, AckDeliveryState, null>({
-    name: "app.work-item-ack",
-    version: 1,
-    initial: () => ({ phase: "claim", attempts: 0 }),
-    phases: {
-      claim: async (task, runtime, context) => {
-        const waiting = task.state.checkpoint as Extract<AckDeliveryState, { phase: "claim" }>;
-        if (waiting.at !== undefined && runtime.now() < waiting.at) {
-          return runtime.sleepUntil(waiting.at, waiting, context);
-        }
-        await runtime.commit(async (tx) => {
-          const item = (await tx.doc(WorkItems)).items[task.input.item];
-          const owed = item?.owedAck;
+  const defineDelivery = (notice: Notice) =>
+    defineTask<{ item: string } & Partial<Record<Notice, string>>, DeliveryState, null>({
+      name: `app.work-item-${notice}`,
+      version: 1,
+      initial: () => ({ phase: "claim", attempts: 0 }),
+      phases: {
+        claim: async (task, runtime, context) => {
+          const waiting = task.state.checkpoint as Extract<DeliveryState, { phase: "claim" }>;
+          if (waiting.at !== undefined && runtime.now() < waiting.at) {
+            return runtime.sleepUntil(waiting.at, waiting, context);
+          }
+          const key = task.input[notice];
+          await runtime.commit(async (tx) => {
+            const item = (await tx.doc(WorkItems)).items[task.input.item];
+            const owed = owedOf(notice, item);
+            if (
+              item === undefined ||
+              owed === undefined ||
+              item.status === "closed" ||
+              owed.key !== key ||
+              owed.by !== task.id ||
+              owed.text === undefined ||
+              (notice === "question" && item.question?.sent === true)
+            ) {
+              return done;
+            }
+            if (notice === "question" && item.owedAck?.text !== undefined) {
+              return {
+                status: "running",
+                checkpoint: { ...waiting, at: runtime.now() + ACK_RETRY_MS },
+              };
+            }
+            // Marked, so the reply phase waits for this post instead of making a second one.
+            owed.posting = true;
+            return {
+              status: "running",
+              checkpoint: {
+                phase: "post",
+                attempts: waiting.attempts,
+                to: { ...owed.to },
+                text: owed.text,
+              },
+            };
+          }, context);
+        },
+        post: async (task, runtime, context) => {
+          const posting = task.state.checkpoint as Extract<DeliveryState, { phase: "post" }>;
+          const key = task.input[notice];
+          // The checkpoint may be older than the item's state, as after a restart: post only while the item is open
+          // and still owes this notice to this task.
+          const item = (await runtime.snapshot(WorkItems, context))?.items[task.input.item];
+          const owed = owedOf(notice, item);
           if (
             item === undefined ||
+            key === undefined ||
             item.status === "closed" ||
-            owed?.key !== task.input.ack ||
-            owed.by !== task.id ||
-            owed.text === undefined
+            owed?.key !== key ||
+            owed.by !== task.id
           ) {
-            return done;
+            return runtime.commit(() => done, context);
           }
-          // Marked, so the reply phase waits for this post instead of making a second one.
-          owed.posting = true;
-          return {
-            status: "running",
-            checkpoint: {
-              phase: "post",
-              attempts: waiting.attempts,
-              to: { ...owed.to },
-              text: owed.text,
-            },
-          };
-        }, context);
-      },
-      post: async (task, runtime, context) => {
-        const posting = task.state.checkpoint as Extract<AckDeliveryState, { phase: "post" }>;
-        // The checkpoint may be older than the item's state, as after a restart: post only while the item is open and
-        // still owes this acknowledgement to this task.
-        const item = (await runtime.snapshot(WorkItems, context))?.items[task.input.item];
-        if (
-          item === undefined ||
-          item.status === "closed" ||
-          item.owedAck?.key !== task.input.ack ||
-          item.owedAck.by !== task.id
-        ) {
-          return runtime.commit(() => done, context);
-        }
-        let posted = true;
-        try {
-          await postAck({ key: task.input.ack, to: posting.to }, posting.text);
-        } catch (error) {
-          posted = false;
-          runtime.report(error instanceof Error ? error : new Error(String(error)));
-        }
-        await runtime.commit(async (tx) => {
-          const item = (await tx.doc(WorkItems)).items[task.input.item];
-          if (item?.owedAck?.key === task.input.ack && item.owedAck.by === task.id) {
-            // Posted: owed no more. Not posted: released, so the reply phase may take it over.
-            if (posted) delete item.owedAck;
-            else delete item.owedAck.posting;
+          let posted = true;
+          try {
+            await postNotice(notice, key, posting.to, posting.text, item, runtime, context);
+          } catch (error) {
+            posted = false;
+            runtime.report(error instanceof Error ? error : new Error(String(error)));
           }
-          if (posted) return done;
-          const attempts = posting.attempts + 1;
-          return {
-            status: "running",
-            checkpoint: {
-              phase: "claim",
-              attempts,
-              at: runtime.now() + Math.min(ACK_RETRY_MS * attempts, ACK_RETRY_MAX_MS),
-            },
-          };
-        }, context);
+          await runtime.commit(async (tx) => {
+            const current = (await tx.doc(WorkItems)).items[task.input.item];
+            const owed = owedOf(notice, current);
+            if (current !== undefined && owed?.key === key && owed.by === task.id) {
+              // Not posted: released, so the reply phase may take an acknowledgement over.
+              delete owed.posting;
+              // Posted: an acknowledgement is owed no more, and a question stays open until it is cleared.
+              if (posted && notice === "ack") delete current.owedAck;
+              if (posted && notice === "question") current.question!.sent = true;
+            }
+            if (posted) return done;
+            const attempts = posting.attempts + 1;
+            return {
+              status: "running",
+              checkpoint: {
+                phase: "claim",
+                attempts,
+                at: runtime.now() + Math.min(ACK_RETRY_MS * attempts, ACK_RETRY_MAX_MS),
+              },
+            };
+          }, context);
+        },
       },
-    },
-    abort: (_task, runtime, context) =>
-      runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
-  });
+      abort: (_task, runtime, context) =>
+        runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+    });
+  const AckDelivery = defineDelivery("ack");
+  const QuestionDelivery = defineDelivery("question");
 
   /**
    * DeepSeek's `orchestrator_ack`: the worker acknowledges the person's message it is on before substantial work. The
@@ -1136,6 +1306,100 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   };
 
   /**
+   * DeepSeek's `human_action` with `question_for_trigger_id`: the worker asks a person one concrete question and goes on
+   * with the work that is unambiguous and authorized. The harness records it on the item and posts it once where the
+   * person of the message it names wrote: by default the message the worker is on, else where the item's request was
+   * made. It retries until the question is posted. The same question again changes nothing, a different one replaces
+   * it, and a call without one clears it.
+   */
+  const askTool: ToolRegistration = {
+    name: ASK_TOOL,
+    description:
+      "Ask a person one concrete question when a decision only they can make holds up part of your work, and go on " +
+      "with the work that is unambiguous and authorized. The harness posts it where the person of the message you are " +
+      "on wrote, or else where the request was made; name an earlier person's message with for_message to ask where " +
+      "that person wrote. Call it without a question to clear your open question once its answer has reached you or " +
+      "you no longer need it.",
+    parameters: obj({
+      question: opt(
+        str({
+          description: `One concrete question, under ${QUESTION_MAX_WORDS} words, in the request's language. Leave it out to clear your open question.`,
+        }),
+      ),
+      for_message: opt(
+        str({
+          description:
+            "The id of the person's message the decision belongs to, such as m1, as your prompt lists them. Leave it out for the message you are on.",
+        }),
+      ),
+    }),
+    // A rerun finds the question its first run recorded, or the question already cleared.
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const given = args as { question?: string; for_message?: string };
+      const asked = (given.question ?? "").trim();
+      const forMessage = (given.for_message ?? "").trim();
+      const words = asked.split(/\s+/).filter((word) => word !== "").length;
+      if (words > QUESTION_MAX_WORDS) {
+        throw new Error(`the question has ${words} words: ask it in under ${QUESTION_MAX_WORDS}`);
+      }
+      const outcome = await api.commit(async (tx) => {
+        const items = (await tx.doc(WorkItems)).items;
+        const key = Object.keys(items).find(
+          (candidate) => items[candidate]!.conversationId === api.conversationId,
+        );
+        const item = key === undefined ? undefined : items[key]!;
+        if (key === undefined || item === undefined || item.status === "closed") {
+          return { kind: "none" } as const;
+        }
+        if (asked === "") {
+          if (item.question === undefined) return { kind: "no question" } as const;
+          delete item.question;
+          return { kind: "cleared" } as const;
+        }
+        let to = item.askAt ?? sourceOf(item);
+        if (forMessage !== "") {
+          const message = item.messages?.find((candidate) => candidate.id === forMessage);
+          if (message === undefined) {
+            return { kind: "unknown", known: (item.messages ?? []).map(({ id }) => id) } as const;
+          }
+          to = message.to;
+        }
+        if (item.question?.text === asked && sameTarget(item.question.to, to)) {
+          return { kind: "same" } as const;
+        }
+        item.asked = (item.asked ?? 0) + 1;
+        const question: OpenQuestion = { key: `${key}.${item.asked}`, text: asked, to };
+        question.by = await tx.createTask(
+          QuestionDelivery,
+          { item: key, question: question.key },
+          { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
+        );
+        item.question = question;
+        return { kind: "queued" } as const;
+      }, context);
+      if (outcome.kind === "unknown") {
+        throw new Error(
+          outcome.known.length === 0
+            ? `no person's message "${forMessage}" on this work item: leave for_message out to ask where the message you are on was written`
+            : `no person's message "${forMessage}" on this work item: name one of ${outcome.known.join(", ")}, or leave for_message out for the message you are on`,
+        );
+      }
+      return text(
+        outcome.kind === "queued"
+          ? "Accepted for delivery: the harness posts your question where it goes, and retries until it is posted. Do not post it another way. Go on with the work that is unambiguous and authorized; the question stays open until you clear it."
+          : outcome.kind === "same"
+            ? "This question is open already and accepted for delivery. Go on with the work."
+            : outcome.kind === "cleared"
+              ? "Your question is cleared."
+              : outcome.kind === "no question"
+                ? "You have no open question."
+                : "Nothing to ask: this work item is closed.",
+      );
+    },
+  };
+
+  /**
    * Works through an issue's pending requests, one at a time: prepare the sandbox, run the worker, push
    * and open or update the pull request, reply. Every phase ends in a checkpoint and every outside effect is looked up
    * before it is made, so a rerun after a restart converges on one comment, one branch and one pull request.
@@ -1168,6 +1432,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             if (to === undefined) delete item.owedAck;
             else item.owedAck = { key: jobKey(job), to };
           }
+          // A question the worker asks goes where this request's person wrote, or where the item's request was made;
+          // a question for an earlier person's message goes where that person wrote.
+          const person = personTarget(item, job);
+          if (person !== undefined) recordMessage(item, job, person);
+          item.askAt = person ?? sourceOf(item);
           // A worker made before a setting or a tool of today's workers gets it from its next request on.
           await configure(tx, item.conversationId, { thinkingLevel: THINKING_LEVEL, ...worker });
           return { status: "running", checkpoint: { phase: "prepare", job } };
@@ -1233,11 +1502,31 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return;
           }
         }
+        // A line comment's thread is known by its first comment, where every post to it goes, so a reply in the same
+        // thread names the same place as the comment that opened it. Unknown when the thread cannot be read.
+        const comment = job.reviewCommentId;
+        let root: number | undefined;
+        if (job.replyOn !== undefined && comment !== undefined && item.askAt?.kind === "review") {
+          try {
+            root = (await need().github.reviewThread(job.replyOn, comment))?.root;
+          } catch (error) {
+            runtime.report(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
         await runtime.commit(async (tx) => {
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
             current.prepared = true;
             if (baseSha !== undefined) current.baseSha = baseSha;
+            if (comment !== undefined && root !== undefined && root !== comment) {
+              const atRoot = <T extends QuestionTarget>(to: T): T =>
+                to.kind === "review" && to.comment === comment ? { ...to, comment: root } : to;
+              if (current.askAt !== undefined) current.askAt = atRoot(current.askAt);
+              if (current.owedAck !== undefined) current.owedAck.to = atRoot(current.owedAck.to);
+              for (const message of current.messages ?? []) {
+                if (message.key === jobKey(job)) message.to = atRoot(message.to);
+              }
+            }
           }
           return { status: "running", checkpoint: { phase: "run", job } };
         }, context);
@@ -1299,6 +1588,21 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   gaveUp.kind === "blocked"
                     ? `⏸️ I am blocked: ${gaveUp.reason}`
                     : `⚠️ I could not finish: ${gaveUp.reason}`,
+              },
+            };
+          }
+          // The worker's question is open: the request waits for its answer, and its work is published with the
+          // turn that has it. Unfinished progress stays internal; the question was the message.
+          if (current?.question !== undefined) {
+            return {
+              status: "running",
+              checkpoint: {
+                phase: "reply",
+                job,
+                status: "needs-human",
+                message: current.question.text,
+                summary: current.question.text,
+                asked: true,
               },
             };
           }
@@ -1711,7 +2015,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }, context);
           }
           try {
-            await postAck(ack, ack.text);
+            await postNotice("ack", ack.key, ack.to, ack.text, item, runtime, context);
           } catch (error) {
             // Not posted now, it never will be: the result goes out alone.
             runtime.report(error instanceof Error ? error : new Error(String(error)));
@@ -1722,7 +2026,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return { status: "running", checkpoint: { ...reply, ack: "sent" } };
           }, context);
         }
-        const slackThread = reply.job.thread;
+        const slackThread = reply.asked === true ? undefined : reply.job.thread;
         if (slackThread !== undefined) {
           const key = reply.job.replyKey ?? jobKey(reply.job);
           const slack = deps?.slack;
@@ -1774,7 +2078,13 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }
           }
         }
-        if (owed && thread !== undefined && commentId !== undefined && !silent) {
+        if (
+          owed &&
+          thread !== undefined &&
+          commentId !== undefined &&
+          !silent &&
+          reply.asked !== true
+        ) {
           try {
             await commentOnce(need().github, thread, marker("result", commentId), reply.message);
           } catch (error) {
@@ -1814,11 +2124,15 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           else current.error = reply.error;
           if (reply.summary !== undefined) current.summary = reply.summary;
           if (reply.status === "done" && current.prUrl !== undefined) current.announced = true;
+          // A ready result settles the worker's question, as DeepSeek's ready report does.
+          if (reply.status === "done") delete current.question;
           // A request that arrived meanwhile keeps the item running; the next one starts from `take`.
           if (current.pending.length > 0)
             return { status: "running", checkpoint: { phase: "take" } };
           current.status = reply.status;
           await promote(tx, state);
+          // A question for the chat reached the main conversation when it was asked.
+          if (reply.asked === true && current.question?.to.kind === "chat") return done;
           return {
             status: "running",
             checkpoint: {
@@ -2026,12 +2340,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
   const extension = defineExtension({
     name: "work-items",
-    tasks: [WorkItemRun, Triage, AckDelivery],
-    tools: [ackTool],
+    tasks: [WorkItemRun, Triage, AckDelivery, QuestionDelivery],
+    tools: [ackTool, askTool],
   });
   const worker: WorkerAgent = {
     extensions: [codingExtension, guardExtension, extension],
-    tools: [...codingTools, ackTool],
+    tools: [...codingTools, ackTool, askTool],
   };
 
   return { extension, worker, promote, triage, triageSlack };
@@ -2104,6 +2418,8 @@ async function openItem(
     prepared: false,
     // A reopened issue keeps the comments its closed work item took.
     handled: [...(existing?.handled ?? [])],
+    // And the count of its questions, so a new question's marker never matches one an earlier item posted.
+    ...(existing?.asked === undefined ? {} : { asked: existing.asked }),
     pending: [],
     ...(spec.grant === undefined ? {} : { grant: spec.grant }),
   };
@@ -2625,6 +2941,7 @@ async function markClosed(
   current.status = "closed";
   current.pending = [];
   delete current.owedAck;
+  delete current.question;
   return { ...current };
 }
 
@@ -3023,7 +3340,9 @@ export function createRepositoryExtension(options: {
           "This session serves one GitHub repository. Its work items run in their own conversations, each with a " +
           "worker that reads the sources, decides, implements and verifies. You route and relay, and you can look " +
           "at the work yourself; you change nothing in the repository.\n" +
-          "- A message starting with [work item …] is a report that a request ended. Write the person a new " +
+          "- A message starting with [work item …] is a report that a request ended. One that says asks: is a " +
+          "worker's question, which may come while it still works: ask the person that one question as written, " +
+          "at once, and pass their answer on with work_item_message. For any other report, write the person a new " +
           "notification from it; never forward the report or compress it point by point. By default, one short " +
           "sentence with only the user-visible result (its Outcome line, when there is one), the pull request as a " +
           "Markdown link and any action the person must take. Add a second sentence only for a blocker or " +

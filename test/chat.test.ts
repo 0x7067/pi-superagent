@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { applyImmutable, type Op } from "@earendil-works/chord/delta";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
 import {
+  configure,
   type ConversationId,
   type ConversationView,
   createRegistry,
@@ -15,7 +16,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
-import { createChatHarnessOptions } from "../src/chat.ts";
+import { createAgent, createChatHarnessOptions, modelRef } from "../src/chat.ts";
 import { alarmOnceSettled } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/github/webhook.ts";
@@ -780,7 +781,7 @@ describe("chat application", () => {
         entries: [],
         docs: {
           "pi.agent": {
-            model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" },
+            model: { provider: "opendesign", modelId: "deepseek-v4.1-flash" },
             thinkingLevel: "high",
             tools: [
               "schedule",
@@ -804,6 +805,51 @@ describe("chat application", () => {
     });
 
     socket!.close(1000, "test complete");
+  });
+
+  it("moves a main conversation on an earlier model to the configured one when the session opens", async () => {
+    const sessionId = uniqueName("model-change");
+    const agent = createAgent();
+    await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      await harness.root(BACKGROUND_CONTEXT);
+      // Today's tools and thinking level, on the model an earlier deployment configured.
+      await harness.commit(async (tx) => {
+        await agent.configureMain(tx);
+        await configure(tx, ROOT_CONVERSATION_ID, {
+          model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" },
+        });
+      }, BACKGROUND_CONTEXT);
+    });
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "model-change-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+
+    await expect(
+      messages.nextMatching<{ type: string }>((event) => event.type === "conversation.view"),
+    ).resolves.toMatchObject({
+      view: {
+        docs: { "pi.agent": { model: { provider: "opendesign", modelId: "deepseek-v4.1-flash" } } },
+      },
+    });
+    socket.close(1000, "test complete");
+  });
+
+  it("reads a model as <provider>/<model id>, splitting at the first slash", () => {
+    expect(modelRef("opendesign/glm-5.3-flash")).toEqual({
+      provider: "opendesign",
+      modelId: "glm-5.3-flash",
+    });
+    expect(modelRef("openrouter/z-ai/glm-5.3-flash")).toEqual({
+      provider: "openrouter",
+      modelId: "z-ai/glm-5.3-flash",
+    });
+    expect(modelRef("")).toEqual({ provider: "opendesign", modelId: "deepseek-v4.1-flash" });
+    expect(() => modelRef("deepseek-v4.1-flash")).toThrow("must be <provider>/<model id>");
   });
 
   it("restores participant and conversation state after Durable Object eviction", async () => {

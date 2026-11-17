@@ -17,7 +17,7 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
-import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, openrouterModel } from "./chat.ts";
+import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
 import { handleSlack } from "./slack/handle.ts";
@@ -234,8 +234,8 @@ export class Session extends DurableObject<Env> {
         },
       },
       version: this.env.VERSION.tag ?? "",
-      mainModel: openrouterModel(this.env.MAIN_MODEL),
-      workerModel: openrouterModel(this.env.WORKER_MODEL),
+      mainModel: modelRef(this.env.MAIN_MODEL),
+      workerModel: modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
@@ -267,12 +267,14 @@ export class Session extends DurableObject<Env> {
       BACKGROUND_CONTEXT,
     );
 
-    // A main conversation made before its agent had today's tools, role and thinking level gets them now.
+    // A main conversation made before its agent had today's model, tools, role and thinking level gets them now.
     await harness.commit(async (tx) => {
       if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
       const stored = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
       const tools = stored.tools;
       const current =
+        stored.model?.provider === agent.mainModel.provider &&
+        stored.model.modelId === agent.mainModel.modelId &&
         stored.thinkingLevel === agent.mainThinking &&
         Array.isArray(tools) &&
         agent.mainTools.every((name) => tools.includes(name));
