@@ -986,8 +986,11 @@ describe("GitHub work items", () => {
     try {
       // GitHub merged, its webhook closed the item, and the agent stopped before recording the commit.
       const read = w.github.pullRequest;
+      let reads = 0;
       w.github.pullRequest = async (number) => {
-        if (!w.github.merged.has(number)) {
+        reads += 1;
+        // The first read finds green checks and records the attempt; the stop falls before the second.
+        if (reads === 2) {
           w.github.merged.add(number);
           await closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
         }
@@ -1240,6 +1243,35 @@ describe("GitHub work items", () => {
       expect(w.github.drafts.size).toBe(0);
       expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
       expect(CHECKS_GRACE_MS).toBeGreaterThan(CHECKS_POLL_MS);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("leaves a merge a person made alone: its commit is not the agent's to repair", async () => {
+    const w = world();
+    w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch, runFailed } = await open(fixer, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger(), config("merge: auto\n"));
+      await drain(harness);
+      // A person merges while the checks still run.
+      w.github.merged.add(1);
+      now += CHECKS_POLL_MS;
+      harness.resume();
+      await settle(harness);
+      expect(w.github.agentMerged).toEqual([]);
+      expect((await item(harness))!.mergedSha).toBeUndefined();
+      expect(
+        await runFailed({
+          id: 901,
+          workflow: "Deploy",
+          branch: "main",
+          sha: "1".padEnd(40, "a"),
+          url: "https://github.com/acme/widgets/actions/runs/901",
+        }),
+      ).toBe("no work item");
     } finally {
       await harness.close(context);
     }
