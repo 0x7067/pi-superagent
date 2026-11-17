@@ -787,6 +787,7 @@ describe("chat application", () => {
             tools: [
               "schedule",
               "search_history",
+              "fetch_url",
               "deployed_version",
               "subagent_spawn",
               "subagent_list",
