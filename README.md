@@ -318,7 +318,7 @@ Then put Cloudflare Access in front of the agent Worker:
    allow: [your-github-login] # who may dispatch work
    allowWriters: false # true: anyone with write access may dispatch work too
    baseBranch: main
-   maxConcurrent: 1
+   maxConcurrent: 1 # work items running at once; raising it starts the waiting ones without a restart
    dryRun: true # record work items only; set false when you trust it
    sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
    triage: false # true: assess new issues and list the ones the agent could take; start: also start them

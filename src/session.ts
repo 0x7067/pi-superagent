@@ -34,6 +34,7 @@ import { sessionIndex } from "./session-index.ts";
 import {
   admitPrompt,
   closeWorkItem,
+  promoteNow,
   WORK_ITEMS_KIND,
   WorkItems,
   proposalSummaries,
@@ -337,6 +338,9 @@ export class Session extends DurableObject<Env> {
       await this.#arm(harness.wake());
       // Continue work a lost instance left, and make due sleeps runnable.
       harness.resume();
+      // Work that waited behind the limit the file had when it was queued starts here, at the limit it has now: a
+      // raised maxConcurrent starts it as the session opens, without a request having to arrive first.
+      await promoteNow(harness, agent.workItems, BACKGROUND_CONTEXT);
     } catch (error) {
       await activity?.stop();
       await harness.close(BACKGROUND_CONTEXT);
@@ -455,6 +459,7 @@ export class Session extends DurableObject<Env> {
         this.#sandboxes,
         event.closed,
         BACKGROUND_CONTEXT,
+        this.#agent.workItems,
       );
       return { result: closed === undefined ? "ignored: no work item" : "closed" };
     }

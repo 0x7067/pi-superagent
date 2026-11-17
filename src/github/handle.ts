@@ -130,6 +130,7 @@ export async function handleGitHub(
       const result = await dispatchFeedback(
         harness,
         workItems,
+        config,
         { ...feedback, grant: githubGrant(feedback.author, admitted) },
         context,
       );

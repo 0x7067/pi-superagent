@@ -1110,11 +1110,25 @@ export type WorkerAgent = {
   readonly tools: readonly ToolRegistration[];
 };
 
+/**
+ * The part of `.pi/superagent.yml` a promotion reads: how many items run at once, and whether the file only records
+ * work.
+ */
+export type Promotion = Pick<SuperagentConfig, "maxConcurrent" | "dryRun">;
+
 export type WorkItemExtension = {
   readonly extension: Extension;
   readonly worker: WorkerAgent;
-  /** Starts queued work items while slots are free. */
-  promote(tx: Tx, state: WorkItemState): Promise<void>;
+  /**
+   * Starts queued work items while slots are free. `config`, the file read now, decides how many run at once; without
+   * it the limit the state last recorded holds.
+   */
+  promote(tx: Tx, state: WorkItemState, config?: Promotion): Promise<void>;
+  /**
+   * `.pi/superagent.yml` on the base branch as it is now. `undefined` when there is no file or it cannot be read or
+   * parsed, which keeps the rules in force rather than starting everything.
+   */
+  currentConfig(): Promise<SuperagentConfig | undefined>;
   /** Has a new issue assessed, once; `false` when it already was. */
   triage(tx: Tx, issue: NewIssue, start?: Placement): Promise<boolean>;
   /** Has a Slack message assessed, once; `false` when it already was. */
@@ -1524,15 +1538,17 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     version: 1,
     initial: () => ({ phase: "take" }),
     phases: {
-      take: (task, runtime, context) =>
-        runtime.commit(async (tx) => {
+      take: async (task, runtime, context) => {
+        // Read before the commit: a slot this task leaves starts waiting work at the limit the file sets now.
+        const config = await currentConfig();
+        return runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const item = state.items[keyOf(task.input)];
           let job = item?.status === "running" ? item.pending.shift() : undefined;
           // Automatic feedback that queued before the item gave up is recorded, not delivered.
           while (item?.held === true && job?.auto === true) job = item.pending.shift();
           if (item === undefined || job === undefined) {
-            await promote(tx, state);
+            await promote(tx, state, config);
             return done;
           }
           // The worker acknowledges a person's message itself, once, where it was written.
@@ -1555,7 +1571,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           // A worker made before a setting or a tool of today's workers gets it from its next request on.
           await configure(tx, item.conversationId, { thinkingLevel: THINKING_LEVEL, ...worker });
           return { status: "running", checkpoint: { phase: "prepare", job } };
-        }, context),
+        }, context);
+      },
 
       ack: (task, runtime, context) => {
         const { job } = task.state.checkpoint as Extract<RunState, { phase: "ack" }>;
@@ -2341,11 +2358,13 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             runtime.report(error instanceof Error ? error : new Error(String(error)));
           }
         }
+        // Read before the commit: the slot this answer frees starts waiting work at the limit the file sets now.
+        const config = await currentConfig();
         await runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const current = state.items[keyOf(task.input)];
           if (current === undefined || current.status === "closed") {
-            await promote(tx, state);
+            await promote(tx, state, config);
             // The agent's own merge closed the item before this answer: the main conversation still hears of it,
             // which is the one place a request from the chat is answered.
             if (current?.mergedSha === undefined || reply.status !== "done") return done;
@@ -2377,7 +2396,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             delete current.resting;
             current.status = resting.status;
             if (resting.held === true) current.held = true;
-            await promote(tx, state);
+            await promote(tx, state, config);
             if (resting.status !== "closed") return done;
             // Ended again as it was: the branch its resume would have started is forgotten with the sandbox.
             delete current.newBranch;
@@ -2424,7 +2443,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           }
           current.status = reply.status;
           delete current.resting;
-          await promote(tx, state);
+          await promote(tx, state, config);
           // A question for the chat reached the main conversation when it was asked.
           if (reply.asked === true && current.question?.to.kind === "chat") return done;
           return {
@@ -2517,6 +2536,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           !("channel" in input) &&
           settled?.status === "done" &&
           (await need().github.issue(input.issue))?.closed === true;
+        // Read before the commit: a rule that starts the assessed issue starts it at the limit the file sets now.
+        const config = await currentConfig();
         await runtime.commit(async (tx) => {
           if (gone || settled?.status !== "done" || settled.type !== "input") return done;
           const answer = await tx.entry(AssistantEntry, settled.answer);
@@ -2560,7 +2581,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             branch: `superagent/${input.issue}`,
             grant,
           });
-          await enqueue(tx, state, promote, item, {
+          await enqueue(tx, state, promote, config, item, {
             id: `triage-${input.issue}`,
             request: `${input.title}\n\n${truncate(input.body, 4000)}`.trim(),
             author: input.author,
@@ -2629,7 +2650,29 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     return true;
   }
 
-  async function promote(tx: Tx, state: WorkItemState): Promise<void> {
+  /**
+   * The file as it is now, read outside a commit so that every promotion that decides which queued items run compares
+   * them against the rules in force, not the ones the last request saw.
+   */
+  async function currentConfig(): Promise<SuperagentConfig | undefined> {
+    if (deps === undefined) return undefined;
+    try {
+      const file = await deps.github.readFile(CONFIG_PATH);
+      return file === null ? undefined : parseConfig(file);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Starts queued items while slots are free. A raised `maxConcurrent` in the file read now starts the waiting items at
+   * once, and a lowered one only means fewer new ones start: an item already running is never stopped by it.
+   */
+  async function promote(tx: Tx, state: WorkItemState, config?: Promotion): Promise<void> {
+    // A file that only records work starts nothing, whichever promotion runs.
+    if (config?.dryRun === true) return;
+    // The limit in force is the file's, kept in the state for a file that cannot be read later.
+    if (config !== undefined) state.maxConcurrent = config.maxConcurrent;
     const items = Object.values(state.items);
     let running = items.filter((item) => item.status === "running").length;
     for (const item of items) {
@@ -2655,7 +2698,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     tools: [...codingTools, ackTool, askTool],
   };
 
-  return { extension, worker, promote, triage, triageSlack };
+  return { extension, worker, promote, currentConfig, triage, triageSlack };
 }
 
 export type DispatchResult = "opened" | "continued" | "resumed" | "duplicate" | "dry-run";
@@ -2762,6 +2805,7 @@ async function enqueue(
   tx: Tx,
   state: WorkItemsState,
   promote: WorkItemExtension["promote"],
+  config: Promotion | undefined,
   item: WorkItem,
   job: Job,
 ): Promise<void> {
@@ -2776,8 +2820,31 @@ async function enqueue(
       };
     }
     item.status = "queued";
-    await promote(tx, state);
+    await promote(tx, state, config);
   }
+}
+
+/** Whether a queued item has a request of a person's to work on: what a promotion can start. */
+const waitsToRun = (item: WorkItem): boolean => item.status === "queued" && item.pending.length > 0;
+
+/**
+ * Starts the work waiting in the slots that are free now, against the file as it is today. The session calls this as it
+ * opens, so a raised `maxConcurrent` on the base branch starts the items already queued then, without another request.
+ */
+export async function promoteNow(
+  harness: Harness,
+  workItems: WorkItemExtension,
+  context: Context,
+): Promise<void> {
+  const state = await harness.snapshot(WorkItems, context);
+  // Nothing waits: no read of the file, which a start pays for only when it can start something.
+  if (!Object.values(state?.items ?? {}).some(waitsToRun)) return;
+  // As a delivery does before its commit: a commit alone starts nothing until scheduling is on.
+  harness.resume();
+  const config = await workItems.currentConfig();
+  await harness.commit(async (tx) => {
+    await workItems.promote(tx, await tx.doc(WorkItems), config);
+  }, context);
 }
 
 /**
@@ -2823,7 +2890,7 @@ export async function dispatchWorkItem(
       item.pending.push(job);
       return "dry-run";
     }
-    await enqueue(tx, state, workItems.promote, item, job);
+    await enqueue(tx, state, workItems.promote, config, item, job);
     return opened ? "opened" : resumed === true ? "resumed" : "continued";
   }, context);
 }
@@ -2915,7 +2982,7 @@ export async function dispatchRunFailure(
       item.pending.push(job);
       return "opened";
     }
-    await enqueue(tx, state, workItems.promote, item, job);
+    await enqueue(tx, state, workItems.promote, config, item, job);
     return "opened";
   }, context);
 }
@@ -2967,6 +3034,7 @@ export type FeedbackResult =
 export async function dispatchFeedback(
   harness: Harness,
   workItems: WorkItemExtension,
+  config: SuperagentConfig,
   feedback: Feedback,
   context: Context,
 ): Promise<FeedbackResult> {
@@ -2995,7 +3063,7 @@ export async function dispatchFeedback(
       item.autoRounds = rounds + 1;
     }
     if (ended !== undefined) await reopen(tx, ended);
-    await enqueue(tx, state, workItems.promote, item, {
+    await enqueue(tx, state, workItems.promote, config, item, {
       id: feedback.id,
       request: feedback.body,
       author: feedback.author,
@@ -3284,7 +3352,7 @@ export async function dispatchSlack(
       item.pending.push(job);
       return "dry-run";
     }
-    await enqueue(tx, state, workItems.promote, item, job);
+    await enqueue(tx, state, workItems.promote, config, item, job);
     return opened ? "opened" : resumed ? "resumed" : "continued";
   }, context);
 }
@@ -3358,8 +3426,18 @@ export async function closeWorkItem(
   sandboxes: SandboxProvider | undefined,
   closed: Closed,
   context: Context,
+  /** The items waiting in the slot this one frees, which start at the limit the file sets now. */
+  workItems?: WorkItemExtension,
 ): Promise<WorkItem | undefined> {
-  const item = await harness.commit((tx) => markClosed(tx, closed), context);
+  const config = await workItems?.currentConfig();
+  const item = await harness.commit(async (tx) => {
+    const marked = await markClosed(tx, closed);
+    // A closed item holds no slot: the work waiting starts there, judged by the file as it is now.
+    if (marked !== undefined && workItems !== undefined) {
+      await workItems.promote(tx, await tx.doc(WorkItems), config);
+    }
+    return marked;
+  }, context);
   if (item === undefined) return undefined;
   await (await harness.conversation(item.conversationId, context))?.abort(context);
   await sandboxes?.(item.sandboxId, item.sandbox).destroy(`work item ${itemName(item)} closed`);
@@ -3395,6 +3473,7 @@ export function createRepositoryExtension(options: {
   readonly github: GitHubPort | undefined;
   readonly deps: WorkItemDeps | undefined;
   readonly promote: WorkItemExtension["promote"];
+  readonly currentConfig: WorkItemExtension["currentConfig"];
   readonly worker: WorkerAgent;
 }): {
   readonly extension: Extension;
@@ -3668,7 +3747,7 @@ export function createRepositoryExtension(options: {
             item.pending.push(job);
             return `Recorded ${itemName(item)} only: ${CONFIG_PATH} has dryRun on, so no worker runs.`;
           }
-          await enqueue(tx, state, options.promote, item, job);
+          await enqueue(tx, state, options.promote, config, item, job);
           return `${opened ? "Started" : resumed === true ? "Resumed" : "Added the request to"} ${itemName(item)} "${item.title}".`;
         }, context),
       );
@@ -3692,6 +3771,8 @@ export function createRepositoryExtension(options: {
         message: string;
         requestedBy: string;
       };
+      // Read before the commit: a message that restarts an ended item starts it at the limit the file sets now.
+      const config = await options.currentConfig();
       return text(
         await api.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
@@ -3708,7 +3789,7 @@ export function createRepositoryExtension(options: {
             await chatGrant(tx, api, "explicit"),
           );
           if (!item.pending.some((pending) => pending.id === job.id)) {
-            await enqueue(tx, state, options.promote, item, job);
+            await enqueue(tx, state, options.promote, config, item, job);
           }
           return `Passed on to the worker of ${itemName(item)}.`;
         }, context),
@@ -3729,7 +3810,13 @@ export function createRepositoryExtension(options: {
     replay: "safe",
     execute: async (args, api, context) => {
       const { id, reason } = args as { id: string; reason: string };
-      const item = await api.commit((tx) => markClosed(tx, { key: keyFrom(id) }, true), context);
+      // Read before the commit: the work waiting starts in the slot the dropped item frees, at today's limit.
+      const config = await options.currentConfig();
+      const item = await api.commit(async (tx) => {
+        const marked = await markClosed(tx, { key: keyFrom(id) }, true);
+        if (marked !== undefined) await options.promote(tx, await tx.doc(WorkItems), config);
+        return marked;
+      }, context);
       if (item === undefined) throw new Error(`no work item ${id}`);
       await (await api.conversation(item.conversationId, context))?.abort(context);
       await options.deps

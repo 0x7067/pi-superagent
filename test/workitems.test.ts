@@ -21,7 +21,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "../src/github/client.ts";
-import { parseConfig, type SuperagentConfig } from "../src/github/config.ts";
+import { CONFIG_PATH, parseConfig, type SuperagentConfig } from "../src/github/config.ts";
 import { decide, type Trigger } from "../src/github/decide.ts";
 import {
   CHECKS_GRACE_MS,
@@ -34,6 +34,7 @@ import {
   type Feedback,
   type NewIssue,
   admitPrompt,
+  promoteNow,
   proposedPlan,
   proposeWorkItem,
   placementOf,
@@ -87,8 +88,12 @@ class FakeGitHub implements GitHubPort {
   readonly pulls = new Map<string, { url: string; title: string; base: string; body: string }>();
   canWrite = async () => false;
   failNextComment = false;
-  readFile = async (path: string, ref?: string) =>
-    this.files.get(`${ref ?? "main"}:${path}`) ?? null;
+  /** Set to fail every read, as GitHub does while it is down. */
+  failFileReads = false;
+  readFile = async (path: string, ref?: string) => {
+    if (this.failFileReads) throw new Error("GitHub is down");
+    return this.files.get(`${ref ?? "main"}:${path}`) ?? null;
+  };
   commentBodies = async (issue: number) => [...(this.comments.get(issue) ?? [])];
   comment = async (issue: number, body: string) => {
     if (this.failNextComment) {
@@ -384,7 +389,8 @@ async function open(
     { ...agent.options, models, ...(now === undefined ? {} : { now }) },
     context,
   );
-  const feedback = (input: Feedback) => dispatchFeedback(harness, agent.workItems, input, context);
+  const feedback = (input: Feedback, rules = config()) =>
+    dispatchFeedback(harness, agent.workItems, rules, input, context);
   const dispatch = (input: Trigger, rules = config(), by: Grant = GRANT) =>
     dispatchWorkItem(harness, agent.workItems, agent.workItemDeps!, rules, input, by, context);
   const propose = (issue: NewIssue, start?: SuperagentConfig) =>
@@ -423,7 +429,22 @@ async function open(
       },
       context,
     );
-  return { harness, dispatch, feedback, propose, runFailed, slackEvent, githubEvent };
+  /** What the session does as it opens: starts the work waiting now, at the limit the file sets today. */
+  const promoteWaiting = () => promoteNow(harness, agent.workItems, context);
+  /** Ends a work item as a person closing its issue or pull request does. */
+  const close = (closed: Parameters<typeof closeWorkItem>[2]) =>
+    closeWorkItem(harness, world.sandboxes.provider, closed, context, agent.workItems);
+  return {
+    harness,
+    dispatch,
+    feedback,
+    promoteWaiting,
+    close,
+    propose,
+    runFailed,
+    slackEvent,
+    githubEvent,
+  };
 }
 
 type World = {
@@ -2244,6 +2265,276 @@ describe("GitHub work items", () => {
       release.resolve();
       await harness.close(context);
     }
+  });
+
+  describe("the limit on work items running at once, as the file sets it now", () => {
+    /** The file the base branch holds, which each promotion reads again. */
+    const wroteConfig = (w: World, extra: string) =>
+      w.github.files.set(
+        `main:${CONFIG_PATH}`,
+        `repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n${extra}`,
+      );
+
+    /** A request whose words carry `name`, so one worker can be told from another. */
+    const request = (issue: number, commentId: number, name: string): Trigger =>
+      trigger({ issue, commentId, title: `Typo ${issue}`, body: `@widget-bot fix ${name}` });
+
+    const statuses = async (harness: Harness, ...keys: number[]) =>
+      Promise.all(keys.map(async (key) => (await item(harness, key))?.status));
+
+    /**
+     * Workers that hold their first turn until the test releases them, so an item stays running while the test
+     * dispatches others, and the reports the main conversation hears, by the item each names.
+     */
+    const stage = () => {
+      const gates = new Map<
+        string,
+        { started: PromiseWithResolvers<void>; released: PromiseWithResolvers<void> }
+      >();
+      const reports = new Map<string, PromiseWithResolvers<void>>();
+      const route: Route = async (last) => {
+        if (last.role === "user") {
+          const held = [...gates].find(([name]) => last.text.includes(name))?.[1];
+          if (held !== undefined) {
+            held.started.resolve();
+            await held.released.promise;
+          }
+          const reported = /^\[work item (#\d+|c\d+)/.exec(last.text)?.[1];
+          if (reported !== undefined) {
+            reports.get(reported)?.resolve();
+            return say("Noted.");
+          }
+        }
+        return fixer(last);
+      };
+      return {
+        route,
+        /** Holds the worker of the item whose request carries `name`; `started` resolves when its turn begins. */
+        hold: (name: string) => {
+          const gate = {
+            started: Promise.withResolvers<void>(),
+            released: Promise.withResolvers<void>(),
+          };
+          gates.set(name, gate);
+          return { started: gate.started.promise, release: () => gate.released.resolve() };
+        },
+        /** Resolves when the main conversation hears the outcome of `name`, as `#7`. */
+        reportOf: (name: string) => {
+          const heard = Promise.withResolvers<void>();
+          reports.set(name, heard);
+          return heard.promise;
+        },
+      };
+    };
+
+    it("starts the items waiting behind the limit as soon as one finishes and the file raised it", async () => {
+      const w = world();
+      const gate = stage();
+      const alpha = gate.hold("alpha");
+      const bravo = gate.hold("bravo");
+      const charlie = gate.hold("charlie");
+      const delta = gate.hold("delta");
+      const echo = gate.hold("echo");
+      const all = [alpha, bravo, charlie, delta, echo];
+      const { harness, dispatch } = await open(gate.route, w);
+      const status = () => statuses(harness, 7, 8, 9, 10, 11);
+      try {
+        // This repository's own queue: one item running and four waiting behind a limit of one.
+        wroteConfig(w, "maxConcurrent: 1\n");
+        const rules = config("maxConcurrent: 1\n");
+        await dispatch(request(7, 100, "alpha"), rules);
+        await alpha.started;
+        for (const [index, name] of ["bravo", "charlie", "delta", "echo"].entries()) {
+          await dispatch(request(8 + index, 200 + index * 100, name), rules);
+        }
+        expect(await status()).toEqual(["running", "queued", "queued", "queued", "queued"]);
+
+        // The base branch now lets three run at once, and the running item finishes.
+        wroteConfig(w, "maxConcurrent: 3\n");
+        const finished = gate.reportOf("#7");
+        alpha.release();
+        // Three waiting items fill the slots it left, though no new request arrived, and one still waits.
+        await Promise.all([bravo.started, charlie.started, delta.started]);
+        await finished;
+        expect(await status()).toEqual(["done", "running", "running", "running", "queued"]);
+
+        for (const worker of [bravo, charlie, delta, echo]) worker.release();
+        for (const issue of [8, 9, 10, 11]) await settle(harness, issue);
+        expect(await status()).toEqual(["done", "done", "done", "done", "done"]);
+      } finally {
+        for (const worker of all) worker.release();
+        await harness.close(context);
+      }
+    });
+
+    it("starts the items waiting behind the old limit when the session opens", async () => {
+      const w = world();
+      const gate = stage();
+      const alpha = gate.hold("alpha");
+      const bravo = gate.hold("bravo");
+      const charlie = gate.hold("charlie");
+      const { harness, dispatch, promoteWaiting } = await open(gate.route, w);
+      try {
+        wroteConfig(w, "maxConcurrent: 1\n");
+        const rules = config("maxConcurrent: 1\n");
+        await dispatch(request(7, 100, "alpha"), rules);
+        await alpha.started;
+        await dispatch(request(8, 200, "bravo"), rules);
+        await dispatch(request(9, 300, "charlie"), rules);
+        expect(await statuses(harness, 7, 8, 9)).toEqual(["running", "queued", "queued"]);
+
+        // The raised file waits in the base branch until the session opens after the deploy.
+        wroteConfig(w, "maxConcurrent: 3\n");
+        await promoteWaiting();
+        await Promise.all([bravo.started, charlie.started]);
+        expect(await statuses(harness, 7, 8, 9)).toEqual(["running", "running", "running"]);
+
+        alpha.release();
+        bravo.release();
+        charlie.release();
+        for (const issue of [7, 8, 9]) await settle(harness, issue);
+        expect(await statuses(harness, 7, 8, 9)).toEqual(["done", "done", "done"]);
+      } finally {
+        alpha.release();
+        bravo.release();
+        charlie.release();
+        await harness.close(context);
+      }
+    });
+
+    it("keeps a running item going when the file lowers the limit, and starts fewer new ones", async () => {
+      const w = world();
+      const gate = stage();
+      const alpha = gate.hold("alpha");
+      const bravo = gate.hold("bravo");
+      const charlie = gate.hold("charlie");
+      const { harness, dispatch } = await open(gate.route, w);
+      try {
+        wroteConfig(w, "maxConcurrent: 2\n");
+        const rules = config("maxConcurrent: 2\n");
+        await dispatch(request(7, 100, "alpha"), rules);
+        await alpha.started;
+        await dispatch(request(8, 200, "bravo"), rules);
+        await bravo.started;
+        await dispatch(request(9, 300, "charlie"), rules);
+        expect(await statuses(harness, 7, 8, 9)).toEqual(["running", "running", "queued"]);
+
+        // One at a time now: the item already running is not stopped, and the waiting one no longer starts.
+        wroteConfig(w, "maxConcurrent: 1\n");
+        const finished = gate.reportOf("#7");
+        alpha.release();
+        await finished;
+        expect(await statuses(harness, 7, 8, 9)).toEqual(["done", "running", "queued"]);
+
+        // The item the lower limit let finish frees the one slot, and the waiting item starts there.
+        const bravoDone = gate.reportOf("#8");
+        bravo.release();
+        await bravoDone;
+        await charlie.started;
+        expect(await statuses(harness, 8, 9)).toEqual(["done", "running"]);
+        charlie.release();
+        await settle(harness, 9);
+        expect(await statuses(harness, 8, 9)).toEqual(["done", "done"]);
+      } finally {
+        alpha.release();
+        bravo.release();
+        charlie.release();
+        await harness.close(context);
+      }
+    });
+
+    it("keeps the limit in force when the file cannot be read", async () => {
+      // GitHub is down, or the file does not parse: either way the limit the state holds still decides.
+      for (const broken of ["down", "malformed"] as const) {
+        const w = world();
+        const gate = stage();
+        const alpha = gate.hold("alpha");
+        const bravo = gate.hold("bravo");
+        const charlie = gate.hold("charlie");
+        const { harness, dispatch } = await open(gate.route, w);
+        try {
+          wroteConfig(w, "maxConcurrent: 1\n");
+          const rules = config("maxConcurrent: 1\n");
+          await dispatch(request(7, 100, "alpha"), rules);
+          await alpha.started;
+          await dispatch(request(8, 200, "bravo"), rules);
+          await dispatch(request(9, 300, "charlie"), rules);
+          if (broken === "down") w.github.failFileReads = true;
+          else wroteConfig(w, "rules: [unclosed\n");
+
+          const finished = gate.reportOf("#7");
+          alpha.release();
+          await finished;
+          // One slot: the next waiting item starts, and the one after it still waits.
+          await bravo.started;
+          expect(await statuses(harness, 7, 8, 9)).toEqual(["done", "running", "queued"]);
+
+          charlie.release();
+          bravo.release();
+          await settle(harness, 8);
+          await settle(harness, 9);
+          expect(await statuses(harness, 7, 8, 9)).toEqual(["done", "done", "done"]);
+        } finally {
+          alpha.release();
+          bravo.release();
+          charlie.release();
+          await harness.close(context);
+        }
+      }
+    });
+
+    it("starts the waiting items in the slot a closed item frees, at the limit the file sets now", async () => {
+      const w = world();
+      const gate = stage();
+      const alpha = gate.hold("alpha");
+      const bravo = gate.hold("bravo");
+      const charlie = gate.hold("charlie");
+      const { harness, dispatch, close } = await open(gate.route, w);
+      try {
+        wroteConfig(w, "maxConcurrent: 1\n");
+        const rules = config("maxConcurrent: 1\n");
+        await dispatch(request(7, 100, "alpha"), rules);
+        await alpha.started;
+        await dispatch(request(8, 200, "bravo"), rules);
+        await dispatch(request(9, 300, "charlie"), rules);
+        expect(await statuses(harness, 7, 8, 9)).toEqual(["running", "queued", "queued"]);
+
+        // A person closes the running item, and the base branch now lets three run at once.
+        wroteConfig(w, "maxConcurrent: 3\n");
+        // Its worker still holds a turn, which the close ends: the item is closed, and the slot is free, before that.
+        const closing = close({ issue: 7 });
+        await Promise.all([bravo.started, charlie.started]);
+        expect(await statuses(harness, 7, 8, 9)).toEqual(["closed", "running", "running"]);
+        alpha.release();
+        expect(await closing).toMatchObject({ status: "closed" });
+
+        bravo.release();
+        charlie.release();
+        await settle(harness, 8);
+        await settle(harness, 9);
+        expect(await statuses(harness, 8, 9)).toEqual(["done", "done"]);
+      } finally {
+        alpha.release();
+        bravo.release();
+        charlie.release();
+        await harness.close(context);
+      }
+    });
+
+    it("starts nothing at a start while the file only records work", async () => {
+      const w = world();
+      const { harness, dispatch, promoteWaiting } = await open(fixer, w);
+      try {
+        wroteConfig(w, "dryRun: true\n");
+        expect(await dispatch(request(7, 100, "alpha"), config("dryRun: true\n"))).toBe("dry-run");
+        await promoteWaiting();
+        await harness.waitForIdle(context);
+        expect((await item(harness, 7))?.status).toBe("queued");
+        expect(w.sandboxes.calls).toEqual([]);
+      } finally {
+        await harness.close(context);
+      }
+    });
   });
 
   it("tells a teammate once why a request was refused, and a stranger nothing", async () => {
