@@ -15,6 +15,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { describe, expect, it } from "vitest";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
+import { SessionWatch } from "../src/monitor.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
 import { alarmOnceSettled } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
@@ -178,6 +179,46 @@ describe("session recovery", () => {
       requestId: "schedule:integration",
       type: "input",
     });
+  });
+
+  it("keeps the look at the session's own work across evictions, and looks when it said it would", async () => {
+    const stub = env.SESSIONS.getByName(uniqueName("monitor-cadence"));
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+    });
+    // A session that was watching work when the last instance went away leaves when it looks next.
+    const nextLookAt = Date.now() + 3_000;
+    await seed(stub, (harness) =>
+      harness.commit(async (tx) => {
+        const watch = await tx.doc(SessionWatch);
+        watch.nextLookAt = nextLookAt;
+      }, context),
+    );
+
+    // Every restart looks when the watch says, not an interval after it started.
+    expect(await alarmOnceSettled(stub, nextLookAt)).toBe(nextLookAt);
+    await evictDurableObject(stub);
+    expect(await alarmOnceSettled(stub, nextLookAt)).toBe(nextLookAt);
+
+    // The look runs from the alarm; nothing was alive, so the session keeps no watch and no alarm.
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, nextLookAt - Date.now()) + 20));
+    await runDurableObjectAlarm(stub);
+    expect(await alarmOnceSettled(stub, null)).toBeNull();
+    const watch = await runInDurableObject(stub, async (_instance, state) => {
+      const registry = createRegistry();
+      registry.install(defineExtension({ name: "monitor", tasks: [] }));
+      const harness = await Harness.open(
+        await openStorage(state),
+        { models: createModels(), registry },
+        context,
+      );
+      try {
+        return await harness.snapshot(SessionWatch, context);
+      } finally {
+        await harness.close(context);
+      }
+    });
+    expect(watch?.nextLookAt).toBeUndefined();
   });
 
   it("clears an early alarm that finds an idle Session", async () => {

@@ -282,6 +282,9 @@ component App
   state typingOn = false
   state typingIn = 0
   state doneOpen = false
+  // The wide window's sidebar folded to its tab symbols, kept across launches as the device token is: a person who wants
+  // the room wants it on the next visit too.
+  state folded = false persist
   // Every card of Needs you shows when this is true; four show otherwise.
   state needsOpen = false
   state searchDraft = ""
@@ -383,6 +386,11 @@ component App
   // A phone's large title has room for the repository's name, not for its owner too.
   derive repoShort = match repoName.split("/").at(-1) { case some(n) => n, case none => repoName }
   derive body = wide or viewport.width >= 600 ? 15 : 17
+  // A wide web window: where the platform lays the tabs out as a sidebar 240 points wide. A phone has no sidebar, and on
+  // the Mac and the iPad the platform owns the sidebar (its View menu and its own sidebar button fold it away).
+  derive wideWeb = wide and onWeb
+  // The sidebar folded to its tab symbols alone, so the list and the conversation take the room.
+  derive rails = wideWeb and folded
   // A conversation is on top of the Chats tab: a phone shows it over the tab bar.
   derive deep = top(nav).name == "chat" or top(nav).name == "session" or top(nav).name == "work"
   derive searchOpen = nav.tab == "search"
@@ -655,6 +663,8 @@ component App
         send submitted = submitPrompt(openId, live.active, message.trim())
   action toggleNeeds
     needsOpen = not needsOpen
+  action toggleSidebar
+    folded = not folded
   // A lost connection is tried again now.
   action retryNow
     attempt = attempt + 1
@@ -749,17 +759,20 @@ component App
           button press=saveName appearance="none" min-height=44 padding="0 20px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="name-save"
             text "Join"
       else
-        column flex=1 min-height=0 position="relative"
+        column flex=1 min-height=0 position="relative" -exact-layout-transition="160ms ease"
           for t in nav.tabs key=t.name
             column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0
               for e in t.stack key=e.id
                 if e.name == "chats"
                   // The repository's conversations: one system list. A wide window shows it beside the open conversation.
                   column navigationKey=`${e.id}` navigationSplit="320" navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
-                    header display="flex" flex-direction="column" align-items="flex-start" gap=2 padding="8px 16px"
-                      text (wide ? repoName : repoShort) role="heading" aria-level=1 testId="repo-name"
-                      if sessionTitle != ""
-                        text sessionTitle font-size=13 color="text.secondary" line-clamp=1 max-width="100%" testId="session-title"
+                    header display="flex" flex-direction=(wideWeb ? "row" : "column") align-items=(wideWeb ? "center" : "flex-start") gap=(wideWeb ? 4 : 2) padding="8px 16px"
+                      if wideWeb
+                        SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
+                      column display="flex" flex-direction="column" align-items="flex-start" gap=2 flex=(wideWeb ? 1 : none) min-width=0
+                        text (wide ? repoName : repoShort) role="heading" aria-level=1 testId="repo-name"
+                        if sessionTitle != ""
+                          text sessionTitle font-size=13 color="text.secondary" line-clamp=1 max-width="100%" testId="session-title"
                     list id="home-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if lost
                         section testId="connection-section"
@@ -1009,7 +1022,9 @@ component App
                 if e.name == "activity"
                   // What cannot go on, what runs, what waits and what is scheduled: one row per piece of work, in plain words.
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="activity-screen"
-                    header display="flex" align-items="center" padding="8px 16px"
+                    header display="flex" align-items="center" gap=4 padding="8px 16px"
+                      if wideWeb
+                        SidebarToggle(folded=folded, press=toggleSidebar, ident="activity")
                       text "Activity" role="heading" aria-level=1 flex=1 testId="activity-title"
                     list id="activity-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if lost
@@ -1062,6 +1077,8 @@ component App
                   // The messages of the repository's conversations that contain a term; a found message opens its conversation.
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="search-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="search-screen"
                     header display="flex" flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
+                      if wideWeb
+                        SidebarToggle(folded=folded, press=toggleSidebar, ident="search")
                       text "Search" role="heading" aria-level=1 flex=1 testId="search-heading"
                       input type="search" value=searchDraft input=editSearch submit=runSearch placeholder="Search the main chat" aria-label="Search the main chat" enterkeyhint="search" autofocus=true width="100%" testId="search-input"
                     list id="search-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
@@ -1100,16 +1117,19 @@ component App
                             footer
                               text (searchMore ? "More messages match. Add a word to narrow it." : "") testId="search-more"
         // The platform's tab bar on a phone, its sidebar on a wide window. A conversation pushed on a phone covers it, as Messages does.
-        row role="tablist" display=(deep and not wide ? "none" : "flex") testId="tabs"
-          button role="tab" aria-controls="panel-chats" aria-selected=(nav.tab == "chats") press=pick("chats") testId="tab-chats" flex=1
+        // Folded, it is a strip a row tall (52) wide: the tab symbols alone, each tab still named for assistive technology, and
+        // its width glides to and from the sidebar's 240 so the list and the conversation take the room without a jump.
+        row role="tablist" display=(deep and not wide ? "none" : "flex") testId="tabs" max-width=(rails ? 52 : none) min-width=(rails ? "0px" : "auto") -exact-layout-transition="160ms ease"
+          // The platform draws a tab's face — its symbol, its selection's ground and ink — so the strip only empties the label.
+          button role="tab" aria-controls="panel-chats" aria-selected=(nav.tab == "chats") aria-label="Chats" press=pick("chats") testId="tab-chats" flex=1
             image "symbol:messages"
-            text "Chats"
-          button role="tab" aria-controls="panel-activity" aria-selected=(nav.tab == "activity") press=pick("activity") testId="tab-activity" flex=1
+            text (rails ? "" : "Chats")
+          button role="tab" aria-controls="panel-activity" aria-selected=(nav.tab == "activity") aria-label="Activity" press=pick("activity") testId="tab-activity" flex=1
             image "symbol:activity"
-            text "Activity"
-          button role="tab" rel="search" aria-controls="panel-search" aria-selected=(nav.tab == "search") press=pick("search") testId="tab-search" flex=1
+            text (rails ? "" : "Activity")
+          button role="tab" rel="search" aria-controls="panel-search" aria-selected=(nav.tab == "search") aria-label="Search" press=pick("search") testId="tab-search" flex=1
             image "symbol:search"
-            text "Search"
+            text (rails ? "" : "Search")
 
 // A screen before the repository's: the sign-in, the display name, a failure, no repository. Standard controls inside the safe area.
 component Gate
@@ -1132,6 +1152,17 @@ component Lost
       text label flex=1 min-width=0 color="text.secondary" testId=`connection${ident}`
       button press=retry testId=`connection-retry${ident}`
         text "Retry"
+
+// The sidebar's fold, at the leading edge of the screen beside it: one plain control, its symbol saying which way the
+// sidebar goes, and its words for assistive technology. A person who folds the sidebar keeps it folded on the next visit.
+component SidebarToggle
+  props
+    folded: bool
+    press: action
+    ident: string
+  view
+    button press=press appearance="none" min-width=44 min-height=44 padding=0 border-radius=8 display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label=(folded ? "Show the sidebar" : "Hide the sidebar") testId=`sidebar-toggle-${ident}`
+      Icon(kind=(folded ? "sidebar-unfold" : "sidebar-fold"), size=18)
 
 // A row in the place of a real one while the list loads.
 component Skeleton
@@ -1358,3 +1389,11 @@ component Icon
         path d="M13 8H3M6.5 4.5L3 8l3.5 3.5"
       if kind == "up"
         path d="M8 13V3.5M4 7.2l4-4 4 4"
+      // A sidebar: its frame, the line its tabs stand beside, and the arrow of the way it goes.
+      if kind == "sidebar-fold" or kind == "sidebar-unfold"
+        path d="M2.2 3.8a1.6 1.6 0 0 1 1.6-1.6h8.4a1.6 1.6 0 0 1 1.6 1.6v8.4a1.6 1.6 0 0 1-1.6 1.6H3.8a1.6 1.6 0 0 1-1.6-1.6z"
+        path d="M6.4 2.2v11.6"
+      if kind == "sidebar-fold"
+        path d="M11 6.2L9.2 8l1.8 1.8"
+      if kind == "sidebar-unfold"
+        path d="M9.2 6.2L11 8l-1.8 1.8"
