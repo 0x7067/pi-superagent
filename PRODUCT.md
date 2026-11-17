@@ -125,6 +125,11 @@ One chat per repository, and what waits for a person comes first. Everything els
   row, whether the fold is open or not (its output in two lines when folded); opening adds the other steps around
   it. Opening one at the end of the transcript scrolls its timeline into view. Open, the line is a timeline: each step with its command and the first line of its
   output, all mono 13pt on one 20pt line rhythm, the status label never wrapping under the command. A duration appears only when the Worker reports a real one.
+- Consecutive calls are one line for all of them ("Used 9 tools"), not a line each: the agent's own words beside a
+  call belong to it, and a message of its own between two calls (a reply, a person's message, a result without its
+  request) ends the group. Open, a long group shows its first six calls and one more row, "Show all 9 calls", asks
+  for the rest, so a group costs one line however many calls it holds. Every call opens to its own arguments, details
+  and nested calls.
 - A message handed to a worker is one quiet line ("Messaged worker, Free the runner's disk").
 
 ### Colour

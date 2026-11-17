@@ -33,7 +33,9 @@
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
 // s-zone holds three user and assistant entries at 2023-11-04 20:00, 2023-11-14 22:15 and 2023-11-15 00:10 UTC.
-// s-dupe holds one assistant entry whose two tool calls share an id.
+// s-dupe holds one assistant entry whose two tool calls share an id. s-group holds two assistant entries that call tools
+// with nothing but their own words between them: one group of nine calls, more than a long group shows at once. s-split
+// holds a call, the assistant's own words and a second call, so each call stays an entry of its own.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
 // Work items: s-work holds a main conversation and seven work items (running, queued, done with a pull request ready, needs-human,
 // failed, closed, done), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
@@ -408,6 +410,33 @@ const view = (socket: Socket, conversationId: number): unknown => {
         { id: "same", name: "read", arguments: { path: "a.txt" } },
         { id: "same", name: "read", arguments: { path: "b.txt" } },
       ]),
+    ];
+  }
+  if (socket.data.id === "s-group" && conversationId === 1) {
+    // Two requests in a row, so the transcript draws one group: nine calls, more than it opens at once.
+    const reads = (ids: string[]): Call[] =>
+      ids.map((id) => ({ id, name: "read", arguments: { path: `${id}.txt` } }));
+    const first = reads(["a", "b", "c"]);
+    const second = reads(["d", "e", "f", "g", "h", "i"]);
+    entries = [
+      user(2, 1, "Check everything"),
+      requesting(3, "Reading the tree.", first),
+      ...first.map((call, index) => resulting(4 + index, call, `contents of ${call.id}`)),
+      requesting(7, "Now the checks.", second),
+      ...second.map((call, index) => resulting(8 + index, call, `contents of ${call.id}`)),
+    ];
+  }
+  if (socket.data.id === "s-split" && conversationId === 1) {
+    // The assistant's own words between two calls: each call is drawn at its own place.
+    entries = [
+      user(2, 1, "Check both files"),
+      requesting(3, "Reading the first.", [
+        { id: "one", name: "read", arguments: { path: "one.txt" } },
+      ]),
+      resulting(4, { id: "one", name: "read" }, "one is fine"),
+      assistant(5, 1, "The first file is fine."),
+      requesting(6, "", [{ id: "two", name: "read", arguments: { path: "two.txt" } }]),
+      resulting(7, { id: "two", name: "read" }, "two is fine"),
     ];
   }
   if (socket.data.id === "s-zone" && conversationId === 1) {
