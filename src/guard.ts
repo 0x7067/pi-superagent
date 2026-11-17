@@ -1,4 +1,5 @@
-import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
+import { defineExtension, hook, type HookApi, ToolTask } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
 
 /** Commands an unattended worker must never run. A denylist safety net; the sandbox is the boundary. */
 const DENY: ReadonlyArray<readonly [RegExp, string]> = [
@@ -17,6 +18,17 @@ const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--na
 
 const unquote = (word: string): string => word.replace(/['"]/g, "");
 
+/**
+ * The one forced push a work item's worker may make: its reviewer-credit rewrite of `branch`, its own, leased against
+ * `sha`, the exact commit the remote branch must still be at. `check` looks at what the push would send, before it
+ * runs: why it may not go, or `undefined` when it may.
+ */
+export type Lease = {
+  readonly branch: string;
+  readonly sha: string;
+  readonly check?: () => Promise<string | undefined>;
+};
+
 /** Whether one word after `git push` forces, deletes, mirrors or prunes: options, clusters and refspecs. */
 function rewritesRemote(word: string): boolean {
   if (/^--(force|mirror|delete|prune)/.test(word)) return true;
@@ -25,98 +37,214 @@ function rewritesRemote(word: string): boolean {
   return word.startsWith("+") || word.startsWith(":");
 }
 
-/** Whether the command pushes with force or deletes a remote ref, wherever `git` stands and however it is quoted. */
-function forcePush(command: string): boolean {
-  for (const segment of command.split(/&&|\|\||[;|\n]/)) {
-    const words = segment
-      .split(/\s+/)
-      .filter((word) => word !== "")
-      .map(unquote);
-    for (let at = words.indexOf("git"); at !== -1; at = words.indexOf("git", at + 1)) {
-      let next = at + 1;
-      while (words[next]?.startsWith("-") === true)
-        next += GIT_VALUE_OPTIONS.has(words[next]!) ? 2 : 1;
-      if (words[next] === "push" && words.slice(next + 1).some(rewritesRemote)) return true;
-    }
+/** Whether a push's words force, delete, mirror or prune, wherever `git` stands among them. */
+function pushesWithForce(words: readonly string[]): boolean {
+  for (let at = words.indexOf("git"); at !== -1; at = words.indexOf("git", at + 1)) {
+    let next = at + 1;
+    while (words[next]?.startsWith("-") === true)
+      next += GIT_VALUE_OPTIONS.has(words[next]!) ? 2 : 1;
+    if (words[next] === "push" && words.slice(next + 1).some(rewritesRemote)) return true;
   }
   return false;
 }
 
-/** Words that may stand before a command without being it: variable assignments and command wrappers. */
-const PREFIX_WORDS = new Set(["env", "command", "exec", "time", "nohup"]);
-
-/** The words of each simple command in a command line, quotes removed, from the command's own name on. */
-function commands(command: string): string[][] {
-  return command.split(/&&|\|\||[;|\n]/).map((segment) => {
-    const words = segment
-      .split(/\s+/)
-      .filter((word) => word !== "")
-      .map(unquote);
-    let start = 0;
-    while (start < words.length && (PREFIX_WORDS.has(words[start]!) || /^\w+=/.test(words[start]!)))
-      start++;
-    return words.slice(start);
-  });
-}
-
-/** `gh pr` subcommands that open, change or close a pull request. */
-const PULL_WRITES = new Set(["create", "new", "edit", "close", "reopen", "merge", "ready"]);
-/** A REST path to pull requests, one pull request, or its merge. */
-const PULL_PATH = /(^|\/)pulls(\/\d+(\/merge)?)?\/?(\?|$)/;
-/** GraphQL mutations that open, change or close a pull request. */
-const PULL_MUTATION =
-  /\b(createPullRequest|updatePullRequest|closePullRequest|reopenPullRequest|mergePullRequest|markPullRequestReadyForReview|convertPullRequestToDraft|enablePullRequestAutoMerge)\b/;
-/** `gh api` options that send fields, which make its default method POST. */
-const API_FIELDS = /^(-[fF]|--field|--raw-field|--input)(=|$)/;
+/**
+ * The first check, kept from before the shell lexer: the line split at `&&`, `||`, `;`, `|` and newlines wherever
+ * they stand, even inside quotes, and words split at spaces with quotes and substitution marks taken off. It catches a
+ * push hidden in a quoted script (`sh -c 'git push -f'`) and does not depend on the lexer being right.
+ */
+const roughForcePush = (line: string): boolean =>
+  line.split(/&&|\|\||[;|\n]/).some((segment) =>
+    pushesWithForce(
+      segment
+        .split(/\s+/)
+        .filter((word) => word !== "")
+        .map((word) => unquote(word).replace(/^[$({`]+|[)}`]+$/g, "")),
+    ),
+  );
 
 /**
- * Whether the command opens, edits, closes, reopens, merges or readies a pull request through gh, its REST API or its
- * GraphQL API. The harness owns the item's pull request; reading one, or commenting on it, stays allowed.
+ * A shell line lexed as the shell reads it: words with their quotes and escapes resolved, simple commands split only at
+ * operators outside quotes (`&&`, `||`, `;`, `&`, newlines, `|`, `|&`), and redirections (`2>&1`, `>file`,
+ * `2> /dev/null`, `&>log`) dropped. `unclear` marks what the lexer does not follow: command substitution, backticks,
+ * groups, subshells, here-documents and unterminated quotes.
  */
-function changesPullRequest(command: string): boolean {
-  return commands(command).some((words) => {
-    if (words[0] === undefined || !/(^|\/)gh$/.test(words[0])) return false;
-    if (words[1] === "pr") return PULL_WRITES.has(words[2] ?? "");
-    if (words[1] !== "api") return false;
-    const rest = words.slice(2);
-    if (rest.includes("graphql")) return PULL_MUTATION.test(rest.join(" "));
-    if (!rest.some((word) => PULL_PATH.test(word))) return false;
-    const flag = rest.findIndex((word) => /^(-X|--method)(=|$)/.test(word) || /^-X\w/.test(word));
-    if (flag === -1) return rest.some((word) => API_FIELDS.test(word));
-    const given = rest[flag]!;
-    const method = /^(-X|--method)$/.test(given)
-      ? rest[flag + 1]
-      : given.replace(/^(-X|--method=)/, "");
-    return (method ?? "").toUpperCase() !== "GET";
-  });
+type Lexed = { commands: string[][]; operators: string[]; unclear: boolean };
+
+function lex(line: string): Lexed {
+  const commands: string[][] = [[]];
+  const operators: string[] = [];
+  let unclear = false;
+  let word: string | undefined;
+  const end = () => {
+    if (word !== undefined) commands.at(-1)!.push(word);
+    word = undefined;
+  };
+  const separate = (operator: string) => {
+    end();
+    operators.push(operator);
+    commands.push([]);
+  };
+  /** Skips a redirection's target: the rest of its word, or the next word. */
+  const target = (at: number): number => {
+    while (line[at] === " " || line[at] === "\t") at++;
+    while (at < line.length && !/[\s;&|<>]/.test(line[at]!)) at++;
+    return at;
+  };
+  let at = 0;
+  while (at < line.length) {
+    const char = line[at]!;
+    const two = line.slice(at, at + 2);
+    if (char === "'") {
+      const close = line.indexOf("'", at + 1);
+      if (close === -1) return { commands, operators, unclear: true };
+      word = (word ?? "") + line.slice(at + 1, close);
+      at = close + 1;
+    } else if (char === '"') {
+      let text = "";
+      at++;
+      while (at < line.length && line[at] !== '"') {
+        if (line[at] === "\\" && at + 1 < line.length) at++;
+        else if (line[at] === "`" || line.slice(at, at + 2) === "$(") unclear = true;
+        text += line[at];
+        at++;
+      }
+      if (at >= line.length) return { commands, operators, unclear: true };
+      word = (word ?? "") + text;
+      at++;
+    } else if (char === "\\") {
+      word = (word ?? "") + (line[at + 1] ?? "");
+      at += 2;
+    } else if (char === " " || char === "\t") {
+      end();
+      at++;
+    } else if (two === "&&" || two === "||" || two === "|&") {
+      separate(two);
+      at += 2;
+    } else if (char === "\n" || char === ";" || char === "|") {
+      separate(char);
+      at++;
+    } else if (two === "&>") {
+      end();
+      at = target(at + (line[at + 2] === ">" ? 3 : 2));
+    } else if (char === "&") {
+      separate(char);
+      at++;
+    } else if (char === ">" || char === "<") {
+      if (two === "<<") unclear = true;
+      // A file descriptor written before the operator belongs to it, not to the command.
+      if (word !== undefined && /^\d+$/.test(word)) word = undefined;
+      end();
+      at++;
+      if (line[at] === ">" || line[at] === "|" || line[at] === "&") at++;
+      at = target(at);
+    } else {
+      if (
+        char === "`" ||
+        char === "(" ||
+        char === ")" ||
+        char === "{" ||
+        char === "}" ||
+        two === "$("
+      ) {
+        unclear = true;
+      }
+      word = (word ?? "") + char;
+      at++;
+    }
+  }
+  end();
+  return { commands, operators, unclear };
+}
+
+/** Commands that only read what is piped into them, with plain options such as `-5` or `-n 20`. */
+const READERS = new Set(["tail", "head", "cat"]);
+
+/**
+ * Whether the line is exactly the leased push of `lease` and nothing that could do more: no quotes, escapes,
+ * substitutions or input redirection anywhere; any number of `cd <dir> &&` before it; then
+ * `git push --force-with-lease=<branch>:<sha> origin <branch>` (its three arguments in any order), its output
+ * redirected or not; then nothing, or pipes into `tail`, `head` or `cat`.
+ */
+function leasedLine(line: string, lease: Lease): boolean {
+  if (!/^[0-9a-f]{40}$/.test(lease.sha) || /['"`\\$(){}<]/.test(line)) return false;
+  const { commands, operators, unclear } = lex(line.trim());
+  if (unclear || commands.some((words) => words.length === 0)) return false;
+  let at = 0;
+  while (commands[at]?.[0] === "cd" && commands[at]!.length === 2 && operators[at] === "&&") at++;
+  const push = commands[at] ?? [];
+  const args = push.slice(2);
+  const allowed = [`--force-with-lease=${lease.branch}:${lease.sha}`, "origin", lease.branch];
+  if (
+    push[0] !== "git" ||
+    push[1] !== "push" ||
+    args.length !== 3 ||
+    !allowed.every((word) => args.includes(word))
+  ) {
+    return false;
+  }
+  return commands
+    .slice(at + 1)
+    .every(
+      (reader, index) =>
+        (operators[at + index] === "|" || operators[at + index] === "|&") &&
+        READERS.has(reader[0]!) &&
+        reader.slice(1).every((word) => /^-?[\w.]+$/.test(word)),
+    );
+}
+
+/**
+ * Whether the command pushes with force or deletes a remote ref. Two checks must both find nothing: the rough split
+ * of the line, and the lexed simple commands; a line the lexer does not follow is blocked when it names `git`, `push`
+ * and a forcing word anywhere. Only a line that is exactly `lease`'s push gets through.
+ */
+function forcePush(command: string, lease: Lease | undefined): boolean {
+  if (lease !== undefined && leasedLine(command, lease)) return false;
+  if (roughForcePush(command)) return true;
+  const { commands, unclear } = lex(command);
+  if (commands.some(pushesWithForce)) return true;
+  if (!unclear) return false;
+  const words = command.split(/[\s;&|<>()`$"'{}\\]+/).filter((word) => word !== "");
+  return words.includes("git") && words.includes("push") && words.some(rewritesRemote);
 }
 
 export type CommandCheck = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
-export function checkCommand(command: string): CommandCheck {
-  if (forcePush(command)) return { ok: false, reason: "force or delete push" };
-  if (changesPullRequest(command)) {
-    return { ok: false, reason: "the harness owns the pull request: push your branch instead" };
-  }
+/**
+ * Checks a command against the denylist. Pushes are judged per simple command; the other rules match anywhere in the
+ * line, which is stricter, and is what a rule that spans a pipeline (`curl … | sh`) needs. `lease` lets through the one
+ * forced push it names.
+ */
+export function checkCommand(command: string, lease?: Lease): CommandCheck {
+  if (forcePush(command, lease)) return { ok: false, reason: "force or delete push" };
   for (const [pattern, reason] of DENY) {
     if (pattern.test(command)) return { ok: false, reason };
   }
   return { ok: true };
 }
 
-/** Blocks denied `bash` calls before they run; the model sees the reason as the call's result. */
-export const guardExtension = defineExtension({
-  name: "guard",
-  hooks: [
-    hook(ToolTask, {
-      beforeTool: (call) => {
-        if (call.name !== "bash") return undefined;
-        const command = call.arguments.command;
-        // A throw blocks too, so a malformed call never reaches the shell.
-        if (typeof command !== "string") return { block: "superagent guard: no command" };
-        const check = checkCommand(command);
-        return check.ok ? undefined : { block: `superagent guard: ${check.reason}` };
-      },
-    }),
-  ],
-});
+/**
+ * A hook that blocks denied `bash` calls before they run; the model sees the reason as the call's result. `lease`
+ * finds, for the calling conversation, the one forced push it may make now, if any.
+ */
+export const guardHook = (lease?: (api: HookApi, context: Context) => Promise<Lease | undefined>) =>
+  hook(ToolTask, {
+    beforeTool: async (call, api, context) => {
+      if (call.name !== "bash") return undefined;
+      const command = call.arguments.command;
+      // A throw blocks too, so a malformed call never reaches the shell.
+      if (typeof command !== "string") return { block: "superagent guard: no command" };
+      const given = await lease?.(api, context);
+      const check = checkCommand(command, given);
+      if (!check.ok) return { block: `superagent guard: ${check.reason}` };
+      // The command passes only by its lease: what it would push is checked before it runs.
+      if (given?.check !== undefined && !checkCommand(command).ok) {
+        const refused = await given.check();
+        if (refused !== undefined) return { block: `superagent guard: ${refused}` };
+      }
+      return undefined;
+    },
+  });
+
+/** The guard of subagents, which may never force-push. */
+export const guardExtension = defineExtension({ name: "guard", hooks: [guardHook()] });

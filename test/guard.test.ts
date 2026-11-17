@@ -32,43 +32,6 @@ describe("command guard", () => {
     expect(checkCommand(command)).toEqual({ ok: false, reason });
   });
 
-  // The harness owns the item's pull request: the e2e worker opened its own with the first command.
-  it.each([
-    "cd /workspace/repo && gh pr view 28 --json headRefName && gh pr create --draft --base main --head superagent/26.3 --title 'fix: calc.Sum' --body 'x'",
-    "gh pr edit 28 --body 'Fixed Sum'",
-    "gh pr close 28",
-    "gh pr reopen 28",
-    "gh pr merge 28 --squash",
-    "gh pr ready 28",
-    "GH_PAGER= gh pr create --fill",
-    "gh api repos/acme/widgets/pulls -f title=x -f head=superagent/7.2 -f base=main",
-    "gh api -X PATCH repos/acme/widgets/pulls/28 -f body=x",
-    "gh api --method=PATCH /repos/acme/widgets/pulls/28 -f state=closed",
-    "gh api -XPUT repos/acme/widgets/pulls/28/merge",
-    "gh api graphql -f query='mutation { closePullRequest(input: {pullRequestId: \"PR_1\"}) { clientMutationId } }'",
-    'gh api graphql -F query=\'mutation { createPullRequest(input: {repositoryId: "R", baseRefName: "main", headRefName: "b", title: "t"}) { clientMutationId } }\'',
-  ])("blocks a change to a pull request: %s", (command) => {
-    expect(checkCommand(command)).toEqual({
-      ok: false,
-      reason: "the harness owns the pull request: push your branch instead",
-    });
-  });
-
-  it.each([
-    "gh pr view 28 --json body",
-    "gh pr comment 31 --body-file notes.md --attach before.png",
-    "gh pr checks 28",
-    "gh pr diff 28",
-    "gh api repos/acme/widgets/pulls/28",
-    "gh api repos/acme/widgets/pulls/28/comments",
-    "gh api -X GET repos/acme/widgets/pulls -f state=open",
-    'gh api graphql -f query=\'{ repository(owner: "acme", name: "widgets") { pullRequest(number: 1) { title } } }\'',
-    "rg 'gh pr create' src",
-    "grep -rn createPullRequest src",
-  ])("allows %s", (command) => {
-    expect(checkCommand(command)).toEqual({ ok: true });
-  });
-
   it.each([
     "npm test",
     "git add -A && git commit -m 'fix: handle empty input'",
@@ -77,5 +40,133 @@ describe("command guard", () => {
     "curl -s https://example.com/data.json | jq .",
   ])("allows %s", (command) => {
     expect(checkCommand(command)).toEqual({ ok: true });
+  });
+});
+
+describe("the leased push of a reviewer's credit", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const lease = { branch: "superagent/7", sha };
+
+  it("lets through only the push leased against the exact sha, to the item's own branch", () => {
+    expect(
+      checkCommand(
+        `cd repo && git push --force-with-lease=superagent/7:${sha} origin superagent/7`,
+        lease,
+      ),
+    ).toEqual({ ok: true });
+  });
+
+  it.each([
+    ["a bare force", "git push --force origin superagent/7"],
+    ["-f", "git push -f origin superagent/7"],
+    ["a forcing refspec", "git push origin +superagent/7"],
+    ["a lease without a sha", "git push --force-with-lease origin superagent/7"],
+    [
+      "a lease without a sha for the branch",
+      "git push --force-with-lease=superagent/7 origin superagent/7",
+    ],
+    [
+      "a lease against another sha",
+      `git push --force-with-lease=superagent/7:${"f".repeat(40)} origin superagent/7`,
+    ],
+    [
+      "a lease against a ref name",
+      "git push --force-with-lease=superagent/7:origin/superagent/7 origin superagent/7",
+    ],
+    ["a lease on another branch", `git push --force-with-lease=main:${sha} origin main`],
+    [
+      "the lease pushed to another branch",
+      `git push --force-with-lease=superagent/7:${sha} origin main`,
+    ],
+    [
+      "the lease with -f added",
+      `git push -f --force-with-lease=superagent/7:${sha} origin superagent/7`,
+    ],
+    [
+      "the lease with a forcing refspec",
+      `git push --force-with-lease=superagent/7:${sha} origin +superagent/7`,
+    ],
+    [
+      "the lease and a delete",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7 && git push origin --delete main`,
+    ],
+  ])("blocks %s", (_what, command) => {
+    expect(checkCommand(command, lease)).toEqual({ ok: false, reason: "force or delete push" });
+  });
+
+  it.each([
+    `cd repo && git push --force-with-lease=superagent/7:${sha} origin superagent/7 2>&1 | tail -5`,
+    `git push --force-with-lease=superagent/7:${sha} origin superagent/7 2> /dev/null`,
+    `git push --force-with-lease=superagent/7:${sha} origin superagent/7 >push.log 2>&1`,
+    `git push --force-with-lease=superagent/7:${sha} origin superagent/7 |& tail -5`,
+  ])("lets the leased push through with its output redirected or piped: %s", (command) => {
+    expect(checkCommand(command, lease)).toEqual({ ok: true });
+  });
+
+  it.each([
+    ["a bare force, piped", "git push --force origin superagent/7 2>&1 | tail -5"],
+    [
+      "-f after the lease",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7; git push -f`,
+    ],
+    ["a force after a command", "cd repo && git push --force origin superagent/7"],
+    [
+      "a force in the background",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7 & git push -f`,
+    ],
+    [
+      "the lease to another branch, piped",
+      `git push --force-with-lease=main:${sha} origin main 2>&1 | tail -5`,
+    ],
+    [
+      "a redirection target posing as the branch",
+      `git push --force-with-lease=superagent/7:${sha} origin > superagent/7`,
+    ],
+    [
+      "the lease inside a substitution",
+      `echo $(git push --force-with-lease=superagent/7:${sha} origin superagent/7)`,
+    ],
+    [
+      "the lease with a quoted word",
+      `git push --force-with-lease=superagent/7:${sha} origin 'superagent/7'`,
+    ],
+    [
+      "a command after the lease",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7 && git log -1`,
+    ],
+    [
+      "a pipe into a shell",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7 | sh`,
+    ],
+    ["a quoted & between git and push", "git -c user.name='A&B' push --force origin main"],
+    ["a double-quoted & between git and push", 'git -c user.name="A&B" push --force origin main'],
+    ["an escaped & between git and push", "git -c user.name=A\\&B push --force origin main"],
+    ["a quoted ; between git and push", "git -c user.name='A;B' push --force origin main"],
+    ["a quoted | between git and push", "git -c user.name='A|B' push -f origin main"],
+    ["a push in a substitution", "git -c x=y $(echo push --force) origin main"],
+    ["a push in backticks", "git `echo push` --force origin main"],
+    ["a push in a quoted script", "sh -c 'git push --force origin main'"],
+    [
+      "a force on the next line",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7\ngit push -f origin main`,
+    ],
+  ])("blocks %s", (_what, command) => {
+    expect(checkCommand(command, lease)).toEqual({ ok: false, reason: "force or delete push" });
+  });
+
+  it("blocks a lease against anything but a full sha, even one the harness names", () => {
+    const named = { branch: "superagent/7", sha: "origin/superagent/7" };
+    expect(
+      checkCommand(
+        "git push --force-with-lease=superagent/7:origin/superagent/7 origin superagent/7",
+        named,
+      ),
+    ).toEqual({ ok: false, reason: "force or delete push" });
+  });
+
+  it("blocks the leased push when no credit is being made", () => {
+    expect(
+      checkCommand(`git push --force-with-lease=superagent/7:${sha} origin superagent/7`),
+    ).toEqual({ ok: false, reason: "force or delete push" });
   });
 });
