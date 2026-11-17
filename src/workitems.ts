@@ -35,7 +35,12 @@ import { stripMention, type Trigger } from "./github/decide.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import type { Grant } from "./grant.ts";
 import { guardExtension } from "./guard.ts";
-import type { SandboxKind, SandboxPort, SandboxProvider } from "./sandbox/port.ts";
+import {
+  isObjectReset,
+  type SandboxKind,
+  type SandboxPort,
+  type SandboxProvider,
+} from "./sandbox/port.ts";
 import {
   Anchor,
   BACKGROUND,
@@ -666,6 +671,8 @@ const ACK_RETRY_MS = 5_000;
 const ACK_RETRY_MAX_MS = 60_000;
 /** How long the reply phase waits for an acknowledgement post in flight before it looks again. */
 const ACK_WAIT_MS = 1_000;
+/** Wait before a phase a sandbox reset cut off starts again. */
+const RESET_RERUN_MS = 5_000;
 const REPO_DIR = "repo";
 /** The worker's way out when it cannot go on: one line the harness turns into the single message people read. */
 const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you and no other work can go on meanwhile, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
@@ -2011,7 +2018,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             const cwd = `${box.root}/${REPO_DIR}`;
             // A branch left by earlier work (a resumed item) is continued, so a push stays a fast-forward.
             const continued = await need().github.branchExists(branch);
-            // A rerun finds the clone and the branch it already made.
+            // A rerun finds the clone and the branch it already made. A clone a reset cut off has no HEAD yet: it goes,
+            // and the clone starts over.
+            if (
+              (await box.stat(`${cwd}/.git`)) !== null &&
+              (await box.exec("git rev-parse --verify HEAD", { cwd })).exitCode !== 0
+            ) {
+              await must(box, `rm -rf ${REPO_DIR}`);
+            }
             if ((await box.stat(`${cwd}/.git`)) === null) {
               if (box.git === undefined) {
                 await must(box, `git clone https://github.com/${item.repo}.git ${REPO_DIR}`, {
@@ -2045,6 +2059,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             );
             baseSha ??= (await must(box, "git rev-parse HEAD", { cwd })).trim();
           } catch (error) {
+            // A deploy reset the sandbox under the call: the phase starts again, as after the session's own restart.
+            if (isObjectReset(error)) {
+              return runtime.sleepUntil(
+                runtime.now() + RESET_RERUN_MS,
+                task.state.checkpoint,
+                context,
+              );
+            }
             await runtime.commit(
               () => failed(job, "I could not set up the repository in my sandbox", error),
               context,
@@ -2320,6 +2342,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 "_Opened by pi-superagent._",
             }));
         } catch (error) {
+          // A deploy reset the sandbox under the call: pushing and finding the pull request are safe to repeat.
+          if (isObjectReset(error)) {
+            return runtime.sleepUntil(
+              runtime.now() + RESET_RERUN_MS,
+              task.state.checkpoint,
+              context,
+            );
+          }
           await runtime.commit(
             () => failed(job, "I could not push the branch or open its pull request", error),
             context,
