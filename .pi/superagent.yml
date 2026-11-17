@@ -8,8 +8,8 @@ baseBranch: main
 maxConcurrent: 1
 dryRun: false
 sandbox: linux
-# An issue that triage finds clear and small starts without a mention.
-triage: start
-# The agent merges a pull request it proved once the checks pass; the merge deploys, and a deploy that fails its own
-# check rolls back and returns to a worker (.github/workflows/deploy.yml).
-merge: auto
+# As in dsh-superagent, work nobody asked for only records what the agent would take until a written rule allows it.
+triage: propose
+# As in dsh-superagent, the agent never merges its own work: a person merges, the merge deploys, and a deploy that
+# fails its own check rolls back (.github/workflows/deploy.yml).
+merge: person

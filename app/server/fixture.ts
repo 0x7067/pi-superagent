@@ -63,6 +63,9 @@ const defaults = {
   scenario: "s-alpha",
   served: true,
 };
+/** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */
+const SESSION_TITLE = "Fix the deploy's rollback";
+
 const mode = { ...defaults };
 let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
@@ -1015,7 +1018,16 @@ const server = Bun.serve<Data>({
       if (mode.sessions === "broken") return json({ error: "broken" }, 500);
       return json({
         sessions: mode.served
-          ? [{ id: "repo", title: "acme/web", activeAt: 2000, url: "/chat/1" }]
+          ? [
+              {
+                id: "repo",
+                // What the agent named the session after the work it is for, and the repository it serves.
+                title: SESSION_TITLE,
+                repo: "acme/web",
+                activeAt: 2000,
+                url: "/chat/1",
+              },
+            ]
           : [],
       });
     }

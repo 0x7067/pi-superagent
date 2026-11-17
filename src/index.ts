@@ -14,9 +14,6 @@ export { WorkspaceProxy } from "@cloudflare/computer";
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
 
-/** The repository names its session: it is the only one, so the name says which repository this is. */
-const repoSessionTitle = (repo: string): string => repo;
-
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
 
 /** `Env` types each var as the literal in wrangler.jsonc; a deployment sets the repository it serves. */
@@ -107,15 +104,17 @@ export default {
       let sessions = (await index.list()).filter(({ id }) => id === REPO_SESSION_ID);
       // It exists from the first delivery on; list it before anyone opens it.
       if (sessions.length === 0) {
-        await index.touch(REPO_SESSION_ID, Date.now(), repoSessionTitle(env.GITHUB_REPO));
+        await index.touch(REPO_SESSION_ID, Date.now());
         sessions = (await index.list()).filter(({ id }) => id === REPO_SESSION_ID);
       }
       return json(
         {
-          // The title is the repository's name whatever the index stored: a row made before that reads otherwise.
+          // The title is what the agent named the session after its work; the repository's name stands in until then,
+          // and names the repository in `repo` whatever the title says.
           sessions: sessions.map((session) => ({
             ...session,
-            title: repoSessionTitle(env.GITHUB_REPO),
+            title: session.title ?? env.GITHUB_REPO,
+            repo: env.GITHUB_REPO,
             url: `/chat/${ROOT_CONVERSATION_ID}`,
           })),
           version,
@@ -165,7 +164,7 @@ export default {
       if (sessionMatch[1] !== REPO_SESSION_ID || env.GITHUB_REPO === "") {
         return json({ error: "No such session" }, 404);
       }
-      await sessionIndex(env).touch(REPO_SESSION_ID, Date.now(), repoSessionTitle(env.GITHUB_REPO));
+      await sessionIndex(env).touch(REPO_SESSION_ID, Date.now());
       return env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(verified);
     }
 

@@ -29,7 +29,6 @@ import {
 } from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
-import { sessionTitle } from "../src/session-index.ts";
 import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
 
 type ProtocolMessage = {
@@ -152,6 +151,12 @@ async function seedSession<T>(
   await evictDurableObject(stub);
   return result;
 }
+
+/** Forgets the title the shared index gave `repo`, so a test that names the session leaves nothing for the next. */
+const forgetRepoTitle = (): Promise<void> =>
+  runInDurableObject(env.SESSION_INDEX.getByName("index"), (_instance, state) => {
+    state.storage.sql.exec(`UPDATE sessions SET title = NULL WHERE id = 'repo'`);
+  });
 
 const configureOfflineModel = (sessionId: string, conversationId: number = 1): Promise<void> =>
   seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
@@ -571,6 +576,8 @@ describe("chat application", () => {
   it("lists the repository's session, moved up by use", async () => {
     type Listed = { id: string; url: string; title?: string; createdAt: number; activeAt: number };
     const sessionId = uniqueName("session-list");
+    // The turn is answered by no model, so nothing but the session list changes.
+    await configureOfflineModel(sessionId);
     const list = async (): Promise<Listed[]> => {
       const response = await fetchSession(sessionId, "https://example.com/api/sessions");
       expect(response.status).toBe(200);
@@ -609,33 +616,91 @@ describe("chat application", () => {
     expect(used[0]!.createdAt).toBe(fresh[0]!.createdAt);
   });
 
-  it("names an indexed session by its first title and shortens a long prompt", async () => {
+  it("names the session from its first request, in a task of its own that the prompt does not wait for", async () => {
+    const sessionId = uniqueName("session-named");
+    // A model no test reaches: the naming task ends without a title, and only its start is observed here.
+    await configureOfflineModel(sessionId);
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "session-naming-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: "name-1",
+        conversationId: 1,
+        content: "Plan the Friday release with the team",
+      }),
+    );
+    await messages.nextMatching<{ type: string; requestId?: string }>(
+      (event) => event.type === "command.result" && event.requestId === "name-1",
+    );
+    const naming = await messages.nextMatching<{
+      type: string;
+      activity: { tasks: Record<string, { kind: string; conversationId: number }> };
+    }>(
+      (event) =>
+        event.type === "session.activity" &&
+        Object.values(event.activity.tasks).some((task) => task.kind === "app.name-session"),
+    );
+    expect(Object.values(naming.activity.tasks)).toContainEqual(
+      expect.objectContaining({ kind: "app.name-session", conversationId: 1 }),
+    );
+    socket.close(1000, "test complete");
+  });
+
+  it("keeps the title an indexed session was given, and a title given again replaces it", async () => {
     const index = env.SESSION_INDEX.getByName(uniqueName("index"));
-    await index.touch("a", 1_000, sessionTitle("  Plan the\n  release  "));
+    await index.touch("a", 1_000, "Plan the release");
     await index.touch("a", 2_000, "A later title");
-    await index.touch("b", 1_500, sessionTitle("x".repeat(200)));
+    await index.setTitle("a", 2_000, "Add retry to deploy");
+    await index.touch("b", 1_500);
+
+    expect(await index.title("a")).toBe("Add retry to deploy");
+    expect(await index.title("b")).toBeUndefined();
+    expect(await index.title("missing")).toBeUndefined();
 
     const listed = await index.list();
     expect(listed.map(({ id }) => id)).toEqual(["a", "b"]);
     expect(listed[0]).toMatchObject({
-      title: "Plan the release",
+      title: "Add retry to deploy",
       createdAt: 1_000,
       activeAt: 2_000,
     });
-    expect(Array.from(listed[1]!.title!)).toHaveLength(80);
+    expect(listed[1]).not.toHaveProperty("title");
   });
 
-  it("lists nothing the index kept of earlier chats", async () => {
+  it("lists nothing the index kept of earlier chats, and names the session by its repository until it has a title", async () => {
     const sessionId = uniqueName("session-list-old");
     await env.SESSION_INDEX.getByName("index").touch("an-earlier-chat", 1_000, "An old chat");
 
-    // A row for the repository's session made before it was named by its repository.
-    await env.SESSION_INDEX.getByName("index").touch("repo", 1_000, "GitHub work on somewhere");
-
+    // Only Cloudflare knows the sessions it holds, and no earlier chat is one of them.
+    await env.SESSION_INDEX.getByName("index").touch("repo", 1_000);
     const response = await fetchSession(sessionId, "https://example.com/api/sessions");
-    const { sessions } = await response.json<{ sessions: Array<{ id: string; title: string }> }>();
+    const { sessions } = await response.json<{
+      sessions: Array<{ id: string; title: string; repo: string }>;
+    }>();
     expect(sessions.map(({ id }) => id)).toEqual(["repo"]);
     expect(sessions[0]?.title).toBe(repoOf(sessionId));
+    expect(sessions[0]?.repo).toBe(repoOf(sessionId));
+
+    // The title the agent gave it, once it has one, and the repository still named under it.
+    await env.SESSION_INDEX.getByName("index").setTitle("repo", 2_000, "Add retry to deploy");
+    try {
+      const titled = await fetchSession(sessionId, "https://example.com/api/sessions");
+      const listed = await titled.json<{
+        sessions: Array<{ id: string; title: string; repo: string }>;
+      }>();
+      expect(listed.sessions[0]?.title).toBe("Add retry to deploy");
+      expect(listed.sessions[0]?.repo).toBe(repoOf(sessionId));
+    } finally {
+      await forgetRepoTitle();
+    }
   });
 
   it("lists no session while no repository is served", async () => {

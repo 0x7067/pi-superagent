@@ -12,10 +12,12 @@ font "Ioskeley Mono"
   500 = "assets/IoskeleyMono-Medium.ttf"
   600 = "assets/IoskeleyMono-SemiBold.ttf"
 
-// activeAt is when the session was last used, in epoch milliseconds (0 when the server did not say). title is the repository.
+// activeAt is when the session was last used, in epoch milliseconds (0 when the server did not say). title is what the
+// agent named the session after its work, and repo the repository that session serves.
 shape Session
   id: string
   title: string
+  repo: string
   activeAt: number
 
 // state is what the list said: ok (sessions holds the repository's session); none (no repository is served); token (a
@@ -321,7 +323,9 @@ component App
   derive blocked = needsToken or needsSignin
   // The repository is the one session the Worker lists; none listed is none served.
   derive noRepo = not pending(list) and list.state == "none"
-  derive repoName = match first(list.sessions) { case some(s) => s.title, case none => "" }
+  derive repoName = match first(list.sessions) { case some(s) => s.repo != "" ? s.repo : s.title, case none => "" }
+  // What the agent named the session after the work it does, once it has a title of its own (not the repository's name).
+  derive sessionTitle = match first(list.sessions) { case some(s) => s.title == repoName ? "" : s.title, case none => "" }
   // The stored name is read when the identity is asked for, after `with`: a launch with one makes no request.
   resource identity = loadIdentity(token) with username when not blocked and not noRepo as shape Identity else empty()
   derive who = username != "" ? username : identity.name
@@ -685,8 +689,10 @@ component App
                 if e.name == "chats"
                   // The repository's conversations: one system list. A wide window shows it beside the open conversation.
                   column navigationKey=`${e.id}` navigationSplit="320" navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
-                    header display="flex" align-items="center" gap=8 padding="8px 16px"
-                      text (wide ? repoName : repoShort) role="heading" aria-level=1 flex=1 testId="repo-name"
+                    header display="flex" flex-direction="column" align-items="flex-start" gap=2 padding="8px 16px"
+                      text (wide ? repoName : repoShort) role="heading" aria-level=1 testId="repo-name"
+                      if sessionTitle != ""
+                        text sessionTitle font-size=13 color="text.secondary" line-clamp=1 max-width="100%" testId="session-title"
                     list id="home-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if lost
                         section testId="connection-section"
