@@ -1,5 +1,12 @@
-import { createModels } from "@earendil-works/pi-ai/models";
+import { envApiKeyAuth } from "@earendil-works/pi-ai";
+import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+import { createModels, createProvider } from "@earendil-works/pi-ai/models";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
+import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
+import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/opencode-headers";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import {
   configure,
@@ -35,9 +42,34 @@ import {
   type WorkItemExtension,
 } from "./workitems.ts";
 
+/**
+ * `opendesign`, the provider before OpenCode Go, answered by OpenCode Go with the same model ids. A task checkpoint
+ * keeps the model it started with: a compaction an earlier deployment left in `summarize` or `retry` asks for
+ * `opendesign/...`, and the session's model migration can change conversations but not checkpoints. Remove it once
+ * no unfinished task names `opendesign`.
+ */
+function opendesignOnOpencodeGo() {
+  return createProvider({
+    id: "opendesign",
+    name: "OpenCode Go",
+    auth: { apiKey: envApiKeyAuth("OpenCode API key", ["OPENCODE_API_KEY"]) },
+    models: Object.values(OPENCODE_GO_MODELS).map((model) => ({
+      ...model,
+      provider: "opendesign",
+    })),
+    api: {
+      "anthropic-messages": withOpenCodeSessionHeader(anthropicMessagesApi()),
+      "google-generative-ai": withOpenCodeSessionHeader(googleGenerativeAIApi()),
+      "openai-completions": withOpenCodeSessionHeader(openAICompletionsApi()),
+      "openai-responses": withOpenCodeSessionHeader(openAIResponsesApi()),
+    },
+  });
+}
+
 const models = createModels();
 models.setProvider(openrouterProvider());
 models.setProvider(opencodeGoProvider());
+models.setProvider(opendesignOnOpencodeGo());
 
 export const DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash";
 export const DEFAULT_MAX_SUBAGENTS = 3;
