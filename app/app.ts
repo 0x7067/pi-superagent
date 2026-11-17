@@ -3,7 +3,7 @@
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
-import { BLOCKED_REASON, buildActivity, type ActivityRow } from "./shared/client/activity-tree.ts";
+import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
 import {
   initialSessionState,
@@ -554,9 +554,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemPrUrl: "",
   itemGrant: "",
   activityLoaded: false,
-  activityCount: 0,
-  activityCountLabel: "0 active tasks",
-  activityTasks: [],
+  work: [],
   scheduled: [],
 });
 
@@ -779,30 +777,34 @@ const costFormatter = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 6,
 });
 
-const groupOf = (row: ActivityRow): "running" | "waiting" =>
-  row.state === "sleeping" ||
-  row.state === "waiting" ||
-  row.state === "pending" ||
-  row.blockedBy !== undefined
-    ? "waiting"
-    : "running";
-
-/**
- * Each task with its section and how far it nests inside it. The rows come depth first, so a task's owner is the
- * last earlier row one step less deep. A task whose owner is listed in the other section starts at the edge.
- */
-const levelled = (
-  rows: readonly ActivityRow[],
-): { row: ActivityRow; group: "running" | "waiting"; level: number }[] => {
-  const owners: { group: string; level: number }[] = [];
-  return rows.map((row) => {
-    const group = groupOf(row);
-    const owner = row.depth > 0 ? owners[row.depth - 1] : undefined;
-    const level = owner?.group === group ? Math.min(owner.level + 1, 2) : 0;
-    owners.length = row.depth;
-    owners[row.depth] = { group, level };
-    return { row, group, level };
-  });
+/** A piece of work's title and glyph, as the conversations list names it: its work item, the main chat, else its role. */
+const workOf = (
+  unit: ActivityUnit,
+  items: Map<number, WorkItemSummary>,
+  conversations: readonly ConversationSummary[],
+): Result<"follow">["work"][number] => {
+  const item = items.get(unit.conversationId);
+  const summary = conversations.find(({ id }) => id === unit.conversationId);
+  const title =
+    item !== undefined
+      ? item.title
+      : unit.conversationId === ROOT_CONVERSATION_ID
+        ? "Main chat"
+        : unit.role === "triage"
+          ? "Triage"
+          : unit.role === "subagent"
+            ? "Subagent"
+            : summary === undefined
+              ? `Conversation ${unit.conversationId}`
+              : chatTitle(summary);
+  return {
+    id: unit.conversationId,
+    kind: item === undefined ? "chat" : kindOf(item),
+    title,
+    doing: unit.doing,
+    section: unit.section,
+    wakeAt: unit.wakeAt,
+  };
 };
 
 /** The runtime information of a conversation, as the React client's ConversationDetails words it. */
@@ -1036,7 +1038,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const items = itemsByConversation(state.workItems);
   const activeItem = items.get(activeId);
   const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
-  const activity = buildActivity(state.activity, { wakeTimes: false });
+  const activity = buildActivity(state.activity);
   const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
   const { rows, doneRows } = homeOf(state, items);
   return {
@@ -1090,20 +1092,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemPrUrl: detail?.prUrl ?? "",
     itemGrant: detail?.grant ?? "",
     activityLoaded: activity.loaded,
-    activityCount: activity.count,
-    activityCountLabel: activity.countLabel,
-    activityTasks: levelled(activity.rows).map(({ row, group, level }) => ({
-      id: row.id,
-      depth: row.depth,
-      level,
-      kind: row.kind,
-      status: plainStatus(row),
-      group,
-      wakeAt: row.sleep?.until ?? 0,
-      blocked: reasonOf(row),
-      conversationId: row.conversationId,
-      owns: [...row.owns],
-    })),
+    work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
     scheduled: state.scheduled.map((each) => ({
       id: each.id,
       title: each.title,
@@ -1111,33 +1100,6 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       cadence: cadenceOf(each.every),
     })),
   };
-};
-
-/** "#5", "#5 and #6", "#5, #6 and #7". */
-const joined = (ids: readonly string[]): string =>
-  ids.length < 2 ? (ids[0] ?? "") : `${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`;
-
-/** Why a task cannot run, as a sentence that starts in capitals: "No installed task definition"; "" when it can. */
-const reasonOf = ({ blockedBy }: ActivityRow): string => {
-  if (blockedBy === undefined) return "";
-  const reason = BLOCKED_REASON[blockedBy];
-  return `${reason.slice(0, 1).toUpperCase()}${reason.slice(1)}`;
-};
-
-/** A task's state as one plain status: what it does now, with none of the engine's phases or policies. */
-const plainStatus = (row: ActivityRow): string => {
-  if (row.state === "sleeping") return "Sleeping until";
-  if (row.aborting) return "Stopping";
-  switch (row.state) {
-    case "completing":
-      return "Stopping";
-    case "waiting":
-      return `Waiting for ${joined(row.waitingOn.map((id) => `#${id}`))}`;
-    case "pending":
-      return "Queued";
-    case "running":
-      return "Running";
-  }
 };
 
 /** The error of a location that names no conversation the server could be asked for. */

@@ -164,21 +164,16 @@ shape Sched
   nextAt: number
   cadence: string
 
-// One task of the Activity tab, depth first: depth is how far it nests under the task that owns it, level how far under
-// owners listed in its own section (0 when its owner is in the other section or it has none, 2 at most); group is running or
-// waiting; status and blocked are in plain words ("" when there is none: Running, Queued, Stopping, Waiting for #5 and #6); a
-// sleeping task's status ends before its wake-up, wakeAt (0 when none), which the view tells; owns lists the conversations it owns.
-shape Task
+// One piece of work of the Activity tab: the live tasks of one conversation. id is the conversation, kind its glyph (chat,
+// issue, branch or pr), title its name as the conversations list says it; section is stuck, working or waiting; doing is
+// what it does now in plain words, for a stuck one why it stopped; wakeAt is when what it waits for is next looked at, or 0.
+shape Work
   id: number
-  depth: number
-  level: number
   kind: string
-  status: string
-  group: string
+  title: string
+  doing: string
+  section: string
   wakeAt: number
-  blocked: string
-  conversationId: number
-  owns: number[]
 
 // What the reducer holds of the session, as the workspace draws it. activeTitle is the open conversation's name, activeLabel its
 // full heading; model, thinking, tokens and cost are its runtime information in words. status is connecting, live, offline or
@@ -223,9 +218,7 @@ shape Live
   itemPrUrl: string
   itemGrant: string
   activityLoaded: bool
-  activityCount: number
-  activityCountLabel: string
-  activityTasks: Task[]
+  work: Work[]
   scheduled: Sched[]
 
 // The repository's one session is "repo": the app opens straight on it. Three tabs, each its own stack: chats is the list of the
@@ -362,8 +355,9 @@ component App
   // A conversation is on top of the Chats tab: a phone shows it over the tab bar.
   derive deep = top(nav).name == "chat" or top(nav).name == "session"
   derive searchOpen = nav.tab == "search"
-  derive running = live.activityTasks.filter(t => t.group == "running")
-  derive waitingTasks = live.activityTasks.filter(t => t.group == "waiting")
+  derive stuckWork = live.work.filter(w => w.section == "stuck")
+  derive workingWork = live.work.filter(w => w.section == "working")
+  derive waitingWork = live.work.filter(w => w.section == "waiting")
   derive searchTerm = searchDraft.trim()
   // The decision a Needs you row asked for: its key is the location's ?decision=.
   derive wanted = searchParam(top(nav), "decision")
@@ -884,6 +878,9 @@ component App
                             text live.compacting color="text.secondary" font-size=13 testId="compacting"
                           if live.failure != ""
                             text live.failure role="alert" color="signal.fail" testId="failure"
+                          // Tokens and cost appear here and nowhere else: under the conversation they were spent on.
+                          if live.loaded
+                            text `This conversation: ${live.tokens} tokens, ${live.cost}` align-self="center" font-size=12 color="text.tertiary" testId="runtime-usage"
                           // What floats over the end of the transcript is as tall as the floating column measured itself to be.
                           row id="transcript-end" flex-shrink=0 height=(floatH + 28)
                       // The decision and the composer are one glass surface floating over the transcript: a sibling of the scroller, which is what the glass bends.
@@ -936,7 +933,7 @@ component App
                               button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "transparent") border-width=1 border-style="solid" border-color=(sendable ? "fill.ink" : "line.strong") color=(sendable ? "ink.on-fill" : "text.primary") transition="background-color 120ms ease, color 120ms ease, border-color 120ms ease" aria-label="Send" testId="send"
                                 Icon(kind="up", size=18)
                 if e.name == "activity"
-                  // What runs, what waits and what is scheduled, each in plain words; the usage is the list's footer.
+                  // What cannot go on, what runs, what waits and what is scheduled: one row per piece of work, in plain words.
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="activity-screen"
                     header display="flex" align-items="center" padding="8px 16px"
                       text "Activity" role="heading" aria-level=1 flex=1 testId="activity-title"
@@ -948,24 +945,32 @@ component App
                         section
                           row
                             text "Loading activity…" color="text.secondary" testId="activity-loading"
-                      if live.activityLoaded and live.activityTasks.length == 0 and live.scheduled.length == 0
+                      if live.activityLoaded and live.work.length == 0 and live.scheduled.length == 0
                         section
                           row
-                            text "No active tasks" color="text.secondary" testId="activity-empty"
-                      if running.length > 0
-                        section testId="running"
+                            text "Nothing is running" color="text.secondary" testId="activity-empty"
+                      // What cannot go on leads: it waits for a person to deploy a version that can run it.
+                      if stuckWork.length > 0
+                        section testId="stuck"
                           header
-                            text "Running" testId="running-heading"
-                          for t in running key=t.id
-                            link href=path("chat", `${t.conversationId}`) aria-current=(t.conversationId == live.active) testId=`task-conversation-${t.id}`
-                              TaskRow(t=t, day=today, offset=time.utcOffset)
-                      if waitingTasks.length > 0
+                            text "Stuck" testId="stuck-heading"
+                          for w in stuckWork key=w.id
+                            link href=path("chat", `${w.id}`) aria-current=(w.id == live.active) testId=`work-${w.id}`
+                              WorkRow(w=w, day=today, offset=time.utcOffset)
+                      if workingWork.length > 0
+                        section testId="working"
+                          header
+                            text "Working" testId="working-heading"
+                          for w in workingWork key=w.id
+                            link href=path("chat", `${w.id}`) aria-current=(w.id == live.active) testId=`work-${w.id}`
+                              WorkRow(w=w, day=today, offset=time.utcOffset)
+                      if waitingWork.length > 0
                         section testId="waiting"
                           header
                             text "Waiting" testId="waiting-heading"
-                          for t in waitingTasks key=t.id
-                            link href=path("chat", `${t.conversationId}`) aria-current=(t.conversationId == live.active) testId=`task-conversation-${t.id}`
-                              TaskRow(t=t, day=today, offset=time.utcOffset)
+                          for w in waitingWork key=w.id
+                            link href=path("chat", `${w.id}`) aria-current=(w.id == live.active) testId=`work-${w.id}`
+                              WorkRow(w=w, day=today, offset=time.utcOffset)
                       if live.scheduled.length > 0
                         section testId="scheduled"
                           header
@@ -979,10 +984,6 @@ component App
                                 text s.cadence font-size=13 color="text.secondary" testId=`scheduled-cadence-${s.id}`
                               row font-size=13 color="text.secondary"
                                 Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
-                      // Tokens and cost appear here and nowhere else.
-                      section testId="usage"
-                        footer
-                          text `This conversation: ${live.tokens} tokens, ${live.cost}` testId="runtime-usage"
                 if e.name == "search"
                   // The messages of the repository's conversations that contain a term; a found message opens its conversation.
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="search-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="search-screen"
@@ -1174,31 +1175,27 @@ component Part
       if open
         text body white-space="pre-wrap" font-family="Ioskeley Mono" font-size=13 color="text.secondary" testId=`${tid}-body`
 
-// One task of Activity: what it is and, when its section's heading does not already say it, its state in one plain line.
-component TaskRow
+// One piece of work of Activity: what it is, as the conversations list names it, and what it does now. A working one turns,
+// a waiting one tells when it looks again, and a stuck one says why in the color of failure.
+component WorkRow
   props
-    t: Task
+    w: Work
     day: string
     offset: number
-  derive shown = t.blocked != "" ? t.blocked : (t.status == "Queued" ? "Running" : t.status)
   view
-    // A task whose owner is listed in the same section sits 16pt in per level; any other starts at the edge, so both sections share the glyph column.
-    row gap=12 align-items="center" flex=1 min-width=0 padding-left=(t.level * 16) testId=`task-${t.id}`
-      // One column for both glyphs: a spinner while it works, two bars while it waits.
+    row gap=12 align-items="center" flex=1 min-width=0 testId=`work-row-${w.id}`
       row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
-        if t.group == "waiting" or t.blocked != ""
-          Icon(kind="pause", size=16)
-        else
-          Spin()
+        Icon(kind=w.kind, size=18)
       column flex=1 min-width=0 gap=2 padding-top=6 padding-bottom=6
-        text t.kind font-weight=500 testId=`task-kind-${t.id}`
-        // One status per row, only when neither the section's heading nor the glyph says it: the reason a task cannot run replaces it,
-        // and when it wakes if it sleeps.
-        if shown != "Running"
-          row gap=4 flex-wrap="wrap" font-size=13 color="text.secondary"
-            text shown testId=(t.blocked != "" ? `task-blocked-${t.id}` : `task-status-${t.id}`)
-            if t.wakeAt != 0 and t.blocked == ""
-              Stamp(at=t.wakeAt, day=day, offset=offset, dateId=`task-wake-date-${t.id}`, timeId=`task-wake-${t.id}`, seconds=false)
+        text w.title font-weight=500 line-clamp=1 testId=`work-title-${w.id}`
+        row gap=4 flex-wrap="wrap" font-size=13 color=(w.section == "stuck" ? "signal.fail" : "text.secondary")
+          text w.doing testId=`work-doing-${w.id}`
+          if w.wakeAt != 0
+            text "· next look"
+            Stamp(at=w.wakeAt, day=day, offset=offset, dateId=`work-wake-date-${w.id}`, timeId=`work-wake-${w.id}`, seconds=false)
+      if w.section == "working"
+        row width=24 height=24 align-items="center" justify-content="center" flex-shrink=0 testId=`work-spin-${w.id}`
+          Spin()
 
 // One format for every instant, in the viewer's zone: the time alone for today, otherwise the platform's medium date, year
 // included, and the time; an empty timeId leaves the time out of a date. day is today's key and offset the zone's now, which only decide what shows.

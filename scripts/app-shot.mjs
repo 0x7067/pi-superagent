@@ -47,8 +47,11 @@ let status = 1;
     [
       resolve(root, "scripts/exact-build.mjs"),
       "agent",
+      // The agent's clock starts frozen: settling runs what the first commit scheduled, which opens the socket.
+      "clock settle",
       'clock until state live.status == "live" within 15000',
       ...ops,
+      "clock settle",
       `screenshot ${resolve(file)}`,
     ],
     { cwd: root, stdio: "inherit", env: { ...process.env, AGENT_URL: origin } },
