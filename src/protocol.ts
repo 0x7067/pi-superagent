@@ -261,6 +261,15 @@ export interface WorkItemSummary {
    * what the row and the main agent say, and their words are what the conversation shows waiting. Absent when none.
    */
   readonly waiting?: readonly WaitingRequest[];
+  /**
+   * What the worker said last, as it left the item waiting: its question when it asked one, or why it cannot go on.
+   * The app leads with it, so a person answers without opening the conversation and working out what was asked.
+   */
+  readonly summary?: string;
+  /** Stable key of the worker's current question; changes even when a later question repeats its wording. */
+  readonly questionKey?: string;
+  /** Why the worker or the harness gave up: what it failed on. Absent unless the item failed. */
+  readonly error?: string;
   /** Why the request that opened the item was accepted. */
   readonly grant?: Grant;
 }
@@ -770,6 +779,8 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       (item.question !== undefined && typeof item.question !== "string") ||
       (item.wait !== undefined && typeof item.wait !== "string") ||
       (item.prUrl !== undefined && typeof item.prUrl !== "string") ||
+      (item.summary !== undefined && typeof item.summary !== "string") ||
+      (item.error !== undefined && typeof item.error !== "string") ||
       (item.grant !== undefined && parseGrant(item.grant) === undefined) ||
       (item.holds !== undefined &&
         (!Array.isArray(item.holds) ||
@@ -803,6 +814,9 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
         : {}),
       ...(item.prReady === true ? { prReady: true as const } : {}),
       ...(waiting.length === 0 ? {} : { waiting }),
+      ...(typeof item.summary === "string" ? { summary: item.summary } : {}),
+      ...(typeof item.questionKey === "string" ? { questionKey: item.questionKey } : {}),
+      ...(typeof item.error === "string" ? { error: item.error } : {}),
       ...(grant === undefined ? {} : { grant }),
     };
   });
