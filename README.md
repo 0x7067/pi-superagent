@@ -103,7 +103,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   writes again. Transient model failures are retried by the harness (three times, growing backoff) without a word
   on GitHub.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
-  ports. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
+  ports. It runs inside the agent Worker, one `NimbusSession` Durable Object per sandbox, so the deploy that ships the
+  agent ships it. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
   [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet
   access, Node, Python, Go, pnpm, bun and uv preinstalled, and `mise` for everything else. The repository's files live
   in the sandbox object's storage and survive the container, which stops after ten idle minutes; dependency folders
@@ -140,7 +141,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - [`src/client/`](src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.
 - [`src/identity.ts`](src/identity.ts), [`request-ids.ts`](src/request-ids.ts), [`serial.ts`](src/serial.ts): a
   person's name, the host's request ids and a per-key queue.
-- [`nimbus/`](nimbus): the Nimbus sandbox Worker, deployed separately and reached through a service binding.
+- [`vite.config.ts`](vite.config.ts): builds the Worker with Nimbus's runtime assets and keeps Nimbus's startup.
 
 ## Configuration
 
@@ -148,7 +149,6 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 | ---------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
 | `OPENDESIGN_API_KEY`               | secret | Model access through OpenDesign GO, for models named `opendesign/...`.                                         |
 | `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                            |
-| `NIMBUS_JWT_SECRET`                | secret | Signs sandbox tokens; the same value is the Nimbus Worker's `JWT_SECRET`.                                      |
 | `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                    |
 | `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                               |
 | `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. The harness's clone and push and workers receive it. |
@@ -159,6 +159,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 | `SLACK_API_URL`                    | var    | Optional base URL standing in for `https://slack.com/api`, for tests and stand-in endpoints.                   |
 | `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of workers; both think at `high`.                                |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                            |
+| `NIMBUS_RUNTIME_CATALOG_SHA256`    | var    | Pins the Python, Ruby and clang runtimes Nimbus installs from the shared R2 cache (see Deploy).                |
 
 The chat API refuses every request that carries neither a valid Cloudflare Access token, a device token nor the admin token.
 
@@ -221,8 +222,9 @@ pnpm dev
 ```
 
 `pnpm dev` runs the agent Worker in workerd with the `verify` environment of `wrangler.jsonc`: no Cloudflare Access,
-the test repository `0x7067/pi-superagent-local`, and the deployed `pi-superagent-nimbus` Worker through a remote
-binding, which needs Cloudflare credentials (`wrangler login` or `CLOUDFLARE_API_TOKEN`).
+the test repository `0x7067/pi-superagent-local`, and Nimbus in the same Worker. Nimbus reads the account's shared R2
+caches remotely, for the runtimes it installs, which needs Cloudflare credentials (`wrangler login` or
+`CLOUDFLARE_API_TOKEN`).
 
 The Linux sandbox runs `sandbox/Dockerfile` in local Docker, and its container needs FUSE. Miniflare grants it when
 Docker runs in a VM (Docker Desktop, Colima, WSL) or, on Linux, when Docker is rootless and `/dev/fuse` exists
@@ -264,19 +266,18 @@ this repository builds and tests the app at once.
 
 ## Deploy
 
-Both Workers need the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers).
+The Worker needs the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers).
 Deploying the agent Worker builds `sandbox/Dockerfile`, so Docker must be running. The container backend of
 `@cloudflare/computer` is experimental; its package version and the `computerd` image tag in the Dockerfile must match.
 
 ```sh
-CLOUDFLARE_ACCOUNT_ID=<id> NIMBUS_JWT_SECRET=<hex> nimbus/deploy.sh   # sandbox Worker
-pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Worker and its web app
+pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars   # the Worker, its web app and Nimbus
 ```
 
 Every push to `main` deploys the agent Worker through `.github/workflows/deploy.yml` once CI passes, with the
 repository secret `CLOUDFLARE_API_TOKEN`. It ships the web app CI built for that commit and builds the sandbox image
 only when `sandbox/` changed: `scripts/pin-sandbox-image.mjs` tags the image with the directory's git tree hash and
-points the deploy at the pushed image by digest. Secrets and the Nimbus Worker still go up by hand.
+points the deploy at the pushed image by digest. Secrets still go up by hand.
 
 A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version for
 the session list, which names the tag it runs (`version`), and opens the repository's session. When either fails, it
@@ -285,8 +286,12 @@ repository secret `ADMIN_TOKEN`, the same value as the Worker's. Durable Objects
 (`--durable-objects-code-update-mode immediate`), so open chats reconnect on a deploy. Cloudflare refuses a rollback
 across a Durable Object class change, and a rollback leaves the sandbox image where the deploy put it.
 
-`nimbus/deploy.sh` prints `NIMBUS_RUNTIME_CATALOG_SHA256`; set it in `nimbus/wrangler.jsonc` and deploy that Worker
-again.
+Nimbus caches npm packages and its runtimes in three R2 buckets that every instance in the account shares:
+`nimbus-npm-cache`, `nimbus-npm-packument-cache` and `nimbus-runtime-cache-public`. A new account creates them once
+(`wrangler r2 bucket create <name>`) and publishes the runtimes with `CLOUDFLARE_ACCOUNT_ID=<id> pnpm nimbus:runtimes`,
+which prints the catalog's digest: set it as `NIMBUS_RUNTIME_CATALOG_SHA256` in `wrangler.jsonc`. Do the same when a
+Nimbus release ships new runtimes; Dependabot proposes each release as a weekly pull request. Another instance, for
+another repository, is the same deploy under its own Worker name and `GITHUB_REPO`, with its own Nimbus.
 
 Then put Cloudflare Access in front of the agent Worker:
 
