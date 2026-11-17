@@ -32,6 +32,43 @@ describe("command guard", () => {
     expect(checkCommand(command)).toEqual({ ok: false, reason });
   });
 
+  // The harness owns the item's pull request: the e2e worker opened its own with the first command.
+  it.each([
+    "cd /workspace/repo && gh pr view 28 --json headRefName && gh pr create --draft --base main --head superagent/26.3 --title 'fix: calc.Sum' --body 'x'",
+    "gh pr edit 28 --body 'Fixed Sum'",
+    "gh pr close 28",
+    "gh pr reopen 28",
+    "gh pr merge 28 --squash",
+    "gh pr ready 28",
+    "GH_PAGER= gh pr create --fill",
+    "gh api repos/acme/widgets/pulls -f title=x -f head=superagent/7.2 -f base=main",
+    "gh api -X PATCH repos/acme/widgets/pulls/28 -f body=x",
+    "gh api --method=PATCH /repos/acme/widgets/pulls/28 -f state=closed",
+    "gh api -XPUT repos/acme/widgets/pulls/28/merge",
+    "gh api graphql -f query='mutation { closePullRequest(input: {pullRequestId: \"PR_1\"}) { clientMutationId } }'",
+    'gh api graphql -F query=\'mutation { createPullRequest(input: {repositoryId: "R", baseRefName: "main", headRefName: "b", title: "t"}) { clientMutationId } }\'',
+  ])("blocks a change to a pull request: %s", (command) => {
+    expect(checkCommand(command)).toEqual({
+      ok: false,
+      reason: "the harness owns the pull request: push your branch instead",
+    });
+  });
+
+  it.each([
+    "gh pr view 28 --json body",
+    "gh pr comment 31 --body-file notes.md --attach before.png",
+    "gh pr checks 28",
+    "gh pr diff 28",
+    "gh api repos/acme/widgets/pulls/28",
+    "gh api repos/acme/widgets/pulls/28/comments",
+    "gh api -X GET repos/acme/widgets/pulls -f state=open",
+    'gh api graphql -f query=\'{ repository(owner: "acme", name: "widgets") { pullRequest(number: 1) { title } } }\'',
+    "rg 'gh pr create' src",
+    "grep -rn createPullRequest src",
+  ])("allows %s", (command) => {
+    expect(checkCommand(command)).toEqual({ ok: true });
+  });
+
   it.each([
     "npm test",
     "git add -A && git commit -m 'fix: handle empty input'",

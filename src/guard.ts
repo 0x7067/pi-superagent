@@ -42,10 +42,62 @@ function forcePush(command: string): boolean {
   return false;
 }
 
+/** Words that may stand before a command without being it: variable assignments and command wrappers. */
+const PREFIX_WORDS = new Set(["env", "command", "exec", "time", "nohup"]);
+
+/** The words of each simple command in a command line, quotes removed, from the command's own name on. */
+function commands(command: string): string[][] {
+  return command.split(/&&|\|\||[;|\n]/).map((segment) => {
+    const words = segment
+      .split(/\s+/)
+      .filter((word) => word !== "")
+      .map(unquote);
+    let start = 0;
+    while (start < words.length && (PREFIX_WORDS.has(words[start]!) || /^\w+=/.test(words[start]!)))
+      start++;
+    return words.slice(start);
+  });
+}
+
+/** `gh pr` subcommands that open, change or close a pull request. */
+const PULL_WRITES = new Set(["create", "new", "edit", "close", "reopen", "merge", "ready"]);
+/** A REST path to pull requests, one pull request, or its merge. */
+const PULL_PATH = /(^|\/)pulls(\/\d+(\/merge)?)?\/?(\?|$)/;
+/** GraphQL mutations that open, change or close a pull request. */
+const PULL_MUTATION =
+  /\b(createPullRequest|updatePullRequest|closePullRequest|reopenPullRequest|mergePullRequest|markPullRequestReadyForReview|convertPullRequestToDraft|enablePullRequestAutoMerge)\b/;
+/** `gh api` options that send fields, which make its default method POST. */
+const API_FIELDS = /^(-[fF]|--field|--raw-field|--input)(=|$)/;
+
+/**
+ * Whether the command opens, edits, closes, reopens, merges or readies a pull request through gh, its REST API or its
+ * GraphQL API. The harness owns the item's pull request; reading one, or commenting on it, stays allowed.
+ */
+function changesPullRequest(command: string): boolean {
+  return commands(command).some((words) => {
+    if (words[0] === undefined || !/(^|\/)gh$/.test(words[0])) return false;
+    if (words[1] === "pr") return PULL_WRITES.has(words[2] ?? "");
+    if (words[1] !== "api") return false;
+    const rest = words.slice(2);
+    if (rest.includes("graphql")) return PULL_MUTATION.test(rest.join(" "));
+    if (!rest.some((word) => PULL_PATH.test(word))) return false;
+    const flag = rest.findIndex((word) => /^(-X|--method)(=|$)/.test(word) || /^-X\w/.test(word));
+    if (flag === -1) return rest.some((word) => API_FIELDS.test(word));
+    const given = rest[flag]!;
+    const method = /^(-X|--method)$/.test(given)
+      ? rest[flag + 1]
+      : given.replace(/^(-X|--method=)/, "");
+    return (method ?? "").toUpperCase() !== "GET";
+  });
+}
+
 export type CommandCheck = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
 export function checkCommand(command: string): CommandCheck {
   if (forcePush(command)) return { ok: false, reason: "force or delete push" };
+  if (changesPullRequest(command)) {
+    return { ok: false, reason: "the harness owns the pull request: push your branch instead" };
+  }
   for (const [pattern, reason] of DENY) {
     if (pattern.test(command)) return { ok: false, reason };
   }

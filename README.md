@@ -150,10 +150,13 @@ starting or passing on work from it, subscribes the item again.
 
 ### Handing back
 
-A worker decides every person's message on its item's threads. A request beyond the item, or for other work, it
-hands back with `work_item_handback` and a one-sentence reason, without acknowledging it, as DeepSeek's
-`orchestrator_trigger_handback`. A message the worker already acknowledged, and the request that opened the item,
-stay the item's. The turn then posts nothing, and the item goes back to where it stood.
+A worker decides every person's message on its item's threads, first, before it acknowledges it. A request beyond
+the item, or for other work, it hands back with `work_item_handback` and a one-sentence reason, without acknowledging
+it, as DeepSeek's `orchestrator_trigger_handback`; so is a message that reports a problem beyond the item, even one
+that asks nothing of its pull request. Its prompt gives an example: while the item fixes a greeting, "separately, the
+calculator's sum subtracts; please fix that in its own pull request" is handed back. A message the worker already
+acknowledged, and the request that opened the item, stay the item's. The turn then posts nothing, and the item goes
+back to where it stood.
 
 The main agent receives the message with its id (`h1`, `h2`, …), the reason, who wrote it and where, and decides
 it as DeepSeek's router does. It can start it as new work (`work_item_start` with `handback`), pass it to another
@@ -177,7 +180,10 @@ opens under "Needs you" and no worker starts.
 
 A work item's worker pushes its own branch with `git` and uses `gh`, signed in as the agent's account, as in
 dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request once the branch is on
-GitHub. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent then posts that one
+GitHub. The pull request is the harness's: the guard refuses `gh pr create`, `edit`, `close`, `reopen`, `merge` and
+`ready` and their REST and GraphQL equivalents, and the harness takes the work from the tip of the item's branch,
+so commits elsewhere never reach the pull request or its description: the turn stops with a message saying so. A
+worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent then posts that one
 message and holds: failing checks and bot reviews are recorded but not delivered until a person writes again, and
 any person's message lifts that hold. Transient model failures are retried by the harness (three times, growing
 backoff) without a word on GitHub.
