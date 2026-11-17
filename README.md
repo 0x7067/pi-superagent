@@ -294,7 +294,9 @@ AGENT_URL=$(pnpm exec portless get pi-superagent) pnpm app:build   # the web app
 ```
 
 A worktree that treehouse or Claude Code creates copies `.dev.vars` from the main checkout (`.worktreeinclude`), so
-the main checkout's copy is the one to keep current.
+the main checkout's copy is the one to keep current. The manifest selects only the root file; build output stays in
+its own checkout. When adopting seeding in a pool that already has manually copied `.dev.vars` files, preserve those
+files outside idle slots before acquiring them: Treehouse refuses to overwrite files outside its seed inventory.
 
 `pnpm dev` runs through [portless](https://portless.sh), so the Worker keeps one address across restarts:
 `http://pi-superagent.localhost:1355`, or `http://<branch>.pi-superagent.localhost:1355` in a linked git worktree,
