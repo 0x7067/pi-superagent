@@ -1339,9 +1339,13 @@ function settleCredit(
     ...crediting.credits.map((credit) => ({ ...credit, rewrote })),
   ];
   creditedOrDropped(item, crediting.credits);
-  // "An approval of a commit also covers its rewritten copy, which has the same tree": so does its proof.
-  if (item.pushedSha === crediting.old) item.pushedSha = to;
-  if (item.unproven?.sha === crediting.old) item.unproven.sha = to;
+  // "An approval of a commit also covers its rewritten copy, which has the same tree": so does its proof. The copy
+  // takes the place of the head it leased, which can hold a person's commits on top of the agent's last push: it is on
+  // GitHub, and the pull request keeps the proof and readiness it had, so the turn's publish finds no new work in it.
+  if (item.unproven !== undefined && [item.pushedSha, crediting.old].includes(item.unproven.sha)) {
+    item.unproven.sha = to;
+  }
+  item.pushedSha = to;
 }
 
 /** Records what the proof of a pushed commit lacks; a commit proven in full clears the record. */
@@ -1497,7 +1501,11 @@ type RunState =
   | { phase: "prepare"; job: Job }
   /** `resumed` is set when the item resumed after it ended: its sandbox is new. */
   | { phase: "run"; job: Job; resumed?: Resumed }
-  | { phase: "publish"; job: Job; summary: string }
+  /**
+   * `credited` is the rewritten head the turn's reviewer credit pushed, when it did: it carries the proof of the head it
+   * copies, so it is no new work.
+   */
+  | { phase: "publish"; job: Job; summary: string; credited?: string }
   | { phase: "evidence"; job: Job; summary: string; updated: boolean; head: string }
   | {
       phase: "checks";
@@ -2724,12 +2732,20 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               asked: true,
             };
           }
-          return { phase: "publish", job, summary };
+          return {
+            phase: "publish",
+            job,
+            summary,
+            ...(rewritten === undefined ? {} : { credited: rewritten }),
+          };
         }
       },
 
       publish: async (task, runtime, context) => {
-        const { job, summary } = task.state.checkpoint as Extract<RunState, { phase: "publish" }>;
+        const { job, summary, credited } = task.state.checkpoint as Extract<
+          RunState,
+          { phase: "publish" }
+        >;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
         // After a merge the work is on the new branch, from its own base, with no pull request yet.
@@ -2751,8 +2767,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const cwd = `${box.root}/${REPO_DIR}`;
           head = (await must(box, "git rev-parse HEAD", { cwd })).trim();
           // An automated review whose findings were all declined changes nothing: the pull request goes on as it was,
-          // with the proof its commit already has. The assessment's own verdict says nothing about that commit.
-          if (head === pushedSha && job.review === true) {
+          // with the proof its commit already has. The assessment's own verdict says nothing about that commit. Nor
+          // does a reviewer's credit, whose rewritten head has the tree of the head it copies and that head's proof:
+          // the turn asks for no new proof unless the worker committed on top of it.
+          if (head === pushedSha && (job.review === true || head === credited)) {
             const missing = item.unproven?.sha === head ? item.unproven.missing : undefined;
             await runtime.commit(async (tx) => {
               noteSettled((await tx.doc(WorkItems)).items[keyOf(task.input)]);

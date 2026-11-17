@@ -6604,6 +6604,7 @@ describe("credit for people who review a work item's pull request", () => {
         local = [...github];
         return ok();
       }
+      if (call.command === "git rev-parse HEAD") return ok(`${local.at(-1)!.sha}\n`);
       if (call.command === "git rev-parse HEAD^{tree}") return ok(`${local.at(-1)!.tree}\n`);
       if (call.command === "git rev-list --count HEAD ^origin/main") return ok(`${local.length}\n`);
       const filter = /git filter-branch -f --msg-filter '(.+)' \$base\.\.HEAD$/.exec(call.command);
@@ -6708,6 +6709,101 @@ describe("credit for people who review a work item's pull request", () => {
       expect((await item(harness))!.credits).toHaveLength(1);
       expect(prompts.at(-1)).not.toContain("Credit alice");
       expect(prompts.at(-1)).toContain(`git commit --trailer "${trailer}"`);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  const EVIDENCE_ASK = "Put the proof of your change on it now.";
+
+  /** A Linux work item, whose worker attaches evidence for every head it pushes, proven and ready on GitHub. */
+  async function provenLinuxItem(prompts: string[]) {
+    const w = world();
+    w.github.users.set("alice", { id: 11, name: "Alice Liddell" });
+    w.sandboxes.onGit = (operation, sandboxId) => {
+      if (operation === "clone")
+        w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
+    };
+    const opened = await open(worker(prompts), w);
+    await opened.dispatch(trigger(), config("sandbox: linux"));
+    await settle(opened.harness);
+    expect(await item(opened.harness)).toMatchObject({ status: "done", prReady: true });
+    expect(prompts[1]).toContain(EVIDENCE_ASK);
+    return { w, ...opened };
+  }
+
+  /** Records `head` as the commit the agent pushed, the one GitHub's branch holds, and what its proof lacks. */
+  const pushedAs = (harness: Harness, head: string, unproven?: string) =>
+    harness.commit(async (tx) => {
+      const current = (await tx.doc(WorkItems)).items["7"]!;
+      current.pushedSha = head;
+      if (unproven !== undefined) current.unproven = { sha: head, missing: unproven };
+    }, context);
+
+  it("keeps the proof and readiness of a head whose credit rewrite has the same tree, with no new evidence turn", async () => {
+    const prompts: string[] = [];
+    const { w, harness, githubEvent } = await provenLinuxItem(prompts);
+    try {
+      // The agent pushed A, then a person pushed B on top of the ready pull request and approved it.
+      remote(w, "superagent/7", [commit(1, "fix: typo")], {
+        pushedAfter: commit(2, "docs: note", "dave"),
+      });
+      await pushedAs(harness, sha(1));
+      const pushes = w.sandboxes.gitCalls.length;
+
+      await githubEvent(review({ body: "Looks good to me, thanks." }));
+      await settle(harness);
+      const branch = w.github.commits.get("superagent/7")!;
+      expect(branch[1]).toMatchObject({ tree: "tree2", message: `docs: note\n${trailer}` });
+      // "An approval of a commit also covers its rewritten copy, which has the same tree": so does its proof.
+      expect(prompts.filter((text) => text.includes(EVIDENCE_ASK))).toHaveLength(1);
+      expect(prompts.at(-1)).toContain("Credit alice");
+      expect(w.sandboxes.gitCalls).toHaveLength(pushes);
+      const record = (await item(harness))!;
+      expect(record).toMatchObject({ status: "done", prReady: true, pushedSha: branch[1]!.sha });
+      expect(record.unproven).toBeUndefined();
+      expect(w.github.drafts.has(1)).toBe(false);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("carries what a head's proof lacks to its same-tree credit rewrite", async () => {
+    const prompts: string[] = [];
+    const { w, harness, githubEvent } = await provenLinuxItem(prompts);
+    try {
+      remote(w, "superagent/7", [commit(1, "fix: typo")]);
+      await pushedAs(harness, sha(1), "no Before capture");
+
+      await githubEvent(review());
+      await settle(harness);
+      const head = w.github.commits.get("superagent/7")![0]!.sha;
+      expect(prompts.filter((text) => text.includes(EVIDENCE_ASK))).toHaveLength(1);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        pushedSha: head,
+        unproven: { sha: head, missing: "no Before capture" },
+      });
+      // The pull request goes back to a draft for its missing proof, not for a question.
+      expect(w.github.drafts.has(1)).toBe(true);
+      expect(w.github.visible(1).at(-1)).toContain("Missing: no Before capture");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("asks for fresh proof of a rewrite whose tree differs from the head it copies", async () => {
+    const prompts: string[] = [];
+    const { w, harness, githubEvent } = await provenLinuxItem(prompts);
+    try {
+      remote(w, "superagent/7", [commit(1, "fix: typo")], { lossy: true });
+      await pushedAs(harness, sha(1));
+
+      await githubEvent(review());
+      await settle(harness);
+      expect((await item(harness))!.credits).toBeUndefined();
+      expect(prompts.filter((text) => text.includes(EVIDENCE_ASK))).toHaveLength(2);
+      expect((await item(harness))!.pushedSha).not.toBe(sha(1));
     } finally {
       await harness.close(context);
     }

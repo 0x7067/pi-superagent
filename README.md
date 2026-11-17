@@ -125,7 +125,8 @@ credited on it once, as DeepSeek's workers credit reviewers. In the worker's nex
 `Co-authored-by: <name> <id+login@users.noreply.github.com>` trailer per person credited so far, changing only commit
 messages, and the worker pushes the branch leased against the exact head it was given; a rejected push stops it with
 `BLOCKED`. Commits it adds later carry the same trailers. The work item records who was credited and the commits the
-rewrite replaced. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
+rewrite replaced. The rewritten head has the old head's tree, so it keeps that head's proof and readiness: the turn
+attaches no new evidence unless the worker commits on top of it. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
 reviewer is recorded as uncredited.
 
 People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request itself
