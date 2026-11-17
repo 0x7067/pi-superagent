@@ -21,6 +21,7 @@ import {
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
 import { guardExtension } from "./guard.ts";
+import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { settledOrWait } from "./settle.ts";
@@ -203,12 +204,38 @@ export const THINKING_LEVEL = "high" as const;
 
 export const BACKGROUND = { ownership: { kind: "conversation" }, background: true } as const;
 
+/**
+ * `bash` that outlives a restart of the session. Its commands run on in the sandbox, keyed by the call, and the call is
+ * run again after a restart (`replay: "safe"`): it waits for the command it started, and reads its result, instead of
+ * starting it twice. A call cut off `restartLimit` times in a row (five) ends with an interruption; its command still
+ * runs to its end in the sandbox.
+ */
+function restartSafeBash(): ReturnType<typeof createBashTool> {
+  const bash = createBashTool();
+  return {
+    ...bash,
+    replay: "safe",
+    execute: (args, api, context) =>
+      bash.execute(
+        args,
+        {
+          ...api,
+          env:
+            api.env instanceof SandboxExecutionEnv
+              ? api.env.forCall(`${api.conversationId}-${api.callId}`)
+              : api.env,
+        },
+        context,
+      ),
+  };
+}
+
 /** The tools an unattended worker runs in its sandbox. */
 export const codingTools: readonly ToolRegistration[] = [
   createReadTool(),
   createWriteTool(),
   createEditTool(),
-  createBashTool(),
+  restartSafeBash(),
 ];
 export const codingExtension = defineExtension({ name: "coding", tools: [...codingTools] });
 

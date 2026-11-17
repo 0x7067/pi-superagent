@@ -79,7 +79,9 @@ settings page's “Save changes” button to “Save”." The harness posts it o
 written: on the issue or pull request, in the line comment's review thread, or in the Slack thread. A post that
 fails is retried in the background until it goes through; one still pending when the result is due is posted just
 before it. Bots, failing checks, failed runs and triage get none, and neither does the chat, where the main agent
-confirms a request itself. A quick question is answered directly instead.
+confirms a request itself. A quick question is answered directly instead: a turn that changes nothing and asks
+nothing posts the worker's outcome sentence as the answer, where the person wrote, and the item goes back to where it
+stood, a person's hold included, as DeepSeek's report with `reply_to_trigger_id`.
 
 ### One question at a time
 
@@ -93,15 +95,20 @@ message and where it was written, and refuses an id it does not know. A question
 the main conversation, which asks it there. Delivery is retried like an acknowledgement's, and comes after the
 acknowledgement of the same request. The same question again changes nothing, and a different one replaces it. A
 turn that ends with the question open posts nothing else and opens no pull request: the item waits for the answer.
-The answer reaches the worker as a follow-up that names the open question, and the worker clears it with
-`work_item_ask` and no question once answered or no longer needed; a ready result clears it too. `BLOCKED` stays
+The decision is the person's: meanwhile the worker continues only work that is unambiguous and authorized. The
+answer reaches it as a follow-up that names the open question, and it clears the question explicitly with
+`work_item_ask` and no question once answered or no longer needed, as DeepSeek's `human_action: null`; a ready result
+clears it too. `BLOCKED` stays
 for when no work can go on until a person acts.
 
 ### Nothing unproven
 
 A pull request opens as a draft. The work item then waits for the checks of its head commit, asleep between looks:
 green marks it ready for review and only then tells the person; red sends the failure back to the worker. A
-repository with no checks is ready after 90 seconds without one.
+repository with no checks is ready after 90 seconds without one. A person's message or a bot's review comes before
+the checks: when it asks for nothing, or only asks something the worker answers, the verification goes on where it
+stopped, and otherwise the request it interrupted gets its result with the next result that finds the pull request
+ready, just before that one.
 
 A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
 missing>`. It reads the repository's `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it
@@ -125,7 +132,8 @@ credited on it once, as DeepSeek's workers credit reviewers. In the worker's nex
 `Co-authored-by: <name> <id+login@users.noreply.github.com>` trailer per person credited so far, changing only commit
 messages, and the worker pushes the branch leased against the exact head it was given; a rejected push stops it with
 `BLOCKED`. Commits it adds later carry the same trailers. The work item records who was credited and the commits the
-rewrite replaced. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
+rewrite replaced. The rewritten head has the old head's tree, so it keeps that head's proof and readiness: the turn
+attaches no new evidence unless the worker commits on top of it. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
 reviewer is recorded as uncredited.
 
 People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request itself
@@ -164,10 +172,13 @@ starting or passing on work from it, subscribes the item again.
 
 ### Handing back
 
-A worker decides every person's message on its item's threads. A request beyond the item, or for other work, it
-hands back with `work_item_handback` and a one-sentence reason, without acknowledging it, as DeepSeek's
-`orchestrator_trigger_handback`. A message the worker already acknowledged, and the request that opened the item,
-stay the item's. The turn then posts nothing, and the item goes back to where it stood.
+A worker decides every person's message on its item's threads, first, before it acknowledges it. A request beyond
+the item, or for other work, it hands back with `work_item_handback` and a one-sentence reason, without acknowledging
+it, as DeepSeek's `orchestrator_trigger_handback`; so is a message that reports a problem beyond the item, even one
+that asks nothing of its pull request. Its prompt gives an example: while the item fixes a greeting, "separately, the
+calculator's sum subtracts; please fix that in its own pull request" is handed back. A message the worker already
+acknowledged, and the request that opened the item, stay the item's. The turn then posts nothing, and the item goes
+back to where it stood.
 
 The main agent receives the message with its id (`h1`, `h2`, …), the reason, who wrote it and where, and decides
 it as DeepSeek's router does. It can start it as new work (`work_item_start` with `handback`), pass it to another
@@ -191,7 +202,14 @@ opens under "Needs you" and no worker starts.
 
 A work item's worker pushes its own branch with `git` and uses `gh`, signed in as the agent's account, as in
 dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request once the branch is on
-GitHub. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent then posts that one
+GitHub. A worker may open or adopt a pull request itself, as DeepSeek's do; it reports the actual number with its
+result (`PULL REQUEST: #<number>`), as their report's `pr_number`, and the harness binds that pull request to the item
+once GitHub shows it open on a branch of the repository: it becomes the item's pull request, its thread one the item
+subscribes to, and its branch the item's, which the harness publishes, verifies and answers on. An unreported one is
+found by the branch the worker's checkout stands on, as DeepSeek's host recovers a missing association. The harness
+always takes the work from the tip of the item's branch, never from wherever the checkout stands, so commits on
+another branch with no pull request never reach the item's pull request or its description: the turn stops with a
+message saying so. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent then posts that one
 message and holds: failing checks and bot reviews are recorded but not delivered until a person writes again, and
 any person's message lifts that hold. Transient model failures are retried by the harness (three times, growing
 backoff) without a word on GitHub.
@@ -223,12 +241,31 @@ shows each hold. The web app's row says who asked to wait ("On hold for ada"), a
 what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
 workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
 
+### The session watches its own work
+
+Every five minutes, while anything is alive, the session looks at what it runs — queued and running work items with
+their pending requests, the run of each, subagents, a scheduled instruction waiting for its time — and acts quietly.
+An item whose run ended without finishing it gets the run the work item gives it anyway: a new run when a request
+still waits, and otherwise the state it rested in, with one sentence to the main conversation when it is left waiting
+for a person. A worker whose turn has shown nothing new for twenty minutes is asked where it stands, once per
+unchanged piece of work, and a person hears of it once when it has gone on for an hour. A subagent nothing runs any
+more is reported once, since it will never report itself. An item on hold is left alone.
+
+Every judgement comes from state the session already stores — the work item, the live tasks, and the request and
+instant a run writes on the item as it takes it and passes each step — so a restart changes nothing and a repeated
+look costs nothing; each report and each nudge is delivered once under a request id built from that instant. A
+healthy session is never mentioned. The cadence is kept in storage and armed on the session's one alarm, so a
+reopened instance looks when the alarm it left says rather than an interval later, and a session with nothing alive
+keeps no look at all. It is a default, not a setting: a team that wants none removes the `#watchSession` and
+`#lookAround` calls from [`src/session.ts`](src/session.ts), which nothing else depends on.
+
 ## Starting work
 
 - **On GitHub.** A signed `issue_comment` webhook reaches the session of the served repository, and the repo's own
   `.pi/superagent.yml` (allow list, label rules) decides whether the comment opens work. The worker replies with
-  the pull request's link, or with one question when it commits nothing. A teammate with write access who mentions
-  the agent without being on the allow list is told once why nothing happened; anyone else gets nothing.
+  the pull request's link, or with its answer when the comment only asked something. A teammate with write access
+  who mentions the agent without being on the allow list is told once why nothing happened; anyone else gets
+  nothing.
 - **From triage.** With `triage: true`, each new issue is assessed once by a conversation with no tools: could the
   agent resolve it alone with one small pull request? A yes is recorded as a proposal with a one-sentence plan and
   shown under "Needs you" in the web UI. Nothing starts and nothing is written on GitHub; a person starts one with
@@ -257,7 +294,9 @@ AGENT_URL=$(pnpm exec portless get pi-superagent) pnpm app:build   # the web app
 ```
 
 A worktree that treehouse or Claude Code creates copies `.dev.vars` from the main checkout (`.worktreeinclude`), so
-the main checkout's copy is the one to keep current.
+the main checkout's copy is the one to keep current. The manifest selects only the root file; build output stays in
+its own checkout. When adopting seeding in a pool that already has manually copied `.dev.vars` files, preserve those
+files outside idle slots before acquiring them: Treehouse refuses to overwrite files outside its seed inventory.
 
 `pnpm dev` runs through [portless](https://portless.sh), so the Worker keeps one address across restarts:
 `http://pi-superagent.localhost:1355`, or `http://<branch>.pi-superagent.localhost:1355` in a linked git worktree,
@@ -511,6 +550,7 @@ records no person.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
+- [`src/monitor.ts`](src/monitor.ts): the session's regular look at its own work: what counts as stalled, what it does about it, and when it looks again.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
 - [`src/fetch.ts`](src/fetch.ts): the `fetch_url` tool: one public URL over HTTPS, read as data, never acted on.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
