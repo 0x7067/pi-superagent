@@ -162,16 +162,53 @@ function sourceOf(item: WorkItem): QuestionTarget {
 }
 
 /**
- * Where the worker's question goes while it is on `job`: where the person who wrote it did, and otherwise where the
- * item's request was made. A bot, a check or a rule raised nothing a person must answer where they wrote.
+ * Where the person who wrote `job` did: where they read an acknowledgement, or the chat. A bot, a check or a rule
+ * wrote nothing a person must answer where it was written.
  */
-function questionTarget(item: WorkItem, job: Job): QuestionTarget {
+function personTarget(item: WorkItem, job: Job): QuestionTarget | undefined {
   const person = ackTarget(item, job);
   if (person !== undefined) return person;
-  if (job.grant?.source === "chat" && job.auto !== true && job.bot !== true)
+  if (job.grant?.source === "chat" && job.auto !== true && job.bot !== true) {
     return { kind: "chat" };
-  return sourceOf(item);
+  }
+  return undefined;
 }
+
+/**
+ * A person's message this item received, which the worker's question can be for, as DeepSeek's
+ * `question_for_trigger_id`: `id` is what the worker's prompts name it by, `to` is where its person wrote.
+ */
+export type PersonMessage = { id: string; key: string; author: string; to: QuestionTarget };
+
+/** People's messages an item keeps: the first, which is usually the request, and the newest. */
+const MAX_PERSON_MESSAGES = 20;
+
+/** Records the person's message the worker is now on, once, under the next id. */
+function recordMessage(item: WorkItem, job: Job, to: QuestionTarget): void {
+  const messages = item.messages ?? [];
+  const key = jobKey(job);
+  if (messages.some((message) => message.key === key)) return;
+  const last = Number(messages.at(-1)?.id.slice(1) ?? 0);
+  messages.push({ id: `m${last + 1}`, key, author: job.author, to });
+  item.messages =
+    messages.length > MAX_PERSON_MESSAGES
+      ? [messages[0]!, ...messages.slice(-(MAX_PERSON_MESSAGES - 1))]
+      : messages;
+}
+
+/** Whether two questions go to the same place. */
+const sameTarget = (left: QuestionTarget, right: QuestionTarget): boolean =>
+  JSON.stringify(left) === JSON.stringify(right);
+
+/** Where a message was written, as the worker reads it. */
+const placeWords = (to: QuestionTarget): string =>
+  to.kind === "comment"
+    ? `on #${to.on}`
+    : to.kind === "review"
+      ? `in a review thread of #${to.pull}`
+      : to.kind === "slack"
+        ? "on Slack"
+        : "in the chat";
 
 /** A piece of the agent's work: one conversation, one sandbox, one branch, at most one pull request. */
 export type WorkItem = {
@@ -241,8 +278,13 @@ export type WorkItem = {
    * acknowledgement goes. Set when the request is taken, cleared once it is acknowledged or the worker's turn ends.
    */
   owedAck?: OwedAck;
-  /** Where a question the worker asks goes, for the request it is on. Set when the request is taken. */
+  /**
+   * Where a question the worker asks goes by default, for the request it is on: where its person wrote, or where the
+   * item's request was made. Set when the request is taken.
+   */
   askAt?: QuestionTarget;
+  /** People's messages this item received, by the ids the worker's question can name. */
+  messages?: PersonMessage[];
   /** The worker's open question: posted once, and cleared by the worker or by a ready result. */
   question?: OpenQuestion;
   /** Questions the worker has asked on this item, which numbers the next one. */
@@ -564,7 +606,21 @@ const ASK_TOOL = "work_item_ask";
 /** The most words a question may have: a message to a person stays under 100 words. */
 const QUESTION_MAX_WORDS = 100;
 /** How the worker asks for a person's decision and keeps working, as DeepSeek's workers do. */
-const ASK_RULE = `When a concrete decision only a person can make holds up part of the work, call ${ASK_TOOL} with one concrete question and go on with the work that is unambiguous and authorized. The harness posts it where the person who raised the point wrote, or else where the request was made, so never leave the question only in your summary, on GitHub or in this conversation and wait. Write it in the request's language, under ${QUESTION_MAX_WORDS} words, without file paths, library names or implementation details. Never ask permission for authorized work, a routine implementation preference or a decision already asked. The same question again changes nothing; a different one replaces it. The question stays open until you call ${ASK_TOOL} without one, once its answer has reached you or you no longer need it; later progress alone does not settle it. A turn that ends with it open waits for the answer and posts nothing else. Use BLOCKED only when no work can go on until a person acts.`;
+const ASK_RULE = `When a concrete decision only a person can make holds up part of the work, call ${ASK_TOOL} with one concrete question and go on with the work that is unambiguous and authorized. The harness posts it where the person whose message you are on wrote, or else where the request was made; when the decision belongs to the person of an earlier message, such as the original request, pass that message's id as for_message so it is asked where they wrote. Never leave the question only in your summary, on GitHub or in this conversation and wait. Write it in the request's language, under ${QUESTION_MAX_WORDS} words, without file paths, library names or implementation details. Never ask permission for authorized work, a routine implementation preference or a decision already asked. The same question again changes nothing; a different one replaces it. The question stays open until you call ${ASK_TOOL} without one, once its answer has reached you or you no longer need it; later progress alone does not settle it. A turn that ends with it open waits for the answer and posts nothing else. Use BLOCKED only when no work can go on until a person acts.`;
+/** The people's messages a question can be for, when there is one besides the message the worker is on. */
+const messagesLine = (item: WorkItem, job: Job): string => {
+  const messages = item.messages ?? [];
+  const current = jobKey(job);
+  if (!messages.some((message) => message.key !== current)) return "";
+  const listed = messages
+    .map(
+      (message) =>
+        `${message.id} (${message.author} ${placeWords(message.to)}${message.key === current ? ", this message" : ""})`,
+    )
+    .join(", ");
+  return `People's messages on this work item, for ${ASK_TOOL}'s for_message: ${listed}.`;
+};
+
 /** What the worker is reminded of while its question is open. */
 const openQuestionLine = (item: WorkItem): string =>
   item.question === undefined
@@ -870,6 +926,7 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     "",
     job.request,
     "",
+    ...(messagesLine(item, job) === "" ? [] : [messagesLine(item, job)]),
     `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE}`,
   ].join("\n");
 
@@ -1244,27 +1301,37 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   /**
    * DeepSeek's `human_action` with `question_for_trigger_id`: the worker asks a person one concrete question and goes on
    * with the work that is unambiguous and authorized. The harness records it on the item and posts it once where the
-   * person on whose message the worker is wrote, else where the item's request was made, retrying until it is posted.
-   * The same question again changes nothing, a different one replaces it, and a call without one clears it.
+   * person of the message it names wrote: by default the message the worker is on, else where the item's request was
+   * made. It retries until the question is posted. The same question again changes nothing, a different one replaces
+   * it, and a call without one clears it.
    */
   const askTool: ToolRegistration = {
     name: ASK_TOOL,
     description:
       "Ask a person one concrete question when a decision only they can make holds up part of your work, and go on " +
-      "with the work that is unambiguous and authorized. The harness posts it where the person who raised the point " +
-      "wrote, or else where the request was made. Call it without a question to clear your open question once its " +
-      "answer has reached you or you no longer need it.",
+      "with the work that is unambiguous and authorized. The harness posts it where the person of the message you are " +
+      "on wrote, or else where the request was made; name an earlier person's message with for_message to ask where " +
+      "that person wrote. Call it without a question to clear your open question once its answer has reached you or " +
+      "you no longer need it.",
     parameters: obj({
       question: opt(
         str({
           description: `One concrete question, under ${QUESTION_MAX_WORDS} words, in the request's language. Leave it out to clear your open question.`,
         }),
       ),
+      for_message: opt(
+        str({
+          description:
+            "The id of the person's message the decision belongs to, such as m1, as your prompt lists them. Leave it out for the message you are on.",
+        }),
+      ),
     }),
     // A rerun finds the question its first run recorded, or the question already cleared.
     replay: "safe",
     execute: async (args, api, context) => {
-      const asked = ((args as { question?: string }).question ?? "").trim();
+      const given = args as { question?: string; for_message?: string };
+      const asked = (given.question ?? "").trim();
+      const forMessage = (given.for_message ?? "").trim();
       const words = asked.split(/\s+/).filter((word) => word !== "").length;
       if (words > QUESTION_MAX_WORDS) {
         throw new Error(`the question has ${words} words: ask it in under ${QUESTION_MAX_WORDS}`);
@@ -1275,35 +1342,50 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           (candidate) => items[candidate]!.conversationId === api.conversationId,
         );
         const item = key === undefined ? undefined : items[key]!;
-        if (key === undefined || item === undefined || item.status === "closed") return "none";
-        if (asked === "") {
-          if (item.question === undefined) return "no question";
-          delete item.question;
-          return "cleared";
+        if (key === undefined || item === undefined || item.status === "closed") {
+          return { kind: "none" } as const;
         }
-        if (item.question?.text === asked) return "same";
+        if (asked === "") {
+          if (item.question === undefined) return { kind: "no question" } as const;
+          delete item.question;
+          return { kind: "cleared" } as const;
+        }
+        let to = item.askAt ?? sourceOf(item);
+        if (forMessage !== "") {
+          const message = item.messages?.find((candidate) => candidate.id === forMessage);
+          if (message === undefined) {
+            return { kind: "unknown", known: (item.messages ?? []).map(({ id }) => id) } as const;
+          }
+          to = message.to;
+        }
+        if (item.question?.text === asked && sameTarget(item.question.to, to)) {
+          return { kind: "same" } as const;
+        }
         item.asked = (item.asked ?? 0) + 1;
-        const question: OpenQuestion = {
-          key: `${key}.${item.asked}`,
-          text: asked,
-          to: item.askAt ?? sourceOf(item),
-        };
+        const question: OpenQuestion = { key: `${key}.${item.asked}`, text: asked, to };
         question.by = await tx.createTask(
           QuestionDelivery,
           { item: key, question: question.key },
           { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
         );
         item.question = question;
-        return "queued";
+        return { kind: "queued" } as const;
       }, context);
+      if (outcome.kind === "unknown") {
+        throw new Error(
+          outcome.known.length === 0
+            ? `no person's message "${forMessage}" on this work item: leave for_message out to ask where the message you are on was written`
+            : `no person's message "${forMessage}" on this work item: name one of ${outcome.known.join(", ")}, or leave for_message out for the message you are on`,
+        );
+      }
       return text(
-        outcome === "queued"
+        outcome.kind === "queued"
           ? "Accepted for delivery: the harness posts your question where it goes, and retries until it is posted. Do not post it another way. Go on with the work that is unambiguous and authorized; the question stays open until you clear it."
-          : outcome === "same"
+          : outcome.kind === "same"
             ? "This question is open already and accepted for delivery. Go on with the work."
-            : outcome === "cleared"
+            : outcome.kind === "cleared"
               ? "Your question is cleared."
-              : outcome === "no question"
+              : outcome.kind === "no question"
                 ? "You have no open question."
                 : "Nothing to ask: this work item is closed.",
       );
@@ -1343,8 +1425,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             if (to === undefined) delete item.owedAck;
             else item.owedAck = { key: jobKey(job), to };
           }
-          // A question the worker asks goes where this request's person wrote, or where the item's request was made.
-          item.askAt = questionTarget(item, job);
+          // A question the worker asks goes where this request's person wrote, or where the item's request was made;
+          // a question for an earlier person's message goes where that person wrote.
+          const person = personTarget(item, job);
+          if (person !== undefined) recordMessage(item, job, person);
+          item.askAt = person ?? sourceOf(item);
           // A worker made before a setting or a tool of today's workers gets it from its next request on.
           await configure(tx, item.conversationId, { thinkingLevel: THINKING_LEVEL, ...worker });
           return { status: "running", checkpoint: { phase: "prepare", job } };

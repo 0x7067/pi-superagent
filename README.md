@@ -61,9 +61,12 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   where the main agent confirms a request itself. A quick question is answered directly instead.
 - **Questions.** When a decision only a person can make holds up part of the work, the worker calls `work_item_ask`
   with one concrete question and goes on with what is unambiguous and authorized. The harness records the question
-  on the work item and posts it once where the person whose message raised it wrote (the issue, the pull request, the
-  line comment's review thread or the Slack thread), or, when a bot, a check or a rule raised it, where the item's
-  request was made; a question for work from the chat goes to the main conversation, which asks it there. Delivery
+  on the work item and posts it once where the person of the message the worker is on wrote (the issue, the pull
+  request, the line comment's review thread or the Slack thread), or, when a bot, a check or a rule raised it, where
+  the item's request was made, as its grant records. The worker can name an earlier person's message instead, such as
+  the original request, by the id its follow-up prompt lists (`m1`, `m2`, …); the harness records each person's
+  message and where it was written, and refuses an id it does not know. A question for work from the chat goes to the
+  main conversation, which asks it there. Delivery
   is retried like an acknowledgement's, and comes after the acknowledgement of the same request. The same question
   again changes nothing, and a different one replaces it. A turn that ends with the question open posts nothing else
   and opens no pull request: the item waits for the answer. The answer reaches the worker as a follow-up that names
