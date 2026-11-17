@@ -46,6 +46,13 @@ deploy checks itself and rolls back when its version does not answer.
   `git worktree add ../base origin/<base>`, then `pnpm install` and `pnpm app:shot` there. Label them Before and
   After and name each one's commit. After-only evidence is incomplete: when the Before cannot be taken, say so and
   leave the change unverified.
+- `pnpm app:test` and `pnpm app:shot` build the app and drive headless Chromium, so they take minutes here rather than
+  seconds: in a Linux sandbox the tests took about ten minutes and one picture about half a minute, plus about nine
+  minutes of Exact's one-time toolchain build where it is not built yet. Give both a generous budget, and run anything
+  that takes minutes in the background (`nohup pnpm app:test > /tmp/app-test.log 2>&1 &`), then poll the log with a
+  handful of short `tail`s, not a tight loop and not one `bash` call held open, since a call that overruns is killed.
+  Exit code 124 means that budget was too small, not that the change is wrong: raise it rather than reading the
+  failure as a test failure.
 - A change to `sandbox/Dockerfile` rebuilds the sandbox image on deploy, and a rollback leaves the new image in
   place. A change to a Durable Object class in `wrangler.jsonc` or `wrangler.sandboxes.jsonc` (a migration) cannot be
   rolled back. Say so in the pull request for either.
