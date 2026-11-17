@@ -7,14 +7,17 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const POLL_MS = 15_000;
 const DEADLINE_MS = 30 * 60_000;
+/** How far GitHub's timestamps of one run and the run it triggers may disagree. */
+const CLOCK_SLACK_MS = 60_000;
 const WRANGLER = "node_modules/.bin/wrangler";
 
 const sha = run("git", ["rev-parse", process.argv[2] ?? "origin/main"]);
 const deadline = Date.now() + DEADLINE_MS;
 console.log(`watching ${sha.slice(0, 12)}`);
 
-await finished("CI", "ci.yml", "push");
-await finished("deploy", "deploy.yml", "workflow_run");
+const ci = await finished("CI", "ci.yml", "push");
+// The deploy CI's latest run triggered, not one an earlier run of CI left on the same commit.
+await finished("deploy", "deploy.yml", "workflow_run", Date.parse(ci.updatedAt) - CLOCK_SLACK_MS);
 
 const live = JSON.parse(run(WRANGLER, ["deployments", "status", "--json"])).versions;
 const tags = live.map(({ version_id, percentage }) => {
@@ -29,8 +32,11 @@ if (serving === undefined) {
 }
 console.log(`live: ${serving.tag} serves ${serving.percentage}% of traffic`);
 
-/** Waits for the run of `workflow` on the commit, started by `event`, to complete; fails unless it succeeded. */
-async function finished(label, workflow, event) {
+/**
+ * Waits for the newest run of `workflow` on the commit started by `event`, and created at `since` or later, to
+ * complete; fails unless it succeeded, and returns it.
+ */
+async function finished(label, workflow, event, since = 0) {
   let last = "";
   for (;;) {
     const runs = JSON.parse(
@@ -42,9 +48,9 @@ async function finished(label, workflow, event) {
         "--commit",
         sha,
         "--json",
-        "databaseId,event,status,conclusion,url",
+        "databaseId,event,status,conclusion,url,createdAt,updatedAt",
       ]),
-    ).filter((candidate) => candidate.event === event);
+    ).filter((candidate) => candidate.event === event && Date.parse(candidate.createdAt) >= since);
     // The newest run counts: a re-run of the workflow is listed first.
     const current = runs[0];
     const state = current === undefined ? "not started" : current.status;
@@ -54,7 +60,7 @@ async function finished(label, workflow, event) {
     if (current?.status === "completed") {
       if (current.conclusion !== "success")
         fail(`${label} ended ${current.conclusion}: ${current.url}`);
-      return;
+      return current;
     }
     if (Date.now() > deadline)
       fail(`${label} still ${state} after ${DEADLINE_MS / 60_000} minutes`);
