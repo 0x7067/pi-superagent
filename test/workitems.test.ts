@@ -3183,8 +3183,11 @@ describe("GitHub work items", () => {
         wrote(w, `${CONFIG_TEXT}dryRun: true\n`);
         expect(await deliver(comment(100, words))).toBe("skipped: no mention");
 
-        wrote(w, `${CONFIG_TEXT}dryRun: true\nrules:\n  - { label: agent-ok, action: work }\n`);
-        expect(await deliver(comment(101, words))).toBe("dry-run: rule: label agent-ok");
+        wrote(
+          w,
+          `${CONFIG_TEXT}dryRun: true\ntriage: propose\nrules:\n  - { label: agent-ok, action: work }\n`,
+        );
+        expect(await deliver(comment(101, words))).toBe("assessing");
 
         // A rule added after that one ignores the label again, and the next delivery follows it.
         wrote(w, `${CONFIG_TEXT}dryRun: true\nrules:\n  - { label: agent-ok, action: ignore }\n`);
