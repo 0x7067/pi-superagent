@@ -113,16 +113,48 @@ describe("Linux sandbox", () => {
 
   it("reports a command stopped at its deadline with the timeout exit code", async () => {
     const { sandbox, state } = world();
-    state.exec = async () => ({
-      status: "cancelled",
-      exitCode: 143,
-      stdout: "partial\n",
-      stderr: "",
-    });
+    state.exec = async () => {
+      // The deadline stops the command: the whole budget passes before the call returns.
+      state.now += 1000;
+      return {
+        status: "cancelled",
+        exitCode: 143,
+        stdout: "partial\n",
+        stderr: "",
+      };
+    };
     expect(await sandbox.exec("sleep 60", { timeoutMs: 1000 })).toEqual({
       exitCode: 124,
       stdout: "partial\n",
       stderr: "command timed out after 1000ms",
+    });
+  });
+
+  it("reports a command a signal ended early with its own exit code, not as a timeout", async () => {
+    const { sandbox, state } = world();
+    state.exec = async () => {
+      // As a `pkill -f` that matches its own shell: the command dies in seconds, well inside its budget.
+      state.now += 2_750;
+      return { status: "cancelled", exitCode: 143, stdout: "", stderr: "" };
+    };
+    expect(await sandbox.exec('pkill -f "server/fixture.ts"', { timeoutMs: 1_800_000 })).toEqual({
+      exitCode: 143,
+      stdout: "",
+      stderr:
+        "command was terminated by SIGTERM (exit 143) after 2750ms, before its 1800000ms deadline",
+    });
+  });
+
+  it("names an exit code that ends a command early without a signal", async () => {
+    const { sandbox, state } = world();
+    state.exec = async () => {
+      state.now += 100;
+      return { status: "cancelled", exitCode: null, stdout: "", stderr: "" };
+    };
+    expect(await sandbox.exec("bash -c 'kill -9 $$'", { timeoutMs: 60_000 })).toEqual({
+      exitCode: 1,
+      stdout: "",
+      stderr: "command was ended early with exit code 1 after 100ms, before its 60000ms deadline",
     });
   });
 
