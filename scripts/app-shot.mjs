@@ -47,7 +47,7 @@ let status = 1;
     [
       resolve(root, "scripts/exact-build.mjs"),
       "agent",
-      // The agent's clock starts frozen: settling runs the app's start (its `after(1, …)` tasks) before the wait.
+      // The agent's clock starts frozen: settling runs what the first commit scheduled, which opens the socket.
       "clock settle",
       'clock until state live.status == "live" within 15000',
       ...ops,

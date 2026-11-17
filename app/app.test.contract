@@ -1197,6 +1197,8 @@ test "the Search tab holds the search field, a search lists the messages that co
   expect state tab == "search"
   expect text "search-heading" == "Search"
   expect tree has "search-screen"
+  // Search reads the main chat alone, and its field says so: the field is found by that label.
+  tap "Search the main chat"
   expect tree missing "hit-1-2"
   expect tree missing "search-empty"
   type "search-input" "disk"

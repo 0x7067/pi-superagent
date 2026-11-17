@@ -967,7 +967,7 @@ component App
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="search-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="search-screen"
                     header display="flex" flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
                       text "Search" role="heading" aria-level=1 flex=1 testId="search-heading"
-                      input type="search" value=searchDraft input=editSearch submit=runSearch placeholder="Search the conversations" aria-label="Search the conversations" enterkeyhint="search" autofocus=true width="100%" testId="search-input"
+                      input type="search" value=searchDraft input=editSearch submit=runSearch placeholder="Search the main chat" aria-label="Search the main chat" enterkeyhint="search" autofocus=true width="100%" testId="search-input"
                     list id="search-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if lost
                         section
