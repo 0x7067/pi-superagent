@@ -1,9 +1,11 @@
 // Follows a commit on main to production: waits for its CI run and the deploy CI triggers, then checks that
 // Cloudflare serves a version tagged with the commit. Prints a line when a run changes state and exits 0 only when
 // the commit is live. Workflows are found by file, since their display names may change.
-// Usage: node scripts/deploy-watch.mjs [commit]   (default: origin/main)
+// Usage: node scripts/deploy-watch.mjs [commit]   (default: origin/main); with PI_SUPERAGENT_TOKEN or ADMIN_TOKEN it
+// also waits until the session's own code runs the commit.
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { PRODUCTION_URL, sessionSnapshot } from "./session-status.mjs";
 
 const POLL_MS = 15_000;
 const DEADLINE_MS = 30 * 60_000;
@@ -13,6 +15,8 @@ const WRANGLER = "node_modules/.bin/wrangler";
 
 const sha = run("git", ["rev-parse", process.argv[2] ?? "origin/main"]);
 const deadline = Date.now() + DEADLINE_MS;
+/** A deferred code update reaches a working session within its max_delay, an hour at most here. */
+const sessionDeadline = Date.now() + DEADLINE_MS + 60 * 60_000;
 console.log(`watching ${sha.slice(0, 12)}`);
 
 const ci = await finished("CI", "ci.yml", "push");
@@ -31,6 +35,27 @@ if (serving === undefined) {
   );
 }
 console.log(`live: ${serving.tag} serves ${serving.percentage}% of traffic`);
+
+// The Worker serving the commit does not mean the session runs it: a deploy can leave a working Durable Object on its
+// old code for a while. With a token, wait for the session itself.
+const token = process.env.PI_SUPERAGENT_TOKEN || process.env.ADMIN_TOKEN;
+if (token === undefined || token === "") {
+  console.log("session: not checked (set PI_SUPERAGENT_TOKEN or ADMIN_TOKEN)");
+} else {
+  const base = process.env.AGENT_URL || PRODUCTION_URL;
+  let last;
+  for (;;) {
+    const version = (await sessionSnapshot(base, token)).version ?? "";
+    if (version !== last) console.log(`session: runs ${version || "an unreported version"}`);
+    last = version;
+    if (version !== "" && sha.startsWith(version)) break;
+    if (Date.now() > sessionDeadline)
+      fail(`session still runs ${version || "an unreported version"}`);
+    await sleep(POLL_MS);
+  }
+}
+// A closed WebSocket can keep Node's event loop alive.
+process.exit(0);
 
 /**
  * Waits for the newest run of `workflow` on the commit started by `event`, and created at `since` or later, to

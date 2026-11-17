@@ -9,6 +9,7 @@ import {
   explainNotAllowed,
   type Feedback,
   noteContext,
+  noteReviewer,
   placementOf,
   proposeWorkItem,
   type WorkItemDeps,
@@ -116,6 +117,8 @@ export async function handleGitHub(
         : undefined;
   if (feedback !== undefined) {
     if (own(feedback.author)) return "ignored: own comment";
+    // A person's review of a work item's pull request earns them credit on its commits, whether it asks for work or not.
+    if (event.kind === "feedback") await noteReviewer(harness, feedback, context);
     const note = {
       key: feedback.id,
       author: feedback.author,
