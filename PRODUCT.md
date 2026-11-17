@@ -65,8 +65,9 @@ One chat per repository, and what waits for a person comes first. Everything els
   that leads each waiting sentence.
 - Conversations follow, ordered by who needs the person, then what failed (paused until a person writes again), then
   what is running or queued. Finished ones fold into "Done" with a count. A row whose work item has requests its worker
-  has not picked up yet says how many after its state ("2 requests queued"): quiet, and only when there is at least one,
-  so a healthy item takes no space.
+  has not picked up yet says how many after its state, in place of the issue number so the count stays readable in the
+  narrow column ("Running · 3 requests queued"): quiet, and only when there is at least one, so a healthy item takes no
+  space.
 - A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title with the sub
   line under it, and the buttons, one filled and one plain. On a phone the sub line has its own full-width line and the
   buttons sit in a row below it, right-aligned; on a wide window title and sub stack at the left with the buttons at the
