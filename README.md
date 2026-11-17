@@ -124,8 +124,22 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   agent's account, as in dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request
   once the branch is on GitHub. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent
   then posts that one message and holds: failing checks and bot reviews are recorded but not delivered until a person
-  writes again. Transient model failures are retried by the harness (three times, growing backoff) without a word
-  on GitHub.
+  writes again; any person's message lifts that hold. Transient model failures are retried by the harness (three
+  times, growing backoff) without a word on GitHub.
+- **Dropped work.** When the work ends with nothing for a person to do (not reproduced, not a defect, a decision
+  already tracked elsewhere, no request), the worker ends with `DROPPED: <why>`, as DeepSeek's workers report
+  `dropped`. The item closes without a message, to the thread or to the main conversation, and its sandbox is
+  released; the reason stays on the item. A person's later message on its threads resumes it, as for any ended item;
+  bots and checks do not. An item triage started ends this way when its own check of the issue fails.
+- **A person's hold.** When a person asks the agent to wait, as for product design or their confirmation, the worker
+  records it with `work_item_hold` and the release condition in their words, and its turn posts nothing. The hold is
+  stored on the item with the person and where they asked, so it outlasts follow-ups, restarts and the item's end, and
+  every later prompt of the worker names it. Questions and new technical clues do not lift it: only the person who set
+  it does, by a message the worker reads as lifting it (`work_item_hold` without a condition); the harness refuses
+  anyone else's lift. While it stands, failing checks and bot reviews are recorded but not delivered, and the agent
+  merges nothing under `merge: auto`. In the chat, the main agent passes a request to wait on to the worker, and
+  `work_items` shows each hold. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing
+  fact and their workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
   ports. It runs inside the agent Worker, one `NimbusSession` Durable Object per sandbox, so the deploy that ships the
   agent ships it. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through

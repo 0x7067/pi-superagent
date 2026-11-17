@@ -282,6 +282,13 @@ export type WorkItem = {
    * person writes again; stored on the item, so a restart keeps it.
    */
   held?: boolean;
+  /**
+   * Holds people set by asking the agent to wait, as for product design or their confirmation: the work does not resume
+   * until the person who set one lifts it. Unlike `held`, another person's message, a question or a new clue lifts
+   * none, and automatic feedback is recorded but not delivered while one stands. Stored on the item, so it outlasts
+   * follow-ups, restarts and the item's end.
+   */
+  holds?: Hold[];
   /** The worker finished and its pull request is ready for review, not a draft; set with the answer. */
   prReady?: boolean;
   /** A person was told of the pull request; later answers say it was updated. */
@@ -372,8 +379,25 @@ export type Deciding = {
   job: Job;
   to: QuestionTarget;
   acked?: true;
-  outcome?: "handed back" | "detached";
+  outcome?: "handed back" | "detached" | "held";
 };
+
+/**
+ * A person's request to wait, as DeepSeek's explicit human hold: `by` is the person (their GitHub login, or their name
+ * in the chat), `until` the release condition in their words, `to` where they asked. Only `by` lifts it.
+ */
+export type Hold = { by: string; until: string; to: QuestionTarget };
+
+/** Who wrote a job, as a hold names them: the GitHub login when known, compared without case. */
+const personOf = (job: Job): string => job.login ?? job.author;
+const samePerson = (left: string, right: string): boolean =>
+  left.toLowerCase() === right.toLowerCase();
+
+/**
+ * Whether automatic feedback waits for a person: the worker gave up (`held`), or a person asked to wait (`holds`).
+ * Bots and checks resume neither.
+ */
+const holding = (item: WorkItem): boolean => item.held === true || (item.holds?.length ?? 0) > 0;
 
 /**
  * A person's message a worker returned as beyond its work item, as DeepSeek's `orchestrator_trigger_handback`: the main
@@ -658,6 +682,10 @@ const ACK_WAIT_MS = 1_000;
 const REPO_DIR = "repo";
 /** The worker's way out when it cannot go on: one line the harness turns into the single message people read. */
 const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you and no other work can go on meanwhile, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
+/** The line that closes a work item quietly when its work ends with nothing for a person to do. */
+const DROPPED = "DROPPED";
+/** How a worker ends work that leaves a person nothing to do, as DeepSeek's workers report `dropped`. */
+const DROPPED_RULE = `When the work ends with nothing for a person to do (not reproduced, not a defect, a decision already tracked elsewhere, no request), commit nothing more and end your answer with \`${DROPPED}: <why>\`: it closes the work item without a message, and a person's later message on its threads resumes it.`;
 const SUMMARY_MAX_CHARS = 3000;
 
 const tail = (text: string, max = SUMMARY_MAX_CHARS): string =>
@@ -724,6 +752,23 @@ const HANDBACK_TOOL = "work_item_handback";
 const HANDBACK_RULE = `Decide every person's message on this work item's threads yourself: do a request within this work item's scope; hand a request beyond it or for other work back with ${HANDBACK_TOOL} and a one-sentence reason, without acknowledging it, then end your turn, and the main agent decides it; never drop a request silently.`;
 /** The worker's tool for detaching a thread that joined its work item and is not about it. */
 const UNRELATED_TOOL = "work_item_unrelated";
+/** The worker's tool for recording a person's request to wait, and for lifting it when that person says so. */
+const HOLD_TOOL = "work_item_hold";
+/** How a worker keeps a person's request to wait, as DeepSeek's workers preserve an explicit human hold. */
+const HOLD_RULE = `A person's explicit request to stop or to wait for confirmation, such as to wait for product design, is a hold: call ${HOLD_TOOL} with its release condition in their words, commit nothing more and end your turn; nothing is posted. Do not resume that work until that person clearly lifts it: the harness preserves the hold, its source and release condition across follow-ups, workers and restarts; questions or new technical clues do not lift it, and automated CI or bot feedback cannot resume it. When that person's message clearly lifts it, call ${HOLD_TOOL} without a condition and go on.`;
+
+/** What a worker hears while people's holds stand: the work waits for each of them. */
+const holdLine = (item: WorkItem): string =>
+  (item.holds ?? []).length === 0
+    ? ""
+    : `This work item is on hold: ${item
+        .holds!.map(
+          (hold) =>
+            `${hold.by} asked ${placeWords(hold.to)} to wait (release condition: ${hold.until})`,
+        )
+        .join(
+          "; ",
+        )}. Do not resume that work until that person clearly lifts it; a pure status question may get a brief answer without resuming it.`;
 
 /** What a worker hears of a message on a thread that joined its item after it started: it may not be about the item. */
 const joinedLine = (item: WorkItem, job: Job): string => {
@@ -786,6 +831,13 @@ export function nothingToDo(answer: string): string | undefined {
   return match === null ? undefined : match[1]!.trim() || "ordinary discussion";
 }
 
+/** Why the worker closed the work item quietly, from its `DROPPED: <why>` last line. */
+export function droppedOf(answer: string): string | undefined {
+  const last = answer.trim().split("\n").at(-1)?.trim() ?? "";
+  const match = /^\W*DROPPED\b\W*(.*)$/i.exec(last);
+  return match === null ? undefined : clipWords(match[1]!.trim()) || "nothing for a person to do";
+}
+
 /** Text on one line, cut to `max` words: what a person reads, never a report. */
 export function clipWords(text: string, max = SENTENCE_MAX_WORDS): string {
   const words = text.split(/\s+/).filter((word) => word !== "");
@@ -823,7 +875,7 @@ export function dispositionsOf(answer: string): Disposition[] {
 
 /** The lines the harness reads at the end of a worker's answer, which are not part of its technical summary. */
 const CLOSING_LINE =
-  /^[\s*_]*(OUTCOME|FIXED|DECLINED|VERIFIED|UNVERIFIED|BLOCKED|FAILED|NOTHING TO DO)\b/;
+  /^[\s*_]*(OUTCOME|FIXED|DECLINED|VERIFIED|UNVERIFIED|BLOCKED|FAILED|NOTHING TO DO|DROPPED)\b/;
 
 /** The worker's technical summary: its answer up to the closing lines, for the pull request's description. */
 export function technicalOf(answer: string): string {
@@ -945,7 +997,7 @@ export function workerPrompt(item: WorkItem, job: Job): string {
     "- Locating a visual element or changing a few CSS lines proves neither a settled design nor a small visual impact. A visual preference the request leaves open is not permission to redesign.",
     ...(triaged
       ? [
-          "- Nobody asked for this item: triage started it under the team's rule, and that acceptance is not proof. Check for yourself that the issue asks for a change, that its target is specified or follows an established standard, and that no design decision remains. If any of these fails, make no commits and end with `BLOCKED: <which one fails>`, without widening the scope.",
+          `- Nobody asked for this item: triage started it under the team's rule, and that acceptance is not proof. Check for yourself that the issue asks for a change, that its target is specified or follows an established standard, and that no design decision remains. If any of these fails, or the change would stop by impact, make no commits and end with \`${DROPPED}: <which one fails>\`, without widening the scope or asking an unsolicited question.`,
         ]
       : []),
     ...(item.sandbox === "linux"
@@ -963,10 +1015,12 @@ export function workerPrompt(item: WorkItem, job: Job): string {
     "- Commit your work with clear messages (git add + git commit), then push the branch yourself: `git push origin <branch>`. You work as the agent's GitHub account, so git and gh are signed in. Never force-push. If a push is rejected or anything else fails, work out why and fix it (fetch, rebase or merge what is on origin, resolve conflicts keeping both changes' intent, push again) and keep going until it works. The harness opens the pull request as a draft once your branch is pushed.",
     "- Never touch credentials, never use sudo.",
     `- ${ASK_RULE}`,
+    `- ${HOLD_RULE}`,
     "- End with a 2-5 line summary of what you changed and how you verified it. That summary is posted to the PR, which the harness opens after you finish: leave the PR out of it.",
     "- Then one line `OUTCOME: <one sentence>`: what the person who asked can now see, use or decide, in plain words and in the language of the request. Leave out file paths, library names, technology choices, commit hashes, test counts and commands, and how you got there. People read only this sentence and the pull request link; the summary stays on the pull request.",
     `- The last line of your answer is your verdict: \`${VERIFIED}\` when the evidence proves the change, or \`${UNVERIFIED}: <what is missing>\` when it does not. Never claim more than you ran.`,
     `- ${GIVE_UP_RULE}`,
+    `- ${DROPPED_RULE}`,
   ].join("\n");
 }
 
@@ -1199,7 +1253,8 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     "",
     ...(joinedLine(item, job) === "" ? [] : [joinedLine(item, job)]),
     ...(messagesLine(item, job) === "" ? [] : [messagesLine(item, job)]),
-    `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${NOTHING_RULE} ${HANDBACK_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE}`,
+    ...(holdLine(item) === "" ? [] : [holdLine(item)]),
+    `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${NOTHING_RULE} ${HANDBACK_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} ${HOLD_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE} ${DROPPED_RULE}`,
   ].join("\n");
 
 /** The most messages an item keeps as context for its worker's next prompt; the newest stay. */
@@ -1274,6 +1329,8 @@ type RunState =
       asked?: true;
       /** The worker found nothing to do for the message: nothing is posted, and the item goes back to where it stood. */
       quiet?: true;
+      /** With `quiet`: the worker found the work leaves a person nothing to do, so the item ends without a message. */
+      dropped?: true;
       /** What the run goes on with after this answer: the message whose turn found this request's verification interrupted. */
       then?: RunState;
       /** The only question a ready answer settles, when set: the one its own request opened (`null` for none). */
@@ -1921,6 +1978,79 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   };
 
   /**
+   * DeepSeek's explicit human hold, which its orchestrator forwards as a routing fact and its workers preserve: the
+   * worker records a person's request to wait, with its release condition, and only that person's message lifts it. A
+   * turn that sets one posts nothing, and the item goes back to where it stood. A bot's or a check's turn sets and lifts
+   * none.
+   */
+  const holdTool: ToolRegistration = {
+    name: HOLD_TOOL,
+    description:
+      "Record that the person whose message you are on asked to wait, as for product design or their confirmation, " +
+      "with the release condition in their words; then commit nothing more and end your turn, and nothing is posted. " +
+      "Without a condition, lift the hold that person set, once their message clearly lifts it. Only the person who " +
+      "set a hold lifts it.",
+    parameters: obj({
+      until: opt(
+        str({
+          description:
+            "The release condition, in the person's words, such as: the product design is settled. Leave it out to lift the hold.",
+        }),
+      ),
+    }),
+    // Recording the same hold again, or lifting a lifted one, changes nothing.
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const until = clipWords((args as { until?: string }).until ?? "");
+      const outcome = await api.commit(async (tx) => {
+        const own = ownItem(await tx.doc(WorkItems), api.conversationId);
+        const deciding = own?.item.deciding;
+        if (own === undefined || deciding === undefined) return { kind: "no person" } as const;
+        const { item } = own;
+        const person = personOf(deciding.job);
+        const holds = item.holds ?? [];
+        const others = holds.filter((hold) => !samePerson(hold.by, person));
+        if (until !== "") {
+          item.holds = [...others, { by: person, until, to: { ...deciding.to } }];
+          deciding.outcome ??= "held";
+          // Nothing is posted for a hold: no acknowledgement is owed for it any more.
+          if (item.owedAck?.key === jobKey(deciding.job) && item.owedAck.text === undefined) {
+            delete item.owedAck;
+          }
+          return { kind: "held", person } as const;
+        }
+        if (others.length === holds.length) {
+          return { kind: "not theirs", person, by: holds.map((hold) => hold.by) } as const;
+        }
+        if (others.length === 0) delete item.holds;
+        else item.holds = others;
+        if (deciding.outcome === "held") delete deciding.outcome;
+        return { kind: "lifted", by: others.map((hold) => hold.by) } as const;
+      }, context);
+      switch (outcome.kind) {
+        case "no person":
+          return text("Nothing to hold: your turn is not on a person's message.");
+        case "held":
+          return text(
+            `Recorded: the work waits until ${outcome.person} lifts the hold. Commit nothing more and end your turn; nothing is posted.`,
+          );
+        case "not theirs":
+          return text(
+            outcome.by.length === 0
+              ? "This work item is not on hold."
+              : `Not lifted: only ${outcome.by.join(" or ")}, who asked to wait, lifts that hold, and ${outcome.person} set none. Do not resume that work.`,
+          );
+        case "lifted":
+          return text(
+            outcome.by.length === 0
+              ? "Lifted: the work goes on."
+              : `Lifted your hold; ${outcome.by.join(" and ")} still asked to wait. Do not resume that work until they lift theirs.`,
+          );
+      }
+    },
+  };
+
+  /**
    * Works through an issue's pending requests, one at a time: prepare the sandbox, run the worker, push
    * and open or update the pull request, reply. Every phase ends in a checkpoint and every outside effect is looked up
    * before it is made, so a rerun after a restart converges on one comment, one branch and one pull request.
@@ -1935,8 +2065,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const state = await tx.doc(WorkItems);
           const item = state.items[keyOf(task.input)];
           let job = item?.status === "running" ? item.pending.shift() : undefined;
-          // Automatic feedback that queued before the item gave up is recorded, not delivered.
-          while (item?.held === true && job?.auto === true) job = item.pending.shift();
+          // Automatic feedback that queued before the item gave up, or while a person's hold stands, is recorded, not
+          // delivered.
+          while (item !== undefined && holding(item) && job?.auto === true) {
+            job = item.pending.shift();
+          }
           if (item === undefined || job === undefined) {
             await promote(tx, state);
             return done;
@@ -2133,14 +2266,21 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const summary = tail(textOf(answer?.model?.[0] as AssistantMessage | undefined).trim());
           // Ordinary discussion, left unanswered: the turn changes nothing on the item. Nothing is posted or pushed, and
           // the item goes back to where it stood. Only a person's later message can be that, never the opening request.
-          // So is a message the worker handed back, which the main agent decides, or one on a thread it detached.
+          // So is a message the worker handed back, which the main agent decides, one on a thread it detached, and a
+          // person's request to wait. An opening request that asked to wait leaves the item waiting for that person.
           if (
             job.auto !== true &&
             (letGo !== undefined || (!first && nothingToDo(summary) !== undefined))
           ) {
             return {
               status: "running",
-              checkpoint: { phase: "reply", job, status: "done", message: "", quiet: true },
+              checkpoint: {
+                phase: "reply",
+                job,
+                status: letGo === "held" && first ? "needs-human" : "done",
+                message: "",
+                quiet: true,
+              },
             };
           }
           // A person asked for something: the automatic rounds start over, and a hold the worker set is lifted, so the
@@ -2176,6 +2316,19 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
         /** Where the run goes once the worker's turn asked for something: give up, wait for its answer, or publish. */
         function nextAfterTurn(current: WorkItem | undefined, summary: string): RunState {
+          // Nothing for a person to do: the item ends without a message, as DeepSeek's `dropped` report closes a ticket.
+          const dropped = droppedOf(summary);
+          if (dropped !== undefined) {
+            return {
+              phase: "reply",
+              job,
+              status: "closed",
+              message: "",
+              summary: dropped,
+              quiet: true,
+              dropped: true,
+            };
+          }
           const gaveUp = giveUpOf(summary);
           if (gaveUp !== undefined) {
             return {
@@ -2536,7 +2689,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               }, context);
             }
             if (pull.state === "draft") await github.markReady(number);
-            if (item.merge !== "auto") return ready(true);
+            // A person who asked to wait decides when the work goes on: the agent merges nothing meanwhile.
+            if (item.merge !== "auto" || (item.holds?.length ?? 0) > 0) return ready(true);
             // The rule is green checks and the worker's verdict: a pull request no check ran on has only the verdict.
             if (pull.checks.length === 0) {
               return answer(
@@ -2570,6 +2724,19 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           await runtime.commit(async (tx) => {
             const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
             if (current === undefined) return done;
+            // Failing checks cannot resume work a person asked to wait on: they are recorded, and the request is answered.
+            if ((current.holds?.length ?? 0) > 0) {
+              return {
+                status: "running",
+                checkpoint: {
+                  phase: "reply",
+                  job,
+                  status: "needs-human",
+                  summary: `Checks fail while the work is on hold: ${names}.`,
+                  message: `⏸️ Checks fail on ${prLink(item)} (${names}), so it stays a draft until the hold is lifted.`,
+                },
+              };
+            }
             const rounds = current.autoRounds ?? 0;
             if (rounds >= MAX_AUTO_ROUNDS) {
               return {
@@ -2787,8 +2954,19 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               },
             };
           }
-          // Nothing to do for the message: the item goes back to where it stood, an ended one to ended.
+          // Nothing to do for the message: the item goes back to where it stood, an ended one to ended. Work that left a
+          // person nothing to do ends the item; a person's later message on its threads resumes it.
           if (reply.quiet === true) {
+            if (reply.dropped === true) {
+              current.resting = { status: "closed" };
+              if (reply.summary !== undefined) current.summary = reply.summary;
+              delete current.error;
+              delete current.held;
+              delete current.question;
+              delete current.interrupted;
+              // Bots and checks wake no ended item.
+              current.pending = current.pending.filter((pending) => pending.auto !== true);
+            }
             if (current.pending.length > 0) {
               return { status: "running", checkpoint: { phase: "take" } };
             }
@@ -2798,7 +2976,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               delete current.interrupted;
               return { status: "running", checkpoint: interrupted };
             }
-            const resting = current.resting ?? { status: "done" };
+            const resting = current.resting ?? { status: reply.status };
             delete current.resting;
             current.status = resting.status;
             if (resting.held === true) current.held = true;
@@ -3073,11 +3251,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   const extension = defineExtension({
     name: "work-items",
     tasks: [WorkItemRun, Triage, AckDelivery, QuestionDelivery, HandbackExpiry],
-    tools: [ackTool, askTool, handbackTool, unrelatedTool],
+    tools: [ackTool, askTool, handbackTool, unrelatedTool, holdTool],
   });
   const worker: WorkerAgent = {
     extensions: [codingExtension, guardExtension, extension],
-    tools: [...codingTools, ackTool, askTool, handbackTool, unrelatedTool],
+    tools: [...codingTools, ackTool, askTool, handbackTool, unrelatedTool, holdTool],
   };
 
   return { extension, worker, promote, triage, triageSlack };
@@ -3499,7 +3677,8 @@ export async function dispatchFeedback(
       else {
         item.handledIds = [...(item.handledIds ?? []), feedback.id];
         // A worker that gave up takes no automatic input: the feedback is recorded, and a person's words end the hold.
-        if (feedback.bot && item.held === true) taken = "held";
+        // Neither does an item a person asked to wait: only that person lifts it.
+        if (feedback.bot && holding(item)) taken = "held";
         else if (feedback.bot && (item.autoRounds ?? 0) >= MAX_AUTO_ROUNDS) taken = "round limit";
         else {
           if (feedback.bot) item.autoRounds = (item.autoRounds ?? 0) + 1;
@@ -3896,6 +4075,7 @@ const describeItem = (item: WorkItem): string =>
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [`${item.pending.length} request(s) waiting`]),
     ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
+    ...(item.holds ?? []).map((hold) => `on hold for ${hold.by} until ${hold.until}`),
   ].join(" · ");
 
 const ITEM_ID = str({
@@ -4522,7 +4702,11 @@ export function createRepositoryExtension(options: {
           "proposal is started with work_item_start's proposal argument, the reference work_items shows.\n" +
           "- When a person asks for work, start it with work_item_start and confirm once, in one sentence that " +
           "names what will be made. When they answer a worker's question or want running work changed, pass " +
-          "their words on with work_item_message. When they want work stopped, use work_item_drop. Act only on " +
+          "their words on with work_item_message. When they want work stopped, use work_item_drop. When they ask " +
+          "to wait, as for product design or their confirmation, pass their words on with work_item_message: its " +
+          "worker records the hold. Preserve explicit human stops and requests to wait for confirmation: pass " +
+          "discussion on, but do not authorize that work until the person lifts the hold; work_items shows each " +
+          "hold. Act only on " +
           "what a person in this chat asked or a worker handed back; never start or stop work on your own.\n" +
           "- Work that needs the repository's files or history is a work item, or a look of your own with " +
           "repository_file and work_item_changes. A subagent has no access to the repository, so never give it " +
