@@ -2,13 +2,14 @@ import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   AgentDoc,
+  configure,
+  defineDocFamily,
   ROOT_CONVERSATION_ID,
   type Conversation,
   type ConversationId,
   type ConversationRecord,
   type ConversationView,
   type Cursor,
-  defineDocFamily,
   type EntryId,
   Harness,
   type TaskGraph,
@@ -18,14 +19,13 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
-import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, openrouterModel } from "./chat.ts";
+import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
 import { handleSlack } from "./slack/handle.ts";
 import type { SlackEvent } from "./slack/events.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
-import { githubGrant } from "./grant.ts";
-import { decide, mentions } from "./github/decide.ts";
+import { handleGitHub } from "./github/handle.ts";
 import {
   REPO_SESSION_ID,
   REPO_SESSION_PREFIX,
@@ -37,15 +37,7 @@ import {
   admitPrompt,
   closeWorkItem,
   dispatchChatPrompt,
-  dispatchRunFailure,
   forkWorkItemInTx,
-  placementOf,
-  dispatchFeedback,
-  dispatchWorkItem,
-  explainEnded,
-  explainNotAllowed,
-  type Feedback,
-  proposeWorkItem,
   WORK_ITEMS_KIND,
   WorkItems,
   proposalSummaries,
@@ -53,20 +45,24 @@ import {
   type WorkItemsState,
 } from "./workitems.ts";
 import { linuxSandboxes } from "./sandbox/linux.ts";
-import { nimbusSandboxes } from "./sandbox/nimbus.ts";
+import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
-import { issueNimbusToken } from "@nimbus-sh/sdk/token";
-import { NIMBUS_SUBJECT, NIMBUS_TENANT } from "./sandbox/nimbus.ts";
+import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
   InvalidClientCommand,
+  inSession,
   MAX_CLIENT_FRAME_CHARACTERS,
+  type ActivityGraph,
   parseClientCommand,
   type ClientCommand,
   type ConversationSummary,
   type ServerEvent,
+  TASK_KIND,
 } from "./protocol.ts";
 import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import { searchConversations } from "./search.ts";
+import { ActivityTagger, harnessActivityReader } from "./activity.ts";
+import { deleteConversations, unreachableConversations } from "./conversation-delete.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -90,35 +86,27 @@ const reportError = (
 const HEARTBEAT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
 
-type ConversationCommandReceipt =
-  | {
-      command: "conversation.create";
-      conversationId: ConversationId;
-    }
-  | {
-      command: "conversation.fork";
-      conversationId: ConversationId;
-      parentConversationId: ConversationId;
-      entryId: EntryId;
-      /** The conversation a correction replaced, so a retry still stops the earlier try's run. */
-      replaced?: ConversationId;
-    };
+/** What a `work_item.fork` request did, kept by its request ID so a retry forks nothing twice. */
+type ForkReceipt = {
+  readonly conversationId: ConversationId;
+  /** The conversation a correction replaced, so a retry still stops the earlier try's run. */
+  readonly replaced?: ConversationId;
+};
 
-const ConversationCommandReceipts = defineDocFamily<
+const ForkReceipts = defineDocFamily<
   {
-    receipt?: ConversationCommandReceipt;
+    receipt?: ForkReceipt;
   },
   null
 >({
   family: true,
-  kind: "app.conversation-command-receipt",
+  kind: "app.work-item-fork-receipt",
   version: 1,
   scope: "session",
   initial: () => ({}),
   // Written once per request ID, so there is no delta history to bound.
   checkpointWhen: () => false,
 });
-
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
   readonly username: string;
@@ -204,14 +192,6 @@ const attributedPrompt = (username: string, content: string): string => `[${user
 
 const conversationSummary = (conversation: ConversationRecord): ConversationSummary => ({
   id: conversation.id,
-  ...(conversation.parent === undefined
-    ? {}
-    : {
-        parent: {
-          conversationId: conversation.parent.conversationId,
-          at: conversation.parent.at,
-        },
-      }),
   ...(conversation.owner === undefined
     ? {}
     : { owner: { conversationId: conversation.owner.conversationId } }),
@@ -222,6 +202,9 @@ export class Session extends DurableObject<Env> {
   #agent!: Agent;
   #sandboxes!: SandboxProvider;
   #activity!: WatchHandle<TaskGraph>;
+  /** Tags each graph with the conversations its tasks work for, one graph at a time, in the order they came. */
+  #tagger!: ActivityTagger;
+  #tagging: Promise<unknown> = Promise.resolve();
   /** Instructions waiting for their time, by schedule id; kept current from the commits. */
   readonly #scheduled = new ScheduledList();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
@@ -240,16 +223,19 @@ export class Session extends DurableObject<Env> {
     if (current === null || current > fallback) await this.ctx.storage.setAlarm(fallback);
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
-    const nimbus = nimbusSandboxes({
-      // The service binding routes the request; the host only has to parse.
-      endpoint: "https://nimbus.internal",
-      fetch: (input, init) => this.env.NIMBUS.fetch(input, init),
-      token: () =>
-        issueNimbusToken(
-          { JWT_SECRET: this.env.NIMBUS_JWT_SECRET },
-          { tn: NIMBUS_TENANT, sub: NIMBUS_SUBJECT },
-        ),
-    });
+    // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
+    // the Harness opens.
+    const removed = deleteConversations(
+      this.ctx.storage,
+      unreachableConversations(this.ctx.storage),
+    );
+    if (removed.deleted.length > 0 || removed.kept.length > 0) {
+      console.log(
+        JSON.stringify({ message: "Removed conversations the session does not hold", ...removed }),
+      );
+    }
+    // Nimbus runs in this Worker: its sandboxes are this Worker's NimbusSession objects.
+    const nimbus = nimbusSandboxes(Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG));
     const linux = linuxSandboxes(this.env.LINUX_SANDBOX);
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
     const github = this.#github();
@@ -268,8 +254,8 @@ export class Session extends DurableObject<Env> {
         },
       },
       version: this.env.VERSION.tag ?? "",
-      mainModel: openrouterModel(this.env.MAIN_MODEL),
-      workerModel: openrouterModel(this.env.WORKER_MODEL),
+      mainModel: modelRef(this.env.MAIN_MODEL),
+      workerModel: modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
@@ -292,8 +278,17 @@ export class Session extends DurableObject<Env> {
       {
         ...agent.options,
         // `kind` says what happened, e.g. `task_faulted` or `task_interrupted`, with the task and extension.
-        onReport: ({ error, ...report }) =>
-          reportError("Harness reported a failure", error, report),
+        onReport: ({ error, ...report }) => {
+          reportError("Harness reported a failure", error, report);
+          // A faulted run leaves its work item running with nothing to run it: the item gets a new run.
+          if (report.kind === "task_faulted" && report.task?.kind === TASK_KIND.workItemRun) {
+            void this.#harness
+              .commit((tx) => agent.workItems.restartStalledRuns(tx), BACKGROUND_CONTEXT)
+              .catch((failure: unknown) =>
+                reportError("Restarting a faulted work item run failed", failure),
+              );
+          }
+        },
         // Called after open and whenever the next wake changes. With `onWake`, the Harness keeps no timer for
         // sleeps: the alarm calls `resume()`. A failed alarm write resets the object; it arms again on restart.
         onWake: (wake) => void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed")),
@@ -301,17 +296,35 @@ export class Session extends DurableObject<Env> {
       BACKGROUND_CONTEXT,
     );
 
-    // A main conversation made before its agent had today's tools, role and thinking level gets them now.
+    // A conversation made before today's configuration gets it now, before `resume()` runs any of its work: the main
+    // conversation today's model, tools, role and thinking level, and any other on another provider the worker
+    // model, so a provider change reaches running work. One on the worker's provider keeps a model its spawner chose.
     await harness.commit(async (tx) => {
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
+        for (const { id } of page.items) {
+          if (id === ROOT_CONVERSATION_ID) continue;
+          const { model } = await tx.doc(AgentDoc, id);
+          if (model !== undefined && model.provider !== agent.workerModel.provider) {
+            await configure(tx, id, { model: agent.workerModel });
+          }
+        }
+        cursor = page.next;
+      } while (cursor !== undefined);
       if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
       const stored = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
       const tools = stored.tools;
       const current =
+        stored.model?.provider === agent.mainModel.provider &&
+        stored.model.modelId === agent.mainModel.modelId &&
         stored.thinkingLevel === agent.mainThinking &&
         Array.isArray(tools) &&
         agent.mainTools.every((name) => tools.includes(name));
       if (!current) await agent.configureMain(tx);
     }, BACKGROUND_CONTEXT);
+    // A work item whose run a lost instance's harness faulted is still running with nothing to run it.
+    await harness.commit((tx) => agent.workItems.restartStalledRuns(tx), BACKGROUND_CONTEXT);
 
     // A storage error closes the harness. Reset the object so the next event reopens it.
     void harness.closed.then((end) => {
@@ -323,9 +336,13 @@ export class Session extends DurableObject<Env> {
       this.#harness = harness;
       activity = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
       this.#activity = activity;
+      this.#tagger = new ActivityTagger(harnessActivityReader(harness), BACKGROUND_CONTEXT);
       activity.start(async (call) => {
-        if (call.kind === "value")
-          this.#broadcast({ type: "session.activity", activity: call.value });
+        if (call.kind !== "value") return;
+        const tagged = this.#tag(call.value);
+        await tagged.then((graph) =>
+          this.#broadcast({ type: "session.activity", activity: graph }),
+        );
       });
       // Subagents are created by background tool tasks, not client commands.
       // Notify connected clients when their conversation records are committed.
@@ -499,159 +516,18 @@ export class Session extends DurableObject<Env> {
     if (config.repo.toLowerCase() !== event.repo.toLowerCase()) {
       return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
     }
-    // A delivery concerns one author, so GitHub is asked for that author's write access at most once.
-    let writeAccess: Promise<boolean> | undefined;
-    const hasWriteAccess = (author: string): Promise<boolean> =>
-      (writeAccess ??= github.canWrite(author));
-    const admittedBy = async (author: string): Promise<"allow" | "writer" | undefined> => {
-      if (config.allow.includes(author.toLowerCase())) return "allow";
-      return config.allowWriters && (await hasWriteAccess(author)) ? "writer" : undefined;
-    };
-    // An explanation is a courtesy: a failure is logged and never changes what the delivery answers.
-    const explain = async (send: () => Promise<void>): Promise<void> => {
-      try {
-        await send();
-      } catch (error) {
-        reportError("GitHub explanation failed", error);
-      }
-    };
-    const own = (author: string): boolean =>
-      author.toLowerCase() === config.mention.slice(1).toLowerCase();
-    if (event.kind === "opened") {
-      // Work nobody asked for needs a rule the team wrote, and here it only records what the agent would do.
-      if (config.triage === "off") return { result: "ignored: triage is off" };
-      // Under `triage: start` the team lets the agent begin what it could take, for an author who may ask for work
-      // and for issues the agent filed itself. Anyone else's issue is only proposed.
-      const starts =
-        config.triage === "start" &&
-        !config.dryRun &&
-        (own(event.issue.author) || (await admittedBy(event.issue.author)) !== undefined);
-      if (own(event.issue.author) && !starts) return { result: "ignored: own issue" };
-      const ignored = config.rules.find(
-        (rule) => rule.action === "ignore" && event.issue.labels.includes(rule.label),
-      );
-      if (ignored !== undefined) return { result: "ignored by rule" };
-      return {
-        result: await proposeWorkItem(
-          this.#harness,
-          this.#agent.workItems,
-          event.issue,
-          BACKGROUND_CONTEXT,
-          starts ? placementOf(config) : undefined,
-        ),
-      };
-    }
-    if (event.kind === "run-failed") {
-      if (event.run.branch !== config.baseBranch) {
-        return { result: `ignored: run on ${event.run.branch}` };
-      }
-      return {
-        result: await dispatchRunFailure(
-          this.#harness,
-          this.#agent.workItems,
-          deps,
-          config,
-          event.run,
-          BACKGROUND_CONTEXT,
-        ),
-      };
-    }
-    // What an allowed person or an automated reviewer writes on a work item's pull request goes to its worker,
-    // mention or not: the thread is the work item's own.
-    const feedback: Feedback | undefined =
-      event.kind === "feedback"
-        ? event.feedback
-        : event.trigger.pullRequest === true
-          ? {
-              pull: event.trigger.issue,
-              id: `comment-${event.trigger.commentId}`,
-              commentId: event.trigger.commentId,
-              author: event.trigger.author,
-              body: event.trigger.body,
-              bot: event.trigger.bot === true,
-            }
-          : undefined;
-    if (feedback !== undefined) {
-      if (own(feedback.author)) return { result: "ignored: own comment" };
-      const admitted = feedback.bot ? "bot" : await admittedBy(feedback.author);
-      if (admitted !== undefined) {
-        const result = await dispatchFeedback(
-          this.#harness,
-          this.#agent.workItems,
-          {
-            ...feedback,
-            grant: githubGrant(feedback.author, admitted),
-          },
-          BACKGROUND_CONTEXT,
-        );
-        if (
-          result === "no work item" &&
-          !feedback.bot &&
-          (event.kind === "feedback" || !mentions(feedback.body, config.mention))
-        ) {
-          await explain(() => explainEnded(this.#harness, github, feedback, BACKGROUND_CONTEXT));
-        }
-        if (result !== "no work item" || event.kind === "feedback") return { result };
-      } else {
-        await explain(() =>
-          explainNotAllowed(
-            this.#harness,
-            github,
-            {
-              thread: feedback.pull,
-              author: feedback.author,
-              pull: feedback.pull,
-              writer: () => hasWriteAccess(feedback.author),
-            },
-            BACKGROUND_CONTEXT,
-          ),
-        );
-        if (event.kind === "feedback") {
-          return { result: `ignored: author ${feedback.author} not in allow list` };
-        }
-      }
-    }
-    if (event.kind === "feedback") return { result: "ignored: no work item" };
-    // Write access counts only for a person not already on the list; a bot never gets it.
-    const writer =
-      config.allowWriters &&
-      event.trigger.bot !== true &&
-      !own(event.trigger.author) &&
-      !config.allow.includes(event.trigger.author.toLowerCase())
-        ? await hasWriteAccess(event.trigger.author)
-        : false;
-    const decision = decide({ ...event.trigger, writer }, config);
-    if (
-      !decision.act &&
-      decision.why === "not allowed" &&
-      mentions(event.trigger.body, config.mention)
-    ) {
-      await explain(() =>
-        explainNotAllowed(
-          this.#harness,
-          github,
-          {
-            thread: event.trigger.issue,
-            author: event.trigger.author,
-            bot: event.trigger.bot === true,
-            writer: () => hasWriteAccess(event.trigger.author),
-          },
-          BACKGROUND_CONTEXT,
-        ),
-      );
-    }
-    if (!decision.act) return { result: `skipped: ${decision.reason}` };
-    const grant = githubGrant(event.trigger.author, decision.allowedBy, decision.label);
-    const result = await dispatchWorkItem(
-      this.#harness,
-      this.#agent.workItems,
-      deps,
-      config,
-      event.trigger,
-      grant,
+    const result = await handleGitHub(
+      {
+        harness: this.#harness,
+        workItems: this.#agent.workItems,
+        deps,
+        config,
+        github,
+        event,
+      },
       BACKGROUND_CONTEXT,
     );
-    return { result: `${result}: ${decision.reason}` };
+    return { result };
   }
 
   override async alarm(): Promise<void> {
@@ -833,97 +709,53 @@ export class Session extends DurableObject<Env> {
         });
         return;
       }
-      case "conversation.create": {
-        const conversationId = await this.#harness.commit(async (tx) => {
-          const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
-          const existing = doc.receipt;
-          if (existing !== undefined) {
-            if (existing.command !== command.type) {
-              throw new Error(
-                `Request ${command.requestId} was already used for ${existing.command}`,
-              );
-            }
-            return existing.conversationId;
-          }
-          const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
-          doc.receipt = {
-            command: command.type,
-            conversationId: conversation.id,
-          };
-          return conversation.id;
-        }, BACKGROUND_CONTEXT);
-        await this.#watchConversation(socket, conversationId);
-        await this.#broadcastSessionSnapshot();
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          conversationId,
-        });
-        return;
-      }
-      case "conversation.fork": {
+      case "work_item.fork": {
         const parentConversationId = command.conversationId as ConversationId;
         const entryId = command.entryId as EntryId;
         const deps = this.#agent.workItemDeps;
+        if (deps === undefined) {
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: false,
+            error: { code: "unavailable", message: "Work items are not configured" },
+          });
+          return;
+        }
         const connection = connectionState(socket);
         const forked = await this.#harness.commit(async (tx) => {
-          const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
-          const existing = doc.receipt;
-          if (existing !== undefined) {
-            if (
-              existing.command !== command.type ||
-              existing.parentConversationId !== parentConversationId ||
-              existing.entryId !== entryId
-            ) {
-              throw new Error(`Request ${command.requestId} was already used for another command`);
-            }
-            return { conversationId: existing.conversationId, replaced: existing.replaced };
-          }
-          // A fork of a work item's conversation corrects that item or starts one of its own; any other fork is a
-          // conversation.
-          const result =
-            deps === undefined
-              ? {
-                  conversationId: (
-                    await tx.forkConversation(parentConversationId, entryId, {
-                      ownership: { kind: "ownerless" },
-                    })
-                  ).id,
-                  replaced: undefined,
-                }
-              : await forkWorkItemInTx(
-                  tx,
-                  await tx.doc(WorkItems),
-                  deps,
-                  this.#agent.workItems.promote,
-                  {
-                    parentConversationId,
-                    entryId,
-                    ...(command.direction === undefined ? {} : { direction: command.direction }),
-                    ...(command.kind === undefined ? {} : { kind: command.kind }),
-                    by: connection?.identity ?? connection?.username ?? "Guest",
-                    ...(connection?.identity === undefined
-                      ? {}
-                      : {
-                          grant: {
-                            source: "chat" as const,
-                            by: connection.identity,
-                            strength: "explicit" as const,
-                            allowedBy: "access" as const,
-                          },
-                        }),
-                  },
-                );
-          doc.receipt = {
-            command: command.type,
+          const doc = await tx.doc(ForkReceipts, command.requestId, null);
+          if (doc.receipt !== undefined) return doc.receipt;
+          const result = await forkWorkItemInTx(
+            tx,
+            await tx.doc(WorkItems),
+            deps,
+            this.#agent.workItems.promote,
+            {
+              parentConversationId,
+              entryId,
+              kind: command.kind,
+              ...(command.direction === undefined ? {} : { direction: command.direction }),
+              by: connection?.identity ?? connection?.username ?? "Guest",
+              ...(connection?.identity === undefined
+                ? {}
+                : {
+                    grant: {
+                      source: "chat" as const,
+                      by: connection.identity,
+                      strength: "explicit" as const,
+                      allowedBy: "access" as const,
+                    },
+                  }),
+            },
+          );
+          const receipt: ForkReceipt = {
             conversationId: result.conversationId,
-            parentConversationId,
-            entryId,
             ...(result.replaced === undefined ? {} : { replaced: result.replaced }),
           };
-          return { conversationId: result.conversationId, replaced: result.replaced };
+          doc.receipt = receipt;
+          return receipt;
         }, BACKGROUND_CONTEXT);
         // A correction replaces the item's conversation: the earlier try's run stops, so it cannot push after the fork.
         if (forked.replaced !== undefined) {
@@ -931,6 +763,8 @@ export class Session extends DurableObject<Env> {
             await this.#harness.conversation(forked.replaced, BACKGROUND_CONTEXT)
           )?.abort(BACKGROUND_CONTEXT);
         }
+        // The harness owns the request, so the alarm must be armed for the worker to run it.
+        await this.#arm({ ...this.#harness.wake(), active: true });
         await this.#watchConversation(socket, forked.conversationId);
         await this.#broadcastSessionSnapshot();
         this.#send(socket, {
@@ -944,12 +778,13 @@ export class Session extends DurableObject<Env> {
       }
       case "prompt.submit": {
         this.#setTyping(socket, false);
+        // Refused before the session list hears of it: a prompt to a chat the session does not hold names nothing.
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
         const connection = connectionState(socket);
-        // A person's message in a work item's conversation is a request to its worker, as one passed on from the
-        // chat is: the harness prepares the sandbox and opens the pull request. Any other conversation takes it.
+        // A person's message in a work item's conversation is a request to its worker, as one passed on from the chat
+        // is: the harness prepares the sandbox, opens the pull request and answers. Any other conversation takes it.
         const routed = await dispatchChatPrompt(
           this.#harness,
           this.#agent.workItems,
@@ -973,7 +808,6 @@ export class Session extends DurableObject<Env> {
           return;
         }
         if (routed === "enqueued") {
-          // Arm before the worker runs: an instance that dies in between is still woken.
           await this.#arm({ ...this.#harness.wake(), active: true });
           this.#send(socket, {
             type: "command.result",
@@ -1026,8 +860,17 @@ export class Session extends DurableObject<Env> {
     }
   }
 
+  /** One of the session's conversations (see `inSession`), or undefined for any other id. */
+  async #sessionConversation(id: ConversationId): Promise<Conversation | undefined> {
+    const record = await this.#harness.commit((tx) => tx.conversation(id), BACKGROUND_CONTEXT);
+    return record !== undefined && inSession(record)
+      ? await this.#harness.conversation(id, BACKGROUND_CONTEXT)
+      : undefined;
+  }
+
+  /** One of the session's conversations; any other id is refused, as one that does not exist. */
   async #requireConversation(id: ConversationId): Promise<Conversation> {
-    const conversation = await this.#harness.conversation(id, BACKGROUND_CONTEXT);
+    const conversation = await this.#sessionConversation(id);
     if (conversation === undefined) throw new Error(`Conversation ${id} does not exist`);
     return conversation;
   }
@@ -1058,6 +901,13 @@ export class Session extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
   }
 
+  /** The graph with its tasks' conversations, after every graph tagged before it. */
+  #tag(graph: TaskGraph): Promise<ActivityGraph> {
+    const tagged = this.#tagging.then(() => this.#tagger.tag(graph));
+    this.#tagging = tagged.catch(() => undefined);
+    return tagged;
+  }
+
   async #sessionSnapshotEvent(): Promise<ServerEvent> {
     const conversations = await this.#sessionSnapshot();
     const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
@@ -1068,7 +918,7 @@ export class Session extends DurableObject<Env> {
       type: "session.snapshot",
       session: {
         conversations,
-        activity: this.#activity.value,
+        activity: await this.#tag(this.#activity.value),
         ...(workItems.length === 0 ? {} : { workItems }),
         ...(proposals.length === 0 ? {} : { proposals }),
         ...(scheduled.length === 0 ? {} : { scheduled }),
@@ -1082,7 +932,7 @@ export class Session extends DurableObject<Env> {
       let cursor: Cursor | undefined;
       do {
         const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        conversations.push(...page.items.map(conversationSummary));
+        conversations.push(...page.items.filter(inSession).map(conversationSummary));
         cursor = page.next;
       } while (cursor !== undefined);
       return conversations;
@@ -1131,13 +981,15 @@ export class Session extends DurableObject<Env> {
   async #restoreViews(): Promise<void> {
     for (const socket of this.#connections()) {
       const watching = connectionState(socket)?.watching;
-      if (watching !== undefined) {
-        await this.#watchConversation(
-          socket,
-          watching.conversationId as ConversationId,
-          watching.typing,
-        );
+      if (watching === undefined) continue;
+      const conversationId = watching.conversationId as ConversationId;
+      // A tab left on a chat an older version made, which the session no longer holds: that socket alone closes, as
+      // on a restart, so the tab reconnects to what the session lists, and the session starts for everyone else.
+      if ((await this.#sessionConversation(conversationId)) === undefined) {
+        socket.close(1012, "The conversation is no longer part of this session");
+        continue;
       }
+      await this.#watchConversation(socket, conversationId, watching.typing);
     }
   }
 

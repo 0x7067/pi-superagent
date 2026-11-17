@@ -3,7 +3,7 @@
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
-import { BLOCKED_REASON, buildActivity, type ActivityRow } from "./shared/client/activity-tree.ts";
+import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
 import {
   initialSessionState,
@@ -23,6 +23,7 @@ import {
   itemsByConversation,
   proposalOrigin,
   startPrompt,
+  holdersOf,
   workItemDetail,
 } from "./shared/client/work-items.ts";
 import { normalizeUsername } from "./shared/identity.ts";
@@ -32,6 +33,7 @@ import {
   MAX_SEARCH_TERM_CHARACTERS,
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
+  queuedWords,
   type ClientCommand,
   type ConversationSummary,
   type ProposalSummary,
@@ -476,20 +478,10 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
         );
       }
     }
-    // Restore the previous watch first; replayed create commands then leave the newest conversation watched.
+    // Restore the previous watch first, then deliver the prompts the server has not acknowledged.
     runtime.outbox.replay((command) => socket.send(JSON.stringify(command)));
   }
-  if (parsed.type === "command.result") {
-    const acknowledged = runtime.outbox.acknowledge(parsed);
-    if (
-      acknowledged !== undefined &&
-      parsed.ok &&
-      parsed.conversationId !== undefined &&
-      acknowledged.type === "conversation.fork"
-    ) {
-      runtime.selectedConversation = parsed.conversationId;
-    }
-  }
+  if (parsed.type === "command.result") runtime.outbox.acknowledge(parsed);
 };
 
 // ---- What the contract draws.
@@ -555,14 +547,13 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemPr: false,
   itemPrUrl: "",
   itemGrant: "",
+  itemHold: "",
   itemFork: false,
   itemForkLabel: "",
   itemForkConversation: 0,
   itemCorrected: "",
   activityLoaded: false,
-  activityCount: 0,
-  activityCountLabel: "0 active tasks",
-  activityTasks: [],
+  work: [],
   scheduled: [],
 });
 
@@ -677,6 +668,30 @@ const foundOf = (
 };
 
 /**
+ * What waits to reach the worker, in the slot it commits to: the conversation's own inputs, then the requests the work
+ * item has not picked up yet, oldest first. A request is keyed `w1`, `w2`… since it has no submission of its own, and
+ * carries the name of whoever asked, which the view leaves out for the person reading it.
+ */
+const queuedOf = (
+  active: ConversationSnapshot | undefined,
+  item: WorkItemSummary | undefined,
+  who: string,
+): Result<"follow">["queued"] => [
+  ...(active?.queued ?? []).map(({ submissionId, text }) => ({
+    key: String(submissionId),
+    author: who,
+    mine: true,
+    paragraphs: splitParagraphs(text),
+  })),
+  ...(item?.waiting ?? []).map(({ author, text }, index) => ({
+    key: `w${index + 1}`,
+    author,
+    mine: author !== "" && author === who,
+    paragraphs: splitParagraphs(text),
+  })),
+];
+
+/**
  * The messages the workspace draws, each with the gap right before it (the gap's `after`, else 0). Times go out as
  * instants (`at`): the view tells them on the platform, in the viewer's zone, each at its own offset.
  */
@@ -770,7 +785,6 @@ const messagesOf = (
       prevAt,
       url,
       timeIso: row.timeIso,
-      canFork: row.canFork,
       diagnostics: [...row.diagnostics],
       gapBefore,
     });
@@ -786,30 +800,36 @@ const costFormatter = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 6,
 });
 
-const groupOf = (row: ActivityRow): "running" | "waiting" =>
-  row.state === "sleeping" ||
-  row.state === "waiting" ||
-  row.state === "pending" ||
-  row.blockedBy !== undefined
-    ? "waiting"
-    : "running";
-
-/**
- * Each task with its section and how far it nests inside it. The rows come depth first, so a task's owner is the
- * last earlier row one step less deep. A task whose owner is listed in the other section starts at the edge.
- */
-const levelled = (
-  rows: readonly ActivityRow[],
-): { row: ActivityRow; group: "running" | "waiting"; level: number }[] => {
-  const owners: { group: string; level: number }[] = [];
-  return rows.map((row) => {
-    const group = groupOf(row);
-    const owner = row.depth > 0 ? owners[row.depth - 1] : undefined;
-    const level = owner?.group === group ? Math.min(owner.level + 1, 2) : 0;
-    owners.length = row.depth;
-    owners[row.depth] = { group, level };
-    return { row, group, level };
-  });
+/** A piece of work's title and glyph, as the conversations list names it: its work item, the main chat, else its role. */
+const workOf = (
+  unit: ActivityUnit,
+  items: Map<number, WorkItemSummary>,
+  conversations: readonly ConversationSummary[],
+): Result<"follow">["work"][number] => {
+  const item = items.get(unit.conversationId);
+  const summary = conversations.find(({ id }) => id === unit.conversationId);
+  const title =
+    item !== undefined
+      ? item.title
+      : unit.conversationId === ROOT_CONVERSATION_ID
+        ? "Main chat"
+        : unit.role === "triage"
+          ? "Triage"
+          : unit.role === "subagent"
+            ? unit.label === ""
+              ? "Subagent"
+              : `Subagent: ${unit.label}`
+            : summary === undefined
+              ? `Conversation ${unit.conversationId}`
+              : conversationLabel(summary, undefined, true);
+  return {
+    id: unit.conversationId,
+    kind: item === undefined ? "chat" : kindOf(item),
+    title,
+    doing: unit.doing,
+    section: unit.section,
+    wakeAt: unit.wakeAt,
+  };
 };
 
 /** The runtime information of a conversation, as the React client's ConversationDetails words it. */
@@ -854,11 +874,27 @@ const waits = (item: WorkItemSummary): boolean => waitsForPerson(workStage(item)
 const kindOf = (item: WorkItemSummary): string =>
   workStage(item) === "running" ? "branch" : item.prUrl !== undefined ? "pr" : "issue";
 
-/** A work item's state as one short phrase: what is true of it now. */
+/**
+ * A work item's state as one short phrase: what is true of it now, and how many requests its worker has not picked up
+ * yet. Nothing waiting takes no space.
+ */
 const phraseOf = (item: WorkItemSummary): string => {
-  const issue = item.issue === undefined ? "" : `Issue #${item.issue}`;
+  const waiting = item.waiting?.length ?? 0;
+  // The count must stay readable in the narrow column beside a conversation, so it takes the issue number's place.
+  return waiting === 0 ? stateWords(item) : `${stateWords(item, true)} · ${queuedWords(waiting)}`;
+};
+
+/**
+ * What a work item does now, in one phrase: its stage, or the pull request that waits for a review. A brief one leaves
+ * the issue number out.
+ */
+const stateWords = (item: WorkItemSummary, brief = false): string => {
+  const issue = item.issue === undefined || brief ? "" : `Issue #${item.issue}`;
   const plain = (word: string): string => (issue === "" ? word : `${word} · ${issue}`);
   const stage = workStage(item);
+  // A person asked to wait: that, not the stage, is what is true of the work now.
+  const held = holdersOf(item);
+  if (held !== "" && stage !== "closed") return plain(held);
   switch (stage) {
     case "closed":
       return issue === "" ? "Closed" : `${issue} · closed`;
@@ -905,11 +941,7 @@ const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
   return entry === undefined ? "" : firstLine(entry.text.replace(/\s+/g, " "), 90);
 };
 
-/** A conversation that is neither the main chat nor work: a fork says what it came from, any other its number. */
-const chatTitle = ({ id, parent }: ConversationSummary): string =>
-  parent === undefined ? `Conversation ${id}` : `Fork of conversation ${parent.conversationId}`;
-
-/** The conversation's list of the home: the main chat, the chats that are not work, then work items by who needs whom. */
+/** The conversations of the home: the main chat, then work items by who needs whom. */
 const homeOf = (
   state: SessionState,
   items: Map<number, WorkItemSummary>,
@@ -917,12 +949,6 @@ const homeOf = (
 ): { rows: Row[]; doneRows: Row[] } => {
   const rows: Row[] = [];
   const done: Row[] = [];
-  const chats = state.conversations.filter(
-    (conversation) =>
-      !items.has(conversation.id) &&
-      conversation.owner === undefined &&
-      conversation.id !== ROOT_CONVERSATION_ID,
-  );
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
   if (main !== undefined) {
     rows.push({
@@ -930,15 +956,6 @@ const homeOf = (
       kind: "chat",
       title: "Main chat",
       phrase: lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository",
-      mark: "",
-    });
-  }
-  for (const conversation of chats) {
-    rows.push({
-      id: conversation.id,
-      kind: "chat",
-      title: chatTitle(conversation),
-      phrase: lastSaid(state.snapshots[conversation.id]),
       mark: "",
     });
   }
@@ -1043,7 +1060,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const items = itemsByConversation(state.workItems);
   const activeItem = items.get(activeId);
   const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
-  const activity = buildActivity(state.activity, { wakeTimes: false });
+  const activity = buildActivity(state.activity);
   const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
   const { rows, doneRows } = homeOf(state, items);
   return {
@@ -1058,9 +1075,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
           ? "Main chat"
           : activeSummary === undefined
             ? "Conversation"
-            : activeSummary.owner === undefined
-              ? chatTitle(activeSummary)
-              : conversationLabel(activeSummary, undefined, true),
+            : conversationLabel(activeSummary, undefined, true),
     ...detailsOf(active),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
@@ -1072,10 +1087,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     earlier: active?.earlier ?? false,
     gaps: active?.gaps.length ?? 0,
     gapEnd,
-    queued: (active?.queued ?? []).map(({ submissionId, text }) => ({
-      id: submissionId,
-      paragraphs: splitParagraphs(text),
-    })),
+    queued: queuedOf(active, activeItem, runtime.username),
     responding: active?.live != null,
     liveText: active?.live?.text ?? "",
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
@@ -1096,25 +1108,13 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemPr: detail?.hasPr ?? false,
     itemPrUrl: detail?.prUrl ?? "",
     itemGrant: detail?.grant ?? "",
+    itemHold: detail?.hold ?? "",
     itemFork: activeItem !== undefined,
     itemForkLabel: detail?.fork?.label ?? "",
     itemForkConversation: detail?.fork?.conversationId ?? 0,
     itemCorrected: detail?.corrected ?? "",
     activityLoaded: activity.loaded,
-    activityCount: activity.count,
-    activityCountLabel: activity.countLabel,
-    activityTasks: levelled(activity.rows).map(({ row, group, level }) => ({
-      id: row.id,
-      depth: row.depth,
-      level,
-      kind: row.kind,
-      status: plainStatus(row),
-      group,
-      wakeAt: row.sleep?.until ?? 0,
-      blocked: reasonOf(row),
-      conversationId: row.conversationId,
-      owns: [...row.owns],
-    })),
+    work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
     scheduled: state.scheduled.map((each) => ({
       id: each.id,
       title: each.title,
@@ -1122,33 +1122,6 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       cadence: cadenceOf(each.every),
     })),
   };
-};
-
-/** "#5", "#5 and #6", "#5, #6 and #7". */
-const joined = (ids: readonly string[]): string =>
-  ids.length < 2 ? (ids[0] ?? "") : `${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`;
-
-/** Why a task cannot run, as a sentence that starts in capitals: "No installed task definition"; "" when it can. */
-const reasonOf = ({ blockedBy }: ActivityRow): string => {
-  if (blockedBy === undefined) return "";
-  const reason = BLOCKED_REASON[blockedBy];
-  return `${reason.slice(0, 1).toUpperCase()}${reason.slice(1)}`;
-};
-
-/** A task's state as one plain status: what it does now, with none of the engine's phases or policies. */
-const plainStatus = (row: ActivityRow): string => {
-  if (row.state === "sleeping") return "Sleeping until";
-  if (row.aborting) return "Stopping";
-  switch (row.state) {
-    case "completing":
-      return "Stopping";
-    case "waiting":
-      return `Waiting for ${joined(row.waitingOn.map((id) => `#${id}`))}`;
-    case "pending":
-      return "Queued";
-    case "running":
-      return "Running";
-  }
 };
 
 /** The error of a location that names no conversation the server could be asked for. */
@@ -1319,6 +1292,13 @@ const sources: Sources = {
     if (runtime === undefined) return ack(false, "The session is not connected");
     // An id the server would refuse by closing the socket is never sent: the main conversation stays open and the view names it.
     if (conversationId === undefined) return ack(false, BAD_LINK);
+    // Nor one the session does not list, such as a chat an older version made: an old bookmark lands on the main one.
+    if (
+      runtime.conversationOpened &&
+      !runtime.state.conversations.some(({ id: listed }) => listed === conversationId)
+    ) {
+      return ack(false, BAD_LINK);
+    }
     runtime.selectedConversation = conversationId;
     dispatch(runtime, { type: "select", conversationId });
     const sent = sendFrame(runtime, {
@@ -1328,17 +1308,18 @@ const sources: Sources = {
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
-  // A fork starts a conversation from an entry, or corrects a work item from it; the server's result makes it the
-  // watched one.
-  forkConversation: ([id, conversationId, entryId, kind]) => {
+  // A fork of a work item's message corrects the item from there or starts an item of its own; the server's result
+  // makes its conversation the watched one.
+  forkWorkItem: ([id, conversationId, entryId, kind]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
+    if (kind !== "correct" && kind !== "new") return ack(false, "A fork is correct or new");
     const sent = sendRetriable(runtime, {
-      type: "conversation.fork",
+      type: "work_item.fork",
       requestId: crypto.randomUUID(),
       conversationId,
       entryId,
-      ...(kind === "correct" || kind === "new" ? { kind } : {}),
+      kind,
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },

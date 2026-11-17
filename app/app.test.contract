@@ -379,7 +379,7 @@ test "choosing a conversation names it in the location, on the same socket"
   expect state routed == "2"
   request GET "/test/sockets/1"
   expect text "text-3-0" == "Answer in the second conversation"
-  expect text "conversation-heading" == "Conversation 2"
+  expect text "conversation-heading" == "Answer the second question"
   back
   clock data
   tap "conversation-1"
@@ -420,6 +420,20 @@ test "a link naming a conversation the client does not accept opens the main one
   clock settle
   clock until state live.status == "live" within 15000
   expect state live.active == 1
+  expect text "text-2-0" == "Hello agent"
+
+// A link to a chat an older version made, which the session no longer lists, is an old bookmark: it lands on the main chat.
+test "a link naming a conversation the session does not list opens the main one and shows its location"
+  at "/chat/9"
+  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  expect state live.active == 1
+  expect state routed == "1"
+  expect state live.error == ""
   expect text "text-2-0" == "Hello agent"
 
 test "a link naming conversation 0 opens the main one and shows its location"
@@ -544,6 +558,61 @@ test "the home's conversations are the main chat, and work items by who needs th
   expect tree missing "mark-3"
   expect text "mark-6" == "Failed"
 
+test "a work item's row says how many requests its worker has not picked up yet, and nothing when none waits"
+  at "/"
+  request POST "/test/mode" {"reset": true, "scenario": "s-waiting"}
+  reload
+  clock settle
+  clock until state live.rows.length == 2 within 15000
+  // The count keeps the narrow column readable: it takes the issue number's place.
+  expect text "row-phrase-2" == "Running · 1 request queued"
+  request POST "/test/mode" {"reset": true, "scenario": "s-waiting-many"}
+  reload
+  clock settle
+  clock until state live.rows.length == 2 within 15000
+  expect text "row-phrase-2" == "Running · 3 requests queued"
+  // A healthy item says nothing about requests, so nothing waiting takes no space.
+  request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
+  reload
+  clock settle
+  clock until state live.rows.length == 2 within 15000
+  expect text "row-phrase-2" == "Running · Issue #20"
+  request POST "/test/mode" {"reset": true}
+
+test "a work item's conversation shows the requests waiting behind the running turn, in order, marked as queued"
+  at "/chat/2"
+  request POST "/test/mode" {"reset": true, "scenario": "s-waiting-many"}
+  reload
+  clock settle
+  clock until state live.queued.length == 3 within 15000
+  // What waits sits where it will land: after the last committed message and above the turn being written.
+  expect tree has "queued-w1"
+  expect tree has "queued-w2"
+  expect tree has "queued-w3"
+  expect text "queued-text-w1-0" == "Please mention the changelog in the pull request."
+  expect text "queued-text-w2-0" == "Hold the workflow change until the deploy lands."
+  expect text "queued-text-w3-0" == "These checks failed on https://github.com/acme/web/pull/35:\n- build: failure"
+  expect text "queued-author-w1" == "lena"
+  expect state live.queued.0.mine == false
+  expect state live.queued.1.mine == true
+  // Checks nobody typed name no person, and wait on the side a machine's message takes.
+  expect tree missing "queued-author-w3"
+  expect state live.queued.2.mine == false
+  // The worker's own running turn says it is mid-work, not between turns.
+  expect state live.responding == true
+  expect text "live-text" == "Thinking…"
+  request POST "/test/mode" {"reset": true}
+
+test "a work item with nothing waiting shows no queued requests in its conversation"
+  at "/chat/2"
+  request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect state live.queued.length == 0
+  expect tree missing "queued-w1"
+  request POST "/test/mode" {"reset": true}
+
 test "the home keeps the last count of cards, so the first load holds that room and a quiet day holds none"
   at "/"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
@@ -589,7 +658,7 @@ test "finished work items fold under Done with a count, until opened"
   expect tree has "conversation-8"
   expect text "row-title-7" == "Old idea"
   expect text "row-phrase-7" == "Issue #16 · closed"
-  expect text "row-phrase-8" == "Finished · Issue #18"
+  expect text "row-phrase-8" == "On hold for ada · Issue #18"
   tap "done-toggle"
   expect tree missing "conversation-7"
 
@@ -804,7 +873,7 @@ test "a conversation nothing waits on pins no decision"
   expect tree missing "decision"
   expect tree has "composer-bar"
 
-test "the composer tells the model and thinking level; tokens and cost are in Activity only"
+test "the composer tells the model and thinking level; tokens and cost sit under the conversation they were spent on"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
@@ -812,12 +881,13 @@ test "the composer tells the model and thinking level; tokens and cost are in Ac
   clock until state live.loaded == true within 15000
   expect text "runtime-model" == "Provider default"
   expect text "runtime-thinking" == "off"
-  // The Activity tab is the only place the usage is drawn; it is not on the home's first tab.
+  expect text "runtime-usage" == "This conversation: 0 tokens, $0.00"
+  // Activity tells what runs, not what one conversation cost.
   back
   clock settle
   tap "tab-activity"
   clock settle
-  expect text "runtime-usage" == "This conversation: 0 tokens, $0.00"
+  expect tree missing "runtime-usage"
 
 test "the active work item's detail line links its issue and pull request and tells its grant"
   at "/chat/2"
@@ -832,15 +902,31 @@ test "the active work item's detail line links its issue and pull request and te
   expect state live.itemPrUrl == "https://github.com/acme/web/pull/40"
   expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
 
-test "a session with no work items takes no space for them"
+test "a work item a person asked to wait on says who asked and what lifts it"
+  at "/chat/8"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 8 within 15000
+  expect text "item-hold" == "On hold for ada until the product design is settled"
+  // A work item nobody asked to wait on shows no hold.
+  back
+  clock settle
+  tap "conversation-2"
+  clock +1
+  clock until state live.active == 2 within 15000
+  expect tree missing "item-hold"
+
+test "a session with no work items lists the main chat alone"
   at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
+  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
   expect state live.needs.length == 0
-  expect state live.rows.length == 2
-  expect state live.rows.1.title == "Conversation 2"
+  expect state live.rows.length == 1
+  expect state live.rows.0.title == "Main chat"
   expect tree missing "attention"
   expect tree missing "done-toggle"
   expect tree missing "work-item"
@@ -857,94 +943,72 @@ test "no repository served says so in one sentence"
   expect tree missing "name-screen"
   request POST "/test/mode" {"reset": true}
 
-test "the activity sheet opens from the bar, counts the tasks and closes"
+test "Activity tells one row per piece of work: stuck first, then working, then waiting"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
   reload
   clock settle
-  clock until state live.activityCount == 9 within 15000
+  clock until state live.work.length == 6 within 15000
+  // #17 cannot go on; Main chat, #21 and the subagent run; #19 sleeps between looks at its checks, and #23's model
+  // sleeps before trying again while its run awaits it.
+  expect state live.work.0.id == 8
+  expect state live.work.0.section == "stuck"
+  expect state live.work.1.id == 1
+  expect state live.work.2.id == 5
+  expect state live.work.3.id == 6
+  expect state live.work.3.section == "working"
+  expect state live.work.4.id == 7
+  expect state live.work.4.section == "waiting"
+  expect state live.work.5.id == 9
+  expect state live.work.5.section == "waiting"
   back
   clock settle
   tap "tab-activity"
   clock settle
   expect state tab == "activity"
   expect text "activity-title" == "Activity"
-  expect tree missing "activity-count-badge"
-  expect tree missing "activity-count"
-  expect tree has "tab-chats"
-  tap "tab-chats"
-  clock settle
+  expect text "stuck-heading" == "Stuck"
+  expect text "working-heading" == "Working"
+  expect text "waiting-heading" == "Waiting"
+  expect text "scheduled-heading" == "Scheduled"
+  expect text "tab-activity" == "Activity"
 
-test "the activity sheet groups running tasks as a tree by owner, then waiting, then scheduled"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
-  reload
-  clock settle
-  clock until state live.activityCount == 9 within 15000
-  expect state live.activityTasks.0.id == 1
-  expect state live.activityTasks.0.depth == 0
-  expect state live.activityTasks.1.id == 2
-  expect state live.activityTasks.1.depth == 1
-  expect state live.activityTasks.2.id == 3
-  expect state live.activityTasks.2.depth == 1
-  expect state live.activityTasks.3.id == 4
-  expect state live.activityTasks.3.depth == 2
-  expect state live.activityTasks.4.id == 5
-  expect state live.activityTasks.4.depth == 3
-  expect state live.activityTasks.5.id == 6
-  expect state live.activityTasks.5.depth == 3
-  expect state live.activityTasks.6.id == 7
-  expect state live.activityTasks.6.depth == 4
-  expect state live.activityTasks.7.id == 8
-  expect state live.activityTasks.7.depth == 4
-  expect state live.activityTasks.8.id == 9
-  expect state live.activityTasks.8.depth == 0
-  expect state live.activityTasks.0.group == "running"
-  expect state live.activityTasks.2.group == "waiting"
-  expect state live.activityTasks.3.group == "waiting"
-  expect state live.activityTasks.5.group == "waiting"
-  // A queued task and a blocked one wait: their reason is the sub line, never a state under Running.
-  expect state live.activityTasks.1.group == "waiting"
-  expect state live.activityTasks.4.group == "waiting"
-  expect state live.activityTasks.6.group == "waiting"
-  expect state live.activityTasks.7.group == "waiting"
-  back
-  clock settle
-  tap "tab-activity"
-  clock settle
-  expect tree has "running-heading"
-  expect tree has "waiting-heading"
-  expect tree has "scheduled-heading"
-
-test "every task shows its kind, id, state, blocked reason, conversation, owner, flags and owned conversations"
+test "a piece of work is named as the conversations list names it and says what it does in plain words"
   time-zone "UTC"
   locale "en-US"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
   reload
   clock settle
-  clock until state live.activityCount == 9 within 15000
+  clock until state live.work.length == 6 within 15000
   back
   clock settle
   tap "tab-activity"
   clock settle
-  expect text "task-kind-1" == "kind-1"
-  // One plain status per row: no phase, policy, owner or flag.
-  expect tree missing "task-status-1"
-  expect tree missing "task-status-2"
-  expect text "task-status-3" == "Sleeping until"
-  expect text "task-wake-3" == "11:13 PM"
-  expect text "task-status-4" == "Waiting for #5 and #6"
-  expect tree missing "task-status-5"
-  expect text "task-status-6" == "Waiting for #7"
-  expect tree missing "task-blocked-1"
-  expect text "task-blocked-5" == "No installed task definition"
-  expect text "task-blocked-7" == "Task definition too old"
-  expect text "task-blocked-8" == "Task migration failed"
-  expect text "task-kind-2" == "kind-2"
-  expect tree missing "task-owner-2"
-  expect tree missing "task-background-2"
-  expect tree missing "task-aborting-5"
+  expect text "work-title-1" == "Main chat"
+  expect text "work-doing-1" == "Thinking"
+  // The run of a work item is told under its own conversation, by the step that runs now.
+  expect text "work-title-5" == "Fix login redirect"
+  expect text "work-doing-5" == "Running a tool"
+  expect text "work-title-6" == "Subagent: search the docs"
+  expect text "work-doing-6" == "Thinking"
+  expect text "work-title-7" == "Tidy the docs"
+  expect text "work-doing-7" == "Waiting for checks"
+  expect text "work-wake-7" == "11:13 PM"
+  // A worker whose model sleeps before trying again waits, though its run awaits the turn, and says when it tries.
+  expect text "work-title-9" == "Bump the dependencies"
+  expect text "work-doing-9" == "Waiting to try again"
+  expect text "work-wake-9" == "11:18 PM"
+  expect tree missing "work-spin-9"
+  expect text "work-title-8" == "Rate limit"
+  expect text "work-doing-8" == "Stopped: started by a newer version than the one running"
+  // Working rows turn; the others do not.
+  expect tree has "work-spin-5"
+  expect tree missing "work-spin-7"
+  expect tree missing "work-spin-8"
+  // No engine kind, task id or plumbing reaches the screen: eleven tasks make six rows, one per conversation.
+  expect state live.work.length == 6
+  expect tree missing "work-2"
 
 test "scheduled tasks are listed in Activity, with when they run next and how often, and follow the session"
   time-zone "UTC"
@@ -972,24 +1036,24 @@ test "scheduled tasks are listed in Activity, with when they run next and how of
   clock until state live.scheduled.length == 2 within 15000
   expect tree has "scheduled-sch2"
 
-test "a conversation link in Activity opens that conversation in the Chats tab, and the Activity tab is where it was left"
+test "a piece of work in Activity opens its conversation in the Chats tab, and the Activity tab is where it was left"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
   reload
   clock settle
-  clock until state live.activityCount == 9 within 15000
+  clock until state live.work.length == 6 within 15000
   back
   clock settle
   tap "tab-activity"
   clock settle
-  tap "task-conversation-2"
+  tap "work-5"
   clock +1
   clock +1
-  clock until state live.active == 2 within 15000
-  request GET "/test/opened/2"
+  clock until state live.active == 5 within 15000
+  request GET "/test/opened/5"
   clock settle
   expect state tab == "chats"
-  expect state routed == "2"
+  expect state routed == "5"
   back
   clock settle
   expect state tab == "chats"
@@ -997,18 +1061,18 @@ test "a conversation link in Activity opens that conversation in the Chats tab, 
   tap "tab-activity"
   clock settle
   expect state tab == "activity"
-  tap "task-conversation-8"
+  tap "work-8"
   clock +1
   clock +1
   clock until state live.active == 8 within 15000
   request GET "/test/opened/8"
 
-test "an activity update to no tasks shows that none are active; no graph yet shows loading"
+test "an activity update to no tasks says nothing is running; no graph yet shows loading"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
   reload
   clock settle
-  clock until state live.activityCount == 9 within 15000
+  clock until state live.work.length == 6 within 15000
   back
   clock settle
   tap "tab-activity"
@@ -1016,11 +1080,12 @@ test "an activity update to no tasks shows that none are active; no graph yet sh
   request POST "/test/scheduled" {"scheduled": "none"}
   expect tree missing "activity-empty"
   request POST "/test/activity" {"tasks": "none"}
-  clock until state live.activityCount == 0 within 15000
-  expect tree missing "activity-count-badge"
-  expect text "activity-empty" == "No active tasks"
+  clock until state live.work.length == 0 within 15000
+  expect text "activity-empty" == "Nothing is running"
+  expect tree missing "stuck"
+  expect tree missing "working"
   request POST "/test/activity" {"tasks": "graph"}
-  clock until state live.activityCount == 9 within 15000
+  clock until state live.work.length == 6 within 15000
   expect tree missing "activity-empty"
 
 test "the activity sheet says it is loading while the session has sent no graph"
@@ -1034,7 +1099,6 @@ test "the activity sheet says it is loading while the session has sent no graph"
   tap "tab-activity"
   clock settle
   expect text "activity-loading" == "Loading activity…"
-  expect tree missing "activity-count-badge"
 
 test "a wide window shows the conversations beside the open one, on the main chat to begin with"
   at "/"
@@ -1199,6 +1263,8 @@ test "the Search tab holds the search field, a search lists the messages that co
   expect state tab == "search"
   expect text "search-heading" == "Search"
   expect tree has "search-screen"
+  // Search reads the main chat alone, and its field says so: the field is found by that label.
+  tap "Search the main chat"
   expect tree missing "hit-1-2"
   expect tree missing "search-empty"
   type "search-input" "disk"
@@ -1330,23 +1396,23 @@ test "a message sent shows queued behind a run, then a quiet Thinking line, then
   expect text "text-5-0" == "Looking into it. All good."
   request POST "/test/mode" {"reset": true}
 
-test "a tap on a message shows its time and Branch from here under it, and a second tap hides them"
+// A person talks in the main chat and nowhere beside it: a message offers nothing to branch a conversation from.
+test "a tap on a message shows its time under it, with nothing to branch from, and a second tap hides it"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.entries.1.text == "Hello, I am here." within 15000
-  expect tree missing "fork-2"
-  expect tree missing "fork-3"
+  expect tree missing "time-2"
   tap "bubble-2"
-  expect tree has "fork-2"
   expect tree has "time-2"
-  expect tree missing "fork-3"
-  tap "prose-3"
   expect tree missing "fork-2"
-  expect tree has "fork-3"
   tap "prose-3"
+  expect tree missing "time-2"
+  expect tree has "time-3"
   expect tree missing "fork-3"
+  tap "prose-3"
+  expect tree missing "time-3"
   request POST "/test/mode" {"reset": true}
 
 test "a work item's message row starts a new item, and the item links the one it came from"
@@ -1417,28 +1483,10 @@ test "the Activity tab carries no badge, whatever runs"
   request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
   reload
   clock settle
-  clock until state live.activityCount == 9 within 15000
-  expect state running.length == 2
+  clock until state live.work.length == 6 within 15000
+  expect state workingWork.length == 3
   expect tree missing "activity-count-badge"
   expect text "tab-activity" == "Activity"
-  request POST "/test/mode" {"reset": true}
-
-test "a task is indented only under an owner listed in its own section, two levels at most"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
-  reload
-  clock settle
-  clock until state live.activityCount == 9 within 15000
-  // 1 runs; 2 and 3 wait on it from the other section, so they start at the edge; 4 is under 3, 5 and 6 under 4.
-  expect state live.activityTasks.0.level == 0
-  expect state live.activityTasks.1.level == 0
-  expect state live.activityTasks.2.level == 0
-  expect state live.activityTasks.3.level == 1
-  expect state live.activityTasks.4.level == 2
-  expect state live.activityTasks.5.level == 2
-  expect state live.activityTasks.6.level == 2
-  expect state live.activityTasks.8.level == 0
   request POST "/test/mode" {"reset": true}
 
 test "the composer's foot names a long model and its thinking level"

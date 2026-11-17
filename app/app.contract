@@ -65,13 +65,17 @@ shape Diagnostic
   severity: string
   message: string
 
-// An input submitted during a running turn, waiting to be placed after it.
+// An input submitted during a running turn, waiting to be placed after it: the conversation's own submissions, keyed by
+// their submission id, then a work item's requests its worker has not picked up yet, keyed w1, w2 and so on.
+// author is who asked ("" when nobody did, such as a pull request's failed checks) and mine says it is this client's.
 shape Queued
-  id: number
+  key: string
+  author: string
+  mine: bool
   paragraphs: string[]
 
 // One entry of the transcript. at is when it was made, in epoch milliseconds, and timeIso as text, 0 and "" for an entry made
-// without a message; the view tells it, so the platform formats it in the viewer's zone; canFork says a fork may start from it. label is its title ("" for a tool result shown alone, which has no message of its own),
+// without a message; the view tells it, so the platform formats it in the viewer's zone. label is its title ("" for a tool result shown alone, which has no message of its own),
 // detail is "Tool request" for an assistant entry that only calls tools, paragraphs is text split on blank lines, and
 // tools are its tool calls with their results (a message handed to a worker is a line of relays instead). toolsLabel is
 // the folded line's words. author is who a person's message names ("" when it names none) and mine says it
@@ -92,7 +96,6 @@ shape Message
   prevAt: number
   url: string
   timeIso: string
-  canFork: bool
   diagnostics: Diagnostic[]
   gapBefore: number
 
@@ -166,21 +169,16 @@ shape Sched
   nextAt: number
   cadence: string
 
-// One task of the Activity tab, depth first: depth is how far it nests under the task that owns it, level how far under
-// owners listed in its own section (0 when its owner is in the other section or it has none, 2 at most); group is running or
-// waiting; status and blocked are in plain words ("" when there is none: Running, Queued, Stopping, Waiting for #5 and #6); a
-// sleeping task's status ends before its wake-up, wakeAt (0 when none), which the view tells; owns lists the conversations it owns.
-shape Task
+// One piece of work of the Activity tab: the live tasks of one conversation. id is the conversation, kind its glyph (chat,
+// issue, branch or pr), title its name as the conversations list says it; section is stuck, working or waiting; doing is
+// what it does now in plain words, for a stuck one why it stopped; wakeAt is when what it waits for is next looked at, or 0.
+shape Work
   id: number
-  depth: number
-  level: number
   kind: string
-  status: string
-  group: string
+  title: string
+  doing: string
+  section: string
   wakeAt: number
-  blocked: string
-  conversationId: number
-  owns: number[]
 
 // What the reducer holds of the session, as the workspace draws it. activeTitle is the open conversation's name, activeLabel its
 // full heading; model, thinking, tokens and cost are its runtime information in words. status is connecting, live, offline or
@@ -224,6 +222,7 @@ shape Live
   itemPr: bool
   itemPrUrl: string
   itemGrant: string
+  itemHold: string
   // The open conversation is a work item's, and the item it was forked from when it was: its name and conversation.
   itemFork: bool
   itemForkLabel: string
@@ -231,9 +230,7 @@ shape Live
   // The item's conversation was replaced by a correction from one of its messages.
   itemCorrected: string
   activityLoaded: bool
-  activityCount: number
-  activityCountLabel: string
-  activityTasks: Task[]
+  work: Work[]
   scheduled: Sched[]
 
 // The repository's one session is "repo": the app opens straight on it. Three tabs, each its own stack: chats is the list of the
@@ -278,7 +275,7 @@ component App
   // Every card of Needs you shows when this is true; four show otherwise.
   state needsOpen = false
   state searchDraft = ""
-  // The message whose exact time and Fork show (0 when none), the composer's own focus (the ring), and the floating column's height.
+  // The message whose exact time shows (0 when none), the composer's own focus (the ring), and the floating column's height.
   state revealed = 0
   state composing = false
   state floatH = 0
@@ -295,8 +292,6 @@ component App
   state endedFor = ""
   // The keys of the decisions put off with "Not now", each between bars.
   state passed = "|"
-  // A new conversation or a fork was asked for: the location follows it once the server opens it.
-  state expecting = false
   // The token just minted is shown until the landing is left. It is held here and nowhere else: the mutation's own result
   // is emptied once this has the token, so no later state path carries it. mintFailure is the reason a mint failed.
   state shownToken = ""
@@ -304,6 +299,8 @@ component App
   // An attempt that neither opened nor failed was given up: stalled says so, and stallMs is how long to wait for the next.
   state stalled = false
   state stallMs = 0
+  // A fork was asked for: the location follows the conversation the server opens or moves the item to.
+  state expecting = false
   resource list = listSessions(token) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
@@ -374,15 +371,16 @@ component App
   // A conversation is on top of the Chats tab: a phone shows it over the tab bar.
   derive deep = top(nav).name == "chat" or top(nav).name == "session"
   derive searchOpen = nav.tab == "search"
-  derive running = live.activityTasks.filter(t => t.group == "running")
-  derive waitingTasks = live.activityTasks.filter(t => t.group == "waiting")
+  derive stuckWork = live.work.filter(w => w.section == "stuck")
+  derive workingWork = live.work.filter(w => w.section == "working")
+  derive waitingWork = live.work.filter(w => w.section == "waiting")
   derive searchTerm = searchDraft.trim()
   // The decision a Needs you row asked for: its key is the location's ?decision=.
   derive wanted = searchParam(top(nav), "decision")
   // The conversation's decision pinned in the composer's surface, or, put off, a quiet section of the same size: the one
   // a Needs you row asked for, else the first. Once a put-off line runs out, the next decision not put off is pinned.
   derive pinned = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not gone.includes(`|${d.key}|`)).slice(0, 1)
-  derive chipsOn = live.itemIssue != "" or live.itemPr or live.itemGrant != "" or live.itemCorrected != ""
+  derive chipsOn = live.itemIssue != "" or live.itemPr or live.itemGrant != "" or live.itemHold != "" or live.itemCorrected != ""
   derive pinKey = match pinned.at(0) { case some(d) => d.key, case none => "" }
   derive isPassed = pinKey != "" and passed.includes(`|${pinKey}|`)
   derive isGone = pinKey != "" and (gone.includes(`|${pinKey}|`) or starting == pinKey)
@@ -438,12 +436,9 @@ component App
   // The open conversation follows the location: a row, a link or a Back changes the location, and the socket watches it.
   task routing when live.status == "live" and routed != "" and live.active != 0 and routed != `${live.active}` and not expecting key=`${routed} ${live.active} ${live.status}`
     after(1, openRouted)
-  // A conversation the server just made is the one watched; the location follows it.
+  // The fork's conversation is the one watched; the location follows it.
   task arriving when expecting and routed != `${live.active}` and live.active != 0 key=`${live.active}`
     after(1, arrive)
-  // A request the server never answered must not hold the location back for long.
-  task unexpecting when expecting key=`${live.active}`
-    after(5000, stopExpecting)
   // A session address is rewritten to the conversation it names.
   task aliasing when top(nav).name == "session" key=`${top(nav).id}`
     after(1, alias)
@@ -606,20 +601,21 @@ component App
   action afterOpened
     if match opened { case some(r) => r.error == "not a conversation", case none => false } and live.active != 0
       nav = replace(nav, path("chat", `${live.active}`))
+  action clearToken
+    shownToken = ""
+    mintFailure = ""
+  action afterAsked
+    expecting = match forked { case some(r) => r.ok, case none => false }
   action arrive
     expecting = false
     let base = nav.tab != "chats" ? select(nav, "chats") : nav
     nav = routed == "" ? push(base, path("chat", `${live.active}`)) : replace(base, path("chat", `${live.active}`))
   action stopExpecting
     expecting = false
-  action clearToken
-    shownToken = ""
-    mintFailure = ""
-  action afterAsked
-    expecting = match forked { case some(r) => r.ok, case none => false }
+  // A work item's message is forked two ways: corrected from there, or started as an item of its own.
   action fork(entryId: number, kind: string)
-    if canSend
-      send forked = forkConversation(openId, live.active, entryId, kind)
+    if canSend and (kind == "correct" or kind == "new")
+      send forked = forkWorkItem(openId, live.active, entryId, kind)
   // Cmd+Enter or Ctrl+Enter sends, as the Send button does.
   action composerKey(k: string, e: KeyboardEvent)
     if k == "Enter" and (e.metaKey or e.ctrlKey) and not e.isComposing
@@ -812,6 +808,8 @@ component App
                                   text "Pull request" testId="item-pr"
                               if live.itemGrant != ""
                                 text live.itemGrant color="text.tertiary" testId="item-grant"
+                              if live.itemHold != ""
+                                text live.itemHold color="text.secondary" testId="item-hold"
                               if live.itemCorrected != ""
                                 text live.itemCorrected color="text.tertiary" testId="item-corrected"
                               if live.itemForkLabel != ""
@@ -827,7 +825,7 @@ component App
                             button press=loadEarlier buttonStyle="glass" min-height=(wide ? 28 : 44) testId="earlier"
                               text "Load earlier messages"
                           if live.loaded and live.entries.length == 0 and not live.responding
-                            text "Send a message to begin. You can branch the conversation from any user or assistant message." color="text.secondary" testId="empty"
+                            text "Send a message to begin." color="text.secondary" testId="empty"
                           for m in live.entries key=m.id
                             column gap=14
                               if m.gapBefore != 0
@@ -888,11 +886,13 @@ component App
                             button press=fillGap(live.gapEnd) buttonStyle="glass" min-height=(wide ? 28 : 44) testId=`gap-${live.gapEnd}`
                               text "Load missing messages"
                           // A queued message sits after the last committed one and before the reply being written, which is where it commits to.
-                          for q in live.queued key=q.id
-                            column align-items="flex-end" testId=`queued-${q.id}` aria-label="Queued"
-                              column gap=6 background-color="fill.ink" color="ink.on-fill" border-radius=20 padding="8px 14px" max-width="84%" opacity=0.6 transition="opacity 120ms ease"
+                          for q in live.queued key=q.key
+                            column align-items=(q.mine ? "flex-end" : "flex-start") testId=`queued-${q.key}` aria-label="Queued"
+                              if not q.mine and q.author != ""
+                                text q.author font-size=13 color="text.secondary" padding-left=2 testId=`queued-author-${q.key}`
+                              column gap=6 background-color=(q.mine ? "fill.ink" : "surface.chip") color=(q.mine ? "ink.on-fill" : "text.primary") border-radius=20 padding="8px 14px" max-width="84%" opacity=0.6 transition="opacity 120ms ease"
                                 for p, i in q.paragraphs key=i
-                                  text p testId=`queued-text-${q.id}-${i}`
+                                  text p overflow-wrap="break-word" testId=`queued-text-${q.key}-${i}`
                           // The reply being written has the shape of a committed one: its text alone, or a quiet line until there is text.
                           if live.responding
                             column gap=6 testId="live-message"
@@ -908,6 +908,9 @@ component App
                             text live.compacting color="text.secondary" font-size=13 testId="compacting"
                           if live.failure != ""
                             text live.failure role="alert" color="signal.fail" testId="failure"
+                          // Tokens and cost appear here and nowhere else: under the conversation they were spent on.
+                          if live.loaded
+                            text `This conversation: ${live.tokens} tokens, ${live.cost}` align-self="center" font-size=12 color="text.tertiary" testId="runtime-usage"
                           // What floats over the end of the transcript is as tall as the floating column measured itself to be.
                           row id="transcript-end" flex-shrink=0 height=(floatH + 28)
                       // The decision and the composer are one glass surface floating over the transcript: a sibling of the scroller, which is what the glass bends.
@@ -960,7 +963,7 @@ component App
                               button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "transparent") border-width=1 border-style="solid" border-color=(sendable ? "fill.ink" : "line.strong") color=(sendable ? "ink.on-fill" : "text.primary") transition="background-color 120ms ease, color 120ms ease, border-color 120ms ease" aria-label="Send" testId="send"
                                 Icon(kind="up", size=18)
                 if e.name == "activity"
-                  // What runs, what waits and what is scheduled, each in plain words; the usage is the list's footer.
+                  // What cannot go on, what runs, what waits and what is scheduled: one row per piece of work, in plain words.
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="activity-screen"
                     header display="flex" align-items="center" padding="8px 16px"
                       text "Activity" role="heading" aria-level=1 flex=1 testId="activity-title"
@@ -972,24 +975,32 @@ component App
                         section
                           row
                             text "Loading activity…" color="text.secondary" testId="activity-loading"
-                      if live.activityLoaded and live.activityTasks.length == 0 and live.scheduled.length == 0
+                      if live.activityLoaded and live.work.length == 0 and live.scheduled.length == 0
                         section
                           row
-                            text "No active tasks" color="text.secondary" testId="activity-empty"
-                      if running.length > 0
-                        section testId="running"
+                            text "Nothing is running" color="text.secondary" testId="activity-empty"
+                      // What cannot go on leads: it waits for a person to deploy a version that can run it.
+                      if stuckWork.length > 0
+                        section testId="stuck"
                           header
-                            text "Running" testId="running-heading"
-                          for t in running key=t.id
-                            link href=path("chat", `${t.conversationId}`) aria-current=(t.conversationId == live.active) testId=`task-conversation-${t.id}`
-                              TaskRow(t=t, day=today, offset=time.utcOffset)
-                      if waitingTasks.length > 0
+                            text "Stuck" testId="stuck-heading"
+                          for w in stuckWork key=w.id
+                            link href=path("chat", `${w.id}`) aria-current=(w.id == live.active) testId=`work-${w.id}`
+                              WorkRow(w=w, day=today, offset=time.utcOffset)
+                      if workingWork.length > 0
+                        section testId="working"
+                          header
+                            text "Working" testId="working-heading"
+                          for w in workingWork key=w.id
+                            link href=path("chat", `${w.id}`) aria-current=(w.id == live.active) testId=`work-${w.id}`
+                              WorkRow(w=w, day=today, offset=time.utcOffset)
+                      if waitingWork.length > 0
                         section testId="waiting"
                           header
                             text "Waiting" testId="waiting-heading"
-                          for t in waitingTasks key=t.id
-                            link href=path("chat", `${t.conversationId}`) aria-current=(t.conversationId == live.active) testId=`task-conversation-${t.id}`
-                              TaskRow(t=t, day=today, offset=time.utcOffset)
+                          for w in waitingWork key=w.id
+                            link href=path("chat", `${w.id}`) aria-current=(w.id == live.active) testId=`work-${w.id}`
+                              WorkRow(w=w, day=today, offset=time.utcOffset)
                       if live.scheduled.length > 0
                         section testId="scheduled"
                           header
@@ -1003,16 +1014,12 @@ component App
                                 text s.cadence font-size=13 color="text.secondary" testId=`scheduled-cadence-${s.id}`
                               row font-size=13 color="text.secondary"
                                 Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
-                      // Tokens and cost appear here and nowhere else.
-                      section testId="usage"
-                        footer
-                          text `This conversation: ${live.tokens} tokens, ${live.cost}` testId="runtime-usage"
                 if e.name == "search"
                   // The messages of the repository's conversations that contain a term; a found message opens its conversation.
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="search-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="search-screen"
                     header display="flex" flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
                       text "Search" role="heading" aria-level=1 flex=1 testId="search-heading"
-                      input type="search" value=searchDraft input=editSearch submit=runSearch placeholder="Search the conversations" aria-label="Search the conversations" enterkeyhint="search" autofocus=true width="100%" testId="search-input"
+                      input type="search" value=searchDraft input=editSearch submit=runSearch placeholder="Search the main chat" aria-label="Search the main chat" enterkeyhint="search" autofocus=true width="100%" testId="search-input"
                     list id="search-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if lost
                         section
@@ -1108,7 +1115,7 @@ component ConversationRow
       if r.mark == "failed"
         text "Failed" font-size=13 color="signal.fail" flex-shrink=0 testId=`mark-${r.id}`
 
-// What a tap on a message reveals under it: the exact time it was made, and the fork from it. tall is the phone's 44pt row.
+// What a tap on a message reveals under it: the exact time it was made. tall is the phone's 44pt row.
 component Meta
   props
     m: Message
@@ -1122,16 +1129,13 @@ component Meta
     row gap=12 align-items="center" min-height=(tall ? 44 : 28) font-size=13 color="text.secondary" animation="fadein 120ms ease both" id=`meta-${m.id}`
       if m.at != 0
         Stamp(at=m.at, day=day, offset=offset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
-      if m.canFork
-        // A work item's message offers both kinds of fork; any other conversation only branches.
-        if inItem
-          button press=fork(m.id, "correct") disabled=(not canSend) appearance="none" aria-label="Correct this item from this entry" min-height=(tall ? 44 : 28) padding="0 8px" font-size=13 font-weight=500 color="text.secondary" testId=`fork-correct-${m.id}`
-            text "Correct from here"
-          button press=fork(m.id, "new") disabled=(not canSend) appearance="none" aria-label="Start a new work item from this entry" min-height=(tall ? 44 : 28) padding="0 8px" font-size=13 font-weight=500 color="text.secondary" testId=`fork-new-${m.id}`
-            text "New item from here"
-        else
-          button press=fork(m.id, "chat") disabled=(not canSend) appearance="none" aria-label="Branch from this entry" min-height=(tall ? 44 : 28) padding="0 8px" font-size=13 font-weight=500 color="text.secondary" testId=`fork-${m.id}`
-            text "Branch from here"
+      // A work item's message offers both kinds of fork. Any other conversation is the main one, which has no item to
+      // correct and whose work is started by asking the agent.
+      if m.canFork and inItem
+        button press=fork(m.id, "correct") disabled=(not canSend) appearance="none" aria-label="Correct this item from this entry" min-height=(tall ? 44 : 28) padding="0 8px" font-size=13 font-weight=500 color="text.secondary" testId=`fork-correct-${m.id}`
+          text "Correct from here"
+        button press=fork(m.id, "new") disabled=(not canSend) appearance="none" aria-label="Start a new work item from this entry" min-height=(tall ? 44 : 28) padding="0 8px" font-size=13 font-weight=500 color="text.secondary" testId=`fork-new-${m.id}`
+          text "New item from here"
 
 // The machine work of one message — a group of consecutive calls, or one call — as a folded line, a failed call named
 // in red without opening it, and, open, a timeline. A long timeline opens its first six calls and offers the rest, so a
@@ -1214,31 +1218,27 @@ component Part
       if open
         text body white-space="pre-wrap" font-family="Ioskeley Mono" font-size=13 color="text.secondary" testId=`${tid}-body`
 
-// One task of Activity: what it is and, when its section's heading does not already say it, its state in one plain line.
-component TaskRow
+// One piece of work of Activity: what it is, as the conversations list names it, and what it does now. A working one turns,
+// a waiting one tells when it looks again, and a stuck one says why in the color of failure.
+component WorkRow
   props
-    t: Task
+    w: Work
     day: string
     offset: number
-  derive shown = t.blocked != "" ? t.blocked : (t.status == "Queued" ? "Running" : t.status)
   view
-    // A task whose owner is listed in the same section sits 16pt in per level; any other starts at the edge, so both sections share the glyph column.
-    row gap=12 align-items="center" flex=1 min-width=0 padding-left=(t.level * 16) testId=`task-${t.id}`
-      // One column for both glyphs: a spinner while it works, two bars while it waits.
+    row gap=12 align-items="center" flex=1 min-width=0 testId=`work-row-${w.id}`
       row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
-        if t.group == "waiting" or t.blocked != ""
-          Icon(kind="pause", size=16)
-        else
-          Spin()
+        Icon(kind=w.kind, size=18)
       column flex=1 min-width=0 gap=2 padding-top=6 padding-bottom=6
-        text t.kind font-weight=500 testId=`task-kind-${t.id}`
-        // One status per row, only when neither the section's heading nor the glyph says it: the reason a task cannot run replaces it,
-        // and when it wakes if it sleeps.
-        if shown != "Running"
-          row gap=4 flex-wrap="wrap" font-size=13 color="text.secondary"
-            text shown testId=(t.blocked != "" ? `task-blocked-${t.id}` : `task-status-${t.id}`)
-            if t.wakeAt != 0 and t.blocked == ""
-              Stamp(at=t.wakeAt, day=day, offset=offset, dateId=`task-wake-date-${t.id}`, timeId=`task-wake-${t.id}`, seconds=false)
+        text w.title font-weight=500 line-clamp=1 testId=`work-title-${w.id}`
+        row gap=4 flex-wrap="wrap" font-size=13 color=(w.section == "stuck" ? "signal.fail" : "text.secondary")
+          text w.doing testId=`work-doing-${w.id}`
+          if w.wakeAt != 0
+            text "· next look"
+            Stamp(at=w.wakeAt, day=day, offset=offset, dateId=`work-wake-date-${w.id}`, timeId=`work-wake-${w.id}`, seconds=false)
+      if w.section == "working"
+        row width=24 height=24 align-items="center" justify-content="center" flex-shrink=0 testId=`work-spin-${w.id}`
+          Spin()
 
 // One format for every instant, in the viewer's zone: the time alone for today, otherwise the platform's medium date, year
 // included, and the time; an empty timeId leaves the time out of a date. day is today's key and offset the zone's now, which only decide what shows.

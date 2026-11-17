@@ -11,7 +11,7 @@ import {
  * has work items (`inRepository`), where a person talks to the agent about the work; else its place in the session.
  */
 export const conversationLabel = (
-  { id, parent, owner }: ConversationSummary,
+  { id, owner }: ConversationSummary,
   workItem?: WorkItemSummary,
   inRepository = false,
 ): string => {
@@ -20,9 +20,9 @@ export const conversationLabel = (
   }
   if (id === ROOT_CONVERSATION_ID && inRepository) return "Chat";
   if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
-  if (owner !== undefined) return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
-  if (parent !== undefined) return `Fork (id: ${id}, from: ${parent.at})`;
-  return `Conversation (id: ${id})`;
+  return owner === undefined
+    ? `Conversation (id: ${id})`
+    : `Subagent (id: ${id}, owner: ${owner.conversationId})`;
 };
 
 /** The work items that have a conversation, by that conversation. */
@@ -54,6 +54,8 @@ export interface WorkItemDetail {
   /** "" unless the pull request is an `https://github.com/` address. */
   readonly prUrl: string;
   readonly grant: string;
+  /** Who asked to wait and what lifts it, one sentence per hold; "" when nobody did. */
+  readonly hold: string;
   /** The item this one was forked from, when it was: its name and the conversation to open. */
   readonly fork?: { readonly label: string; readonly conversationId: number };
   /** "" unless the item's conversation was replaced by a correction: the message it was corrected from. */
@@ -87,6 +89,7 @@ export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
   hasPr: item.prUrl !== undefined,
   prUrl: item.prUrl === undefined ? "" : githubPullRequest(item.prUrl),
   grant: item.grant === undefined ? "" : grantSentence(item.grant),
+  hold: holdSentence(item),
   ...(item.grant?.fork === undefined
     ? {}
     : {
@@ -98,3 +101,13 @@ export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
   corrected:
     item.correctedFrom === undefined ? "" : `Corrected from message ${item.correctedFrom.entry}`,
 });
+
+/** Who asked to wait and what lifts it: "On hold for ada until the product design is settled". */
+export const holdSentence = (item: WorkItemSummary): string =>
+  (item.holds ?? []).map(({ by, until }) => `On hold for ${by} until ${until}`).join(". ");
+
+/** Who asked to wait, for a row's phrase: "On hold for ada"; "" when nobody did. */
+export const holdersOf = (item: WorkItemSummary): string =>
+  (item.holds ?? []).length === 0
+    ? ""
+    : `On hold for ${[...new Set(item.holds!.map(({ by }) => by))].join(" and ")}`;

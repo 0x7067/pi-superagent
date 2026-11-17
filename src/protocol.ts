@@ -6,12 +6,42 @@ import type {
   Cursor,
   EntryRecord,
   InboxState,
-  TaskGraph,
   TaskGraphNode,
   TaskGraphState,
 } from "@earendil-works/pi-durable";
 
 export const ROOT_CONVERSATION_ID = 1;
+
+/** The kinds of the tasks the agent defines, which the Activity tab tells apart. */
+export const TASK_KIND = {
+  /** Runs one work item; filed under the main conversation. */
+  workItemRun: "app.work-item-run",
+  /** Assesses one request in the triage conversation; filed under the main conversation. */
+  triage: "app.triage",
+  /** Runs one subagent; filed under the conversation that spawned it. */
+  subagentRun: "app.subagent-run",
+  /** Delivers a subagent's held progress; filed under the conversation that spawned it. */
+  subagentFlush: "app.subagent-progress-flush",
+  /** Owns a worker's or a subagent's conversation and finishes at once. */
+  anchor: "app.subagent-anchor",
+  /** Sleeps until a scheduled instruction is due, then delivers it. */
+  scheduledDelivery: "app.deliver-scheduled-instruction",
+} as const;
+
+/**
+ * One live task, with the conversation it works for when the server knows it: the work item's for the task that runs
+ * one, the subagent's for a subagent's. The engine files those tasks under the conversation that started them.
+ */
+export type ActivityTask = TaskGraphNode & {
+  readonly subject?: number;
+  /** The name of the work it serves when its conversation has no other: a subagent's label. */
+  readonly label?: string;
+};
+
+/** Every live task of the session, keyed by its decimal id, as the Activity tab reads them. */
+export interface ActivityGraph {
+  readonly tasks: Readonly<Record<string, ActivityTask>>;
+}
 export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 /** Entries one `conversation.entries` command may ask for. */
@@ -81,17 +111,28 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
   return items;
 }
 
+/**
+ * One of the session's conversations: the main one, or one a task owns (a work item's worker, a subagent, triage or
+ * a search). `owner` is set for the owned ones.
+ */
 export interface ConversationSummary {
   readonly id: number;
-  readonly parent?: {
-    readonly conversationId: number;
-    readonly at: number;
-  };
-  /** Set for conversations created by a tool call, such as a search subagent. */
   readonly owner?: {
     readonly conversationId: number;
   };
 }
+
+/**
+ * Whether a conversation is one of the session's: the main one, or one a task owns. Any other is a chat an older
+ * version let a person start or fork; it stays stored, and nothing lists, opens or prompts it.
+ */
+export const inSession = ({
+  id,
+  owner,
+}: {
+  readonly id: number;
+  readonly owner?: unknown;
+}): boolean => id === ROOT_CONVERSATION_ID || owner !== undefined;
 
 export const WORK_STATUSES = [
   "queued",
@@ -102,6 +143,24 @@ export const WORK_STATUSES = [
   "closed",
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
+
+/** A request a work item's worker has not picked up yet: what waits, and who asked. */
+export interface WaitingRequest {
+  /**
+   * Who asked: a GitHub login or a display name from the chat, or "" for feedback nobody typed, such as a pull
+   * request's failed checks.
+   */
+  readonly author: string;
+  /** What was sent to the worker, as it was written. */
+  readonly text: string;
+}
+
+/**
+ * How a count of requests waiting for a worker reads, in the row's words and the main agent's alike: "1 request
+ * queued", "2 requests queued".
+ */
+export const queuedWords = (count: number): string =>
+  `${count} request${count === 1 ? "" : "s"} queued`;
 
 /** What the chat shows of a GitHub work item: the issue behind one conversation. */
 export interface WorkItemSummary {
@@ -119,12 +178,28 @@ export interface WorkItemSummary {
    * at rest with it has failed or asked, and one queued or running with it has a person's request to work on.
    */
   readonly held?: true;
+  /**
+   * People asked the agent to wait, each with the release condition in their words: the work goes on only once the
+   * person who set a hold lifts it, and automatic feedback waits meanwhile. It decides no stage.
+   */
+  readonly holds?: readonly WorkItemHold[];
   /** The worker finished and its pull request is ready, not a draft: it waits for a person's review. */
   readonly prReady?: true;
+  /**
+   * The requests the worker has not picked up yet, oldest first, as the item's `pending` holds them: their count is
+   * what the row and the main agent say, and their words are what the conversation shows waiting. Absent when none.
+   */
+  readonly waiting?: readonly WaitingRequest[];
   /** Why the request that opened the item was accepted. */
   readonly grant?: Grant;
   /** The item's conversation was replaced by a correction from one of its messages. */
   readonly correctedFrom?: { readonly entry: number; readonly conversationId: number };
+}
+
+/** A person's request to wait on a work item: who asked, and what lifts it. */
+export interface WorkItemHold {
+  readonly by: string;
+  readonly until: string;
 }
 
 /** Work the agent could take and nobody has started: it has no conversation, worker or branch yet. */
@@ -244,24 +319,18 @@ export type ClientCommand =
       readonly limit: number;
     }
   | {
-      readonly type: "conversation.create";
-      readonly requestId: string;
-    }
-  | {
-      readonly type: "conversation.fork";
+      /**
+       * Fork a message of a work item's conversation: `correct` continues the same item from that message on its
+       * sandbox, branch and pull request, and `new` starts a work item of its own with its own branch and pull
+       * request. Both keep the history up to the message and run `direction`, the person's new request; without one
+       * the fork waits for the person's next message in its conversation.
+       */
+      readonly type: "work_item.fork";
       readonly requestId: string;
       readonly conversationId: number;
       readonly entryId: number;
-      /**
-       * What the new item should do differently, when the fork is of a work item's conversation. Without it the item
-       * waits for the person's next message there.
-       */
+      readonly kind: "correct" | "new";
       readonly direction?: string;
-      /**
-       * `correct` continues the same item from the message, on its sandbox, branch and pull request; `new` opens an
-       * item of its own. Default `correct`.
-       */
-      readonly kind?: "correct" | "new";
     }
   | {
       readonly type: "prompt.submit";
@@ -270,7 +339,7 @@ export type ClientCommand =
       readonly content: string;
     }
   | {
-      /** The messages of the session's ordinary conversations that contain `term`, ignoring case. */
+      /** The messages of the main conversation that contain `term`, ignoring case. */
       readonly type: "session.search";
       readonly requestId: string;
       readonly term: string;
@@ -307,7 +376,7 @@ export type ServerEvent =
       readonly type: "session.snapshot";
       readonly session: {
         readonly conversations: readonly ConversationSummary[];
-        readonly activity?: TaskGraph;
+        readonly activity?: ActivityGraph;
         /** Absent while the session holds no work item. */
         readonly workItems?: readonly WorkItemSummary[];
         /** Absent while nothing is proposed. */
@@ -333,7 +402,7 @@ export type ServerEvent =
     }
   | {
       readonly type: "session.activity";
-      readonly activity: TaskGraph;
+      readonly activity: ActivityGraph;
     }
   | {
       /** The conversation's view, as a watch starts: a window over its transcript and its built-in documents. */
@@ -397,10 +466,9 @@ const optionalCommandId = (value: unknown, name: string): number | undefined => 
 const commandTypes = new Set<ClientCommandType>([
   "conversation.open",
   "conversation.entries",
-  "conversation.create",
-  "conversation.fork",
   "prompt.submit",
   "session.search",
+  "work_item.fork",
 ]);
 
 const requireCommandType = (value: unknown): ClientCommandType => {
@@ -476,9 +544,9 @@ const taskGraphState = (value: unknown): TaskGraphState => {
   throw new Error("Activity task status is invalid");
 };
 
-const parseTaskGraph = (value: unknown): TaskGraph => {
+const parseActivityGraph = (value: unknown): ActivityGraph => {
   if (!isRecord(value) || !isRecord(value.tasks)) throw new Error("Activity graph is invalid");
-  const tasks: Record<string, TaskGraphNode> = {};
+  const tasks: Record<string, ActivityTask> = {};
   for (const [key, candidate] of Object.entries(value.tasks)) {
     if (
       !isRecord(candidate) ||
@@ -493,6 +561,10 @@ const parseTaskGraph = (value: unknown): TaskGraph => {
     if (key !== String(id)) throw new Error("Activity task key does not match its id");
     const owner = optionalId(candidate.owner, "activity.task.owner");
     const blocked = optionalBlockedReason(candidate.blocked);
+    const subject = optionalId(candidate.subject, "activity.task.subject");
+    if (candidate.label !== undefined && typeof candidate.label !== "string") {
+      throw new Error("Activity task label is invalid");
+    }
     tasks[key] = {
       id: id as TaskGraphNode["id"],
       kind: candidate.kind,
@@ -508,6 +580,8 @@ const parseTaskGraph = (value: unknown): TaskGraph => {
       conversations: candidate.conversations.map((conversationId) =>
         requireId(conversationId, "activity.task.conversations"),
       ) as unknown as TaskGraphNode["conversations"],
+      ...(subject === undefined ? {} : { subject }),
+      ...(candidate.label === undefined ? {} : { label: candidate.label }),
     };
   }
   return { tasks };
@@ -518,13 +592,6 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   const summary: { -readonly [K in keyof ConversationSummary]: ConversationSummary[K] } = {
     id: requireId(value.id, "conversation.id"),
   };
-  if (value.parent !== undefined) {
-    if (!isRecord(value.parent)) throw new Error("Conversation parent is invalid");
-    summary.parent = {
-      conversationId: requireId(value.parent.conversationId, "conversation.parent.conversationId"),
-      at: requireId(value.parent.at, "conversation.parent.at"),
-    };
-  }
   if (value.owner !== undefined) {
     if (!isRecord(value.owner)) throw new Error("Conversation owner is invalid");
     summary.owner = {
@@ -559,6 +626,22 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
   });
 };
 
+/** The requests a work item has not picked up yet, as the summary sends them; none when the payload holds none. */
+const parseWaiting = (value: unknown): WaitingRequest[] => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error("Work item's waiting requests are invalid");
+  return value.map((request: unknown) => {
+    if (
+      !isRecord(request) ||
+      typeof request.author !== "string" ||
+      typeof request.text !== "string"
+    ) {
+      throw new Error("Work item's waiting request is invalid");
+    }
+    return { author: request.author, text: request.text };
+  });
+};
+
 const parseCorrectedFrom = (
   value: unknown,
 ): { readonly entry: number; readonly conversationId: number } | undefined => {
@@ -580,11 +663,18 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       typeof item.repo !== "string" ||
       !isWorkStatus(item.status) ||
       (item.prUrl !== undefined && typeof item.prUrl !== "string") ||
-      (item.grant !== undefined && parseGrant(item.grant) === undefined)
+      (item.grant !== undefined && parseGrant(item.grant) === undefined) ||
+      (item.holds !== undefined &&
+        (!Array.isArray(item.holds) ||
+          !item.holds.every(
+            (hold: unknown) =>
+              isRecord(hold) && typeof hold.by === "string" && typeof hold.until === "string",
+          )))
     ) {
       throw new Error("Work item is invalid");
     }
     const grant = parseGrant(item.grant);
+    const waiting = parseWaiting(item.waiting);
     const correctedFrom = parseCorrectedFrom(item.correctedFrom);
     return {
       id: item.id,
@@ -595,7 +685,16 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       status: item.status,
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.held === true ? { held: true as const } : {}),
+      ...(Array.isArray(item.holds) && item.holds.length > 0
+        ? {
+            holds: (item.holds as Array<{ by: string; until: string }>).map(({ by, until }) => ({
+              by,
+              until,
+            })),
+          }
+        : {}),
       ...(item.prReady === true ? { prReady: true as const } : {}),
+      ...(waiting.length === 0 ? {} : { waiting }),
       ...(grant === undefined ? {} : { grant }),
       ...(correctedFrom === undefined ? {} : { correctedFrom }),
     };
@@ -685,9 +784,11 @@ export function parseClientCommand(message: string): ClientCommand {
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
       };
-    case "conversation.create":
-      return { type: value.type, requestId };
-    case "conversation.fork": {
+    case "work_item.fork": {
+      const kind = value.kind;
+      if (kind !== "correct" && kind !== "new") {
+        throw new InvalidClientCommand("kind must be correct or new");
+      }
       const direction = value.direction;
       if (direction !== undefined && typeof direction !== "string") {
         throw new InvalidClientCommand("direction must be a string");
@@ -697,17 +798,13 @@ export function parseClientCommand(message: string): ClientCommand {
           `direction cannot exceed ${MAX_PROMPT_CHARACTERS} characters`,
         );
       }
-      const kind = value.kind;
-      if (kind !== undefined && kind !== "correct" && kind !== "new") {
-        throw new InvalidClientCommand("kind must be correct or new");
-      }
       return {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
         entryId: requireId(value.entryId, "entryId"),
+        kind,
         ...(direction === undefined ? {} : { direction }),
-        ...(kind === undefined ? {} : { kind }),
       };
     }
     case "prompt.submit": {
@@ -796,7 +893,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           conversations,
           ...(value.session.activity === undefined
             ? {}
-            : { activity: parseTaskGraph(value.session.activity) }),
+            : { activity: parseActivityGraph(value.session.activity) }),
           ...(value.session.workItems === undefined
             ? {}
             : { workItems: parseWorkItems(value.session.workItems) }),
@@ -820,7 +917,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
     case "conversation.created":
       return { type: value.type, conversation: parseConversationSummary(value.conversation) };
     case "session.activity":
-      return { type: value.type, activity: parseTaskGraph(value.activity) };
+      return { type: value.type, activity: parseActivityGraph(value.activity) };
     case "conversation.view": {
       const conversationId = requireId(value.conversationId, "conversationId");
       if (

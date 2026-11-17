@@ -152,9 +152,8 @@ describe("session state", () => {
       expect.objectContaining({
         role: "scheduled",
         text: "Look outside the window",
-        canFork: false,
       }),
-      expect.objectContaining({ role: "scheduled", text: "Check again tomorrow", canFork: false }),
+      expect.objectContaining({ role: "scheduled", text: "Check again tomorrow" }),
     ]);
   });
 
@@ -198,13 +197,11 @@ describe("session state", () => {
       expect.objectContaining({
         role: "compaction",
         text: "User asked about weather.",
-        canFork: false,
       }),
-      expect.objectContaining({ role: "reset", text: "Context reset", canFork: false }),
+      expect.objectContaining({ role: "reset", text: "Context reset" }),
       expect.objectContaining({
         role: "reset",
         text: "Continue from the handoff.",
-        canFork: false,
       }),
     ]);
   });
@@ -472,18 +469,6 @@ describe("session state", () => {
       }),
     });
     expect(state.activeConversationId).toBe(2);
-
-    state = sessionReducer(state, {
-      type: "event",
-      event: event({
-        type: "command.result",
-        command: "conversation.create",
-        requestId: "create-1",
-        ok: true,
-        conversationId: 4,
-      }),
-    });
-    expect(state.activeConversationId).toBe(4);
   });
 
   it("tracks the session activity graph from snapshots and updates", () => {
@@ -644,6 +629,22 @@ describe("session state", () => {
     });
     expect(state.workItems).toEqual([done]);
     expect(state.proposals).toEqual([proposal]);
+
+    // A person's hold says who asked to wait and what lifts it; one without either is refused.
+    const held = { ...done, holds: [{ by: "ada", until: "the product design is settled" }] };
+    expect(
+      sessionReducer(state, {
+        type: "event",
+        event: event({ type: "session.work-items", workItems: [held], proposals: [] }),
+      }).workItems,
+    ).toEqual([held]);
+    expect(() =>
+      event({
+        type: "session.work-items",
+        workItems: [{ ...item, holds: [{ by: "ada" }] }],
+        proposals: [],
+      }),
+    ).toThrow("Work item is invalid");
 
     expect(() =>
       event({

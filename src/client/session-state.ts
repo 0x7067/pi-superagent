@@ -7,7 +7,6 @@ import type {
   InboxState,
   LiveState,
   RunFailure,
-  TaskGraph,
   ToolDiagnostic,
   TranscriptItem,
   TranscriptView,
@@ -16,6 +15,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import {
   ROOT_CONVERSATION_ID,
+  type ActivityGraph,
   parseScheduledInstruction,
   queuedInputs,
   type ConversationSummary,
@@ -65,7 +65,6 @@ export interface TranscriptEntry {
     | "event";
   readonly text: string;
   readonly timestamp?: number;
-  readonly canFork: boolean;
   readonly diagnostics?: readonly ToolDiagnostic[];
   readonly toolCalls?: readonly TranscriptToolCall[];
   readonly toolResult?: TranscriptToolResult;
@@ -127,7 +126,7 @@ export interface SessionState {
   readonly conversations: readonly ConversationSummary[];
   readonly activeConversationId?: number;
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
-  readonly activity?: TaskGraph;
+  readonly activity?: ActivityGraph;
   readonly workItems: readonly WorkItemSummary[];
   readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
@@ -220,11 +219,7 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
       };
     }
     case "command.result":
-      if (!event.ok) return { ...state, error: event.error.message };
-      return event.conversationId === undefined ||
-        (event.command !== "conversation.create" && event.command !== "conversation.fork")
-        ? state
-        : { ...state, activeConversationId: event.conversationId, error: undefined };
+      return event.ok ? state : { ...state, error: event.error.message };
     case "error":
       return { ...state, error: event.error.message };
   }
@@ -335,7 +330,6 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
     conversationId: entry.conversationId,
     kind: entry.kind,
     ...(first === undefined ? {} : { timestamp: first.timestamp }),
-    canFork: false,
   };
   if (isCompactionEntry(entry)) {
     const text = first === undefined ? "" : messageText(first);
@@ -383,7 +377,6 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
     ...base,
     role,
     text,
-    canFork: role === "user" || role === "assistant",
     ...(toolCalls.length === 0 ? {} : { toolCalls }),
   };
 }

@@ -36,9 +36,6 @@ describe("conversationLabel", () => {
     expect(conversationLabel({ id: 3, owner: { conversationId: 2 } } as never)).toBe(
       "Subagent (id: 3, owner: 2)",
     );
-    expect(conversationLabel({ id: 4, parent: { conversationId: 1, at: 7 } } as never)).toBe(
-      "Fork (id: 4, from: 7)",
-    );
     expect(conversationLabel({ id: 5 })).toBe("Conversation (id: 5)");
   });
 });
@@ -98,6 +95,7 @@ describe("workItemDetail", () => {
       hasPr: true,
       prUrl: "https://github.com/acme/web/pull/40",
       grant: "Asked by kim on GitHub, allowed by write access",
+      hold: "",
       corrected: "",
     });
   });
@@ -107,6 +105,20 @@ describe("workItemDetail", () => {
       item({ id: "7", issue: 7, correctedFrom: { entry: 12, conversationId: 2 } }),
     );
     expect(detail.corrected).toBe("Corrected from message 12");
+    expect(detail.hold).toBe("");
+  });
+
+  it("says who asked to wait and what lifts it, for each person's hold", () => {
+    const held = item({
+      id: "12",
+      holds: [
+        { by: "ada", until: "the product design is settled" },
+        { by: "kim", until: "legal approves the copy" },
+      ],
+    });
+    expect(workItemDetail(held).hold).toBe(
+      "On hold for ada until the product design is settled. On hold for kim until legal approves the copy",
+    );
   });
 
   it("leaves out what the item lacks", () => {
@@ -116,6 +128,7 @@ describe("workItemDetail", () => {
       hasPr: false,
       prUrl: "",
       grant: "",
+      hold: "",
       corrected: "",
     });
   });

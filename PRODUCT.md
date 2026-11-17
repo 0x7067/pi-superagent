@@ -56,19 +56,21 @@ One chat per repository, and what waits for a person comes first. Everything els
 ### Structure
 
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
-- A person writes in the repository's main chat. Work items branch from it, each as its own conversation. The app
-  offers no way to start a separate conversation: the only other chat is a branch a person makes from a message. A
-  branch from a work item's message offers two kinds, not a chat: "Correct from here" (the default) continues the
-  same item on its sandbox, branch and pull request, replacing the tail after the message with the fork's history;
-  "New item from here" starts a work item of its own, with its own sandbox, branch and draft pull request. Both keep
-  the history up to the message and run the direction the person gives there.
+- A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
+  person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
+  conversation and one per work item, and the app offers no way to start or fork another chat (decided 2026-11-17).
+  A fork of a work item's message is work, not a chat: "Correct from here" (the default) continues the same item on
+  its sandbox, branch and pull request, and "New item from here" starts an item of its own with its own branch.
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
   pull request #35"). It is the first section of the Chats list and absent when nothing waits. The section header
   carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its
   conversation is not listed again under Conversations (the main chat always is). The only orange on the screen is the dot
   that leads each waiting sentence.
 - Conversations follow, ordered by who needs the person, then what failed (paused until a person writes again), then
-  what is running or queued. Finished ones fold into "Done" with a count.
+  what is running or queued. Finished ones fold into "Done" with a count. A row whose work item has requests its worker
+  has not picked up yet says how many after its state, in place of the issue number so the count stays readable in the
+  narrow column ("Running · 3 requests queued"): quiet, and only when there is at least one, so a healthy item takes no
+  space.
 - A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title with the sub
   line under it, and the buttons, one filled and one plain. On a phone the sub line has its own full-width line and the
   buttons sit in a row below it, right-aligned; on a wide window title and sub stack at the left with the buttons at the
@@ -77,8 +79,7 @@ One chat per repository, and what waits for a person comes first. Everything els
   with Undo (a text button with a 44pt target); a thin bar along the line's foot runs out over the 4 seconds Undo
   lasts, then the line collapses to nothing in 160ms (the decision stays under Needs you). "Start" collapses the box
   the same way at once. The transcript's end follows the box's height frame by frame, so nothing jumps.
-- Search finds the messages of the repository's conversations that contain a term; a found message opens its
-  conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
+- Search finds the messages of the main chat that contain a term; a found message opens its conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
   the snippet. A result is three lines: the conversation's title, the snippet, then who wrote it and when (12pt, tertiary). Search is the third tab: its field is the platform's
   search field in the tab's header and the results are a list. A found message opens its conversation in the Chats tab.
 - The tab bar is the platform's: Chats, Activity and Search, each a symbol and a label, every tab keeping its stack and
@@ -90,41 +91,47 @@ One chat per repository, and what waits for a person comes first. Everything els
   device; none on a quiet day, so nothing jumps) and three row placeholders at the real 52-point pitch.
 - The list's last section is one row, "Connect another device", with the caption "Creates a token to paste into the
   app" under it.
-- Activity rows use Home's 52-point row and 32-point tile. A task sits 16 points in per level only under an owner listed
-  in its own section; any other starts at the edge with no rule, so the spinner and pause glyphs share one column.
+- Activity rows use Home's 52-point row and 32-point tile, with the same glyph the conversations list gives the work.
 - One format for every instant: the time alone for today, otherwise the date and the time ("Nov 14, 2026 10:15 PM").
   The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name on Chats (without its owner on the phone, the full name on a wide window), and under it the session's own title, the work the agent named it for once its first request came (13pt, secondary, one line, absent until then),
   "Activity", "Search", and a conversation's title with the platform's Back.
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
   line in red with the x), and the time note the host adds for the model is not shown.
-- Activity is the second tab, one list: running tasks as a tree of who started whom, then
-  waiting, then scheduled, each with at most one plain status line, shown only when its group heading does not already say it ("Stopping",
-  "Sleeping until 11:13 PM", "Waiting for #5 and #6"). A blocked task's reason replaces its status ("Task
-  migration failed") beside a 16-point pause glyph in the spinner's slot. Nesting is 16 points a level, two levels at
-  most. There is no count line and no badge. Red is for what failed. Tokens and cost are the list's footer and appear in no other place.
+- Activity is the second tab, one list of pieces of work: each conversation with live tasks is one row, named as the
+  conversations list names it ("Main chat", the work item's title, "Subagent: " and its label, "Triage"). The engine files a work
+  item's run and a subagent's under the conversation that started them; the server tags each with the one it works
+  for, so its row is the work's own. Sections, each only when it holds a row: Stuck (a task the running version cannot
+  go on with, the reason in red), Working (a spinner at the row's end), Waiting, then Scheduled. A row's one line says
+  what the work does now in plain words, from the step that runs ("Running a tool", "Thinking", "Opening the pull
+  request") or what it waits for, with the next look ("Waiting for checks · next look 3:40 PM"). No engine name, task
+  id or plumbing task (an anchor, held progress, a scheduled instruction asleep until due) is shown. There is no count
+  line and no badge. Red is for what failed or is stuck. Tokens and cost are a quiet line under the end of a
+  conversation's transcript, the one they were spent on, and appear in no other place.
 
 ### Transcript
 
 - The agent writes plain prose with no name and no box. People are bubbles: the person on the right, teammates on
   the left under their name.
 - Time is a centred divider before the first message and wherever more than ten minutes passed or the day changed
-  (the date only when it is not today). A tap on a message shows its exact time and, under it, "Branch from here" —
-  or, in a work item's conversation, "Correct from here" and "New item from here", the two kinds of fork — a second
-  tap hides them (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a
-  message never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
+  (the date only when it is not today). A tap on a message shows its exact time under it, a second tap hides it
+  (44pt tall on the phone); in a work item's conversation the same row offers "Correct from here" and "New item from
+  here", the two kinds of fork. The row is brought into view clear of the composer, and tapping prose or a message
+  never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
 - A chat opens at its end: the transcript stays invisible until the first scroll to the end has run, then fades in.
   A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line
   with a spinner until there is text, then the text alone, so committing changes nothing. A queued message is a sent
   bubble at 60% opacity, labelled "Queued" for assistive technology only. It sits after the last committed message
-  and above the reply being written, the slot it commits to, so only its opacity changes.
+  and above the reply being written, the slot it commits to, so only its opacity changes. A work item's requests the
+  worker has not picked up yet are queued messages too, in the order they arrived, under the name of whoever asked when
+  that is not the person reading; the worker's running turn follows them, so the conversation itself says the worker is
+  mid-work rather than between turns, with no status of its own.
 - The space under the last message equals the measured height of what floats (decision and composer), in every state.
 - The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
   square outline, and the bar takes a ring while the textarea itself holds focus (its own focus state, not one shared
   with other fields). Send fills the moment there is text. The foot reads "<model> · thinking <level>" in mono 13pt on one line: a long model name ends in an ellipsis, the level never wraps and Send keeps its place.
 - The header is the platform's navigation bar and holds the title only. The work item's Issue and Pull request links
-  are the first row of the transcript's content; a forked item's row also links the item it came from ("From #7"). A
-  chat opens already at its end, with no travelling scroll.
+  are the first row of the transcript's content. A chat opens already at its end, with no travelling scroll.
 - What arrives conditionally (the offline row, the Needs-you section, the work item's chips, a message's row, the
   decision's box, the transcript's first paint) fades in over 160ms; nothing pops.
 - Machine work folds to one line ("Used 4 tools", a 44pt row on the phone). A failed step stays in place, as the same
