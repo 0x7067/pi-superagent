@@ -1170,80 +1170,73 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("gives a work item whose run ended mid-request a new run, which answers that request once", async () => {
-    const w = world();
-    // The harness faults a run it cut off too often; aborting it mid-turn leaves the item the same way.
+  /** Opens a session whose first worker turn ends its run, as the harness's fault does, and leaves the item running. */
+  async function orphaned(w: World) {
     let endRun: (() => void) | undefined;
     const route: Route = (last) => {
       if (last.role === "user" && !isReport(last.text)) endRun?.();
       return fixer(last);
     };
-    const { harness, dispatch, restartStalledRuns } = await open(route, w);
-    try {
-      endRun = () => {
-        endRun = undefined;
-        void harness
-          .commit(
-            (tx) => tx.scanTasks({ kind: TASK_KIND.workItemRun, status: "running" }, 1),
-            context,
-          )
-          .then(({ items: [run] }) => harness.abortTask(run!.id, context));
-      };
-      expect(await dispatch(trigger())).toBe("opened");
-      await drain(harness);
-      expect(await item(harness)).toMatchObject({ status: "running" });
-      expect(w.github.visible(7)).toEqual([]);
+    const opened = await open(route, w);
+    const { harness, dispatch } = opened;
+    endRun = () => {
+      endRun = undefined;
+      void harness
+        .commit(
+          (tx) => tx.scanTasks({ kind: TASK_KIND.workItemRun, status: "running" }, 1),
+          context,
+        )
+        .then(({ items: [run] }) => harness.abortTask(run!.id, context));
+    };
+    expect(await dispatch(trigger())).toBe("opened");
+    await drain(harness);
+    const runs = await harness.commit(
+      async (tx) => (await tx.scanTasks({ kind: TASK_KIND.workItemRun }, 10)).items,
+      context,
+    );
+    expect(runs.map(({ state }) => state)).toMatchObject([
+      { status: "terminal", outcome: { status: "aborted" } },
+    ]);
+    expect(await item(harness)).toMatchObject({ status: "running" });
+    expect(w.github.visible(7)).toEqual([]);
+    return opened;
+  }
 
-      const runs = await harness.commit(
-        async (tx) => (await tx.scanTasks({ kind: TASK_KIND.workItemRun }, 10)).items,
-        context,
-      );
-      expect(runs.map(({ state }) => state)).toMatchObject([
-        { status: "terminal", outcome: { status: "aborted" } },
-      ]);
+  it("starts the request queued behind a run that ended mid-request", async () => {
+    const w = world();
+    const { harness, dispatch, restartStalledRuns } = await orphaned(w);
+    try {
+      // A comment while the item is stuck waits behind a run that no longer exists.
+      expect(
+        await dispatch(trigger({ commentId: 101, body: "@widget-bot also fix the other typo" })),
+      ).toBe("continued");
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({
+        status: "running",
+        pending: [{ commentId: 101 }],
+      });
 
       await restartStalledRuns();
       await settle(harness);
       expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
-      expect(await item(harness)).toMatchObject({ status: "done", pushedSha: "commit1" });
-      // A second pass finds nothing to restart.
-      await restartStalledRuns();
-      await drain(harness);
-      expect(w.github.visible(7)).toHaveLength(1);
+      expect(await item(harness)).toMatchObject({ status: "done", pending: [] });
     } finally {
       await harness.close(context);
     }
   });
 
-  it("has a person take over a work item whose run ended mid-request before the item kept that request", async () => {
+  it("has a person take over a work item whose run ended mid-request with nothing queued", async () => {
     const w = world();
-    let endRun: (() => void) | undefined;
-    const route: Route = (last) => {
-      if (last.role === "user" && !isReport(last.text)) endRun?.();
-      return fixer(last);
-    };
-    const { harness, dispatch, restartStalledRuns } = await open(route, w);
+    const { harness, restartStalledRuns } = await orphaned(w);
     try {
-      endRun = () => {
-        endRun = undefined;
-        void harness
-          .commit(
-            (tx) => tx.scanTasks({ kind: TASK_KIND.workItemRun, status: "running" }, 1),
-            context,
-          )
-          .then(({ items: [run] }) => harness.abortTask(run!.id, context));
-      };
-      expect(await dispatch(trigger())).toBe("opened");
-      await drain(harness);
-      // As an item stored before `inFlight` existed: the request its run took is gone.
-      await harness.commit(async (tx) => {
-        delete (await tx.doc(WorkItems)).items[7]!.inFlight;
-      }, context);
-
       await restartStalledRuns();
       await settle(harness);
       expect(await item(harness)).toMatchObject({ status: "needs-human" });
       expect(w.github.visible(7)).toEqual([]);
+      // Nothing is stuck any more: a second pass changes nothing.
+      await restartStalledRuns();
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({ status: "needs-human" });
     } finally {
       await harness.close(context);
     }

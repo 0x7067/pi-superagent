@@ -308,11 +308,6 @@ export type WorkItem = {
   handled: number[];
   /** Requests waiting for the worker, oldest first. */
   pending: Job[];
-  /**
-   * The request the item's run took last. A run that ends without answering it, such as one the harness faulted after
-   * cutting it off too often, leaves it here, and the run that replaces it (`resume`) takes it first.
-   */
-  inFlight?: Job;
   /** The Slack thread that opened this item: later messages in it are requests to this item. */
   slackThread?: { channel: string; threadTs: string };
   /** Further Slack threads that reached this item: a mention there named its issue. */
@@ -1360,7 +1355,7 @@ const resumedLine = (item: WorkItem, resumed: Resumed): string =>
     : ` Pull request #${resumed.merged} merged, so this work goes on that new branch from ${item.baseBranch} and becomes a new pull request: push to ${resumed.branch}, never to the merged branch.`);
 
 type RunState =
-  | { phase: "take"; resume?: true }
+  | { phase: "take" }
   /** Only on runs stored when the harness reacted to the asking comment; they go on to `prepare`. */
   | { phase: "ack"; job: Job }
   | { phase: "prepare"; job: Job }
@@ -1428,12 +1423,7 @@ type RunState =
   | { phase: "release"; sandboxId: string; sandbox?: SandboxKind; name: string };
 
 /** What a run task works on: `id`, or `issue` on tasks started before items had ids. */
-export type RunInput = {
-  issue?: number;
-  id?: string;
-  /** Replaces a run that ended without answering: it takes the item's `inFlight` request first. */
-  resume?: true;
-};
+export type RunInput = { issue?: number; id?: string };
 /** The key of the work item a run task works on. */
 export const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
 
@@ -2155,27 +2145,17 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   const WorkItemRun = defineTask<RunInput, RunState, null>({
     name: TASK_KIND.workItemRun,
     version: 1,
-    initial: (input) =>
-      input.resume === true ? { phase: "take", resume: true } : { phase: "take" },
+    initial: () => ({ phase: "take" }),
     phases: {
       take: (task, runtime, context) =>
         runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const item = state.items[keyOf(task.input)];
-          const { resume } = task.state.checkpoint as Extract<RunState, { phase: "take" }>;
-          const interrupted = resume === true ? item?.inFlight : undefined;
-          const job = item?.status === "running" ? (interrupted ?? nextJob(item)) : undefined;
-          if (item !== undefined) delete item.inFlight;
+          const job = item?.status === "running" ? nextJob(item) : undefined;
           if (item === undefined || job === undefined) {
             // Only automatic feedback waits, for a person who asked to wait: the item waits for them, silently.
             if (item?.status === "running" && item.pending.length > 0) {
               item.status = "needs-human";
-              delete item.resting;
-            } else if (item?.status === "running" && resume === true) {
-              // A run that ended before `inFlight` existed lost its request: the item goes back to where it rested, or
-              // waits for a person, with the worker's last words.
-              item.status = item.resting?.status ?? "needs-human";
-              if (item.resting?.held === true) item.held = true;
               delete item.resting;
             }
             await promote(tx, state);
@@ -2203,7 +2183,6 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           }
           // A worker made before a setting or a tool of today's workers gets it from its next request on.
           await configure(tx, item.conversationId, { thinkingLevel: THINKING_LEVEL, ...worker });
-          item.inFlight = { ...job };
           return { status: "running", checkpoint: { phase: "prepare", job } };
         }, context),
 
@@ -3129,8 +3108,6 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         await runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const current = state.items[keyOf(task.input)];
-          // The request is answered: a run that replaces this one does not take it again.
-          if (current !== undefined) delete current.inFlight;
           if (current === undefined || current.status === "closed") {
             await promote(tx, state);
             // The agent's own merge closed the item before this answer: the main conversation still hears of it,
@@ -3503,7 +3480,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   /**
    * A running item's run can end without moving the item on: the harness faults a task it cut off too often without
    * progress, as a worker's long turn is by every restart of the session, and an aborted run leaves the item as it was.
-   * Such an item stays running with nothing to run it; a new run takes its interrupted request again, then the queue.
+   * Such an item stays running with nothing to run it. Its interrupted request is lost; a queued one starts a new run,
+   * and without one the item goes back to where it rested, or waits for a person, with the worker's last words.
    */
   async function restartStalledRuns(tx: Tx): Promise<void> {
     const state = await tx.doc(WorkItems);
@@ -3520,12 +3498,15 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     }
     for (const item of running) {
       if (live.has(itemKey(item))) continue;
-      await tx.createTask(
-        WorkItemRun,
-        { id: itemKey(item), resume: true },
-        { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
-      );
+      if (item.pending.length > 0) {
+        item.status = "queued";
+        continue;
+      }
+      item.status = item.resting?.status ?? "needs-human";
+      if (item.resting?.held === true) item.held = true;
+      delete item.resting;
     }
+    await promote(tx, state);
   }
 
   return { extension, worker, promote, restartStalledRuns, triage, triageSlack };
