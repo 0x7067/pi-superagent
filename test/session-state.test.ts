@@ -611,6 +611,15 @@ describe("session state", () => {
     ).toThrow("conversation.owner.conversationId must be a positive integer");
   });
 
+  it("keeps the version the session's code runs in the session snapshot", () => {
+    expect(
+      event({ type: "session.snapshot", session: { conversations: [], version: "02c83867eaba" } }),
+    ).toEqual({
+      type: "session.snapshot",
+      session: { conversations: [], version: "02c83867eaba" },
+    });
+  });
+
   it("adds a committed subagent conversation without replacing the session snapshot", () => {
     const initial = sessionReducer(initialSessionState, {
       type: "event",

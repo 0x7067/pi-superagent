@@ -59,6 +59,10 @@ One chat per repository, and what waits for a person comes first. Everything els
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
   person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
   conversation and one per work item, and the app offers no way to start or fork another (decided 2026-11-17).
+- A work item has an address of its own, the one its Copy link puts on the clipboard: `/w/42` for an issue and `/w/c2`
+  for work asked for in the chat, at the app's address. It opens that item's conversation for anyone the app lets in,
+  and says Copied for 2 seconds. An address no work item of the session answers opens the main chat, as a link to a
+  conversation the app does not have. The address the app keeps for a conversation, `/chat/<id>`, still opens it.
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
   pull request #35"). It is the first section of the Chats list and absent when nothing waits. The section header
   carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its
@@ -83,6 +87,12 @@ One chat per repository, and what waits for a person comes first. Everything els
 - The tab bar is the platform's: Chats, Activity and Search, each a symbol and a label, every tab keeping its stack and
   its scroll. No tab carries a badge: running work is healthy and waits for nobody. A conversation pushed on the phone
   covers the tab bar. On a wide window pressing Chats again keeps the open conversation.
+- The wide window's web sidebar folds: a plain fold control at the leading edge of the screen beside it (the first thing
+  in the bar of every wide screen, a sidebar symbol saying which way the sidebar goes, 44 points) turns the platform's
+  240-point sidebar into a 52-point strip of the three tab symbols alone, and back. The tab shown keeps its symbol and
+  its meaning for assistive technology, the list and the conversation take the room in one reflow with nothing lost, and
+  the fold is kept across visits as the device token is. A phone has no sidebar, and the Mac and the iPad keep the
+  platform's sidebar and its own controls.
 - A lost connection is the first row of the visible tab's list ("Offline. Reconnecting…" with Retry), and the first
   row of an open conversation's content. Connecting says nothing. While the first
   snapshot loads, the list shows as many placeholder rows under Needs you as the last visit had (kept on the
@@ -137,8 +147,8 @@ One chat per repository, and what waits for a person comes first. Everything els
   small previews, each a 32pt thumbnail with the control that takes it away, and a refusal ("An image can be at most
   256 KB.") is one red line in its place. The message is sendable with words, with images, or with both; nothing about
   the composer's focus or its read-only state while sending changes.
-- The header is the platform's navigation bar and holds the title only. The work item's Issue and Pull request links
-  are the first row of the transcript's content. A chat opens already at its end, with no travelling scroll.
+- The header is the platform's navigation bar and holds the title only. The work item's Issue and Pull request links,
+  and Copy link, are the first row of the transcript's content. A chat opens already at its end, with no travelling scroll.
 - What arrives conditionally (the offline row, the Needs-you section, the work item's chips, a message's row, the
   decision's box, the transcript's first paint) fades in over 160ms; nothing pops.
 - Machine work folds to one line ("Used 4 tools", a 44pt row on the phone). A failed step stays in place, as the same

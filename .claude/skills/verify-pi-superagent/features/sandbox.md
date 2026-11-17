@@ -1,6 +1,7 @@
 # Nimbus sandbox
 
-Nimbus runs inside the agent Worker; a subagent's tools reach it. Drive it through one:
+Nimbus runs in the sandbox Worker, which the agent binds by `script_name`; a subagent's tools reach it. Drive it
+through one:
 
 ```sh
 AGENT_URL=… ADMIN_TOKEN=… node scripts/live-chat.mjs \

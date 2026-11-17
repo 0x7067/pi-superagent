@@ -27,8 +27,9 @@ The agent serves this repository itself (`.pi/superagent.yml`): a merge to `main
 deploy checks itself and rolls back when its version does not answer.
 
 - After a merge, `pnpm deploy:watch [commit]` follows the commit through CI and the deploy and exits 0 only when
-  production serves it; run it in the background rather than writing a poll of your own. `pnpm logs` tails the
-  production Worker's log.
+  production serves it; run it in the background rather than writing a poll of your own. With `PI_SUPERAGENT_TOKEN`
+  (a device token) it also waits until the session's own code runs the commit. `pnpm status` prints what the session
+  runs and holds, and flags a running work item no run task serves. `pnpm logs` tails the production Worker's log.
 
 - Set up with `pnpm install`. Prove any change with `pnpm lint`, `pnpm test` and `pnpm check`; run `pnpm format`
   before a commit.
@@ -46,5 +47,8 @@ deploy checks itself and rolls back when its version does not answer.
   After and name each one's commit. After-only evidence is incomplete: when the Before cannot be taken, say so and
   leave the change unverified.
 - A change to `sandbox/Dockerfile` rebuilds the sandbox image on deploy, and a rollback leaves the new image in
-  place. A change to a Durable Object class in `wrangler.jsonc` (a migration) cannot be rolled back. Say so in the
-  pull request for either.
+  place. A change to a Durable Object class in `wrangler.jsonc` or `wrangler.sandboxes.jsonc` (a migration) cannot be
+  rolled back. Say so in the pull request for either.
+- The sandboxes are a Worker of their own (`wrangler.sandboxes.jsonc`), deployed only when what it ships changes, so
+  a deploy of the agent never resets a build or a push in a sandbox. Code the sandboxes run belongs in
+  `src/sandboxes.ts` and `src/sandbox/`; the agent reaches them only through their Durable Object bindings.
