@@ -310,6 +310,13 @@ export type WorkItem = {
   handled: number[];
   /** Requests waiting for the worker, oldest first. */
   pending: Job[];
+  /**
+   * The request the run holds now, and when the worker last moved it on. Written when a run takes a request and again
+   * as the run passes each step, so the session's own monitor can tell from stored state alone how long the work in
+   * hand has shown nothing new, across a restart. Absent while the item is at rest — and kept on an item whose run
+   * died before it answered the request, which is how the monitor knows a request was left unfinished.
+   */
+  active?: { job: Job; since: number };
   /** The Slack thread that opened this item: later messages in it are requests to this item. */
   slackThread?: { channel: string; threadTs: string };
   /** Further Slack threads that reached this item: a mention there named its issue. */
@@ -2371,6 +2378,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             await promote(tx, state);
             return done;
           }
+          // The request this run holds, kept where the session's own monitor reads it.
+          item.active = { job, since: runtime.now() };
           // The worker acknowledges a person's message itself, once, where it was written.
           // One handed over for an earlier request still goes out, before that request's result.
           if (item.owedAck?.text === undefined) {
@@ -2510,6 +2519,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
             current.prepared = true;
+            // Setting the repository up took time that was not the worker's: its own turn starts now.
+            if (current.active !== undefined) current.active.since = runtime.now();
             delete current.crediting;
             if (plan.kind === "rewrite") current.crediting = plan.crediting;
             if (plan.kind === "credit")
@@ -2609,7 +2620,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               `the worker did not answer (${settled.status})`,
             );
           }
-          if (current !== undefined) current.briefed = true;
+          if (current !== undefined) {
+            current.briefed = true;
+            // The worker's turn is over: what it does next is a new piece of work.
+            if (current.active !== undefined) current.active.since = runtime.now();
+          }
           const answer = await tx.entry(AssistantEntry, settled.answer);
           const summary = tail(textOf(answer?.model?.[0] as AssistantMessage | undefined).trim());
           // Ordinary discussion, left unanswered: the turn changes nothing on the item. Nothing is posted or pushed, and
@@ -3408,6 +3423,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }
             const resting = current.resting ?? { status: reply.status };
             delete current.resting;
+            // The item comes to rest with nothing in hand: the monitor watches only work a run holds.
+            delete current.active;
             current.status = resting.status;
             if (resting.held === true) current.held = true;
             await promote(tx, state);
@@ -3456,6 +3473,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return { status: "running", checkpoint: { phase: "take" } };
           }
           current.status = reply.status;
+          // The item is at rest: nothing is in hand for the monitor to watch.
+          delete current.active;
           delete current.resting;
           await promote(tx, state);
           // A question for the chat reached the main conversation when it was asked.
@@ -4602,6 +4621,7 @@ async function markClosed(
   current.status = "closed";
   if (stopped === true) current.stopped = true;
   current.pending = [];
+  delete current.active;
   delete current.owedAck;
   delete current.question;
   delete current.interrupted;
