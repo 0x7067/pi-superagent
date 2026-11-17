@@ -19,7 +19,12 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
-import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/client.ts";
+import {
+  AUTOMATED_NOTICE,
+  type BranchCommit,
+  type GitHubPort,
+  type PullRequest,
+} from "./github/client.ts";
 import {
   queuedWords,
   TASK_KIND,
@@ -34,7 +39,7 @@ import type { SuperagentConfig } from "./github/config.ts";
 import { stripMention, type Trigger } from "./github/decide.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import type { Grant } from "./grant.ts";
-import { guardExtension } from "./guard.ts";
+import { guardHook } from "./guard.ts";
 import type { SandboxKind, SandboxPort, SandboxProvider } from "./sandbox/port.ts";
 import {
   Anchor,
@@ -377,6 +382,43 @@ export type WorkItem = {
    * message was written, for an item the main agent opened for it. Written once, when the item is created.
    */
   source?: QuestionTarget;
+  /** People credited for reviewing its pull requests, each once per pull request. */
+  credits?: Credit[];
+  /** People who reviewed its pull request and are not credited yet: the worker's next turn credits them. */
+  creditDue?: Array<{ login: string; pull: number }>;
+  /**
+   * The credit rewrite the worker's current turn makes: set when its turn is prepared, cleared when the turn ends. While
+   * it is set, the guard lets the worker's one leased push of it through.
+   */
+  crediting?: Crediting;
+};
+
+/**
+ * A person credited for reviewing one of the item's pull requests, as DeepSeek's workers credit reviewers
+ * (`team/delivery.md`): `trailer` is the `Co-authored-by` line each of the agent's commits on that pull request carries.
+ * `rewrote` records the rewrite of the branch that gave it to the commits already pushed: the agent's commits after
+ * `from`, the last commit a person pushed (absent when none did, so the rewrite began at the base), up to `old`, the
+ * remote head the push was leased against, rewritten as `from..to`. Absent when no commit of the agent's needed it.
+ */
+export type Credit = {
+  login: string;
+  pull: number;
+  trailer: string;
+  rewrote?: { from?: string; old: string; to: string };
+};
+
+/**
+ * A credit rewrite the worker is asked to make: the agent's `count` commits on top of `upstream` (the last commit a
+ * person pushed, `from`, or else the parent of the branch's first commit) get the trailers of everyone credited on the
+ * pull request, and the branch is pushed leased against `old`. `credits` are the people it credits now.
+ */
+export type Crediting = {
+  pull: number;
+  old: string;
+  from?: string;
+  upstream: string;
+  count: number;
+  credits: Credit[];
 };
 
 /**
@@ -793,6 +835,54 @@ const HOLD_TOOL = "work_item_hold";
 /** How a worker keeps a person's request to wait, as DeepSeek's workers preserve an explicit human hold. */
 const HOLD_RULE = `A person's explicit request to stop or to wait for confirmation, such as to wait for product design, is a hold: call ${HOLD_TOOL} with its release condition in their words, commit nothing more and end your turn; nothing is posted. Do not resume that work until that person clearly lifts it: the harness preserves the hold, its source and release condition across follow-ups, workers and restarts; questions or new technical clues do not lift it, and automated CI or bot feedback cannot resume it. When that person's message clearly lifts it, call ${HOLD_TOOL} without a condition and go on.`;
 
+/** The `Co-authored-by` trailers of the people credited on pull request `pull`, in the order they were credited. */
+const creditTrailers = (item: WorkItem, pull: number | undefined): string[] =>
+  (item.credits ?? []).filter((credit) => credit.pull === pull).map((credit) => credit.trailer);
+
+/** The `git commit` options that add `trailers`. */
+const trailerOptions = (trailers: readonly string[]): string =>
+  trailers.map((trailer) => `--trailer "${trailer}"`).join(" ");
+
+/**
+ * What a worker hears about the reviewers credited on its pull request: every commit it adds carries their trailers, as
+ * DeepSeek's "Commits you add later carry the same trailers".
+ */
+const trailersLine = (item: WorkItem): string => {
+  const pull = pullNumberOf(item);
+  const trailers = creditTrailers(item, pull);
+  if (trailers.length === 0 || item.crediting !== undefined || item.newBranch !== undefined) {
+    return "";
+  }
+  return `Reviewers are credited on pull request #${pull}: every commit you add to it carries their trailers, so commit with \`git commit ${trailerOptions(trailers)}\`.`;
+};
+
+/**
+ * What a worker is asked first in the turn that credits reviewers, as DeepSeek's `team/delivery.md` does: rewrite the
+ * agent's commits on the pull request so each carries one trailer per person credited so far, and push the branch
+ * leased against the remote head it read. `filter-branch --msg-filter 'git interpret-trailers --if-exists
+ * addIfDifferent'` becomes a rebase that amends each commit with the same trailers under the same `ifexists` rule.
+ */
+const creditPrompt = (item: WorkItem, crediting: Crediting): string => {
+  const { pull, old } = crediting;
+  const branch = item.branch;
+  const options = trailerOptions([
+    ...creditTrailers(item, pull),
+    ...crediting.credits.map((credit) => credit.trailer),
+  ]);
+  const people = crediting.credits.map((credit) => credit.login).join(", ");
+  const after =
+    crediting.from === undefined
+      ? ""
+      : ` after ${crediting.from}, the last commit a person pushed,`;
+  return [
+    `Credit ${people} for reviewing pull request #${pull}, before anything else: each of your commits on it${after} gets one Co-authored-by trailer per person credited so far. This changes only commit messages. Never rewrite a commit a person pushed, and never push an empty commit to credit a reviewer. In ./${REPO_DIR}:`,
+    `1. Run \`git fetch origin ${branch}\`, then \`git fetch --unshallow origin ${branch}\` if \`git rev-parse --is-shallow-repository\` prints true. Go on only when \`git rev-parse FETCH_HEAD\` and \`git rev-parse HEAD\` both print ${old} and \`git status --porcelain\` prints nothing; otherwise skip the credit and say why in your summary.`,
+    `2. Run \`git -c trailer.ifexists=addIfDifferent rebase --rebase-merges --exec 'git commit --amend --no-edit --no-verify ${options}' ${crediting.upstream}\`.`,
+    `3. Run \`git push --force-with-lease=${branch}:${old} origin ${branch}\`, exactly so: it is the one forced push the guard lets through, and only in this turn. If it is rejected, do not retry or force it: run \`git reset --hard ${old}\`, say so in your summary, and go on.`,
+    `Every commit you add after it carries the same trailers: commit with \`git commit ${options}\`.`,
+  ].join("\n");
+};
+
 /** What a worker hears while people's holds stand: the work waits for each of them. */
 const holdLine = (item: WorkItem): string =>
   (item.holds ?? []).length === 0
@@ -1039,7 +1129,10 @@ const reviewPrompt = (item: WorkItem, job: Job): string => {
 
 /** Feedback nobody typed: a failing check is fixed, an automated reviewer's findings are assessed. */
 export const autoPrompt = (item: WorkItem, job: Job): string =>
-  job.review === true ? reviewPrompt(item, job) : checksPrompt(item, job);
+  [
+    job.review === true ? reviewPrompt(item, job) : checksPrompt(item, job),
+    ...(trailersLine(item) === "" ? [] : [trailersLine(item)]),
+  ].join("\n");
 
 export function workerPrompt(item: WorkItem, job: Job): string {
   const triaged = job.grant?.allowedBy === "rule" && job.run === undefined;
@@ -1077,7 +1170,7 @@ export function workerPrompt(item: WorkItem, job: Job): string {
           `- Keep evidence outside the repository, in ${EVIDENCE_DIR}: command output in files, and screenshots. When those instructions name a screenshot command, use it; otherwise one call takes one: \`agent-browser batch --bail "open <url>" "wait '<selector>'" "screenshot --full <file>.png" "close"\`, with \`click\` and \`wait --text\` steps before the screenshot as needed, and \`record start <file>.mp4\` and \`record stop\` around them for a video. Take the Before from a checkout of the base revision beside the repository (\`git worktree add ../base <base commit>\`, then install and run it there). You attach it to the pull request in a later turn.`,
         ]
       : []),
-    "- Commit your work with clear messages (git add + git commit), then push the branch yourself: `git push origin <branch>`. You work as the agent's GitHub account, so git and gh are signed in. Never force-push. If a push is rejected or anything else fails, work out why and fix it (fetch, rebase or merge what is on origin, resolve conflicts keeping both changes' intent, push again) and keep going until it works. The harness opens the pull request as a draft once your branch is pushed.",
+    "- Commit your work with clear messages (git add + git commit), then push the branch yourself: `git push origin <branch>`. You work as the agent's GitHub account, so git and gh are signed in. Never force-push, except to credit a reviewer exactly as the harness asks. If a push is rejected or anything else fails, work out why and fix it (fetch, rebase or merge what is on origin, resolve conflicts keeping both changes' intent, push again) and keep going until it works. The harness opens the pull request as a draft once your branch is pushed.",
     "- Never touch credentials, never use sudo.",
     `- ${ASK_RULE}`,
     `- ${HOLD_RULE}`,
@@ -1199,6 +1292,52 @@ const subscribers = (state: WorkItemsState, thread: ThreadRef): WorkItem[] => {
 const nextBranch = (item: WorkItem): string =>
   `${item.branch.replace(/\.\d+$/, "")}.${pullsOf(item).length + 1}`;
 
+/** A person's `Co-authored-by` trailer, with the noreply address GitHub links to their account. */
+const coAuthor = (login: string, user: { id: number; name: string | null }): string => {
+  // The trailer goes into a shell command, in double quotes inside single ones: what would end either is left out.
+  const name = (user.name ?? "")
+    .replace(/["'`$\\<>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return `Co-authored-by: ${name === "" ? login : name} <${user.id}+${login}@users.noreply.github.com>`;
+};
+
+/** Takes the reviewers in `done` off the item's list of those waiting for credit. */
+function creditedOrDropped(
+  item: WorkItem,
+  done: ReadonlyArray<{ login: string; pull: number }>,
+): void {
+  const left = (item.creditDue ?? []).filter(
+    (entry) =>
+      !done.some((gone) => gone.pull === entry.pull && samePerson(gone.login, entry.login)),
+  );
+  if (left.length === 0) delete item.creditDue;
+  else item.creditDue = left;
+}
+
+/**
+ * Ends a turn's credit rewrite. When it reached GitHub, as `to`, the rewritten copy of the head it leased, its people
+ * are credited on the item; otherwise they wait for the worker's next turn.
+ */
+function settleCredit(
+  item: WorkItem,
+  crediting: Crediting | undefined,
+  to: string | undefined,
+): void {
+  delete item.crediting;
+  if (crediting === undefined || to === undefined) return;
+  const { from, old } = crediting;
+  const rewrote = { ...(from === undefined ? {} : { from }), old, to };
+  item.credits = [
+    ...(item.credits ?? []),
+    ...crediting.credits.map((credit) => ({ ...credit, rewrote })),
+  ];
+  creditedOrDropped(item, crediting.credits);
+  // The rewritten commits have the trees of those they replace, so they are pushed and proven as those were.
+  if (item.pushedSha === old) item.pushedSha = to;
+  if (item.unproven?.sha === old) item.unproven.sha = to;
+}
+
 /** Records what the proof of a pushed commit lacks; a commit proven in full clears the record. */
 const recordProof = (item: WorkItem, sha: string, missing: string | undefined): void => {
   if (missing === undefined) delete item.unproven;
@@ -1319,6 +1458,7 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     ...(joinedLine(item, job) === "" ? [] : [joinedLine(item, job)]),
     ...(messagesLine(item, job) === "" ? [] : [messagesLine(item, job)]),
     ...(holdLine(item) === "" ? [] : [holdLine(item)]),
+    ...(trailersLine(item) === "" ? [] : [trailersLine(item)]),
     `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${NOTHING_RULE} ${HANDBACK_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} ${HOLD_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE} ${DROPPED_RULE}`,
   ].join("\n");
 
@@ -2127,6 +2267,95 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * and open or update the pull request, reply. Every phase ends in a checkpoint and every outside effect is looked up
    * before it is made, so a rerun after a restart converges on one comment, one branch and one pull request.
    */
+  /** Whether the agent's account both wrote and committed a commit: any other commit is one a person pushed. */
+  const agentsCommit = (commit: BranchCommit): boolean => {
+    const login = need().git.username.toLowerCase();
+    return [commit.author, commit.committer].every((who) => {
+      const name = who.toLowerCase();
+      return name === login || name === `${login}@users.noreply.github.com`;
+    });
+  };
+
+  /** What a turn does about the reviewers waiting for credit. */
+  type CreditPlan =
+    | { readonly kind: "none" }
+    | { readonly kind: "drop" }
+    | { readonly kind: "credit"; readonly credits: Credit[] }
+    | { readonly kind: "rewrite"; readonly crediting: Crediting };
+
+  /**
+   * How the worker's next turn credits the reviewers waiting for it on the item's pull request: a rewrite of the agent's
+   * commits after the last one a person pushed, or, when there are none, only the record, so the commits it adds carry
+   * the trailers. A review of a pull request the item no longer works on, or of a merged one, is not credited: DeepSeek
+   * rewrites no merged pull request.
+   */
+  async function planCredit(item: WorkItem, resumed: Resumed | undefined): Promise<CreditPlan> {
+    const due = item.creditDue ?? [];
+    if (due.length === 0) return { kind: "none" };
+    const pull = pullNumberOf(item);
+    const reviewers = due.filter((entry) => entry.pull === pull);
+    if (
+      pull === undefined ||
+      reviewers.length === 0 ||
+      resumed?.merged !== undefined ||
+      item.newBranch !== undefined
+    ) {
+      return { kind: "drop" };
+    }
+    const { github } = need();
+    const state = (await github.pullRequest(pull))?.state;
+    if (state === "merged") return { kind: "drop" };
+    // A closed pull request is reopened when its work goes on, and its reviewers are credited then.
+    if (state === undefined || state === "closed") return { kind: "none" };
+    const credits: Credit[] = [];
+    for (const { login } of reviewers) {
+      const user = await github.user(login);
+      if (user !== null) credits.push({ login, pull, trailer: coAuthor(login, user) });
+    }
+    if (credits.length === 0) return { kind: "drop" };
+    const commits = await github.compareCommits(item.baseBranch, item.branch);
+    const last = commits.findLastIndex((commit) => !agentsCommit(commit));
+    const count = commits.length - (last + 1);
+    if (count === 0) return { kind: "credit", credits };
+    const from = last === -1 ? undefined : commits[last]!.sha;
+    return {
+      kind: "rewrite",
+      crediting: {
+        pull,
+        old: commits.at(-1)!.sha,
+        ...(from === undefined ? {} : { from }),
+        upstream: from ?? `${commits[0]!.sha}^`,
+        count,
+        credits,
+      },
+    };
+  }
+
+  /**
+   * The rewritten copy of the head a credit rewrite leased, once the rewrite is on GitHub: the last commit a person
+   * pushed is still there, so every commit of theirs is untouched, and each of the agent's commits after it carries
+   * every trailer. `undefined` while the branch is not so.
+   */
+  async function rewrittenHead(item: WorkItem, crediting: Crediting): Promise<string | undefined> {
+    const commits = await need().github.compareCommits(item.baseBranch, item.branch);
+    const at =
+      crediting.from === undefined
+        ? -1
+        : commits.findIndex((commit) => commit.sha === crediting.from);
+    if (crediting.from !== undefined && at === -1) return undefined;
+    const rewritten = commits.slice(at + 1, at + 1 + crediting.count);
+    const trailers = [
+      ...creditTrailers(item, crediting.pull),
+      ...crediting.credits.map((credit) => credit.trailer),
+    ];
+    const credited = rewritten.every(
+      (commit) =>
+        commit.sha !== crediting.old &&
+        trailers.every((trailer) => commit.message.includes(trailer)),
+    );
+    return rewritten.length === crediting.count && credited ? rewritten.at(-1)!.sha : undefined;
+  }
+
   const WorkItemRun = defineTask<RunInput, RunState, null>({
     name: TASK_KIND.workItemRun,
     version: 1,
@@ -2246,6 +2475,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return;
           }
         }
+        // Reviewers waiting for credit are credited in this turn, before the worker reads its message.
+        let plan: CreditPlan = { kind: "none" };
+        try {
+          plan = await planCredit(item, resumed);
+        } catch (error) {
+          // The credit waits for a later turn; the work goes on.
+          runtime.report(error instanceof Error ? error : new Error(String(error)));
+        }
         // A line comment's thread is known by its first comment, where every post to it goes, so a reply in the same
         // thread names the same place as the comment that opened it. Unknown when the thread cannot be read.
         const comment = job.reviewCommentId;
@@ -2261,6 +2498,13 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
             current.prepared = true;
+            delete current.crediting;
+            if (plan.kind === "rewrite") current.crediting = plan.crediting;
+            if (plan.kind === "credit")
+              current.credits = [...(current.credits ?? []), ...plan.credits];
+            if (plan.kind === "credit" || plan.kind === "drop") {
+              creditedOrDropped(current, item.creditDue ?? []);
+            }
             // New work after a merge goes on a new branch, which becomes the item's only once the worker pushes to it:
             // until then the item stays on its merged pull request.
             if (resumed?.merged !== undefined && baseSha !== undefined) {
@@ -2303,6 +2547,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 ...(job.context === undefined || job.context.length === 0
                   ? []
                   : [contextBlock(job.context)]),
+                ...(item.crediting === undefined ? [] : [creditPrompt(item, item.crediting)]),
                 first
                   ? workerPrompt(item, job)
                   : job.auto === true
@@ -2316,8 +2561,18 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             context,
           )
         ).wait(context);
+        // Whether the turn's credit rewrite reached GitHub, read now that the turn is over.
+        let rewritten: string | undefined;
+        if (item.crediting !== undefined) {
+          try {
+            rewritten = await rewrittenHead(item, item.crediting);
+          } catch (error) {
+            runtime.report(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
         await runtime.commit(async (tx) => {
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+          if (current !== undefined) settleCredit(current, item.crediting, rewritten);
           // The turn that could acknowledge the request is over; one it handed over is still delivered.
           if (current?.owedAck?.text === undefined) delete current?.owedAck;
           // What the worker did with the person's message instead of doing it: handed it back, or detached its thread.
@@ -3432,9 +3687,22 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     name: "work-items",
     tasks: [WorkItemRun, Triage, AckDelivery, QuestionDelivery, HandbackExpiry],
     tools: [ackTool, askTool, handbackTool, unrelatedTool, holdTool],
+    // The worker's guard: the denylist subagents have, and, only in a turn that credits a reviewer, that credit's one
+    // push to the item's own branch, leased against the exact remote head the turn was given.
+    hooks: [
+      guardHook(async (api, context) => {
+        const items = (await api.snapshot(WorkItems, context))?.items ?? {};
+        const item = Object.values(items).find(
+          (candidate) => candidate.conversationId === api.conversationId,
+        );
+        return item?.crediting === undefined
+          ? undefined
+          : { branch: item.branch, sha: item.crediting.old };
+      }),
+    ],
   });
   const worker: WorkerAgent = {
-    extensions: [codingExtension, guardExtension, extension],
+    extensions: [codingExtension, extension],
     tools: [...codingTools, ackTool, askTool, handbackTool, unrelatedTool, holdTool],
   };
 
@@ -3869,6 +4137,32 @@ export async function dispatchFeedback(
       result ??= taken;
     }
     return result!;
+  }, context);
+}
+
+/**
+ * Records a person who reviewed a work item's pull request, in a review or a line comment of one, whether or not their
+ * words ask for work: the worker's next turn credits them on the pull request's commits, once per pull request, as
+ * DeepSeek's workers credit "each person who reviews a PR you opened". Bots are never credited, and neither is the agent
+ * itself, whose reviews never reach here. `false` when nobody new is to be credited.
+ */
+export async function noteReviewer(
+  harness: Harness,
+  review: { readonly pull: number; readonly author: string; readonly bot: boolean },
+  context: Context,
+): Promise<boolean> {
+  if (review.bot || review.author.toLowerCase().endsWith("[bot]")) return false;
+  return harness.commit(async (tx) => {
+    let noted = false;
+    for (const item of Object.values((await tx.doc(WorkItems)).items)) {
+      if (item.stopped === true || pullNumberOf(item) !== review.pull) continue;
+      const same = (entry: { login: string; pull: number }) =>
+        entry.pull === review.pull && samePerson(entry.login, review.author);
+      if ((item.credits ?? []).some(same) || (item.creditDue ?? []).some(same)) continue;
+      item.creditDue = [...(item.creditDue ?? []), { login: review.author, pull: review.pull }];
+      noted = true;
+    }
+    return noted;
   }, context);
 }
 

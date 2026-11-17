@@ -51,7 +51,22 @@ export interface GitHubPort {
   replyToReviewComment(pull: number, rootCommentId: number, body: string): Promise<void>;
   /** Resolves a review thread by its node id; a resolved thread stays as it is. */
   resolveReviewThread(threadId: string): Promise<void>;
+  /** The commits on `head` that `base` lacks, oldest first, as the branches stand now (at most 250). */
+  compareCommits(base: string, head: string): Promise<BranchCommit[]>;
+  /** A GitHub account's id and display name; `null` when no account has that login. */
+  user(login: string): Promise<{ readonly id: number; readonly name: string | null } | null>;
 }
+
+/**
+ * A commit of a branch. `author` and `committer` are GitHub logins when GitHub links the commit's emails to
+ * accounts, and the emails themselves otherwise.
+ */
+export type BranchCommit = {
+  readonly sha: string;
+  readonly message: string;
+  readonly author: string;
+  readonly committer: string;
+};
 
 /** A pull request's review thread: what resolving it takes, and what is already written in it. */
 export type ReviewThread = {
@@ -357,6 +372,54 @@ export function githubClient(options: {
           };
         }),
       };
+    },
+    compareCommits: async (base, head) => {
+      type Person = { login?: string } | null;
+      type Signature = { email?: string } | null;
+      const commits: BranchCommit[] = [];
+      const what = `compare ${head} with ${base}`;
+      // GitHub lists at most 250 commits of a comparison, 100 to a page.
+      for (let page = 1; ; page++) {
+        const response = await ok(
+          await call(`/compare/${encodeURI(`${base}...${head}`)}?per_page=100&page=${page}`),
+          what,
+        );
+        const listed = (
+          (await response.json()) as {
+            commits: Array<{
+              sha: string;
+              commit: { message: string; author: Signature; committer: Signature };
+              author: Person;
+              committer: Person;
+            }>;
+          }
+        ).commits;
+        commits.push(
+          ...listed.map((commit) => ({
+            sha: commit.sha,
+            message: commit.commit.message,
+            author: commit.author?.login ?? commit.commit.author?.email ?? "",
+            committer: commit.committer?.login ?? commit.commit.committer?.email ?? "",
+          })),
+        );
+        if (listed.length < 100) return commits;
+      }
+    },
+    user: async (login) => {
+      const response = await send(`https://api.github.com/users/${encodeURIComponent(login)}`, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${options.token}`,
+          "User-Agent": "pi-superagent",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      });
+      if (response.status === 404) return null;
+      const user = (await (await ok(response, `read user ${login}`)).json()) as {
+        id: number;
+        name?: string | null;
+      };
+      return { id: user.id, name: user.name ?? null };
     },
     canWrite: async (login) => {
       const response = await call(`/collaborators/${encodeURIComponent(login)}/permission`);

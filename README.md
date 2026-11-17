@@ -60,7 +60,9 @@ request. Where requests come from, and the kinds without an issue, are under [St
   masked. That is a default, not a security boundary: the worker acts as the agent's account. Nimbus has no `gh`.
 
 - **Guard.** Subagents run without approval prompts, so a denylist blocks dangerous `bash` calls (sudo, `rm -rf /`,
-  force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary.
+  force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary. A work item's
+  worker may force-push once, only in the turn that credits a reviewer, and only as
+  `git push --force-with-lease=<its branch>:<the remote head it was given> origin <its branch>`.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its
   SQLite storage and continues; request IDs keep each task and each report delivered once.
 
@@ -113,6 +115,13 @@ request (a comment, a review, a line comment) goes to its worker without a menti
 push alone. Failing checks and automated reviewers get three automatic rounds per work item; after that it waits
 for a person, whose next request starts the rounds over. Feedback on the pull request of a work item a person
 stopped gets one reply naming the issue to mention.
+
+A person who reviews a work item's pull request (a review or a line comment, whether or not it asks for work) is
+credited on it once, as DeepSeek's workers credit reviewers. In the worker's next turn, the agent's commits after the
+last commit a person pushed get one `Co-authored-by: <name> <id+login@users.noreply.github.com>` trailer per person
+credited so far, and the worker pushes the branch leased against the exact head it was given; commits it adds later
+carry the same trailers. The work item records who was credited and the commits the rewrite replaced. Bots are never
+credited, a person's commits are never rewritten, and a merged pull request is not rewritten.
 
 People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request itself
 once its checks pass and its worker did not call the change unproven. Its pull request closes the issue with the

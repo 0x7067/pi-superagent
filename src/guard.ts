@@ -1,4 +1,5 @@
-import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
+import { defineExtension, hook, type HookApi, ToolTask } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
 
 /** Commands an unattended worker must never run. A denylist safety net; the sandbox is the boundary. */
 const DENY: ReadonlyArray<readonly [RegExp, string]> = [
@@ -17,6 +18,12 @@ const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--na
 
 const unquote = (word: string): string => word.replace(/['"]/g, "");
 
+/**
+ * The one forced push a work item's worker may make: its reviewer-credit rewrite of `branch`, its own, leased against
+ * `sha`, the exact commit the remote branch must still be at.
+ */
+export type Lease = { readonly branch: string; readonly sha: string };
+
 /** Whether one word after `git push` forces, deletes, mirrors or prunes: options, clusters and refspecs. */
 function rewritesRemote(word: string): boolean {
   if (/^--(force|mirror|delete|prune)/.test(word)) return true;
@@ -25,8 +32,23 @@ function rewritesRemote(word: string): boolean {
   return word.startsWith("+") || word.startsWith(":");
 }
 
-/** Whether the command pushes with force or deletes a remote ref, wherever `git` stands and however it is quoted. */
-function forcePush(command: string): boolean {
+/**
+ * Whether the words after `git push` are exactly the leased push of `lease`: `--force-with-lease=<branch>:<sha>`,
+ * `origin` and `<branch>`, in any order, and nothing else.
+ */
+const leasedPush = (args: readonly string[], lease: Lease | undefined): boolean =>
+  lease !== undefined &&
+  /^[0-9a-f]{40}$/.test(lease.sha) &&
+  args.length === 3 &&
+  [`--force-with-lease=${lease.branch}:${lease.sha}`, "origin", lease.branch].every((word) =>
+    args.includes(word),
+  );
+
+/**
+ * Whether the command pushes with force or deletes a remote ref, wherever `git` stands and however it is quoted. Only
+ * the push `lease` allows, if any, gets through.
+ */
+function forcePush(command: string, lease: Lease | undefined): boolean {
   for (const segment of command.split(/&&|\|\||[;|\n]/)) {
     const words = segment
       .split(/\s+/)
@@ -36,7 +58,9 @@ function forcePush(command: string): boolean {
       let next = at + 1;
       while (words[next]?.startsWith("-") === true)
         next += GIT_VALUE_OPTIONS.has(words[next]!) ? 2 : 1;
-      if (words[next] === "push" && words.slice(next + 1).some(rewritesRemote)) return true;
+      if (words[next] !== "push") continue;
+      const args = words.slice(next + 1);
+      if (args.some(rewritesRemote) && !leasedPush(args, lease)) return true;
     }
   }
   return false;
@@ -44,27 +68,30 @@ function forcePush(command: string): boolean {
 
 export type CommandCheck = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
-export function checkCommand(command: string): CommandCheck {
-  if (forcePush(command)) return { ok: false, reason: "force or delete push" };
+/** Checks a command against the denylist. `lease` lets through the one forced push it names. */
+export function checkCommand(command: string, lease?: Lease): CommandCheck {
+  if (forcePush(command, lease)) return { ok: false, reason: "force or delete push" };
   for (const [pattern, reason] of DENY) {
     if (pattern.test(command)) return { ok: false, reason };
   }
   return { ok: true };
 }
 
-/** Blocks denied `bash` calls before they run; the model sees the reason as the call's result. */
-export const guardExtension = defineExtension({
-  name: "guard",
-  hooks: [
-    hook(ToolTask, {
-      beforeTool: (call) => {
-        if (call.name !== "bash") return undefined;
-        const command = call.arguments.command;
-        // A throw blocks too, so a malformed call never reaches the shell.
-        if (typeof command !== "string") return { block: "superagent guard: no command" };
-        const check = checkCommand(command);
-        return check.ok ? undefined : { block: `superagent guard: ${check.reason}` };
-      },
-    }),
-  ],
-});
+/**
+ * A hook that blocks denied `bash` calls before they run; the model sees the reason as the call's result. `lease`
+ * finds, for the calling conversation, the one forced push it may make now, if any.
+ */
+export const guardHook = (lease?: (api: HookApi, context: Context) => Promise<Lease | undefined>) =>
+  hook(ToolTask, {
+    beforeTool: async (call, api, context) => {
+      if (call.name !== "bash") return undefined;
+      const command = call.arguments.command;
+      // A throw blocks too, so a malformed call never reaches the shell.
+      if (typeof command !== "string") return { block: "superagent guard: no command" };
+      const check = checkCommand(command, await lease?.(api, context));
+      return check.ok ? undefined : { block: `superagent guard: ${check.reason}` };
+    },
+  });
+
+/** The guard of subagents, which may never force-push. */
+export const guardExtension = defineExtension({ name: "guard", hooks: [guardHook()] });

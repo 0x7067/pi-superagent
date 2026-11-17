@@ -20,7 +20,12 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "../src/github/client.ts";
+import {
+  AUTOMATED_NOTICE,
+  type BranchCommit,
+  type GitHubPort,
+  type PullRequest,
+} from "../src/github/client.ts";
 import { parseConfig, type SuperagentConfig } from "../src/github/config.ts";
 import { decide, type Trigger } from "../src/github/decide.ts";
 import {
@@ -235,6 +240,12 @@ class FakeGitHub implements GitHubPort {
   resolveReviewThread = async (threadId: string) => {
     for (const thread of this.threads.values()) if (thread.id === threadId) thread.resolved = true;
   };
+  /** The commits each branch has that the base lacks, oldest first, as GitHub holds them. */
+  readonly commits = new Map<string, BranchCommit[]>();
+  compareCommits = async (_base: string, head: string) => [...(this.commits.get(head) ?? [])];
+  /** GitHub accounts by login; any other login has none. */
+  readonly users = new Map<string, { id: number; name: string | null }>();
+  user = async (login: string) => this.users.get(login) ?? null;
   /** Files of the repository by `ref:path`. */
   readonly files = new Map<string, string>();
   /** Comment text without the hidden marker. */
@@ -6354,6 +6365,176 @@ describe("a message a worker hands back, and a thread it detaches", () => {
       expect(prompts.filter((prompt) => prompt.includes("dark mode to the footer"))).toHaveLength(
         1,
       );
+    } finally {
+      await harness.close(context);
+    }
+  });
+});
+
+describe("credit for people who review a work item's pull request", () => {
+  const sha = (n: number): string => n.toString(16).padStart(40, "0");
+  const commit = (n: number, message: string, by = "widget-bot"): BranchCommit => ({
+    sha: sha(n),
+    message,
+    author: by,
+    committer: by,
+  });
+  const review = (overrides: Partial<Feedback> = {}) => ({
+    kind: "feedback" as const,
+    repo: "acme/widgets",
+    feedback: {
+      pull: 1,
+      id: "review-5",
+      author: "alice",
+      body: "Rename the helper.",
+      bot: false,
+      ...overrides,
+    },
+  });
+  const trailer = "Co-authored-by: Alice Liddell <11+alice@users.noreply.github.com>";
+
+  /**
+   * GitHub's copy of `branch`, and the worker's sandbox: the credit's rebase rewrites, with its trailers, the commits after
+   * its upstream, and its leased push replaces the branch only while the branch is still at the leased sha.
+   */
+  function remote(w: World, branch: string, commits: BranchCommit[]): void {
+    w.github.commits.set(branch, commits);
+    let next = 100;
+    let rebased: BranchCommit[] | undefined;
+    w.sandboxes.run = (call) => {
+      const rebase = /rebase --rebase-merges --exec '(.+)' (\S+)$/.exec(call.command);
+      if (rebase !== null) {
+        const trailers = [...rebase[1]!.matchAll(/--trailer "([^"]+)"/g)].map((match) => match[1]!);
+        const current = w.github.commits.get(branch)!;
+        const upstream = rebase[2]!;
+        const at = upstream.endsWith("^")
+          ? 0
+          : current.findIndex((candidate) => candidate.sha === upstream) + 1;
+        rebased = [
+          ...current.slice(0, at),
+          ...current.slice(at).map((kept) => ({
+            ...kept,
+            sha: sha(next++),
+            message: [
+              kept.message,
+              ...trailers.filter((added) => !kept.message.includes(added)),
+            ].join("\n"),
+          })),
+        ];
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      const lease = /git push --force-with-lease=\S+:(\S+) origin \S+$/.exec(call.command);
+      if (lease !== null) {
+        if (rebased === undefined || w.github.commits.get(branch)!.at(-1)!.sha !== lease[1]) {
+          return { exitCode: 1, stdout: "", stderr: " ! [rejected] (stale info)" };
+        }
+        w.github.commits.set(branch, rebased);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return w.git.run(call);
+    };
+  }
+
+  /** A worker that fixes the issue, runs the credit it is asked for with the commands it is given, and answers. */
+  const worker =
+    (prompts: string[]): Route =>
+    ({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role !== "user") return pending.shift() ?? say("Done.\nOUTCOME: Done.\nVERIFIED");
+      prompts.push(text);
+      if (text.includes("Credit ")) {
+        const rebase = /2\. Run `(.+?)`\.\n/.exec(text)![1]!;
+        const push = /3\. Run `(git push [^`]+)`/.exec(text)![1]!;
+        pending.push(call("bash", { command: `cd repo && ${push}` }));
+        return call("bash", { command: `cd repo && ${rebase}` });
+      }
+      if (prompts.length === 1) {
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
+      }
+      return say("Nothing to change.\nOUTCOME: Nothing needed changing.\nVERIFIED");
+    };
+  let pending: Array<ReturnType<typeof call>> = [];
+
+  it("credits a person's first review once, rewriting the agent's commits with a leased push, and records it", async () => {
+    pending = [];
+    const w = world();
+    w.github.users.set("alice", { id: 11, name: "Alice Liddell" });
+    const prompts: string[] = [];
+    const { harness, dispatch, githubEvent } = await open(worker(prompts), w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      remote(w, "superagent/7", [commit(1, "fix: typo"), commit(2, "test: typo")]);
+
+      await githubEvent(review());
+      await settle(harness);
+      const branch = w.github.commits.get("superagent/7")!;
+      expect(branch.map((kept) => kept.message)).toEqual([
+        `fix: typo\n${trailer}`,
+        `test: typo\n${trailer}`,
+      ]);
+      expect((await item(harness))!.credits).toEqual([
+        { login: "alice", pull: 1, trailer, rewrote: { old: sha(2), to: branch[1]!.sha } },
+      ]);
+      expect((await item(harness))!.creditDue).toBeUndefined();
+
+      // A second review from the same person credits nothing more; the commits the worker adds carry the trailer.
+      await githubEvent(review({ id: "review-6", body: "One more thing." }));
+      await settle(harness);
+      expect(w.github.commits.get("superagent/7")).toEqual(branch);
+      expect((await item(harness))!.credits).toHaveLength(1);
+      expect(prompts.at(-1)).not.toContain("Credit alice");
+      expect(prompts.at(-1)).toContain(`git commit --trailer "${trailer}"`);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("leaves the commits a person pushed to the branch untouched", async () => {
+    pending = [];
+    const w = world();
+    w.github.users.set("alice", { id: 11, name: "Alice Liddell" });
+    const { harness, dispatch, githubEvent } = await open(worker([]), w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const person = commit(2, "docs: note", "dave");
+      remote(w, "superagent/7", [commit(1, "fix: typo"), person, commit(3, "test: typo")]);
+
+      await githubEvent(review());
+      await settle(harness);
+      const branch = w.github.commits.get("superagent/7")!;
+      expect(branch.slice(0, 2)).toEqual([commit(1, "fix: typo"), person]);
+      expect(branch[2]!.message).toBe(`test: typo\n${trailer}`);
+      expect((await item(harness))!.credits).toEqual([
+        {
+          login: "alice",
+          pull: 1,
+          trailer,
+          rewrote: { from: sha(2), old: sha(3), to: branch[2]!.sha },
+        },
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("credits no bot", async () => {
+    pending = [];
+    const w = world();
+    w.github.users.set("reviewbot[bot]", { id: 12, name: "Review Bot" });
+    const { harness, dispatch, githubEvent } = await open(worker([]), w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const commits = [commit(1, "fix: typo")];
+      remote(w, "superagent/7", commits);
+
+      await githubEvent(review({ author: "reviewbot[bot]", bot: true }));
+      await settle(harness);
+      expect(w.github.commits.get("superagent/7")).toEqual(commits);
+      expect((await item(harness))!.credits).toBeUndefined();
+      expect((await item(harness))!.creditDue).toBeUndefined();
     } finally {
       await harness.close(context);
     }

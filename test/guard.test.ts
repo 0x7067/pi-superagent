@@ -42,3 +42,71 @@ describe("command guard", () => {
     expect(checkCommand(command)).toEqual({ ok: true });
   });
 });
+
+describe("the leased push of a reviewer's credit", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const lease = { branch: "superagent/7", sha };
+
+  it("lets through only the push leased against the exact sha, to the item's own branch", () => {
+    expect(
+      checkCommand(
+        `cd repo && git push --force-with-lease=superagent/7:${sha} origin superagent/7`,
+        lease,
+      ),
+    ).toEqual({ ok: true });
+  });
+
+  it.each([
+    ["a bare force", "git push --force origin superagent/7"],
+    ["-f", "git push -f origin superagent/7"],
+    ["a forcing refspec", "git push origin +superagent/7"],
+    ["a lease without a sha", "git push --force-with-lease origin superagent/7"],
+    [
+      "a lease without a sha for the branch",
+      "git push --force-with-lease=superagent/7 origin superagent/7",
+    ],
+    [
+      "a lease against another sha",
+      `git push --force-with-lease=superagent/7:${"f".repeat(40)} origin superagent/7`,
+    ],
+    [
+      "a lease against a ref name",
+      "git push --force-with-lease=superagent/7:origin/superagent/7 origin superagent/7",
+    ],
+    ["a lease on another branch", `git push --force-with-lease=main:${sha} origin main`],
+    [
+      "the lease pushed to another branch",
+      `git push --force-with-lease=superagent/7:${sha} origin main`,
+    ],
+    [
+      "the lease with -f added",
+      `git push -f --force-with-lease=superagent/7:${sha} origin superagent/7`,
+    ],
+    [
+      "the lease with a forcing refspec",
+      `git push --force-with-lease=superagent/7:${sha} origin +superagent/7`,
+    ],
+    [
+      "the lease and a delete",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7 && git push origin --delete main`,
+    ],
+  ])("blocks %s", (_what, command) => {
+    expect(checkCommand(command, lease)).toEqual({ ok: false, reason: "force or delete push" });
+  });
+
+  it("blocks a lease against anything but a full sha, even one the harness names", () => {
+    const named = { branch: "superagent/7", sha: "origin/superagent/7" };
+    expect(
+      checkCommand(
+        "git push --force-with-lease=superagent/7:origin/superagent/7 origin superagent/7",
+        named,
+      ),
+    ).toEqual({ ok: false, reason: "force or delete push" });
+  });
+
+  it("blocks the leased push when no credit is being made", () => {
+    expect(
+      checkCommand(`git push --force-with-lease=superagent/7:${sha} origin superagent/7`),
+    ).toEqual({ ok: false, reason: "force or delete push" });
+  });
+});
