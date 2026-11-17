@@ -6,12 +6,42 @@ import type {
   Cursor,
   EntryRecord,
   InboxState,
-  TaskGraph,
   TaskGraphNode,
   TaskGraphState,
 } from "@earendil-works/pi-durable";
 
 export const ROOT_CONVERSATION_ID = 1;
+
+/** The kinds of the tasks the agent defines, which the Activity tab tells apart. */
+export const TASK_KIND = {
+  /** Runs one work item; filed under the main conversation. */
+  workItemRun: "app.work-item-run",
+  /** Assesses one request in the triage conversation; filed under the main conversation. */
+  triage: "app.triage",
+  /** Runs one subagent; filed under the conversation that spawned it. */
+  subagentRun: "app.subagent-run",
+  /** Delivers a subagent's held progress; filed under the conversation that spawned it. */
+  subagentFlush: "app.subagent-progress-flush",
+  /** Owns a worker's or a subagent's conversation and finishes at once. */
+  anchor: "app.subagent-anchor",
+  /** Sleeps until a scheduled instruction is due, then delivers it. */
+  scheduledDelivery: "app.deliver-scheduled-instruction",
+} as const;
+
+/**
+ * One live task, with the conversation it works for when the server knows it: the work item's for the task that runs
+ * one, the subagent's for a subagent's. The engine files those tasks under the conversation that started them.
+ */
+export type ActivityTask = TaskGraphNode & {
+  readonly subject?: number;
+  /** The name of the work it serves when its conversation has no other: a subagent's label. */
+  readonly label?: string;
+};
+
+/** Every live task of the session, keyed by its decimal id, as the Activity tab reads them. */
+export interface ActivityGraph {
+  readonly tasks: Readonly<Record<string, ActivityTask>>;
+}
 export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 /** Entries one `conversation.entries` command may ask for. */
@@ -296,7 +326,7 @@ export type ServerEvent =
       readonly type: "session.snapshot";
       readonly session: {
         readonly conversations: readonly ConversationSummary[];
-        readonly activity?: TaskGraph;
+        readonly activity?: ActivityGraph;
         /** Absent while the session holds no work item. */
         readonly workItems?: readonly WorkItemSummary[];
         /** Absent while nothing is proposed. */
@@ -322,7 +352,7 @@ export type ServerEvent =
     }
   | {
       readonly type: "session.activity";
-      readonly activity: TaskGraph;
+      readonly activity: ActivityGraph;
     }
   | {
       /** The conversation's view, as a watch starts: a window over its transcript and its built-in documents. */
@@ -463,9 +493,9 @@ const taskGraphState = (value: unknown): TaskGraphState => {
   throw new Error("Activity task status is invalid");
 };
 
-const parseTaskGraph = (value: unknown): TaskGraph => {
+const parseActivityGraph = (value: unknown): ActivityGraph => {
   if (!isRecord(value) || !isRecord(value.tasks)) throw new Error("Activity graph is invalid");
-  const tasks: Record<string, TaskGraphNode> = {};
+  const tasks: Record<string, ActivityTask> = {};
   for (const [key, candidate] of Object.entries(value.tasks)) {
     if (
       !isRecord(candidate) ||
@@ -480,6 +510,10 @@ const parseTaskGraph = (value: unknown): TaskGraph => {
     if (key !== String(id)) throw new Error("Activity task key does not match its id");
     const owner = optionalId(candidate.owner, "activity.task.owner");
     const blocked = optionalBlockedReason(candidate.blocked);
+    const subject = optionalId(candidate.subject, "activity.task.subject");
+    if (candidate.label !== undefined && typeof candidate.label !== "string") {
+      throw new Error("Activity task label is invalid");
+    }
     tasks[key] = {
       id: id as TaskGraphNode["id"],
       kind: candidate.kind,
@@ -495,6 +529,8 @@ const parseTaskGraph = (value: unknown): TaskGraph => {
       conversations: candidate.conversations.map((conversationId) =>
         requireId(conversationId, "activity.task.conversations"),
       ) as unknown as TaskGraphNode["conversations"],
+      ...(subject === undefined ? {} : { subject }),
+      ...(candidate.label === undefined ? {} : { label: candidate.label }),
     };
   }
   return { tasks };
@@ -738,7 +774,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           conversations,
           ...(value.session.activity === undefined
             ? {}
-            : { activity: parseTaskGraph(value.session.activity) }),
+            : { activity: parseActivityGraph(value.session.activity) }),
           ...(value.session.workItems === undefined
             ? {}
             : { workItems: parseWorkItems(value.session.workItems) }),
@@ -762,7 +798,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
     case "conversation.created":
       return { type: value.type, conversation: parseConversationSummary(value.conversation) };
     case "session.activity":
-      return { type: value.type, activity: parseTaskGraph(value.activity) };
+      return { type: value.type, activity: parseActivityGraph(value.activity) };
     case "conversation.view": {
       const conversationId = requireId(value.conversationId, "conversationId");
       if (

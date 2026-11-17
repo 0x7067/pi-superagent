@@ -33,7 +33,9 @@
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
 // s-zone holds three user and assistant entries at 2023-11-04 20:00, 2023-11-14 22:15 and 2023-11-15 00:10 UTC.
-// s-dupe holds one assistant entry whose two tool calls share an id.
+// s-dupe holds one assistant entry whose two tool calls share an id. s-group holds two assistant entries that call tools
+// with nothing but their own words between them: one group of nine calls, more than a long group shows at once. s-split
+// holds a call, the assistant's own words and a second call, so each call stays an entry of its own.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
 // Work items: s-work holds a main conversation and seven work items (running, queued, done with a pull request ready, needs-human,
 // failed, closed, done), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
@@ -43,8 +45,8 @@
 // people's prompts, the speaker named in front as the host writes it, and a message handed to the work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
-// Activity: s-activity holds a nested task graph of nine tasks in session.snapshot, every state and blocked reason among
-// them, and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
+// Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
+// conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
@@ -407,6 +409,33 @@ const view = (socket: Socket, conversationId: number): unknown => {
       ]),
     ];
   }
+  if (socket.data.id === "s-group" && conversationId === 1) {
+    // Two requests in a row, so the transcript draws one group: nine calls, more than it opens at once.
+    const reads = (ids: string[]): Call[] =>
+      ids.map((id) => ({ id, name: "read", arguments: { path: `${id}.txt` } }));
+    const first = reads(["a", "b", "c"]);
+    const second = reads(["d", "e", "f", "g", "h", "i"]);
+    entries = [
+      user(2, 1, "Check everything"),
+      requesting(3, "Reading the tree.", first),
+      ...first.map((call, index) => resulting(4 + index, call, `contents of ${call.id}`)),
+      requesting(7, "Now the checks.", second),
+      ...second.map((call, index) => resulting(8 + index, call, `contents of ${call.id}`)),
+    ];
+  }
+  if (socket.data.id === "s-split" && conversationId === 1) {
+    // The assistant's own words between two calls: each call is drawn at its own place.
+    entries = [
+      user(2, 1, "Check both files"),
+      requesting(3, "Reading the first.", [
+        { id: "one", name: "read", arguments: { path: "one.txt" } },
+      ]),
+      resulting(4, { id: "one", name: "read" }, "one is fine"),
+      assistant(5, 1, "The first file is fine."),
+      requesting(6, "", [{ id: "two", name: "read", arguments: { path: "two.txt" } }]),
+      resulting(7, { id: "two", name: "read" }, "two is fine"),
+    ];
+  }
   if (socket.data.id === "s-zone" && conversationId === 1) {
     // Three instants told by the zone of the viewer: one before the 2023 US clocks went back (PDT), one after (PST), one
     // just past midnight UTC of the day after.
@@ -486,17 +515,18 @@ const range = (from: number, to: number): unknown[] =>
 
 /**
  * The session's conversations as the Worker lists them: the main one, and the others each owned by a task of it. A
- * session with the activity graph lists the conversations its tasks own (2 to 8), as the Worker does.
+ * session with the activity graph lists the conversations its tasks work in (5 to 9), as the Worker does.
  */
 const conversationsOf = (id: string): { id: number; owner?: { conversationId: number } }[] => {
-  const count = ["s-work", "s-shot", "s-activity"].includes(id)
-    ? 8
-    : ["s-multi", "s-quiet", "s-people"].includes(id)
-      ? 2
-      : 1;
-  return Array.from({ length: count }, (_, index) =>
-    index === 0 ? { id: 1 } : { id: index + 1, owner: { conversationId: 1 } },
-  );
+  const ids =
+    id === "s-work" || id === "s-shot"
+      ? [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      : id === "s-activity"
+        ? [1, 5, 6, 7, 8, 9]
+        : ["s-multi", "s-quiet", "s-people"].includes(id)
+          ? [1, 2]
+          : [1];
+  return ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
 };
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
@@ -672,48 +702,97 @@ const scheduledTwo = (): unknown[] => [
   { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000 },
 ];
 
-const task = (id: number, conversationId: number, fields: object): unknown => ({
+const task = (id: number, kind: string, conversationId: number, fields: object): unknown => ({
   id,
-  kind: `kind-${id}`,
+  kind,
   conversationId,
-  background: false,
+  background: true,
   abortRequested: false,
   conversations: [],
   ...fields,
 });
-/** Nine tasks: 1 owns 2 and 3; 3 owns conversation 4, so 4 nests under it; 4 owns 5 and 6; 6 owns 7 and 8; 9 stands alone. */
+/**
+ * Eleven live tasks, as the server sends them: the run of a work item and a subagent's run are filed under the main
+ * conversation and tagged with the one they work for (`subject`). Main chat thinks; #21 runs a tool in its worker; a
+ * subagent (6) thinks; #19 sleeps between looks at its checks; #23's model sleeps before trying again; #17's run was
+ * started by a newer version, so it is stuck.
+ * The anchor and the scheduled delivery are plumbing.
+ */
 const activityGraph = (): unknown => ({
   tasks: Object.fromEntries(
     [
-      task(1, 1, { conversations: [2], state: { status: "running", phase: "turn" } }),
-      task(2, 2, { owner: 1, background: true, state: { status: "pending", phase: "queued" } }),
-      task(3, 3, {
-        owner: 1,
-        conversations: [4],
-        state: { status: "sleeping", phase: "backoff", until: 1_700_003_600_000 },
+      task(1, "pi.generation", 1, {
+        background: false,
+        state: { status: "running", phase: "turn" },
       }),
-      task(4, 4, { state: { status: "waiting", phase: "wait", on: [5, 6], policy: "failFast" } }),
-      task(5, 5, {
-        owner: 4,
-        abortRequested: true,
-        blocked: "missing_task",
-        state: { status: "completing", outcome: "failed" },
+      task(2, "app.subagent-anchor", 1, {
+        conversations: [5],
+        state: { status: "running", phase: "done" },
       }),
-      task(6, 6, {
-        owner: 4,
-        conversations: [7, 8],
-        state: { status: "waiting", phase: "wait", on: [7], policy: "allSettled" },
+      task(3, "app.work-item-run", 1, { subject: 5, state: { status: "running", phase: "run" } }),
+      task(4, "pi.tool", 5, { state: { status: "running", phase: "call" } }),
+      task(5, "app.subagent-run", 1, {
+        subject: 6,
+        label: "search the docs",
+        state: { status: "running", phase: "deliver" },
       }),
-      task(7, 7, { owner: 6, blocked: "task_too_old", state: { status: "pending", phase: "go" } }),
-      task(8, 8, {
-        owner: 6,
-        blocked: "migration_failed",
-        state: { status: "running", phase: "go" },
+      task(6, "pi.generation", 6, { state: { status: "running", phase: "turn" } }),
+      task(7, "app.work-item-run", 1, {
+        subject: 7,
+        state: { status: "sleeping", phase: "checks", until: 1_700_003_600_000 },
       }),
-      task(9, 1, { state: { status: "running", phase: "tick" } }),
+      task(8, "app.work-item-run", 1, {
+        subject: 8,
+        blocked: "task_too_old",
+        state: { status: "pending", phase: "run" },
+      }),
+      // #23's worker: its run awaits the worker's turn, and the model sleeps before trying a failed request again.
+      task(10, "app.work-item-run", 1, { subject: 9, state: { status: "running", phase: "run" } }),
+      task(11, "pi.generation", 9, {
+        state: { status: "sleeping", phase: "retry", until: 1_700_003_900_000 },
+      }),
+      task(9, "app.deliver-scheduled-instruction", 1, {
+        state: { status: "sleeping", phase: "mark", until: 1_700_090_000_000 },
+      }),
     ].map((each) => [String((each as { id: number }).id), each]),
   ),
 });
+/** s-activity's work items: one per worker conversation of the graph. */
+const activityItems = (): unknown[] => [
+  {
+    id: "21",
+    conversationId: 5,
+    issue: 21,
+    title: "Fix login redirect",
+    repo: "acme/web",
+    status: "running",
+  },
+  {
+    id: "19",
+    conversationId: 7,
+    issue: 19,
+    title: "Tidy the docs",
+    repo: "acme/web",
+    status: "running",
+    prUrl: "https://github.com/acme/web/pull/39",
+  },
+  {
+    id: "17",
+    conversationId: 8,
+    issue: 17,
+    title: "Rate limit",
+    repo: "acme/web",
+    status: "running",
+  },
+  {
+    id: "23",
+    conversationId: 9,
+    issue: 23,
+    title: "Bump the dependencies",
+    repo: "acme/web",
+    status: "running",
+  },
+];
 
 /** Appends one entry to the view the socket holds of a conversation, as the server's operations do. */
 const append = (socket: Socket, conversationId: number, entry: unknown): void => {
@@ -748,7 +827,7 @@ const connect = (socket: Socket): void => {
         : {}),
       ...(socket.data.id === "s-multi" ? { workItems: multiItems() } : {}),
       ...(socket.data.id === "s-activity"
-        ? { activity: activityGraph(), scheduled: scheduledTwo() }
+        ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
         : {}),
     },
   });

@@ -204,6 +204,75 @@ describe("transcript rows", () => {
     });
   });
 
+  it("draws consecutive tool calls as one row: the first's id and time, every call in order", () => {
+    const rows = transcriptRows(
+      [
+        { ...request(2, "Let me look.", "a"), timestamp: Date.UTC(2026, 10, 13, 9, 5) },
+        result(3, "a"),
+        { ...request(4, "Now the build.", "b"), timestamp: Date.UTC(2026, 10, 13, 9, 6) },
+        result(5, "b"),
+        { ...request(6, "", "c"), timestamp: Date.UTC(2026, 10, 13, 9, 7) },
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect(row).toMatchObject({ id: 2, role: "assistant", label: "Assistant", detail: "" });
+    expect([row?.time, row?.at]).toEqual(["9:05 AM", Date.UTC(2026, 10, 13, 9, 5)]);
+    expect(row?.paragraphs).toEqual(["Let me look.", "Now the build."]);
+    expect(row?.executions.map(({ callId, paragraphs }) => [callId, paragraphs])).toEqual([
+      ["a", ["output of a"]],
+      ["b", ["output of b"]],
+      ["c", []],
+    ]);
+    expect(row?.executions.map(({ status }) => status)).toEqual([
+      "completed",
+      "completed",
+      "missing",
+    ]);
+  });
+
+  it("keeps a call of its own when the agent's words, a person or a lone result sit between them", () => {
+    const rows = transcriptRows(
+      [
+        request(2, "", "a"),
+        result(3, "a"),
+        entry(4, { role: "assistant", text: "The log is clean." }),
+        request(5, "", "b"),
+        result(6, "b"),
+        entry(7, { text: "And now?" }),
+        request(8, "", "c"),
+        result(9, "c"),
+        result(10, "lone"),
+        request(11, "", "d"),
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows.map(({ id, executions }) => [id, executions.length])).toEqual([
+      [2, 1],
+      [4, 0],
+      [5, 1],
+      [7, 0],
+      [8, 1],
+      [10, 1],
+      [11, 1],
+    ]);
+  });
+
+  it("never groups across an entry the client has not loaded", () => {
+    const rows = transcriptRows(
+      [request(2, "", "a"), result(3, "a"), request(9, "", "b")],
+      [],
+      false,
+      { ...options, gaps: [{ after: 3, upTo: 9 }] },
+    );
+    expect(rows.map(({ id }) => id)).toEqual([2, 9]);
+  });
+
   it("shows a Tool request line under the Assistant title when the entry has no text", () => {
     const [row] = transcriptRows([request(2, "", "a")], [], false, options);
     expect([row?.label, row?.detail, row?.paragraphs]).toEqual(["Assistant", "Tool request", []]);

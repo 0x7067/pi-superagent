@@ -1,5 +1,5 @@
 import { type ConversationId, defineDoc, defineTask } from "@earendil-works/pi-durable";
-import { formatScheduledInstruction, type ScheduledSummary } from "./protocol.ts";
+import { formatScheduledInstruction, type ScheduledSummary, TASK_KIND } from "./protocol.ts";
 
 export type ScheduleCadence = {
   readonly unit: "minute" | "hour" | "day" | "week" | "month";
@@ -212,7 +212,7 @@ export const ScheduleDeliveries = defineDoc<{
 });
 
 export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, DeliveryState, null>({
-  name: "app.deliver-scheduled-instruction",
+  name: TASK_KIND.scheduledDelivery,
   version: 1,
   initial: () => ({ phase: "wait" }),
   phases: {

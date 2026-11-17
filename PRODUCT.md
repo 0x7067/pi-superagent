@@ -86,19 +86,23 @@ One chat per repository, and what waits for a person comes first. Everything els
   device; none on a quiet day, so nothing jumps) and three row placeholders at the real 52-point pitch.
 - The list's last section is one row, "Connect another device", with the caption "Creates a token to paste into the
   app" under it.
-- Activity rows use Home's 52-point row and 32-point tile. A task sits 16 points in per level only under an owner listed
-  in its own section; any other starts at the edge with no rule, so the spinner and pause glyphs share one column.
+- Activity rows use Home's 52-point row and 32-point tile, with the same glyph the conversations list gives the work.
 - One format for every instant: the time alone for today, otherwise the date and the time ("Nov 14, 2026 10:15 PM").
   The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name on Chats (without its owner on the phone, the full name on a wide window), and under it the session's own title, the work the agent named it for once its first request came (13pt, secondary, one line, absent until then),
   "Activity", "Search", and a conversation's title with the platform's Back.
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
   line in red with the x), and the time note the host adds for the model is not shown.
-- Activity is the second tab, one list: running tasks as a tree of who started whom, then
-  waiting, then scheduled, each with at most one plain status line, shown only when its group heading does not already say it ("Stopping",
-  "Sleeping until 11:13 PM", "Waiting for #5 and #6"). A blocked task's reason replaces its status ("Task
-  migration failed") beside a 16-point pause glyph in the spinner's slot. Nesting is 16 points a level, two levels at
-  most. There is no count line and no badge. Red is for what failed. Tokens and cost are the list's footer and appear in no other place.
+- Activity is the second tab, one list of pieces of work: each conversation with live tasks is one row, named as the
+  conversations list names it ("Main chat", the work item's title, "Subagent: " and its label, "Triage"). The engine files a work
+  item's run and a subagent's under the conversation that started them; the server tags each with the one it works
+  for, so its row is the work's own. Sections, each only when it holds a row: Stuck (a task the running version cannot
+  go on with, the reason in red), Working (a spinner at the row's end), Waiting, then Scheduled. A row's one line says
+  what the work does now in plain words, from the step that runs ("Running a tool", "Thinking", "Opening the pull
+  request") or what it waits for, with the next look ("Waiting for checks · next look 3:40 PM"). No engine name, task
+  id or plumbing task (an anchor, held progress, a scheduled instruction asleep until due) is shown. There is no count
+  line and no badge. Red is for what failed or is stuck. Tokens and cost are a quiet line under the end of a
+  conversation's transcript, the one they were spent on, and appear in no other place.
 
 ### Transcript
 
@@ -125,6 +129,11 @@ One chat per repository, and what waits for a person comes first. Everything els
   row, whether the fold is open or not (its output in two lines when folded); opening adds the other steps around
   it. Opening one at the end of the transcript scrolls its timeline into view. Open, the line is a timeline: each step with its command and the first line of its
   output, all mono 13pt on one 20pt line rhythm, the status label never wrapping under the command. A duration appears only when the Worker reports a real one.
+- Consecutive calls are one line for all of them ("Used 9 tools"), not a line each: the agent's own words beside a
+  call belong to it, and a message of its own between two calls (a reply, a person's message, a result without its
+  request) ends the group. Open, a long group shows its first six calls and one more row, "Show all 9 calls", asks
+  for the rest, so a group costs one line however many calls it holds. Every call opens to its own arguments, details
+  and nested calls.
 - A message handed to a worker is one quiet line ("Messaged worker, Free the runner's disk").
 
 ### Colour

@@ -19,9 +19,9 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   `blocked` with one question, `ready`, `failed`, `dropped`), and the final result, cut to 2,000 characters. A
   `blocked` report and the final result wake the main agent. `subagent_result` reads the full transcript on demand.
 - **GitHub work items.** A signed `issue_comment` webhook reaches the session of the served repository. The repo's
-  own `.pi/superagent.yml` (allow list, label rules) decides whether the comment opens work. The agent reacts 👀 to
-  the comment, clones the repo into a sandbox, runs a worker on branch `superagent/<issue>`, pushes, opens a pull
-  request and replies with the link, or with one question when the worker commits nothing. One work item per issue:
+  own `.pi/superagent.yml` (allow list, label rules) decides whether the comment opens work. The agent clones the
+  repo into a sandbox, runs a worker on branch `superagent/<issue>`, pushes, opens a pull request and replies with the
+  link, or with one question when the worker commits nothing. One work item per issue:
   a later mention reaches the same worker, sandbox and branch and updates the same pull request. Closing the issue or
   the pull request ends the work item and releases its sandbox. A teammate with write access who mentions the agent
   without being on the allow list is told once why nothing happened; anyone else gets nothing.
@@ -52,6 +52,13 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   GitHub; a person starts one with its Start button or by telling the main agent. With `triage: start` the team
   decided ahead: a yes starts the work item at once, for an issue whose author may ask for work and for an issue the
   agent filed itself, and the answer is posted on the issue. Anyone else's issue is still only proposed.
+- **Acknowledgement.** Before substantial work on a person's message (a mention, a follow-up, a comment or review
+  on the pull request, a Slack message), the worker calls `work_item_ack` with one sentence naming the change, such
+  as "On it: changing the settings page's “Save changes” button to “Save”." The harness posts it once per message,
+  where the message was written: on the issue or pull request, in the line comment's review thread, or in the Slack
+  thread. A post that fails is retried in the background until it goes through; one still pending when the result
+  is due is posted just before it. Bots, failing checks, failed runs and triage get none, and neither does the chat,
+  where the main agent confirms a request itself. A quick question is answered directly instead.
 - **Feedback.** What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
@@ -99,6 +106,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
+- [`src/activity.ts`](src/activity.ts): tags each live task with the conversation it works for, so the Activity tab can
+  tell one row per piece of work.
 - [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used.
 - [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox
   Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
@@ -146,8 +155,9 @@ whose message asked for it. Work the agent starts from a schedule or a subagent 
 
 Slack is a second source of requests. Mentioning the bot in a channel starts a work item, or continues the one that
 owns the thread. A mention that names an issue (`@bot take #12`) works that issue on `superagent/12`, as an issue
-comment would; any other mention starts work without an issue. The thread gets one reply when a person must act or a
-result is ready, with the same text a GitHub comment would carry; no GitHub comment is posted for it.
+comment would; any other mention starts work without an issue. The thread gets the worker's acknowledgement, then one
+reply when a person must act or a result is ready, with the same text a GitHub comment would carry; no GitHub comment
+is posted for it.
 
 Who may ask is decided as on GitHub, by `allow` (or `allowWriters`) in `.pi/superagent.yml`. Map each Slack user id to
 a GitHub login under `slack.users`:
