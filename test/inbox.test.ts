@@ -45,7 +45,7 @@ describe("queued prompts", () => {
         context,
       );
       expect(queuedInputs(await harness.snapshot(InboxDoc, root.id, context))).toEqual([
-        { submissionId: second.id, mode: "followUp", text: "Second question" },
+        { submissionId: second.id, mode: "followUp", text: "Second question", images: [] },
       ]);
 
       releaseFirst.resolve();

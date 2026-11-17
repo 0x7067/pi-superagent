@@ -211,7 +211,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     github: config.workItems?.github,
     deps: workItemDeps,
     promote: workItems.promote,
+    currentConfig: workItems.currentConfig,
     worker: workItems.worker,
+    decideAdmission: workItems.decideAdmission,
   });
   registry.install(repository.extension);
   // Without GitHub the repository's tools could only fail, so the main agent does not get them.

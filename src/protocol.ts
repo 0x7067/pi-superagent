@@ -46,9 +46,51 @@ export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 /** Entries one `conversation.entries` command may ask for. */
 export const MAX_ENTRY_PAGE = 100;
+
+/**
+ * The image types a message may carry: what every provider takes inline, and what the app's picker offers. Anything
+ * else is refused by its name, before it costs a frame or a row of storage.
+ */
+export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+export type ImageType = (typeof IMAGE_TYPES)[number];
+
+/** An image a person attached to a message: its type, and its bytes in base64. */
+export interface PromptImage {
+  readonly type: ImageType;
+  readonly data: string;
+}
+
+/** An image as a message carries it for display: its media type, and its bytes in base64. */
+export interface ImagePart {
+  readonly type: string;
+  readonly data: string;
+}
+
+/**
+ * What one message may carry: a Durable Object's row and a socket frame are not a file host. Four images of 256 KB are
+ * a phone's photo downscaled by the app, and 512 KB in all keeps a message's entry under the storage's row limit.
+ */
+export const MAX_IMAGES_PER_MESSAGE = 4;
+export const MAX_IMAGE_BYTES = 256 * 1024;
+export const MAX_MESSAGE_IMAGE_BYTES = 512 * 1024;
+
+/** The characters `bytes` take in base64, padded as each image's own block is. */
+const base64Characters = (bytes: number): number => 4 * Math.ceil(bytes / 3);
+
+/** Why an image cannot be sent, in a person's words: the server's refusal is the one the app shows. */
+export const IMAGE_REFUSALS = {
+  type: "An image must be a PNG, JPEG or WebP.",
+  size: `An image can be at most ${MAX_IMAGE_BYTES / 1024} KB.`,
+  total: `The images of one message can be at most ${MAX_MESSAGE_IMAGE_BYTES / 1024} KB in all.`,
+  count: `A message can carry at most ${MAX_IMAGES_PER_MESSAGE} images.`,
+} as const;
+
 // JSON may escape each prompt code unit as six characters.
 export const MAX_CLIENT_FRAME_CHARACTERS =
-  MAX_PROMPT_CHARACTERS * 6 + MAX_REQUEST_ID_CHARACTERS + 1024;
+  MAX_PROMPT_CHARACTERS * 6 +
+  MAX_IMAGES_PER_MESSAGE * (base64Characters(MAX_IMAGE_BYTES) + 64) +
+  MAX_REQUEST_ID_CHARACTERS +
+  1024;
 const SCHEDULED_INSTRUCTION_PREFIX = "Scheduled instruction due now: ";
 const RECURRENCE_NOTE_PREFIX = "\n\nThis instruction recurs.";
 
@@ -79,7 +121,16 @@ export function parseScheduledInstruction(content: string): string | undefined {
   return note === -1 ? text : text.slice(0, note);
 }
 
-/** Display text of queued user input content: a string or text/image parts. */
+/** An image part of user input content, as pi-ai's user message holds it: its type, and its bytes as base64. */
+const partImage = (value: unknown): ImagePart | undefined =>
+  isRecord(value) &&
+  value.type === "image" &&
+  typeof value.data === "string" &&
+  typeof value.mimeType === "string"
+    ? { type: value.mimeType, data: value.data }
+    : undefined;
+
+/** Display text of user input content: a string or text/image parts. */
 function userInputText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -87,11 +138,21 @@ function userInputText(content: unknown): string {
     .map((part) => {
       if (!isRecord(part)) return "";
       if (part.type === "text" && typeof part.text === "string") return part.text;
-      if (part.type === "image") return "[Image]";
+      // An image drawn from its bytes needs no placeholder; one without them is only named.
+      if (part.type === "image") return partImage(part) === undefined ? "[Image]" : "";
       return "";
     })
     .filter(Boolean)
     .join("\n");
+}
+
+/** The images of user input content, as the transcript and the composer draw them. */
+function userInputImages(content: unknown): ImagePart[] {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((part) => {
+    const image = partImage(part);
+    return image === undefined ? [] : [image];
+  });
 }
 
 /** A user input waiting in a conversation's inbox for the current turn to finish. */
@@ -99,6 +160,7 @@ export interface QueuedInput {
   readonly submissionId: number;
   readonly mode: "steer" | "followUp";
   readonly text: string;
+  readonly images: readonly ImagePart[];
 }
 
 /** Queued user inputs of a conversation's `pi.inbox` document; passive writes are not user messages. */
@@ -106,7 +168,12 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
   const items: QueuedInput[] = [];
   for (const item of inbox?.items ?? []) {
     if (item.mode === "write") continue;
-    items.push({ submissionId: item.id, mode: item.mode, text: userInputText(item.content) });
+    items.push({
+      submissionId: item.id,
+      mode: item.mode,
+      text: userInputText(item.content),
+      images: userInputImages(item.content),
+    });
   }
   return items;
 }
@@ -324,7 +391,10 @@ export type ClientCommand =
       readonly type: "prompt.submit";
       readonly requestId: string;
       readonly conversationId: number;
+      /** The person's words; empty is allowed when the message carries an image. */
       readonly content: string;
+      /** The images attached to the message, in the order they were attached. */
+      readonly images?: readonly PromptImage[];
     }
   | {
       /** The messages of the main conversation that contain `term`, ignoring case. */
@@ -447,6 +517,59 @@ const requireId = (value: unknown, name: string): number => {
 
 const optionalId = (value: unknown, name: string): number | undefined =>
   value === undefined ? undefined : requireId(value, name);
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/** The bytes `data` carries in base64, or NaN when it is not base64. */
+const imageByteLength = (data: string): number => {
+  if (data.length === 0 || data.length % 4 !== 0 || !BASE64.test(data)) return Number.NaN;
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  return (data.length / 4) * 3 - padding;
+};
+
+/**
+ * The images of a `prompt.submit`, refused one by one in plain words: a type outside the allow list, bytes that are not
+ * base64, an image over its own limit, or a message holding more than its own. The app checks the same bounds before it
+ * sends, so this refusal is what another client meets.
+ */
+function parsePromptImages(value: unknown): PromptImage[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new InvalidClientCommand("images must be a list");
+  if (value.length > MAX_IMAGES_PER_MESSAGE) throw new InvalidClientCommand(IMAGE_REFUSALS.count);
+  const images: PromptImage[] = [];
+  let total = 0;
+  for (const image of value) {
+    if (!isRecord(image) || typeof image.type !== "string") {
+      throw new InvalidClientCommand(IMAGE_REFUSALS.type);
+    }
+    if (!(IMAGE_TYPES as readonly string[]).includes(image.type)) {
+      throw new InvalidClientCommand(IMAGE_REFUSALS.type);
+    }
+    if (typeof image.data !== "string") throw new InvalidClientCommand(IMAGE_REFUSALS.type);
+    const bytes = imageByteLength(image.data);
+    if (Number.isNaN(bytes)) throw new InvalidClientCommand(IMAGE_REFUSALS.type);
+    if (bytes > MAX_IMAGE_BYTES) throw new InvalidClientCommand(IMAGE_REFUSALS.size);
+    total += bytes;
+    if (total > MAX_MESSAGE_IMAGE_BYTES) throw new InvalidClientCommand(IMAGE_REFUSALS.total);
+    images.push({ type: image.type as ImageType, data: image.data });
+  }
+  return images;
+}
+
+/**
+ * What the model receives of a person's message: their words as text, then their images. An image alone is a message:
+ * the text part still names who wrote it.
+ */
+export function promptContent(
+  text: string,
+  images: readonly PromptImage[] = [],
+): string | ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] {
+  if (images.length === 0) return text;
+  return [
+    ...(text === "" ? [] : [{ type: "text" as const, text }]),
+    ...images.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.type })),
+  ];
+}
 
 /** An entry bound: an exclusive bound turned inclusive can be 0. */
 const optionalCommandId = (value: unknown, name: string): number | undefined => {
@@ -769,8 +892,12 @@ export function parseClientCommand(message: string): ClientCommand {
         conversationId: requireId(value.conversationId, "conversationId"),
       };
     case "prompt.submit": {
-      if (typeof value.content !== "string" || value.content.trim().length === 0) {
-        throw new InvalidClientCommand("content must contain text");
+      const images = parsePromptImages(value.images);
+      if (typeof value.content !== "string") {
+        throw new InvalidClientCommand("content must be a string");
+      }
+      if (value.content.trim().length === 0 && images.length === 0) {
+        throw new InvalidClientCommand("content must contain text or an image");
       }
       if (value.content.length > MAX_PROMPT_CHARACTERS) {
         throw new InvalidClientCommand(`content cannot exceed ${MAX_PROMPT_CHARACTERS} characters`);
@@ -780,6 +907,7 @@ export function parseClientCommand(message: string): ClientCommand {
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
         content: value.content,
+        ...(images.length === 0 ? {} : { images }),
       };
     }
     case "conversation.entries": {
