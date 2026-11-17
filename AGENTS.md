@@ -27,8 +27,9 @@ The agent serves this repository itself (`.pi/superagent.yml`): a merge to `main
 deploy checks itself and rolls back when its version does not answer.
 
 - After a merge, `pnpm deploy:watch [commit]` follows the commit through CI and the deploy and exits 0 only when
-  production serves it; run it in the background rather than writing a poll of your own. `pnpm logs` tails the
-  production Worker's log.
+  production serves it; run it in the background rather than writing a poll of your own. With `PI_SUPERAGENT_TOKEN`
+  (a device token) it also waits until the session's own code runs the commit. `pnpm status` prints what the session
+  runs and holds, and flags a running work item no run task serves. `pnpm logs` tails the production Worker's log.
 
 - Set up with `pnpm install`. Prove any change with `pnpm lint`, `pnpm test` and `pnpm check`; run `pnpm format`
   before a commit.

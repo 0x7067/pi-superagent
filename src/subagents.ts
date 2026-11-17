@@ -9,6 +9,7 @@ import {
   defineTask,
   type Extension,
   section,
+  type SettledSubmissionRecord,
   type TaskId,
   type ToolRegistration,
   type Tx,
@@ -22,6 +23,7 @@ import {
 import { guardExtension } from "./guard.ts";
 import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
+import { settledOrWait } from "./settle.ts";
 import { TASK_KIND } from "./protocol.ts";
 
 export const REPORT_TOOL_NAME = "report_to_parent";
@@ -411,20 +413,26 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
           record === undefined
             ? undefined
             : await runtime.conversation(record.conversationId, context);
-        const settled =
-          child === undefined
-            ? undefined
-            : await (
-                await child.submit(
-                  {
-                    type: "input",
-                    content: task.input.message,
-                    whenBusy: "followUp",
-                    requestId: `${HOST_REQUEST_PREFIX.subagentRun}${task.id}`,
-                  },
-                  context,
-                )
-              ).wait(context);
+        let settled: SettledSubmissionRecord | undefined;
+        if (child !== undefined && record !== undefined) {
+          const submission = await child.submit(
+            {
+              type: "input",
+              content: task.input.message,
+              whenBusy: "followUp",
+              requestId: `${HOST_REQUEST_PREFIX.subagentRun}${task.id}`,
+            },
+            context,
+          );
+          settled = await settledOrWait(
+            runtime,
+            record.conversationId,
+            submission,
+            task.state.checkpoint,
+            context,
+          );
+          if (settled === undefined) return;
+        }
 
         await runtime.commit(async (tx) => {
           const agents = (await tx.doc(Subagents, runtime.conversationId)).agents;

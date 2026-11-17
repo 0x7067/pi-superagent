@@ -810,6 +810,9 @@ export class Session extends DurableObject<Env> {
         ...(workItems.length === 0 ? {} : { workItems }),
         ...(proposals.length === 0 ? {} : { proposals }),
         ...(scheduled.length === 0 ? {} : { scheduled }),
+        ...(this.env.VERSION.tag === undefined || this.env.VERSION.tag === ""
+          ? {}
+          : { version: this.env.VERSION.tag }),
       },
     };
   }

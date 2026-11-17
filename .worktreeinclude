@@ -1,0 +1,3 @@
+# Git-ignored files a new worktree copies from the main checkout (treehouse and Claude Code read this file).
+# The local secrets: without them `pnpm dev` refuses every call and the model has no key.
+.dev.vars
