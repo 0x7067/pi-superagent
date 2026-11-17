@@ -55,16 +55,14 @@ try {
     input: credentials.password,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  digest = run(
-    "docker",
-    ["buildx", "imagetools", "inspect", reference, "--format", "{{.Manifest.Digest}}"],
-    { env },
-  );
+  // Read from the plain description, whose `Digest:` line every Buildx prints: the Buildx Ubuntu packages ignores
+  // `--format` for an image with one manifest.
+  const described = run("docker", ["buildx", "imagetools", "inspect", reference], { env });
+  digest = /^Digest:\s+(sha256:[0-9a-f]{64})$/m.exec(described)?.[1];
+  if (digest === undefined) throw new Error(`No digest for ${reference} in:\n${described}`);
 } finally {
   rmSync(dockerConfig, { recursive: true, force: true });
 }
-if (!/^sha256:[0-9a-f]{64}$/.test(digest))
-  throw new Error(`Unexpected digest for ${reference}: ${digest}`);
 
 // vite build writes the deploy config and points wrangler at it through .wrangler/deploy/config.json.
 const redirect = resolve(".wrangler/deploy/config.json");
