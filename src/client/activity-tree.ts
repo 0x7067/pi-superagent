@@ -81,21 +81,27 @@ const doingOf = (task: ActivityTask): string => {
   }
   if (task.kind === TASK_KIND.triage) return "Reading the request";
   const engine = ENGINE[task.kind];
-  if (engine !== undefined) return engine;
+  // The engine's step sleeps only to try a failed model request again, or to look again for a deferred answer.
+  if (engine !== undefined) return state.status === "sleeping" ? "Waiting to try again" : engine;
   if (state.status === "sleeping") return "Waiting";
   if (state.status === "waiting") return "Waiting for its steps";
   return "Working";
 };
 
-/** How telling a task is of its conversation's state: the engine's running step, then the driver, then the rest. */
+/**
+ * How telling a step is of its conversation's state: what runs (the engine's latest kind of step first, then the
+ * driver), then what sleeps, which has a time to tell, then the rest.
+ */
 const weight = (task: ActivityTask): number =>
-  isRunning(task) && task.kind in ENGINE
-    ? 3 + ENGINE_RANK.indexOf(task.kind)
-    : DRIVERS.has(task.kind)
-      ? 2
-      : isRunning(task)
-        ? 1
-        : 0;
+  isRunning(task)
+    ? task.kind in ENGINE
+      ? 4 + ENGINE_RANK.indexOf(task.kind)
+      : DRIVERS.has(task.kind)
+        ? 3
+        : 2
+    : task.state.status === "sleeping"
+      ? 1
+      : 0;
 
 const roleOf = (tasks: readonly ActivityTask[]): ActivityRole =>
   tasks.some(({ kind }) => kind === TASK_KIND.workItemRun)
@@ -132,15 +138,19 @@ export const buildActivity = (graph: ActivityGraph | undefined): Activity => {
       });
       continue;
     }
-    const shown = tasks
-      .filter(({ kind }) => !QUIET.has(kind))
-      .toSorted((left, right) => weight(right) - weight(left) || left.id - right.id);
-    const lead = shown[0];
+    const shown = tasks.filter(({ kind }) => !QUIET.has(kind));
+    // While the engine has steps in the conversation, they are its state: a driver that runs only awaits them (a
+    // work item's run waits on its worker's turn), so a model that sleeps before trying again leaves the work waiting.
+    const engine = shown.filter(({ kind }) => kind in ENGINE);
+    const steps = (engine.length > 0 ? engine : shown).toSorted(
+      (left, right) => weight(right) - weight(left) || left.id - right.id,
+    );
+    const lead = steps[0];
     if (lead === undefined) continue;
     units.push({
       conversationId,
       role,
-      section: shown.some(isRunning) ? "working" : "waiting",
+      section: steps.some(isRunning) ? "working" : "waiting",
       doing: doingOf(lead),
       wakeAt: lead.state.status === "sleeping" ? lead.state.until : 0,
     });

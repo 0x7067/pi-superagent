@@ -154,10 +154,43 @@ describe("the Activity tab's pieces of work", () => {
         conversationId: 6,
         role: "subagent",
         section: "waiting",
-        doing: "Waiting for its steps",
+        doing: "Queued",
         wakeAt: 0,
       },
     ]);
+  });
+
+  it("leaves a worker whose model sleeps before trying again waiting, with when it tries, though its run awaits it", () => {
+    const activity = buildActivity(
+      graph(
+        task(2, TASK_KIND.workItemRun, ROOT, {
+          subject: 5,
+          state: { status: "running", phase: "run" },
+        }),
+        task(3, "pi.generation", 5, {
+          state: { status: "sleeping", phase: "retry", until: 1_700_000_000_000 },
+        }),
+      ),
+    );
+    expect(activity.units).toEqual([
+      {
+        conversationId: 5,
+        role: "work",
+        section: "waiting",
+        doing: "Waiting to try again",
+        wakeAt: 1_700_000_000_000,
+      },
+    ]);
+    // A chat whose model sleeps says the same.
+    expect(
+      buildActivity(
+        graph(
+          task(4, "pi.generation", ROOT, {
+            state: { status: "sleeping", phase: "retry", until: 7 },
+          }),
+        ),
+      ).units[0],
+    ).toMatchObject({ section: "waiting", doing: "Waiting to try again", wakeAt: 7 });
   });
 
   it("says a task that was asked to stop is stopping", () => {
