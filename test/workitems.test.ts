@@ -2980,19 +2980,21 @@ describe("GitHub work items", () => {
 
   it("finishes with one reply and one pull request after the process restarts mid-run", async () => {
     const w = world();
-    const holding = Promise.withResolvers<void>();
+    const holding = Promise.withResolvers<ExecCall>();
+    // The sandbox outlives the process: the commit runs on, and finishes after the restart.
+    const finishing = Promise.withResolvers<void>();
     w.sandboxes.run = async (entry) => {
       if (entry.command.includes("git commit")) {
-        holding.resolve();
-        return new Promise(() => {});
+        holding.resolve(entry);
+        await finishing.promise;
       }
       return w.git.run(entry);
     };
     const route: Route = ({ role, text }) => {
       if (role === "user")
         return call("bash", { command: "cd repo && git commit -am 'fix: typo'" });
-      // After the restart the worker learns its command was interrupted and commits again.
-      if (text.includes("change")) return say("Fixed the typo after an interrupted run.");
+      // After the restart the call waits for the same commit and gets its output.
+      if (text.includes("change")) return say("Fixed the typo across a restart.");
       return call("bash", { command: "cd repo && git commit -am 'fix: typo'" });
     };
     await runInDurableObject(
@@ -3005,7 +3007,7 @@ describe("GitHub work items", () => {
         // The process dies while the worker's command runs.
         await first.harness.close(context);
 
-        w.sandboxes.run = w.git.run;
+        finishing.resolve();
         const second = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
         try {
           second.harness.resume();
@@ -3019,6 +3021,10 @@ describe("GitHub work items", () => {
           expect(w.github.pulls.size).toBe(1);
           expect(
             w.sandboxes.calls.filter((entry) => entry.command.startsWith("git clone")),
+          ).toHaveLength(1);
+          // Committed once: the call run again found the running commit instead of starting another.
+          expect(
+            w.sandboxes.starts.filter((entry) => entry.command.includes("git commit")),
           ).toHaveLength(1);
         } finally {
           await second.harness.close(context);

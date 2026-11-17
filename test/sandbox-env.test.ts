@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { describe, expect, it } from "vitest";
-import { resolvePosixPath, SandboxExecutionEnv } from "../src/sandbox/env.ts";
+import { resolvePosixPath, SandboxExecutionEnv, type WaitClock } from "../src/sandbox/env.ts";
+import type { SandboxExecResult } from "../src/sandbox/port.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -121,5 +122,98 @@ describe("sandbox execution environment", () => {
     const env = new SandboxExecutionEnv(sandboxes.provider("box"));
     await env.exec(["sh", "-c", "echo 'it works'"], undefined, context);
     expect(sandboxes.calls[0]?.command).toBe(`'sh' '-c' 'echo '\\''it works'\\'''`);
+  });
+
+  describe("a tool call's command, which outlives a restart of the session", () => {
+    /** A clock at `at` whose pause only lets other work run. */
+    const clock = (at = 0): WaitClock => ({ now: () => at, sleep: () => Promise.resolve() });
+
+    it("starts the command once, and the call run again after a restart waits for it and gets its result", async () => {
+      const sandboxes = new MemorySandboxes();
+      const finishing = Promise.withResolvers<SandboxExecResult>();
+      sandboxes.run = () => finishing.promise;
+      const port = sandboxes.provider("box");
+      const output: string[] = [];
+
+      // The first run of the call starts the command; the session restarts before it finishes.
+      const first = new SandboxExecutionEnv(port, undefined, {}, clock()).forCall("conv-call_1");
+      void first.exec("sleep 120 && date", undefined, context);
+      // The call run again after the restart: a new environment, the same call.
+      const again = new SandboxExecutionEnv(port, undefined, {}, clock()).forCall("conv-call_1");
+      const result = again.exec(
+        "sleep 120 && date",
+        { onOutput: (text) => output.push(text) },
+        context,
+      );
+      await Promise.resolve();
+      finishing.resolve({ exitCode: 0, stdout: "Tue Nov 17 19:00:00 UTC 2026\n", stderr: "" });
+
+      expect(await result).toEqual({ ok: true, value: { exitCode: 0 } });
+      expect(output).toEqual(["Tue Nov 17 19:00:00 UTC 2026\n"]);
+      expect(sandboxes.starts.map(({ key, command }) => ({ key, command }))).toEqual([
+        { key: "conv-call_1-0", command: "sleep 120 && date" },
+      ]);
+    });
+
+    it("gives a finished command's result to the call run again, without running it again", async () => {
+      const sandboxes = new MemorySandboxes();
+      sandboxes.run = () => ({ exitCode: 2, stdout: "", stderr: "failed\n" });
+      const port = sandboxes.provider("box");
+      const first = new SandboxExecutionEnv(port, undefined, {}, clock()).forCall("conv-call_2");
+      expect(await first.exec("make", undefined, context)).toEqual({
+        ok: true,
+        value: { exitCode: 2 },
+      });
+
+      const output: string[] = [];
+      const again = new SandboxExecutionEnv(port, undefined, {}, clock()).forCall("conv-call_2");
+      expect(await again.exec("make", { onOutput: (text) => output.push(text) }, context)).toEqual({
+        ok: true,
+        value: { exitCode: 2 },
+      });
+      expect(output).toEqual(["failed\n"]);
+      expect(sandboxes.starts).toHaveLength(1);
+    });
+
+    it("numbers each command of a call, so a call that runs two runs both", async () => {
+      const sandboxes = new MemorySandboxes();
+      const env = new SandboxExecutionEnv(
+        sandboxes.provider("box"),
+        undefined,
+        {},
+        clock(),
+      ).forCall("conv-call_3");
+      await env.exec("first", undefined, context);
+      await env.exec("second", undefined, context);
+      expect(sandboxes.starts.map(({ key }) => key)).toEqual(["conv-call_3-0", "conv-call_3-1"]);
+    });
+
+    it("reports a command that stopped without a result as an error before its deadline and a timeout after it", async () => {
+      const sandboxes = new MemorySandboxes();
+      sandboxes.run = () => Promise.reject(new Error("the sandbox was reset"));
+      const port = sandboxes.provider("box");
+      const early = new SandboxExecutionEnv(port, undefined, {}, clock(1_000)).forCall(
+        "conv-call_4",
+      );
+      const late = new SandboxExecutionEnv(port, undefined, {}, clock(60_000)).forCall(
+        "conv-call_5",
+      );
+
+      expect(await early.exec("sleep 30", { timeout: 30 }, context)).toMatchObject({
+        ok: false,
+        error: { code: "unknown", message: expect.stringContaining("without an exit status") },
+      });
+      expect(await late.exec("sleep 30", { timeout: 30 }, context)).toMatchObject({
+        ok: false,
+        error: { code: "timeout" },
+      });
+    });
+
+    it("runs commands attached, as before, when the call has no key", async () => {
+      const sandboxes = new MemorySandboxes();
+      await new SandboxExecutionEnv(sandboxes.provider("box")).exec("ls", undefined, context);
+      expect(sandboxes.calls.map(({ command }) => command)).toEqual(["ls"]);
+      expect(sandboxes.starts).toEqual([]);
+    });
   });
 });

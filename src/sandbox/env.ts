@@ -16,10 +16,38 @@ import {
   type ShellExecResult,
   type TextLineReader,
 } from "@earendil-works/pi-durable/env";
-import type { SandboxPort } from "./port.ts";
+import type { SandboxExecOptions, SandboxExecResult, SandboxPort } from "./port.ts";
 
 /** Exit code a sandbox reports for a command it stopped at its deadline (`timeout(1)`'s convention). */
 const TIMEOUT_EXIT_CODE = 124;
+/** How long a command started under a key may outlast its deadline before its wait gives up on it. */
+const DEADLINE_GRACE_MS = 30_000;
+/** First and longest pause between two reads of a running command's state. */
+const FIRST_POLL_MS = 500;
+const LONGEST_POLL_MS = 5_000;
+
+/** Time for waiting on a command started under a key; tests give a clock of their own. */
+export interface WaitClock {
+  now(): number;
+  /** Resolves after `ms`, or at once when `signal` aborts. */
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
+}
+
+const realClock: WaitClock = {
+  now: () => Date.now(),
+  sleep: (ms, signal) =>
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
+    }),
+};
 
 const notSupported = <T>(operation: string, path?: string): Result<T, FileError> =>
   err(new FileError("not_supported", `${operation} is not supported in a remote sandbox`, path));
@@ -50,12 +78,34 @@ export class SandboxExecutionEnv implements ExecutionEnv {
   readonly #port: SandboxPort;
   /** Variables every command gets. Their values are secrets: output that repeats one has it masked. */
   readonly #env: Readonly<Record<string, string>>;
+  readonly #clock: WaitClock;
+  /** The tool call this environment runs commands for (`forCall`); without it, commands run attached. */
+  readonly #callKey: string | undefined;
+  /** Commands this environment started for its call, which number their keys in order. */
+  #execs = 0;
 
-  constructor(port: SandboxPort, cwd?: string, env: Readonly<Record<string, string>> = {}) {
+  constructor(
+    port: SandboxPort,
+    cwd?: string,
+    env: Readonly<Record<string, string>> = {},
+    clock: WaitClock = realClock,
+    callKey?: string,
+  ) {
     this.#port = port;
     this.#env = env;
+    this.#clock = clock;
+    this.#callKey = callKey;
     this.id = port.id;
     this.cwd = cwd === undefined ? port.root : resolvePosixPath(port.root, cwd);
+  }
+
+  /**
+   * This environment for one tool call, keyed by something the call keeps when it runs again after a restart: its
+   * commands run on in the sandbox when the session stops, and the call run again waits for the same command instead
+   * of starting it twice. A sandbox that cannot run commands that way runs them attached, as before.
+   */
+  forCall(key: string): SandboxExecutionEnv {
+    return new SandboxExecutionEnv(this.#port, this.cwd, this.#env, this.#clock, key);
   }
 
   async #guard<T>(
@@ -205,19 +255,21 @@ export class SandboxExecutionEnv implements ExecutionEnv {
     const onAbort = (): void => aborted.resolve("aborted");
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
+      const execOptions: SandboxExecOptions = {
+        cwd: options?.cwd === undefined ? this.cwd : resolvePosixPath(this.cwd, options.cwd),
+        ...(options?.env === undefined && Object.keys(this.#env).length === 0
+          ? {}
+          : { env: { ...this.#env, ...options?.env } }),
+        // pi-durable counts the timeout in seconds.
+        ...(options?.timeout === undefined ? {} : { timeoutMs: options.timeout * 1000 }),
+      };
+      const runs = this.#port.runs;
       // An abort returns at once. The sandbox has no cancel for a plain command: it runs to its own deadline, or
       // until whoever aborted destroys the sandbox.
-      const result = await Promise.race([
-        this.#port.exec(line, {
-          cwd: options?.cwd === undefined ? this.cwd : resolvePosixPath(this.cwd, options.cwd),
-          ...(options?.env === undefined && Object.keys(this.#env).length === 0
-            ? {}
-            : { env: { ...this.#env, ...options?.env } }),
-          // pi-durable counts the timeout in seconds.
-          ...(options?.timeout === undefined ? {} : { timeoutMs: options.timeout * 1000 }),
-        }),
-        aborted.promise,
-      ]);
+      const result =
+        this.#callKey === undefined || runs === undefined
+          ? await Promise.race([this.#port.exec(line, execOptions), aborted.promise])
+          : await this.#run(runs, `${this.#callKey}-${this.#execs++}`, line, execOptions, signal);
       if (result === "aborted") return err(new ExecutionError("aborted", "Aborted"));
       // The sandbox returns whole output, so it reaches the tool once per stream instead of as it is written.
       const mask = (output: string): string =>
@@ -247,6 +299,41 @@ export class SandboxExecutionEnv implements ExecutionEnv {
       );
     } finally {
       signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /**
+   * Starts `line` under `key` unless it already started, and waits for its result. A command that stopped without one
+   * after its deadline timed out; before it, its sandbox lost it.
+   */
+  async #run(
+    runs: NonNullable<SandboxPort["runs"]>,
+    key: string,
+    line: string,
+    options: SandboxExecOptions,
+    signal: AbortSignal | undefined,
+  ): Promise<SandboxExecResult | "aborted"> {
+    await runs.start(key, line, options);
+    const timedOut: SandboxExecResult = {
+      exitCode: TIMEOUT_EXIT_CODE,
+      stdout: "",
+      stderr: `command timed out after ${options.timeoutMs}ms`,
+    };
+    for (let pause = FIRST_POLL_MS; ; pause = Math.min(pause * 2, LONGEST_POLL_MS)) {
+      if (signal?.aborted === true) return "aborted";
+      const state = await runs.result(key);
+      if (state.status === "done") return state.result;
+      if (state.status === "unknown") throw new Error(`No command was started under ${key}`);
+      const elapsed = this.#clock.now() - state.startedAt;
+      const deadline = options.timeoutMs;
+      if (state.status === "lost") {
+        if (deadline !== undefined && elapsed >= deadline) return timedOut;
+        throw new Error(
+          "The command stopped without an exit status: its sandbox was reset or stopped it",
+        );
+      }
+      if (deadline !== undefined && elapsed >= deadline + DEADLINE_GRACE_MS) return timedOut;
+      await this.#clock.sleep(pause, signal);
     }
   }
 

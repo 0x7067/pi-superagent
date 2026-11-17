@@ -26,6 +26,7 @@ import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
 import { TASK_KIND } from "../src/protocol.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
+import type { SandboxExecResult } from "../src/sandbox/port.ts";
 import { uniqueName } from "./names.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -540,9 +541,11 @@ describe("background subagents", () => {
   it("finishes a subagent and reports it once after the process restarts mid-run", async () => {
     const sandboxes = new MemorySandboxes();
     const holding = Promise.withResolvers<void>();
+    // The sandbox outlives the process: the command runs on, and finishes after the restart.
+    const finishing = Promise.withResolvers<SandboxExecResult>();
     sandboxes.run = () => {
       holding.resolve();
-      return new Promise(() => {});
+      return finishing.promise;
     };
     const route = ({ role, text }: { role: string; text: string }) => {
       if (text.includes("Fix the test"))
@@ -550,8 +553,8 @@ describe("background subagents", () => {
       if (role === "toolResult" && text.startsWith("Spawned")) return say("Dispatched.");
       if (text.startsWith("[subagent")) return say("The fixer is done.");
       if (text === "Repair the flaky test") return call("bash", { command: "npm test" });
-      // After the restart the model is told its command was interrupted, and finishes.
-      if (role === "toolResult") return say("Repaired after an interrupted run.");
+      // After the restart the call waits for the same command and gets its output.
+      if (role === "toolResult") return say(`Repaired: ${text.trim()}`);
       return say("noted");
     };
     // A Durable Object's SQLite outlives the harness that wrote it, as it outlives an evicted instance.
@@ -569,7 +572,7 @@ describe("background subagents", () => {
         // The process dies while the subagent's command runs.
         await first.harness.close(context);
 
-        sandboxes.run = () => ({ exitCode: 0, stdout: "ok\n", stderr: "" });
+        finishing.resolve({ exitCode: 0, stdout: "all tests passed\n", stderr: "" });
         const second = await open(route, {
           storage: await openDurableObjectSqliteStorage(state.storage),
           sandboxes,
@@ -581,8 +584,10 @@ describe("background subagents", () => {
 
           expect((await agents(second.harness, second.main)).sa1).toMatchObject({
             state: "done",
-            result: "Repaired after an interrupted run.",
+            result: "Repaired: all tests passed",
           });
+          // Started once: the call run again found the running command instead of starting another.
+          expect(sandboxes.starts.map(({ command }) => command)).toEqual(["npm test"]);
           const reports = (await mainTranscript(second.harness, second.main)).filter((line) =>
             line.startsWith("user: [subagent sa1 · fixer] done"),
           );
