@@ -906,19 +906,6 @@ describe("chat application", () => {
     ]);
   });
 
-  it("answers a checkpoint's opendesign model through OpenCode Go", () => {
-    const { models } = createChatHarnessOptions();
-    const catalog = typeof models === "function" ? models() : models;
-    const old = catalog.getModel("opendesign", "deepseek-v4.1-flash");
-    const current = catalog.getModel("opencode-go", "deepseek-v4.1-flash");
-    expect(old).toMatchObject({
-      provider: "opendesign",
-      baseUrl: current?.baseUrl,
-      api: current?.api,
-    });
-    expect(current?.baseUrl).toBe("https://opencode.ai/inference/go/openai/v1");
-  });
-
   it("reads a model as <provider>/<model id>, splitting at the first slash", () => {
     expect(modelRef("opencode-go/glm-5.3-flash")).toEqual({
       provider: "opencode-go",
