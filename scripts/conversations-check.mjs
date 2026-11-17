@@ -193,10 +193,13 @@ if (step === "seed") {
     `conversation.open ${id}: ${answer(await command(session, { type: "conversation.open", conversationId: id }))}`,
   );
   console.log(`watching ${id}`);
+  let timer;
   const closed = await Promise.race([
     session.closing,
-    new Promise((resolve) => setTimeout(resolve, deadline - Date.now())),
+    new Promise((resolve) => (timer = setTimeout(resolve, deadline - Date.now()))),
   ]);
+  // A close that came first leaves the timer behind; it would keep the process alive until TIMEOUT_MS.
+  clearTimeout(timer);
   console.log(
     closed === undefined
       ? `still open when TIMEOUT_MS ended`
