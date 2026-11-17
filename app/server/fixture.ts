@@ -43,6 +43,8 @@
 // s-many holds twelve proposals, more than a phone's first screen shows.
 // s-quiet holds a main conversation and one running work item, so nothing waits for a person. s-people adds to it two
 // people's prompts, the speaker named in front as the host writes it, and a message handed to the work item's worker.
+// s-waiting holds a running work item and one request its worker has not picked up yet; s-waiting-many holds three,
+// from a teammate, a person in the chat, and a pull request's failed checks.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 //   GET /test/forked/<conversationId>/<entryId>       200 only when the last conversation.fork names them; a fork answers
@@ -470,6 +472,21 @@ const view = (socket: Socket, conversationId: number): unknown => {
       ],
     };
   }
+  // s-waiting's worker is on a turn now, with requests it has not picked up yet behind that turn.
+  if (socket.data.id === "s-waiting" && conversationId === 2) {
+    entries = [
+      user(2, 2, "Bump the dependencies and open a pull request."),
+      assistant(3, 2, "Reading the lock file first."),
+    ];
+    docs["pi.live"] = { run: { taskId: 5, inputs: [2], turns: 1 } };
+  }
+  if (socket.data.id === "s-waiting-many" && conversationId === 2) {
+    entries = [
+      user(2, 2, "Free space on the runner before the export."),
+      assistant(3, 2, "Deleting the old layers first."),
+    ];
+    docs["pi.live"] = { run: { taskId: 5, inputs: [2], turns: 1 } };
+  }
   // s-send stages one sent message: 1 queued behind a run, 2 started with no text yet, 3 streaming, 4 committed.
   if (socket.data.id === "s-send" && conversationId === 1 && sendStage > 0) {
     const run = { taskId: 5, inputs: [2], turns: 0 };
@@ -523,7 +540,7 @@ const conversationsOf = (id: string): { id: number; owner?: { conversationId: nu
       ? [1, 2, 3, 4, 5].map((conversation) => ({ id: conversation }))
       : id === "s-work"
         ? [1, 2, 3, 4, 5, 6, 7, 8].map((conversation) => ({ id: conversation }))
-        : id === "s-quiet" || id === "s-people"
+        : id === "s-quiet" || id === "s-people" || id === "s-waiting" || id === "s-waiting-many"
           ? [{ id: 1 }, { id: 2 }]
           : id === "s-activity"
             ? [
@@ -633,6 +650,41 @@ const manyProposals = (): unknown[] =>
     plan: "Take it on.",
     source: { kind: "issue", issue: 40 + index },
   }));
+/**
+ * s-waiting: one work item runs with one request its worker has not picked up yet, a person's from the chat.
+ * s-waiting-many: three wait behind one running work item: a teammate's, a person's from the chat, and a pull request's
+ * failed checks, which nobody typed.
+ */
+const waitingItems = (): unknown[] => [
+  {
+    id: "20",
+    conversationId: 2,
+    issue: 20,
+    title: "Bump deps",
+    repo: "acme/web",
+    status: "running",
+    waiting: [{ author: "kim", text: "Also bump the lock file while you are in there." }],
+  },
+];
+const manyWaitingItems = (): unknown[] => [
+  {
+    id: "21",
+    conversationId: 2,
+    issue: 21,
+    title: "Free the runner's disk",
+    repo: "acme/web",
+    status: "running",
+    waiting: [
+      { author: "lena", text: "Please mention the changelog in the pull request." },
+      { author: "kim", text: "Hold the workflow change until the deploy lands." },
+      {
+        author: "",
+        text: "These checks failed on https://github.com/acme/web/pull/35:\n- build: failure",
+      },
+    ],
+  },
+];
+
 /** s-quiet: one work item that runs, and nothing that waits for a person. */
 const quietItems = (): unknown[] => [
   {
@@ -821,6 +873,8 @@ const connect = (socket: Socket): void => {
       ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
         ? { workItems: quietItems() }
         : {}),
+      ...(socket.data.id === "s-waiting" ? { workItems: waitingItems() } : {}),
+      ...(socket.data.id === "s-waiting-many" ? { workItems: manyWaitingItems() } : {}),
       ...(socket.data.id === "s-activity"
         ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
         : {}),

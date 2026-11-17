@@ -65,9 +65,13 @@ shape Diagnostic
   severity: string
   message: string
 
-// An input submitted during a running turn, waiting to be placed after it.
+// An input submitted during a running turn, waiting to be placed after it: the conversation's own submissions, keyed by
+// their submission id, then a work item's requests its worker has not picked up yet, keyed w1, w2 and so on.
+// author is who asked ("" when nobody did, such as a pull request's failed checks) and mine says it is this client's.
 shape Queued
-  id: number
+  key: string
+  author: string
+  mine: bool
   paragraphs: string[]
 
 // One entry of the transcript. at is when it was made, in epoch milliseconds, and timeIso as text, 0 and "" for an entry made
@@ -871,11 +875,13 @@ component App
                             button press=fillGap(live.gapEnd) buttonStyle="glass" min-height=(wide ? 28 : 44) testId=`gap-${live.gapEnd}`
                               text "Load missing messages"
                           // A queued message sits after the last committed one and before the reply being written, which is where it commits to.
-                          for q in live.queued key=q.id
-                            column align-items="flex-end" testId=`queued-${q.id}` aria-label="Queued"
-                              column gap=6 background-color="fill.ink" color="ink.on-fill" border-radius=20 padding="8px 14px" max-width="84%" opacity=0.6 transition="opacity 120ms ease"
+                          for q in live.queued key=q.key
+                            column align-items=(q.mine ? "flex-end" : "flex-start") testId=`queued-${q.key}` aria-label="Queued"
+                              if not q.mine and q.author != ""
+                                text q.author font-size=13 color="text.secondary" padding-left=2 testId=`queued-author-${q.key}`
+                              column gap=6 background-color=(q.mine ? "fill.ink" : "surface.chip") color=(q.mine ? "ink.on-fill" : "text.primary") border-radius=20 padding="8px 14px" max-width="84%" opacity=0.6 transition="opacity 120ms ease"
                                 for p, i in q.paragraphs key=i
-                                  text p testId=`queued-text-${q.id}-${i}`
+                                  text p overflow-wrap="break-word" testId=`queued-text-${q.key}-${i}`
                           // The reply being written has the shape of a committed one: its text alone, or a quiet line until there is text.
                           if live.responding
                             column gap=6 testId="live-message"

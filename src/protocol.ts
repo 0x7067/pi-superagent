@@ -133,6 +133,24 @@ export const WORK_STATUSES = [
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
 
+/** A request a work item's worker has not picked up yet: what waits, and who asked. */
+export interface WaitingRequest {
+  /**
+   * Who asked: a GitHub login or a display name from the chat, or "" for feedback nobody typed, such as a pull
+   * request's failed checks.
+   */
+  readonly author: string;
+  /** What was sent to the worker, as it was written. */
+  readonly text: string;
+}
+
+/**
+ * How a count of requests waiting for a worker reads, in the row's words and the main agent's alike: "1 request
+ * queued", "2 requests queued".
+ */
+export const queuedWords = (count: number): string =>
+  `${count} request${count === 1 ? "" : "s"} queued`;
+
 /** What the chat shows of a GitHub work item: the issue behind one conversation. */
 export interface WorkItemSummary {
   /** What the main agent calls the item: the issue number, or `c2` for work asked for in the chat. */
@@ -151,6 +169,11 @@ export interface WorkItemSummary {
   readonly held?: true;
   /** The worker finished and its pull request is ready, not a draft: it waits for a person's review. */
   readonly prReady?: true;
+  /**
+   * The requests the worker has not picked up yet, oldest first, as the item's `pending` holds them: their count is
+   * what the row and the main agent say, and their words are what the conversation shows waiting. Absent when none.
+   */
+  readonly waiting?: readonly WaitingRequest[];
   /** Why the request that opened the item was accepted. */
   readonly grant?: Grant;
 }
@@ -583,6 +606,22 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
   });
 };
 
+/** The requests a work item has not picked up yet, as the summary sends them; none when the payload holds none. */
+const parseWaiting = (value: unknown): WaitingRequest[] => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error("Work item's waiting requests are invalid");
+  return value.map((request: unknown) => {
+    if (
+      !isRecord(request) ||
+      typeof request.author !== "string" ||
+      typeof request.text !== "string"
+    ) {
+      throw new Error("Work item's waiting request is invalid");
+    }
+    return { author: request.author, text: request.text };
+  });
+};
+
 const parseWorkItems = (value: unknown): WorkItemSummary[] => {
   if (!Array.isArray(value)) throw new Error("Work items payload is invalid");
   return value.map((item: unknown) => {
@@ -598,6 +637,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       throw new Error("Work item is invalid");
     }
     const grant = parseGrant(item.grant);
+    const waiting = parseWaiting(item.waiting);
     return {
       id: item.id,
       conversationId: requireId(item.conversationId, "workItem.conversationId"),
@@ -608,6 +648,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.held === true ? { held: true as const } : {}),
       ...(item.prReady === true ? { prReady: true as const } : {}),
+      ...(waiting.length === 0 ? {} : { waiting }),
       ...(grant === undefined ? {} : { grant }),
     };
   });

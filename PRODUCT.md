@@ -64,7 +64,9 @@ One chat per repository, and what waits for a person comes first. Everything els
   conversation is not listed again under Conversations (the main chat always is). The only orange on the screen is the dot
   that leads each waiting sentence.
 - Conversations follow, ordered by who needs the person, then what failed (paused until a person writes again), then
-  what is running or queued. Finished ones fold into "Done" with a count.
+  what is running or queued. Finished ones fold into "Done" with a count. A row whose work item has requests its worker
+  has not picked up yet says how many after its state ("2 requests queued"): quiet, and only when there is at least one,
+  so a healthy item takes no space.
 - A decision is the top section of the composer's one glass surface (a hairline, then the composer): its title with the sub
   line under it, and the buttons, one filled and one plain. On a phone the sub line has its own full-width line and the
   buttons sit in a row below it, right-aligned; on a wide window title and sub stack at the left with the buttons at the
@@ -116,7 +118,10 @@ One chat per repository, and what waits for a person comes first. Everything els
   A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line
   with a spinner until there is text, then the text alone, so committing changes nothing. A queued message is a sent
   bubble at 60% opacity, labelled "Queued" for assistive technology only. It sits after the last committed message
-  and above the reply being written, the slot it commits to, so only its opacity changes.
+  and above the reply being written, the slot it commits to, so only its opacity changes. A work item's requests the
+  worker has not picked up yet are queued messages too, in the order they arrived, under the name of whoever asked when
+  that is not the person reading; the worker's running turn follows them, so the conversation itself says the worker is
+  mid-work rather than between turns, with no status of its own.
 - The space under the last message equals the measured height of what floats (decision and composer), in every state.
 - The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
   square outline, and the bar takes a ring while the textarea itself holds focus (its own focus state, not one shared

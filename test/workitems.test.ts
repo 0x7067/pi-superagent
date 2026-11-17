@@ -2124,6 +2124,71 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("carries the requests the worker has not picked up yet to the chat and the main agent's tools", async () => {
+    const w = world();
+    const release = Promise.withResolvers<void>();
+    const committing = Promise.withResolvers<void>();
+    let held = false;
+    w.sandboxes.run = async (entry) => {
+      if (entry.command.includes("git commit") && !held) {
+        held = true;
+        committing.resolve();
+        await release.promise;
+      }
+      return w.git.run(entry);
+    };
+    const toolResults: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === "What is open?") return call("work_items", {});
+      if (role === "user") return call("bash", { command: "cd repo && git commit -m 'fix: typo'" });
+      if (text.startsWith("#7")) toolResults.push(text);
+      return say("Fixed the typo in README.md; no tests exist.\n\nVERIFIED");
+    }, w);
+    /** What the main conversation's work_items tool says when a person asks it what is open. */
+    const asked = async (requestId: string): Promise<string> => {
+      const main = await harness.root(context);
+      await (
+        await main.submit({ type: "input", content: "What is open?", requestId }, context)
+      ).wait(context);
+      return toolResults.at(-1) ?? "";
+    };
+    try {
+      await dispatch(trigger());
+      // A request while the worker is on its turn waits for the worker to pick it up.
+      await committing.promise;
+      await dispatch(trigger({ commentId: 200, body: "@widget-bot also fix the footer" }));
+      expect((await item(harness))!.status).toBe("running");
+      expect(await listed(harness)).toMatchObject({
+        status: "running",
+        waiting: [{ author: "alice", text: "also fix the footer" }],
+      });
+      expect(await asked("open-one")).toBe(
+        '#7 "Typo in README": running · branch superagent/7 · 1 request queued',
+      );
+      // Several, in the order they arrived.
+      await dispatch(trigger({ commentId: 201, body: "@widget-bot and the changelog" }));
+      expect((await listed(harness))!.waiting!.map(({ text }) => text)).toEqual([
+        "also fix the footer",
+        "and the changelog",
+      ]);
+      expect(await asked("open-two")).toBe(
+        '#7 "Typo in README": running · branch superagent/7 · 2 requests queued',
+      );
+
+      // Nothing waiting says nothing about requests.
+      await release.resolve();
+      await settle(harness);
+      expect((await listed(harness))!.waiting).toBeUndefined();
+      expect(await asked("open-none")).toBe(
+        '#7 "Typo in README": ready for review · branch superagent/7 · PR https://github.com/acme/widgets/pull/1',
+      );
+    } finally {
+      await release.resolve();
+      await harness.close(context);
+    }
+  });
+
   it("runs one work item at a time and starts the next issue when the first is answered", async () => {
     const w = world();
     const release = Promise.withResolvers<void>();
