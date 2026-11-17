@@ -12,6 +12,7 @@
     "deploy": "AGENT_URL=${AGENT_URL:-https://pi-superagent.pedroguimaraes.workers.dev} pnpm build && node scripts/assert-deploy-target.mjs pi-superagent && wrangler deploy",
     "deploy:watch": "node scripts/deploy-watch.mjs",
     "logs": "wrangler tail pi-superagent --format pretty",
+    "status": "node scripts/session-status.mjs",
     "deploy:verify": "AGENT_URL=${AGENT_URL:-https://pi-superagent-verify.pedroguimaraes.workers.dev} CLOUDFLARE_ENV=verify pnpm build && node scripts/assert-deploy-target.mjs pi-superagent-verify && wrangler deploy",
     "dev": "node scripts/dev.mjs",
     "sandboxes:dev": "vite -c vite.sandboxes.config.ts",
