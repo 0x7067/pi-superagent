@@ -504,8 +504,9 @@ where `EntryRecord.model` already keeps a person's message, as pi-ai's image con
 So it survives eviction and reload like the text does: `conversation.view`, a page of `conversation.entries` and a
 gap filled after a reconnect all carry it, and the app draws it from the entry it paged in. Its own address is one
 the app makes when it draws (`data:`), not a URL the Worker serves, so nothing bypasses the sign-in: an image is
-visible to whoever can open that conversation today, and a shared link to the work item opens the app, which still
-asks Cloudflare Access or a device token for the transcript an image is drawn from.
+visible to whoever can open that conversation today, and a work item's Copy link (`/w/42`) names the conversation,
+not the image: whoever opens it meets Cloudflare Access or a device token first, and the app draws the picture only
+from the transcript it is then allowed to page in.
 
 The camera is not one of the app's pickers: Exact refuses `capture` on a file input, and taking a photo is a native
 camera module of its own, which this change does not add. The photo library and the file dialog are.
