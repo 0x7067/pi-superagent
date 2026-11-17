@@ -37,6 +37,9 @@ request. Where requests come from, and the kinds without an issue, are under [St
   the served repository's session it follows the work items and can look at the work itself: `work_items` lists
   them, `work_item_changes` shows a pull request with its checks and diff, `repository_file` reads a file at any
   branch, and `work_item_result` gives the worker's own account. It changes nothing in the repository; workers do.
+  Its tools, its extensions and its prompt are the served repository's own files, and the Worker it runs in is that
+  repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
+  before calling a capability unavailable.
   It is told once when a request ends (ready for review, needs an answer, failed) and passes that on in one
   sentence.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
@@ -60,7 +63,9 @@ request. Where requests come from, and the kinds without an issue, are under [St
   masked. That is a default, not a security boundary: the worker acts as the agent's account. Nimbus has no `gh`.
 
 - **Guard.** Subagents run without approval prompts, so a denylist blocks dangerous `bash` calls (sudo, `rm -rf /`,
-  force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary.
+  force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary. A work item's
+  worker may force-push once, only in the turn that credits a reviewer, and only as
+  `git push --force-with-lease=<its branch>:<the remote head it was given> origin <its branch>`.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its
   SQLite storage and continues; request IDs keep each task and each report delivered once.
 
@@ -113,6 +118,15 @@ request (a comment, a review, a line comment) goes to its worker without a menti
 push alone. Failing checks and automated reviewers get three automatic rounds per work item; after that it waits
 for a person, whose next request starts the rounds over. Feedback on the pull request of a work item a person
 stopped gets one reply naming the issue to mention.
+
+A person who reviews a work item's pull request (a review or a line comment, whether or not it asks for work) is
+credited on it once, as DeepSeek's workers credit reviewers. In the worker's next turn, `git filter-branch
+--msg-filter 'git interpret-trailers --if-exists addIfDifferent …'` gives every commit of the branch since its base one
+`Co-authored-by: <name> <id+login@users.noreply.github.com>` trailer per person credited so far, changing only commit
+messages, and the worker pushes the branch leased against the exact head it was given; a rejected push stops it with
+`BLOCKED`. Commits it adds later carry the same trailers. The work item records who was credited and the commits the
+rewrite replaced. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
+reviewer is recorded as uncredited.
 
 People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request itself
 once its checks pass and its worker did not call the change unproven. Its pull request closes the issue with the
@@ -209,6 +223,24 @@ shows each hold. The web app's row says who asked to wait ("On hold for ada"), a
 what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
 workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
 
+### The session watches its own work
+
+Every five minutes, while anything is alive, the session looks at what it runs — queued and running work items with
+their pending requests, the run of each, subagents, a scheduled instruction waiting for its time — and acts quietly.
+An item whose run ended without finishing it gets the run the work item gives it anyway: a new run when a request
+still waits, and otherwise the state it rested in, with one sentence to the main conversation when it is left waiting
+for a person. A worker whose turn has shown nothing new for twenty minutes is asked where it stands, once per
+unchanged piece of work, and a person hears of it once when it has gone on for an hour. A subagent nothing runs any
+more is reported once, since it will never report itself. An item on hold is left alone.
+
+Every judgement comes from state the session already stores — the work item, the live tasks, and the request and
+instant a run writes on the item as it takes it and passes each step — so a restart changes nothing and a repeated
+look costs nothing; each report and each nudge is delivered once under a request id built from that instant. A
+healthy session is never mentioned. The cadence is kept in storage and armed on the session's one alarm, so a
+reopened instance looks when the alarm it left says rather than an interval later, and a session with nothing alive
+keeps no look at all. It is a default, not a setting: a team that wants none removes the `#watchSession` and
+`#lookAround` calls from [`src/session.ts`](src/session.ts), which nothing else depends on.
+
 ## Starting work
 
 - **On GitHub.** A signed `issue_comment` webhook reaches the session of the served repository, and the repo's own
@@ -237,10 +269,13 @@ You need Node.js 24 or newer (portless needs it), pnpm 11 and Bun 1.4.
 
 ```sh
 pnpm install
-cp .dev.vars.example .dev.vars                                     # fill in the secrets
+cp .dev.vars.example .dev.vars                                     # fill in the secrets, once, in the main checkout
 pnpm dev                                                           # prints the Worker's address
 AGENT_URL=$(pnpm exec portless get pi-superagent) pnpm app:build   # the web app, built for that address
 ```
+
+A worktree that treehouse or Claude Code creates copies `.dev.vars` from the main checkout (`.worktreeinclude`), so
+the main checkout's copy is the one to keep current.
 
 `pnpm dev` runs through [portless](https://portless.sh), so the Worker keeps one address across restarts:
 `http://pi-superagent.localhost:1355`, or `http://<branch>.pi-superagent.localhost:1355` in a linked git worktree,
@@ -401,8 +436,11 @@ Put Cloudflare Access in front of the agent Worker:
 ### The session
 
 The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older
-`/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A chat without a
-repository does not exist, so `GET /api/sessions` lists that one session and nothing else, any other session id
+`/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A work item has an
+address of its own, `/w/42` for an issue and `/w/c2` for work asked for in the chat, which the conversation's Copy
+link offers and which opens that item's conversation; an address no work item of the session answers opens the main
+chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
+`GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
 stored and are not listed. The session holds the main conversation and one conversation per work item, each with
 its transcript, and an Activity tab; subagents, triage and history search run in conversations their tasks own,
@@ -504,6 +542,7 @@ records no person.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
+- [`src/monitor.ts`](src/monitor.ts): the session's regular look at its own work: what counts as stalled, what it does about it, and when it looks again.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
 - [`src/fetch.ts`](src/fetch.ts): the `fetch_url` tool: one public URL over HTTPS, read as data, never acted on.
 - [`src/guard.ts`](src/guard.ts): the command denylist.

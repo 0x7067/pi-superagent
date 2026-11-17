@@ -16,7 +16,8 @@ in `features/` is one behavior with the command that drives it and what a pass l
 `0x7067/pi-superagent-local` (production serves this repository itself, `0x7067/pi-superagent`), and the sandbox
 Worker beside it (`wrangler.sandboxes.jsonc`'s `env.verify`), so subagent tools run locally. Its R2 caches are the account's shared buckets, reached remotely.
 
-1. `.dev.vars` (from `.dev.vars.example`) holds the model key (`OPENDESIGN_API_KEY`, or `OPENROUTER_API_KEY` with
+1. `.dev.vars` (from `.dev.vars.example`; a worktree copies the main checkout's through `.worktreeinclude`) holds
+   the model key (`OPENCODE_API_KEY`, or `OPENROUTER_API_KEY` with
    `MAIN_MODEL` and `WORKER_MODEL` set to `openrouter/<model id>` there), an
    `ADMIN_TOKEN` (any value; without Access the Worker refuses every call that lacks it), a `PERSON_TOKEN_SECRET`
    (any value; device tokens and the web app need it), the bot's `GITHUB_TOKEN` and a `GITHUB_WEBHOOK_SECRET`.
