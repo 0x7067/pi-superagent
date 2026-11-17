@@ -65,13 +65,15 @@ export type Job = {
   /** Feedback nobody typed for the agent: a failing check or an automated reviewer. Counted in rounds. */
   auto?: boolean;
   /** The comment whose answer this request owes, when it has no comment of its own. */
-  replyTo?: number;
+  replyTo?: number | string;
   /** The pull request a review asked on: an answer goes there, and a fix needs no answer. */
   replyOn?: number;
   /** The Slack thread that asked: the answer is posted there instead of on GitHub. */
   thread?: { channel: string; ts: string };
   /** What the answer owed to a Slack request is recorded under, when it is not the request's own key. */
   replyKey?: string;
+  /** The failed workflow run that opened the item, by its address; nobody typed this request. */
+  run?: string;
   /** Why the request was accepted. Absent on Jobs stored before grants existed. */
   readonly grant?: Grant;
 };
@@ -93,6 +95,12 @@ export type WorkItem = {
   sandboxId: string;
   /** Absent on items opened before sandboxes had kinds: those run on Nimbus. */
   sandbox?: SandboxKind;
+  /** The agent merges this item's proven pull request itself; written once, when the item opens. */
+  merge?: "auto";
+  /** The commit on the base branch the agent's own merge of this item made. A workflow that fails on it comes back. */
+  mergedSha?: string;
+  /** On an item opened by a failed run: how many fixes in a row this is. Past `MAX_AUTO_ROUNDS` a person takes over. */
+  runRound?: number;
   status: WorkStatus;
   /** The repository is cloned and the branch exists in the sandbox. */
   prepared: boolean;
@@ -387,7 +395,7 @@ const SUMMARY_MAX_CHARS = 3000;
 const tail = (text: string, max = SUMMARY_MAX_CHARS): string =>
   text.length > max ? `…${text.slice(-max)}` : text;
 
-const marker = (kind: "result", commentId: number): string =>
+const marker = (kind: "result", commentId: number | string): string =>
   `<!-- superagent:${kind}:${commentId} -->`;
 
 /** Posts a comment unless one with the same marker is already there, so a rerun after a crash posts once. */
@@ -457,7 +465,7 @@ export const evidencePrompt = (item: WorkItem, number: number): string =>
 
 /** Who asked, as the worker and the pull request name them. */
 const asker = (job: Job): string =>
-  job.commentId !== undefined
+  job.commentId !== undefined || job.grant?.allowedBy === "rule"
     ? `@${job.author}`
     : job.grant?.source === "slack"
       ? `@${job.author} (on Slack)`
@@ -494,9 +502,11 @@ export const autoPrompt = (item: WorkItem, job: Job): string =>
 export function workerPrompt(item: WorkItem, job: Job): string {
   return [
     `You are pi-superagent, working unattended on GitHub repository ${item.repo}.`,
-    item.issue === undefined
-      ? `Work item "${item.title}", requested by ${job.author} in the chat:`
-      : `Work item from issue #${item.issue} ("${item.title}"), requested by ${asker(job)}:`,
+    job.run !== undefined
+      ? `Work item "${item.title}", opened because a workflow run failed after a merge:`
+      : item.issue === undefined
+        ? `Work item "${item.title}", requested by ${job.author} in the chat:`
+        : `Work item from issue #${item.issue} ("${item.title}"), requested by ${asker(job)}:`,
     "",
     job.request,
     "",
@@ -533,20 +543,24 @@ const pullNumberOf = (item: WorkItem): number | undefined => {
 
 /** First line of a pull request: who asked for the work, and where. */
 const requestLine = (item: WorkItem, job: Job): string =>
-  item.issue !== undefined && job.commentId !== undefined
-    ? `Requested by @${job.author} in #${item.issue}.`
-    : job.grant?.source === "slack"
-      ? `Requested by @${job.author} on Slack${item.issue === undefined ? "" : ` for #${item.issue}`}:\n\n` +
-        job.request
-          .split("\n")
-          .map((line) => `> ${line}`)
-          .join("\n")
-      : `Requested by ${job.login === undefined ? job.author : `@${job.login}`} in the chat` +
-        `${item.issue === undefined ? "" : ` for #${item.issue}`}:\n\n` +
-        job.request
-          .split("\n")
-          .map((line) => `> ${line}`)
-          .join("\n");
+  job.run !== undefined
+    ? `Opened by a failed workflow run: ${job.run}`
+    : item.issue !== undefined && job.commentId !== undefined
+      ? `Requested by @${job.author} in #${item.issue}.`
+      : item.issue !== undefined && job.grant?.allowedBy === "rule"
+        ? `Opened by @${job.author} as #${item.issue}; triage started it under the team's rule.`
+        : job.grant?.source === "slack"
+          ? `Requested by @${job.author} on Slack${item.issue === undefined ? "" : ` for #${item.issue}`}:\n\n` +
+            job.request
+              .split("\n")
+              .map((line) => `> ${line}`)
+              .join("\n")
+          : `Requested by ${job.login === undefined ? job.author : `@${job.login}`} in the chat` +
+            `${item.issue === undefined ? "" : ` for #${item.issue}`}:\n\n` +
+            job.request
+              .split("\n")
+              .map((line) => `> ${line}`)
+              .join("\n");
 
 /** A stage as the main agent reads it. */
 const STAGE_WORDS: Readonly<Record<WorkStage, string>> = {
@@ -630,7 +644,7 @@ export type WorkItemExtension = {
   /** Starts queued work items while slots are free. */
   promote(tx: Tx, state: WorkItemState): Promise<void>;
   /** Has a new issue assessed, once; `false` when it already was. */
-  triage(tx: Tx, issue: NewIssue): Promise<boolean>;
+  triage(tx: Tx, issue: NewIssue, start?: Placement): Promise<boolean>;
   /** Has a Slack message assessed, once; `false` when it already was. */
   triageSlack(tx: Tx, note: SlackNote): Promise<boolean>;
 };
@@ -889,7 +903,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               draft: true,
               title: `[superagent] ${item.title}`.slice(0, 120),
               body:
-                `${AUTOMATED_NOTICE}\n\n${requestLine(item, job)}\n\n${summary}\n\n---\n` +
+                `${AUTOMATED_NOTICE}\n\n${requestLine(item, job)}\n\n${summary}\n\n` +
+                // The agent's own merge finishes the issue, so GitHub closes it with the merge.
+                (item.merge === "auto" && item.issue !== undefined
+                  ? `Closes #${item.issue}.\n\n`
+                  : "") +
+                "---\n" +
                 "_Opened by pi-superagent._",
             }));
         } catch (error) {
@@ -1011,7 +1030,29 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         try {
           const { github } = need();
           const pull = await github.pullRequest(number);
-          if (pull === null || pull.state === "closed" || pull.state === "merged") return ready();
+          if (pull === null || pull.state === "closed") return ready();
+          const mergedByAgent = (mergedSha: string) =>
+            runtime.commit(async (tx) => {
+              const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+              // Kept so a workflow that fails on this commit finds the work it came from.
+              if (current !== undefined) current.mergedSha = mergedSha;
+              return {
+                status: "running",
+                checkpoint: {
+                  phase: "reply",
+                  job,
+                  status: "done",
+                  message: `✅ Merged: ${item.prUrl}\n\n${summary}`,
+                  summary,
+                },
+              };
+            }, context);
+          if (pull.state === "merged") {
+            // A stop between GitHub's merge and its record here returns to this phase: the merge is read again, not
+            // repeated, so its commit is still recorded and its answer still given.
+            if (item.merge !== "auto" || item.mergedSha !== undefined) return ready();
+            return mergedByAgent(await github.merge(number, pull.head));
+          }
           const now = runtime.now();
           const failing = pull.checks.filter((check) => FAILED_CHECKS.has(check.result));
           const running = pull.checks.filter((check) => PENDING_CHECKS.has(check.result));
@@ -1044,7 +1085,19 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               );
             }
             if (pull.state === "draft") await github.markReady(number);
-            return ready(true);
+            if (item.merge !== "auto") return ready(true);
+            // The team's rule lets the agent merge what it proved: green checks and the worker's own verdict.
+            let mergedSha: string;
+            try {
+              mergedSha = await github.merge(number, pull.head);
+            } catch (error) {
+              return answer(
+                "needs-human",
+                `⚠️ I could not merge the PR, so it waits for you: ${item.prUrl}\n\n${redact(error instanceof Error ? error.message : String(error))}`,
+                true,
+              );
+            }
+            return mergedByAgent(mergedSha);
           }
           const names = failing.map((check) => check.name).join(", ");
           await runtime.commit(async (tx) => {
@@ -1064,7 +1117,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               };
             }
             current.autoRounds = rounds + 1;
-            const owed = job.commentId ?? job.replyTo;
+            // An issue triage started has no comment that asked: its answer stays known by the request itself.
+            const owed =
+              job.commentId ??
+              job.replyTo ??
+              (job.grant?.allowedBy === "rule" && job.run === undefined ? jobKey(job) : undefined);
             // Ahead of anything else waiting: the failure belongs to the request just worked on, and owes its answer.
             current.pending.unshift({
               id: `checks-${jobKey(job)}-${rounds + 1}`,
@@ -1096,9 +1153,17 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         // The answer goes where the request was made: a request from the chat gets none on GitHub, and a
         // review's fix needs none, because the push is the answer.
-        const commentId = reply.job.commentId ?? reply.job.replyTo;
+        // An issue triage started has no comment that asked: its answer is known by the request itself.
+        const commentId =
+          reply.job.commentId ??
+          reply.job.replyTo ??
+          (reply.job.grant?.allowedBy === "rule" ? jobKey(reply.job) : undefined);
         const thread = reply.job.replyOn ?? item?.issue;
         const silent = reply.job.replyOn !== undefined && reply.status === "done";
+        // The agent's own merge closes the pull request, and that close ends the item before this answer: it is
+        // still owed. Any other close means nobody waits for one.
+        const owed =
+          item !== undefined && (item.status !== "closed" || item.mergedSha !== undefined);
         const slackThread = reply.job.thread;
         if (slackThread !== undefined) {
           const key = reply.job.replyKey ?? jobKey(reply.job);
@@ -1106,7 +1171,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (
             slack !== undefined &&
             item !== undefined &&
-            item.status !== "closed" &&
+            owed &&
             reply.posted !== true &&
             item.slackReplied?.includes(key) !== true
           ) {
@@ -1151,13 +1216,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }
           }
         }
-        if (
-          item !== undefined &&
-          item.status !== "closed" &&
-          thread !== undefined &&
-          commentId !== undefined &&
-          !silent
-        ) {
+        if (owed && thread !== undefined && commentId !== undefined && !silent) {
           try {
             await commentOnce(need().github, thread, marker("result", commentId), reply.message);
           } catch (error) {
@@ -1170,7 +1229,18 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const current = state.items[keyOf(task.input)];
           if (current === undefined || current.status === "closed") {
             await promote(tx, state);
-            return done;
+            // The agent's own merge closed the item before this answer: the main conversation still hears of it,
+            // which is the one place a request from the chat is answered.
+            if (current?.mergedSha === undefined || reply.status !== "done") return done;
+            if (reply.summary !== undefined) current.summary = reply.summary;
+            return {
+              status: "running",
+              checkpoint: {
+                phase: "report",
+                key: jobKey(reply.job),
+                report: `[work item ${itemName(current)} "${current.title}"] is merged: ${current.prUrl ?? "no pull request"}`,
+              },
+            };
           }
           if (reply.held === true) {
             current.held = true;
@@ -1220,11 +1290,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   });
 
   /**
-   * Asks the triage conversation whether the agent could take a new issue, and records a yes as a proposal. It
-   * starts nothing and writes nowhere else: a person decides from the list.
+   * Asks the triage conversation whether the agent could take a new issue, and records a yes as a proposal: a person
+   * decides from the list. With `start`, the team's rule decided already, and a yes for an issue starts its work item.
    */
   const Triage = defineTask<
-    (NewIssue | SlackNote) & { conversationId: ConversationId },
+    (NewIssue | SlackNote) & { conversationId: ConversationId; start?: Placement },
     { phase: "ask" },
     null
   >({
@@ -1260,8 +1330,13 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   context,
                 )
               ).wait(context);
+        // An issue closed while it was assessed asks for nothing any more: its close found no work item to end.
+        const gone =
+          !("channel" in input) &&
+          settled?.status === "done" &&
+          (await need().github.issue(input.issue))?.closed === true;
         await runtime.commit(async (tx) => {
-          if (settled?.status !== "done" || settled.type !== "input") return done;
+          if (gone || settled?.status !== "done" || settled.type !== "input") return done;
           const answer = await tx.entry(AssistantEntry, settled.answer);
           const plan = proposedPlan(textOf(answer?.model?.[0] as AssistantMessage | undefined));
           const state = await tx.doc(WorkItems);
@@ -1281,13 +1356,34 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return done;
           }
           const taken = state.items[input.issue];
-          if (taken === undefined || taken.status === "closed") {
+          if (taken !== undefined && taken.status !== "closed") return done;
+          if (input.start === undefined) {
             state.proposals[input.issue] = {
               title: input.title,
               plan,
               from: { kind: "issue", issue: input.issue },
             };
+            return done;
           }
+          const grant: Grant = {
+            source: "github",
+            by: input.author,
+            strength: "inferred",
+            allowedBy: "rule",
+          };
+          const { item } = await openItem(tx, state, need(), input.start, {
+            key: String(input.issue),
+            issue: input.issue,
+            title: input.title,
+            branch: `superagent/${input.issue}`,
+            grant,
+          });
+          await enqueue(tx, state, promote, item, {
+            id: `triage-${input.issue}`,
+            request: `${input.title}\n\n${truncate(input.body, 4000)}`.trim(),
+            author: input.author,
+            grant,
+          });
           return done;
         }, context);
       },
@@ -1318,14 +1414,19 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     return state.triage.conversationId;
   }
 
-  async function triage(tx: Tx, issue: NewIssue): Promise<boolean> {
+  async function triage(tx: Tx, issue: NewIssue, start?: Placement): Promise<boolean> {
     const state = await tx.doc(WorkItems);
     const conversationId = await triageConversation(tx, state);
     if (state.triage!.asked.includes(issue.issue)) return false;
     state.triage!.asked.push(issue.issue);
     await tx.createTask(
       Triage,
-      { ...issue, labels: [...issue.labels], conversationId },
+      {
+        ...issue,
+        labels: [...issue.labels],
+        conversationId,
+        ...(start === undefined ? {} : { start }),
+      },
       { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
     );
     return true;
@@ -1373,7 +1474,19 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 export type DispatchResult = "opened" | "continued" | "duplicate" | "dry-run";
 
 /** Where and how a new work item runs: the part of `.pi/superagent.yml` an item keeps. */
-type Placement = Pick<SuperagentConfig, "repo" | "baseBranch" | "sandbox" | "maxConcurrent">;
+export type Placement = Pick<
+  SuperagentConfig,
+  "repo" | "baseBranch" | "sandbox" | "maxConcurrent" | "merge"
+>;
+
+/** The placement alone, as a task keeps it: the rest of the file is read again on every delivery. */
+export const placementOf = (config: SuperagentConfig): Placement => ({
+  repo: config.repo,
+  baseBranch: config.baseBranch,
+  sandbox: config.sandbox,
+  maxConcurrent: config.maxConcurrent,
+  merge: config.merge,
+});
 
 /**
  * The open work item under `key`, made now when there is none: a worker conversation with its own sandbox. A closed
@@ -1420,6 +1533,7 @@ async function openItem(
     conversationId: worker.id,
     sandboxId,
     sandbox: placement.sandbox,
+    ...(placement.merge === "auto" ? { merge: "auto" as const } : {}),
     status: "queued",
     prepared: false,
     // A reopened issue keeps the comments its closed work item took.
@@ -1492,17 +1606,96 @@ export async function dispatchWorkItem(
   }, context);
 }
 
-/** Has a new issue assessed as a proposal under Needs you. Nothing starts, and nothing is written on GitHub. */
+/**
+ * Has a new issue assessed. Without `start` a yes becomes a proposal under Needs you: nothing starts, and nothing is
+ * written on GitHub. With `start`, the placement of the team's `triage: start` rule, a yes starts the work item.
+ */
 export async function proposeWorkItem(
   harness: Harness,
   workItems: WorkItemExtension,
   issue: NewIssue,
   context: Context,
+  start?: Placement,
 ): Promise<"assessing" | "duplicate"> {
   await harness.root(context);
   harness.resume();
-  const asked = await harness.commit((tx) => workItems.triage(tx, issue), context);
+  const asked = await harness.commit((tx) => workItems.triage(tx, issue, start), context);
   return asked ? "assessing" : "duplicate";
+}
+
+/** A workflow run that failed on a push, as GitHub reports it. */
+export type FailedRun = {
+  readonly id: number;
+  readonly workflow: string;
+  readonly branch: string;
+  /** The commit the run was for. */
+  readonly sha: string;
+  readonly url: string;
+};
+
+export type RunFailureResult = "opened" | "duplicate" | "no work item" | "round limit";
+
+/**
+ * Gives a workflow that failed on a commit the agent merged itself to a new worker, with the run and the pull request
+ * it came from. The merged item is closed and its sandbox gone, so the fix is a work item of its own. A fix whose own
+ * merge fails again is the next round; past `MAX_AUTO_ROUNDS` the item opens waiting for a person.
+ */
+export async function dispatchRunFailure(
+  harness: Harness,
+  workItems: WorkItemExtension,
+  deps: Pick<WorkItemDeps, "workerModel" | "sessionKey">,
+  config: SuperagentConfig,
+  run: FailedRun,
+  context: Context,
+): Promise<RunFailureResult> {
+  await harness.root(context);
+  harness.resume();
+  return harness.commit(async (tx) => {
+    const state = await tx.doc(WorkItems);
+    const source = Object.values(state.items).find((candidate) => candidate.mergedSha === run.sha);
+    if (source === undefined) return "no work item";
+    const key = `run-${run.sha.slice(0, 7)}`;
+    if (state.items[key] !== undefined) return "duplicate";
+    const round = (source.runRound ?? 0) + 1;
+    const grant: Grant = {
+      source: "github",
+      by: "github-actions",
+      strength: "explicit",
+      allowedBy: "rule",
+    };
+    const { item } = await openItem(tx, state, deps, config, {
+      key,
+      title: `Fix the failed ${run.workflow} run after ${itemName(source)}`,
+      branch: `superagent/${key}`,
+      grant,
+    });
+    item.runRound = round;
+    if (round > MAX_AUTO_ROUNDS) {
+      const stuck = `${run.workflow} still fails after ${MAX_AUTO_ROUNDS} automatic fixes: ${run.url}`;
+      item.status = "needs-human";
+      item.held = true;
+      item.error = stuck;
+      item.summary = stuck;
+      return "round limit";
+    }
+    const job: Job = {
+      id: `run-${run.id}`,
+      run: run.url,
+      author: "github-actions",
+      grant,
+      request: [
+        `The ${run.workflow} workflow failed on ${run.branch} at ${run.sha}: ${run.url}`,
+        `That commit is your own merge of ${source.prUrl ?? `${itemName(source)} "${source.title}"`}. When the workflow deploys, the deploy was rolled back and the previous version is serving.`,
+        `Read the failed step (\`gh run view ${run.id} --log-failed\`), find the cause and fix it in a new pull request. This is automatic fix ${round} of ${MAX_AUTO_ROUNDS}.`,
+      ].join("\n\n"),
+    };
+    if (config.dryRun) {
+      item.pending.push(job);
+      return "opened";
+    }
+    await enqueue(tx, state, workItems.promote, item, job);
+    return "opened";
+  }, context);
 }
 
 /** Has a Slack message assessed as a proposal under Needs you. Nothing starts, and nothing is posted to Slack. */

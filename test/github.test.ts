@@ -42,9 +42,16 @@ describe("superagent.yml", () => {
       ],
       dryRun: false,
       sandbox: "nimbus",
-      triage: false,
+      triage: "off",
+      merge: "person",
     });
-    expect(parseConfig('repo: a/b\nmention: "@bot"\nallow: [a]\ntriage: true\n').triage).toBe(true);
+    const withRule = (rule: string) =>
+      parseConfig(`repo: a/b\nmention: "@bot"\nallow: [a]\n${rule}\n`);
+    expect(withRule("triage: true").triage).toBe("propose");
+    expect(withRule("triage: start").triage).toBe("start");
+    expect(() => withRule("triage: always")).toThrow("`triage` must be false, true or start");
+    expect(withRule("merge: auto").merge).toBe("auto");
+    expect(() => withRule("merge: always")).toThrow("`merge` must be person or auto");
   });
 
   it("lets a repository choose the Linux sandbox and refuses an unknown one", () => {
@@ -271,6 +278,45 @@ describe("GitHub deliveries", () => {
         title: "Typo in README",
         labels: ["agent-ok", "bug"],
       },
+    });
+  });
+
+  it("reads a workflow that failed on a push, and ignores one that passed or ran for something else", () => {
+    const delivery = (run: Record<string, unknown>) =>
+      parseEvent("workflow_run", {
+        action: "completed",
+        repository: { full_name: "acme/widgets" },
+        workflow_run: {
+          id: 901,
+          name: "Deploy",
+          head_branch: "main",
+          head_sha: "abc123",
+          html_url: "https://github.com/acme/widgets/actions/runs/901",
+          event: "push",
+          conclusion: "failure",
+          ...run,
+        },
+      });
+    expect(delivery({})).toEqual({
+      kind: "run-failed",
+      repo: "acme/widgets",
+      run: {
+        id: 901,
+        workflow: "Deploy",
+        branch: "main",
+        sha: "abc123",
+        url: "https://github.com/acme/widgets/actions/runs/901",
+      },
+    });
+    expect(delivery({ conclusion: "success" })).toEqual({
+      kind: "ignored",
+      reason: "workflow_run did not fail",
+    });
+    // A deploy that starts when CI completes is chained to the push, and reports `workflow_run` as its cause.
+    expect(delivery({ event: "workflow_run" })).toMatchObject({ kind: "run-failed" });
+    expect(delivery({ event: "pull_request" })).toEqual({
+      kind: "ignored",
+      reason: "workflow_run not for a push",
     });
   });
 

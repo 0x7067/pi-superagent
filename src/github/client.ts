@@ -21,6 +21,11 @@ export interface GitHubPort {
   }): Promise<string>;
   /** Marks a draft pull request ready for review; one that is ready stays as it is. */
   markReady(number: number): Promise<void>;
+  /**
+   * Merges an open pull request into its base as one commit and returns that commit; one already merged stays as it
+   * is. `head` is the commit whose checks were read: GitHub refuses the merge when the branch has moved past it.
+   */
+  merge(number: number, head: string): Promise<string>;
   /** Title of an issue or pull request; `null` when it does not exist. */
   issueTitle(number: number): Promise<string | null>;
   /** An issue or pull request as a mention names it; `null` when the number does not exist. */
@@ -40,6 +45,7 @@ export type IssueInfo = {
   readonly labels: readonly string[];
   /** The number is a pull request, which is not an issue to work on. */
   readonly pullRequest: boolean;
+  readonly closed: boolean;
 };
 
 export type PullRequest = {
@@ -47,6 +53,8 @@ export type PullRequest = {
   readonly body: string;
   readonly state: "open" | "draft" | "merged" | "closed";
   readonly branch: string;
+  /** The head commit, which the checks below belong to. */
+  readonly head: string;
   readonly additions: number;
   readonly deletions: number;
   readonly files: number;
@@ -190,6 +198,19 @@ export function githubClient(options: {
         );
       }
     },
+    merge: async (number, head) => {
+      const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
+      const pull = (await found.json()) as { merged?: boolean; merge_commit_sha?: string };
+      if (pull.merged === true && pull.merge_commit_sha !== undefined) return pull.merge_commit_sha;
+      const merged = await ok(
+        await call(`/pulls/${number}/merge`, {
+          method: "PUT",
+          body: JSON.stringify({ merge_method: "squash", sha: head }),
+        }),
+        `merge pull request #${number}`,
+      );
+      return ((await merged.json()) as { sha: string }).sha;
+    },
     issueTitle: async (number) => {
       const response = await call(`/issues/${number}`);
       if (response.status === 404) return null;
@@ -218,6 +239,7 @@ export function githubClient(options: {
             })
           : [],
         pullRequest: Reflect.get(found, "pull_request") !== undefined,
+        closed: Reflect.get(found, "state") === "closed",
       };
     },
     closePullRequest: async (number, reason) => {
@@ -277,6 +299,7 @@ export function githubClient(options: {
                 ? "draft"
                 : "open",
         branch: pull.head.ref,
+        head: pull.head.sha,
         additions: pull.additions,
         deletions: pull.deletions,
         files: pull.changed_files,

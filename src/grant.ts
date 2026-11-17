@@ -4,10 +4,13 @@ export type Grant = {
   readonly source: "github" | "slack" | "chat";
   /** Who asked: a GitHub login for github, a verified identity for chat. */
   readonly by: string;
-  /** explicit: a person addressed the agent. inferred: triage proposed it and a person approved. */
+  /** explicit: a person addressed the agent. inferred: triage proposed it, and a person or the team's rule approved. */
   readonly strength: "explicit" | "inferred";
-  /** What let this person in: the allow list, repository write access, being a bot whose review is admitted, or web-chat access. */
-  readonly allowedBy: "allow" | "writer" | "bot" | "access";
+  /**
+   * What let this request in: the allow list, repository write access, being a bot whose review is admitted, web-chat
+   * access, or a rule the team wrote that starts work nobody asked for (`triage: start`, a failed run of a merge).
+   */
+  readonly allowedBy: "allow" | "writer" | "bot" | "access" | "rule";
   /** The label of the work rule that started this without a mention, when one did. */
   readonly label?: string;
 };
@@ -25,7 +28,7 @@ export function githubGrant(by: string, allowedBy: Grant["allowedBy"], label?: s
 
 const SOURCES = ["github", "slack", "chat"] as const;
 const STRENGTHS = ["explicit", "inferred"] as const;
-const ALLOWED_BY = ["allow", "writer", "bot", "access"] as const;
+const ALLOWED_BY = ["allow", "writer", "bot", "access", "rule"] as const;
 
 const isOneOf = <T extends string>(options: readonly T[], value: unknown): value is T =>
   options.some((option) => option === value);
@@ -71,6 +74,8 @@ const admission = (allowedBy: Grant["allowedBy"]): string => {
       return "bot review";
     case "access":
       return "chat access";
+    case "rule":
+      return "the team's rule";
   }
 };
 
@@ -78,7 +83,9 @@ const admission = (allowedBy: Grant["allowedBy"]): string => {
 export function grantSentence(grant: Grant): string {
   switch (grant.strength) {
     case "inferred":
-      return `Proposed by triage, approved by ${grant.by} on ${place(grant.source)}`;
+      return grant.allowedBy === "rule"
+        ? `Opened by ${grant.by} on ${place(grant.source)}, started by triage under the team's rule`
+        : `Proposed by triage, approved by ${grant.by} on ${place(grant.source)}`;
     case "explicit":
       return (
         `Asked by ${grant.by} on ${place(grant.source)}, allowed by ${admission(grant.allowedBy)}` +

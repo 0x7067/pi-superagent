@@ -1,4 +1,4 @@
-import type { Closed, Feedback, NewIssue } from "../workitems.ts";
+import type { Closed, FailedRun, Feedback, NewIssue } from "../workitems.ts";
 import type { Trigger } from "./decide.ts";
 
 /** What a GitHub delivery asks of the agent. */
@@ -10,6 +10,8 @@ export type GitHubEvent =
   | { readonly kind: "opened"; readonly repo: string; readonly issue: NewIssue }
   /** A review, or a comment on a line, of a pull request. */
   | { readonly kind: "feedback"; readonly repo: string; readonly feedback: Feedback }
+  /** A workflow failed on a push: when the push was the agent's own merge, the failure is its to fix. */
+  | { readonly kind: "run-failed"; readonly repo: string; readonly run: FailedRun }
   | { readonly kind: "ignored"; readonly reason: string };
 
 const encoder = new TextEncoder();
@@ -161,6 +163,31 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
     const branch = field(payload, "pull_request", "head", "ref");
     if (typeof branch !== "string") return { kind: "ignored", reason: "malformed pull_request" };
     return { kind: "closed", repo, closed: { branch } };
+  }
+  if (name === "workflow_run" && action === "completed") {
+    const id = field(payload, "workflow_run", "id");
+    const workflow = field(payload, "workflow_run", "name");
+    const branch = field(payload, "workflow_run", "head_branch");
+    const sha = field(payload, "workflow_run", "head_sha");
+    const url = field(payload, "workflow_run", "html_url");
+    if (
+      typeof id !== "number" ||
+      typeof workflow !== "string" ||
+      typeof branch !== "string" ||
+      typeof sha !== "string" ||
+      typeof url !== "string"
+    ) {
+      return { kind: "ignored", reason: "malformed workflow_run" };
+    }
+    // A push, or a workflow chained to one: a deploy that starts when CI completes reports `workflow_run` here.
+    const cause = field(payload, "workflow_run", "event");
+    if (cause !== "push" && cause !== "workflow_run") {
+      return { kind: "ignored", reason: "workflow_run not for a push" };
+    }
+    if (field(payload, "workflow_run", "conclusion") !== "failure") {
+      return { kind: "ignored", reason: "workflow_run did not fail" };
+    }
+    return { kind: "run-failed", repo, run: { id, workflow, branch, sha, url } };
   }
   return { kind: "ignored", reason: `event ${name ?? "unknown"}.${String(action)}` };
 }
