@@ -936,6 +936,10 @@ test "a worker's question is the decision's title, and the person answers it in 
   expect disabled "decision-go"
   expect enabled "decision-later"
   type "decision-answer" "Every step."
+  expect text "decision-answer" == "Every step."
+  clock +5000
+  clock settle
+  expect text "decision-answer" == "Every step."
   expect enabled "decision-go"
   tap "decision-go"
   // The answer reaches this item's worker on this item's conversation, once, and shows there as the person's message.
