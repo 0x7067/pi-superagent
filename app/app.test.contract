@@ -104,6 +104,75 @@ test "a submitted prompt is sent, shown as the user's message, and clears the co
   expect text "composer" == ""
   expect disabled "send"
 
+test "an image picked in the composer is previewed, sent with the message, and drawn in the message"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // A message with no words can be sent once an image is attached.
+  expect disabled "send"
+  expect tree missing "shots"
+  tap "attach"
+  pick "attach" "fixtures/photo.png"
+  clock until state shots.length == 1 within 15000
+  expect tree has "shot-0"
+  expect tree has "shot-image-0"
+  expect enabled "send"
+  type "composer" "What does this chart show?"
+  tap "send"
+  clock until state live.entries.3.text == "What does this chart show?" within 15000
+  // What the server received carries the image, and the composer is back to empty.
+  request GET "/test/prompt-images/1"
+  expect tree missing "shots"
+  expect text "composer" == ""
+  expect tree has "photo-101-0"
+  expect text "text-101-0" == "What does this chart show?"
+
+test "a picture of a type the agent cannot read is shrunk to one it can, before it is shown"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "attach"
+  // A GIF: what the picker offers and no provider takes inline. The app re-encodes it as a JPEG it can send.
+  pick "attach" "fixtures/photo.gif"
+  clock until state shots.length == 1 within 15000
+  expect state shots.0 .type == "image/jpeg"
+  expect tree has "shot-image-0"
+
+test "an image attached in the composer can be taken off before it is sent"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "attach"
+  pick "attach" "fixtures/photo.png"
+  clock until state shots.length == 1 within 15000
+  expect tree has "shot-0"
+  tap "shot-remove-0"
+  clock until state shots.length == 0 within 15000
+  expect tree missing "shot-0"
+  expect tree missing "shots"
+  expect disabled "send"
+  request POST "/test/mode" {"reset": true}
+
+test "a message that carries an image shows the picture, and a queued one with its image waits for the turn"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-images"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "text-2-0" == "Why does the chart end flat?"
+  expect tree has "photo-2-0"
+  // The image is drawn, not read out as a paragraph of its own.
+  expect tree missing "text-2-1"
+  clock until state live.queued.length == 1 within 15000
+  expect tree has "queued-photo-7-0"
+  expect text "queued-text-7-0" == "And this chart?"
+
 test "a command the server refuses shows its error and keeps the draft"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
@@ -878,6 +947,15 @@ test "a worker's question is the decision's title, and the person answers it in 
   clock until state isGone == true within 15000
   expect state boxH == 0
   expect tree has "composer-bar"
+  clock +5000
+  clock settle
+  expect state isGone == true
+  expect state boxH == 0
+  // A later question has its own key, even if it repeats the same words.
+  request POST "/test/question/next" {}
+  clock until state isGone == false within 15000
+  expect tree has "decision-answer"
+  expect text "decision-answer" == ""
   request POST "/test/mode" {"reset": true}
 
 test "Enter in a question's field answers its worker, as Send does"

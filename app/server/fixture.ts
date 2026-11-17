@@ -48,6 +48,8 @@
 // s-blocked holds one work item whose worker is blocked on a person's answer, in the worker's own words, so the row under
 // Needs you and the decision pinned in its conversation lead with that question.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
+//   GET /test/prompt-images/<n>                       200 only when the last prompt.submit carried n images.
+// Sessions with an image: s-images holds a person's message that carries a chart, and a queued message with one.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 // Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
 // conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
@@ -76,6 +78,7 @@ const mode = { ...defaults };
 let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
 let lastPrompt: string | undefined;
+let lastPromptImages = 0;
 let lastOpened: number | undefined;
 const received = new Map<string, number>();
 let credentials = 0;
@@ -106,6 +109,15 @@ const usage = {
 // Entries are stamped a minute apart from a fixed instant (2023-11-14 22:13:20 UTC), long before any test runs, so the
 // transcript's times are fixed: an entry's id says its time.
 const stamp = (id: number): number => 1_700_000_000_000 + id * 60_000;
+/** A chart a person attached: what a real entry holds, a type and its bytes in base64 (120 by 80 pixels). */
+const CHART =
+  "iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAAAwUlEQVR42u3csQ2AIBRFUbYgcQKHdUoaWzaQDaQgfEg4N68lxBMrC1MprwUsfQoJNGjQAg0aNALQoAUaNGiBBi3QoEHreOicr+5AgwYNGjRo0KBBgwa9B/SMe0GDBg0aNGjQpz0waNCgQYMGDRo0aNCgQYMGDRr0yMWrzoIGDRo0aNCgQcecrc/dHWjQoEGDBg0aNGjQoEGDBg0aNGjQoEGDXg/tH+b/m/JGazzQoEELNGjQCECDFmjQoBUD7fNQzBr6k2DFSriMAgAAAABJRU5ErkJggg==";
+/** One image part of a message, as pi-ai's user content holds it. */
+const image = (data: string = CHART, mimeType = "image/png") => ({
+  type: "image",
+  data,
+  mimeType,
+});
 const user = (id: number, conversationId: number, content: string) => ({
   id,
   conversationId,
@@ -464,6 +476,24 @@ const view = (socket: Socket, conversationId: number): unknown => {
       at(user(4, 1, "Past midnight"), 1_700_007_000_000),
     ];
   }
+  if (socket.data.id === "s-images" && conversationId === 1) {
+    // A person's message that carries a picture, and a request queued behind a running turn that carries one.
+    entries = [
+      user(2, 1, [{ type: "text", text: "[kim]\nWhy does the chart end flat?" }, image()]),
+      assistant(3, 1, "The last two days have no data, so the line ends flat."),
+    ];
+    docs["pi.live"] = { run: { taskId: 5, inputs: [2], turns: 0 } };
+    docs["pi.inbox"] = {
+      items: [
+        {
+          id: 7,
+          mode: "followUp",
+          content: [{ type: "text", text: "And this chart?" }, image()],
+        },
+        { id: 8, mode: "write", content: "context only" },
+      ],
+    };
+  }
   if (socket.data.id === "s-queue" && conversationId === 1) {
     entries = [user(2, 1, "Run the work")];
     docs["pi.live"] = {
@@ -602,6 +632,7 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     repo: "acme/web",
     status: phase === "first" ? "needs-human" : "running",
     // The worker's own words, as its question left the item waiting for a person.
+    questionKey: `22.${blockedQuestion}`,
     summary: "Should the retry apply to the deploy step only, or to every step in the workflow?",
     grant: { source: "slack", by: "ada", strength: "inferred", allowedBy: "allow" },
   },
@@ -715,6 +746,7 @@ const quietItems = (): unknown[] => [
  * s-blocked: one work item whose worker is blocked on a person's answer, in the worker's own words, and nothing else
  * waits. A person answers it from the decision pinned in its conversation.
  */
+let blockedQuestion = 1;
 const blockedItems = (): unknown[] => [
   {
     id: "22",
@@ -724,6 +756,7 @@ const blockedItems = (): unknown[] => [
     repo: "acme/web",
     status: "needs-human",
     held: true,
+    questionKey: `22.${blockedQuestion}`,
     summary: "Should the retry apply to the deploy step only, or to every step in the workflow?",
     grant,
   },
@@ -1006,6 +1039,7 @@ const handle = (socket: Socket, raw: string): void => {
       return;
     }
     lastPrompt = `${command.conversationId}/${command.content}`;
+    lastPromptImages = Array.isArray(command.images) ? command.images.length : 0;
     if (socket.data.id === "s-send") {
       sendStage = 1;
       send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
@@ -1013,10 +1047,19 @@ const handle = (socket: Socket, raw: string): void => {
       return;
     }
     socket.data.next += 1;
+    const photos = Array.isArray(command.images) ? command.images : [];
+    // An entry carries an image the way the Worker stores one: the person's words, then the image parts.
+    const content =
+      photos.length === 0
+        ? command.content
+        : [
+            ...(command.content === "" ? [] : [{ type: "text", text: command.content }]),
+            ...photos.map((each: { type: string; data: string }) => image(each.data, each.type)),
+          ];
     append(
       socket,
       command.conversationId,
-      user(100 + socket.data.next, command.conversationId, command.content),
+      user(100 + socket.data.next, command.conversationId, content),
     );
     send(socket, { ...result, ok: true, submissionId: 1 });
   }
@@ -1028,6 +1071,13 @@ const server = Bun.serve<Data>({
   fetch(request, srv) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    if (url.pathname === "/test/question/next" && request.method === "POST") {
+      blockedQuestion++;
+      for (const socket of sockets)
+        if (socket.data.id === "s-blocked")
+          send(socket, { type: "session.work-items", workItems: blockedItems(), proposals: [] });
+      return json({ ok: true });
+    }
     if (url.pathname === "/test/mode" && request.method === "POST") {
       return request
         .json()
@@ -1051,7 +1101,9 @@ const server = Bun.serve<Data>({
               sendStage = 0;
               usernames.clear();
               received.clear();
+              blockedQuestion = 1;
               lastPrompt = undefined;
+              lastPromptImages = 0;
               lastOpened = undefined;
               connections.clear();
               credentials = 0;
@@ -1129,6 +1181,11 @@ const server = Bun.serve<Data>({
     const prompted = /^\/test\/prompt\/(.+)$/.exec(url.pathname);
     if (prompted !== null && request.method === "GET") {
       const holds = lastPrompt === decodeURIComponent(prompted[1]!);
+      return json({ holds }, holds ? 200 : 409);
+    }
+    const counted = /^\/test\/prompt-images\/(\d+)$/.exec(url.pathname);
+    if (counted !== null && request.method === "GET") {
+      const holds = lastPromptImages === Number(counted[1]);
       return json({ holds }, holds ? 200 : 409);
     }
     const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);

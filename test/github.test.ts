@@ -96,7 +96,7 @@ describe("superagent.yml", () => {
     ],
     [
       "repo: a/b\nmention: '@bot'\nallow: [a]\nrules: [{label: x, action: nuke}]",
-      "each rule needs label + action",
+      "each rule needs id + instruction, or label + action",
     ],
     ["repo: [unclosed", "superagent.yml:"],
   ])("rejects an invalid file: %s", (text, message) => {
@@ -293,6 +293,31 @@ describe("review threads and pull request descriptions", () => {
     });
     await client.resolveReviewThread("T2");
     expect(calls[3]!.body).toMatchObject({ variables: { id: "T2" } });
+  });
+
+  it("withdraws enabled auto-merge and leaves a repeated withdrawal unchanged", async () => {
+    let enabled = true;
+    const methods: string[] = [];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (_url, init) => {
+        const method = init?.method ?? "GET";
+        methods.push(method);
+        if (method === "POST") {
+          enabled = false;
+          return Response.json({ data: {} });
+        }
+        return Response.json({
+          node_id: "PR12",
+          auto_merge: enabled ? { enabled_by: "widget-bot" } : null,
+        });
+      },
+    });
+    await client.disableAutoMerge(12);
+    await client.disableAutoMerge(12);
+    expect(enabled).toBe(false);
+    expect(methods).toEqual(["GET", "POST", "GET"]);
   });
 
   it("writes a pull request description only when the edit changes it", async () => {
@@ -526,7 +551,7 @@ describe("GitHub deliveries", () => {
         reviewCommentId: 6,
       },
     });
-    // An approval asks nothing.
+    // A textless approval still reaches reviewer credit and delivery.
     expect(
       parseEvent("pull_request_review", {
         action: "submitted",
@@ -534,7 +559,10 @@ describe("GitHub deliveries", () => {
         pull_request,
         review: { id: 7, state: "approved", body: null, user: { login: "alice" } },
       }),
-    ).toEqual({ kind: "ignored", reason: "pull_request_review without words" });
+    ).toMatchObject({
+      kind: "feedback",
+      feedback: { author: "alice", body: "Approved.", id: "review-7" },
+    });
   });
 
   it("reads a closed issue and a closed work item pull request as the end of the work item", () => {

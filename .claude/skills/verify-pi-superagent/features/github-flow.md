@@ -55,20 +55,24 @@ Pass:
 
 ## The agent on its own: `triage: start` and `merge: auto`
 
-Set both in the test repository's `.pi/superagent.yml`, and give it a workflow that runs on pushes to the base branch
+Set both and enabled written admission rules in the test repository's `.pi/superagent.yml` (see [admission](admission.md)), and give it a workflow that runs on pushes to the base branch
 and one that runs on pull requests. The webhook also needs the Workflow runs event (the local forwarder:
 `--events …,workflow_run`).
 
 Pass:
 
-1. A new issue by an allowed author that states a small concrete defect answers `{"result":"assessing"}`, and with no
-   mention anywhere the bot opens a pull request from `superagent/<issue>` whose first line reads
-   `Opened by @<author> as #<issue>; triage started it under the team's rule.` The issue gets one comment from the bot.
-2. Once the pull request's checks pass, the bot merges it (squash, authored by the bot) and the issue's comment reads
-   `✅ Merged: <url>`. The item detail's grant line reads `Opened by <author> on GitHub, started by triage under the
+1. A new unaddressed issue by an allowed author with a settled small internal change matching a written rule
+   answers `{"result":"assessing"}`. The main agent records the three quoted facts and every enabled rule's
+   assessment, then the host posts one acknowledgement and opens a work item from `superagent/<English-name>-<issue>`.
+   Its worker rechecks scope independently and eventually posts the ready result.
+2. Once the change is verified and checks pass, the issue receives its ready result. The Linux worker then enables
+   merge-commit auto-merge with `--match-head-commit` only for a PR under 200 changed lines whose required approvals
+   cover the head (including the named visual approver for user-visible work). Verify it stays open without a required
+   approval; approve the head, then verify the merge uses the existing agent account and posts no extra completion
+   reply. Before another push, verify auto-merge is withdrawn. The item detail's grant line reads `Opened by <author> on GitHub, started by triage under the
    team's rule`.
-3. An issue by someone who may not ask for work is only proposed under "Needs you"; with `triage: true` the allowed
-   author's issue is only proposed too.
+3. An author who may not ask starts no work. `triage: true` or `dryRun: true` records judgments only, with no
+   acknowledgement, worker or sandbox. The main conversation's `work_item_eval` lists the judgments.
 4. Make the push workflow fail on the merge commit (for example a step that fails when a file the change adds
    exists). Its delivery answers `{"result":"opened"}`, and a work item `run-<first seven of the commit>` appears,
    whose worker is given the run's address; a failed run on a commit a person merged answers `no work item`, and one

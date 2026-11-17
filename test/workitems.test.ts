@@ -97,6 +97,11 @@ const trigger = (overrides: Partial<Trigger> = {}): Trigger => ({
 
 /** GitHub as the bot sees it: comments per issue and open pull requests per branch. */
 class FakeGitHub implements GitHubPort {
+  threadMessages: GitHubPort["threadMessages"] = async () => [];
+  readonly withdrawals: number[] = [];
+  disableAutoMerge = async (number: number) => {
+    this.withdrawals.push(number);
+  };
   readonly comments = new Map<number, string[]>();
   readonly pulls = new Map<string, { url: string; title: string; base: string; body: string }>();
   canWrite = async () => false;
@@ -151,25 +156,6 @@ class FakeGitHub implements GitHubPort {
   };
   markDraft = async (number: number) => {
     if (!this.merged.has(number) && !this.closedPulls.has(number)) this.drafts.add(number);
-  };
-  /** Numbers of the pull requests the agent merged itself, in order. */
-  readonly agentMerged: number[] = [];
-  failNextMerge = false;
-  /** What GitHub does on a merge before the agent hears of it: its webhook says the pull request closed. */
-  afterMerge: (() => Promise<unknown>) | undefined;
-  /** The head commit each merge was bound to, in order. */
-  readonly mergedHeads: string[] = [];
-  merge = async (number: number, head: string) => {
-    if (this.merged.has(number)) return `${number}`.padEnd(40, "a");
-    this.mergedHeads.push(head);
-    if (this.failNextMerge) {
-      this.failNextMerge = false;
-      throw new Error("405 Pull Request is not mergeable");
-    }
-    this.agentMerged.push(number);
-    this.merged.add(number);
-    await this.afterMerge?.();
-    return `${number}`.padEnd(40, "a");
   };
   /** What the checks say each time the pull request is read; once used up, they pass. */
   readonly checkResults: Array<PullRequest["checks"]> = [];
@@ -266,6 +252,12 @@ class FakeGitHub implements GitHubPort {
 
 /** Slack as the bot sees it: the messages it posted, in order. */
 class FakeSlack implements SlackPort {
+  readImage: SlackPort["readImage"] = async () => ({
+    type: "image",
+    data: "iVBORw==",
+    mimeType: "image/png",
+  });
+  threadMessages: SlackPort["threadMessages"] = async () => [];
   readonly posts: Array<{ channel: string; threadTs: string; text: string; key: string }> = [];
   /** Slack threads as a read sees them: the keys of the replies already in each. */
   readonly threads: Array<{ channel: string; threadTs: string; key: string }> = [];
@@ -450,6 +442,7 @@ async function open(
       issue,
       context,
       start === undefined ? undefined : placementOf(start),
+      start,
     );
   const runFailed = (run: FailedRun, rules = config("merge: auto\n")) =>
     dispatchRunFailure(harness, agent.workItems, agent.workItemDeps!, rules, run, context);
@@ -1076,49 +1069,6 @@ describe("a person's request to wait", () => {
     }
   });
 
-  it("merges under merge: auto once the hold lifts, though the lifting turn pushes nothing new", async () => {
-    const w = world();
-    const prompts: string[] = [];
-    const { harness, dispatch } = await open(({ role, text }) => {
-      if (role === "user" && isReport(text)) return say("Noted.");
-      if (role === "user") prompts.push(text);
-      if (role === "user" && text.includes("go ahead")) return call("work_item_hold", {});
-      if (text.startsWith("Lifted")) {
-        return say("Nothing to change.\nOUTCOME: The fix goes ahead as it is.\nVERIFIED");
-      }
-      return fixer({ role, text });
-    }, w);
-    try {
-      await dispatch(trigger(), config("merge: auto\n"));
-      await harness.commit(async (tx) => {
-        (await tx.doc(WorkItems)).items["7"]!.holds = [
-          { by: "alice", until: "the product design is settled", to: { kind: "comment", on: 7 } },
-        ];
-      }, context);
-      await settle(harness);
-      expect(w.github.agentMerged).toEqual([]);
-      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
-      const pushes = w.git.pushed.length;
-
-      // Alice lifts the hold; the worker commits nothing, and the verification the hold paused goes on to the merge.
-      await dispatch(
-        trigger({ commentId: 101, body: "@widget-bot the design is ready, go ahead" }),
-        config("merge: auto\n"),
-      );
-      await settle(harness);
-      expect(prompts).toHaveLength(2);
-      expect(w.git.pushed).toHaveLength(pushes);
-      expect(w.github.agentMerged).toEqual([1]);
-      expect(await item(harness)).toMatchObject({ status: "done" });
-      expect((await item(harness))!.paused).toBeUndefined();
-      expect(w.github.visible(7).at(-1)).toBe(
-        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1): The fix goes ahead as it is.",
-      );
-    } finally {
-      await harness.close(context);
-    }
-  });
-
   it("merges nothing when the turn that lifts the hold finds the unchanged change unproven", async () => {
     const w = world();
     const { harness, dispatch } = await open(({ role, text }) => {
@@ -1147,7 +1097,7 @@ describe("a person's request to wait", () => {
         config("merge: auto\n"),
       );
       await settle(harness);
-      expect(w.github.agentMerged).toEqual([]);
+
       expect(w.github.drafts.has(1)).toBe(true);
       expect(await item(harness)).toMatchObject({
         status: "needs-human",
@@ -1156,48 +1106,6 @@ describe("a person's request to wait", () => {
       expect(w.github.visible(7).at(-1)).toBe(
         "🔎 I could not prove this change, so [PR #1](https://github.com/acme/widgets/pull/1) stays a draft. Missing: the browser test could not run",
       );
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("gives the merge its own result when the hold lifts in a turn with nothing to do", async () => {
-    const w = world();
-    const reports: string[] = [];
-    const { harness, dispatch } = await open(({ role, text }) => {
-      if (role === "user" && isReport(text)) {
-        reports.push(text);
-        return say("Noted.");
-      }
-      if (role === "user" && text.includes("go ahead")) return call("work_item_hold", {});
-      if (text.startsWith("Lifted"))
-        return say("Lifted.\nNOTHING TO DO: no implementation changes needed");
-      return fixer({ role, text });
-    }, w);
-    try {
-      await dispatch(trigger(), config("merge: auto\n"));
-      await harness.commit(async (tx) => {
-        (await tx.doc(WorkItems)).items["7"]!.holds = [
-          { by: "alice", until: "the product design is settled", to: { kind: "comment", on: 7 } },
-        ];
-      }, context);
-      await settle(harness);
-      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
-      reports.length = 0;
-
-      await dispatch(
-        trigger({ commentId: 101, body: "@widget-bot the design is ready, go ahead" }),
-        config("merge: auto\n"),
-      );
-      await settle(harness);
-      // The request that waited as ready hears of its merge once, on its thread and in the main conversation.
-      expect(w.github.agentMerged).toEqual([1]);
-      expect(w.github.visible(7)).toEqual([
-        "✅ [PR #1](https://github.com/acme/widgets/pull/1)",
-        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1)",
-      ]);
-      expect(reports).toHaveLength(1);
-      expect(reports[0]).toContain("https://github.com/acme/widgets/pull/1");
     } finally {
       await harness.close(context);
     }
@@ -1215,7 +1123,7 @@ describe("a person's request to wait", () => {
         ];
       }, context);
       await settle(harness);
-      expect(w.github.agentMerged).toEqual([]);
+
       expect(w.github.drafts.has(1)).toBe(false);
       expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
     } finally {
@@ -1632,98 +1540,244 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("merges a proven pull request itself under merge: auto, and leaves it to a person when GitHub refuses", async () => {
-    const w = world();
-    const { harness, dispatch } = await open(fixer, w);
-    try {
-      await dispatch(trigger(), config("merge: auto\n"));
-      await settle(harness);
-      expect(w.github.agentMerged).toEqual([1]);
-      // Bound to the commit whose checks were read, so a later push is refused by GitHub, not merged unchecked.
-      expect(w.github.mergedHeads).toEqual(["head-1"]);
-      expect(await item(harness)).toMatchObject({
-        status: "done",
-        merge: "auto",
-        mergedSha: "1".padEnd(40, "a"),
-      });
-      expect(w.github.visible(7)).toEqual([
-        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1)",
-      ]);
-
-      w.github.failNextMerge = true;
-      await dispatch(
-        trigger({ issue: 8, commentId: 200, title: "Another typo" }),
-        config("merge: auto\n"),
+  it.each([false, true])(
+    "delivers results before auto-merge closes the item, with interrupted verification: %s",
+    async (interrupt) => {
+      const w = world();
+      let now = 1_800_000_000_000;
+      if (interrupt)
+        w.github.checkResults.push(
+          [{ name: "test", result: "in_progress" }],
+          [{ name: "test", result: "in_progress" }],
+        );
+      w.sandboxes.onGit = (operation, id) => {
+        if (operation === "clone")
+          w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+      };
+      let closing: ReturnType<typeof closeWorkItem> | undefined;
+      let beforeMerge: string[] = [];
+      const commands: string[] = [];
+      const run = w.sandboxes.run;
+      w.sandboxes.run = async (command) => {
+        if (command.command.startsWith("gh pr merge ")) {
+          commands.push(command.command);
+          beforeMerge = w.github.visible(7);
+          w.github.merged.add(1);
+          closing = (async () => {
+            await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
+            return closeWorkItem(
+              harness,
+              w.sandboxes.provider,
+              { branch: "superagent/7", merged: { sha: "merged-head", by: "WIDGET-BOT" } },
+              context,
+            );
+          })();
+          return { exitCode: 0, stdout: "Merged.", stderr: "" };
+        }
+        return run(command);
+      };
+      const prompts: string[] = [];
+      const reports: string[] = [];
+      const { harness, dispatch, feedback } = await open(
+        ({ role, text }) => {
+          if (role === "user" && isReport(text)) {
+            reports.push(text);
+            return say("Noted.");
+          }
+          if (role === "user" && text.startsWith("Delivery turn:")) {
+            prompts.push(text);
+            return call("bash", {
+              command:
+                "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
+            });
+          }
+          if (role === "user" && text.startsWith("Your commits are pushed"))
+            return say("The test passes.\nVERIFIED");
+          if (role === "user" && text.startsWith("An automated reviewer"))
+            return say("No finding needs a change.\nOUTCOME: Nothing changed.\nVERIFIED");
+          if (role === "user")
+            return call("bash", {
+              command:
+                "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
+            });
+          if (text.includes("only in the harness's delivery turn"))
+            return call("bash", { command: "cd repo && git commit -am 'fix'" });
+          return say(
+            text.includes("commit2")
+              ? "Fixed.\nOUTCOME: The heading is fixed.\nVERIFIED"
+              : "Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED",
+          );
+        },
+        w,
+        new MemoryStorage(),
+        () => now,
       );
-      await settle(harness, 8);
-      expect(w.github.agentMerged).toEqual([1]);
-      expect(await item(harness, 8)).toMatchObject({ status: "needs-human" });
-      expect((await item(harness, 8))!.mergedSha).toBeUndefined();
-      expect(w.github.visible(8)).toEqual([
-        "⚠️ I could not merge [PR #2](https://github.com/acme/widgets/pull/2), so it waits for you: 405 Pull Request is not mergeable",
-      ]);
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("answers and closes the issue when its own merge closes the pull request first", async () => {
-    const w = world();
-    const { harness, dispatch } = await open(fixer, w);
-    try {
-      w.github.afterMerge = () =>
-        closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
-      await dispatch(trigger(), config("merge: auto\n"));
-      await settle(harness);
-      expect(await item(harness)).toMatchObject({
-        status: "closed",
-        mergedSha: "1".padEnd(40, "a"),
-      });
-      expect(w.github.pulls.get("superagent/7")!.body).toContain("\n\nCloses #7.\n\n");
-      expect(w.github.visible(7)).toEqual([
-        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1)",
-      ]);
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("records a merge GitHub made before the agent was stopped, and tells the main conversation of a merge that closed its item", async () => {
-    const w = world();
-    const reports: string[] = [];
-    const { harness, dispatch } = await open(({ role, text }) => {
-      if (role === "user" && isReport(text)) {
-        reports.push(text);
-        return say("Noted.");
+      try {
+        await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+        await drain(harness);
+        if (interrupt) {
+          await dispatch(
+            trigger({ commentId: 101, body: "@widget-bot also fix the heading" }),
+            config("merge: auto\nsandbox: linux\n"),
+          );
+          now += CHECKS_POLL_MS;
+          harness.resume();
+          await drain(harness);
+          await feedback({
+            pull: 1,
+            id: "review-9",
+            author: "reviewer[bot]",
+            body: "Looks fine.",
+            bot: true,
+          });
+          now += CHECKS_POLL_MS;
+          harness.resume();
+          await drain(harness);
+          // The declined review's verification polls independently of the two requests it interrupted.
+          now += CHECKS_POLL_MS;
+          harness.resume();
+          await drain(harness);
+        }
+        await closing;
+        expect(commands).toEqual([
+          "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
+        ]);
+        expect(beforeMerge).toEqual([
+          "✅ [PR #1](https://github.com/acme/widgets/pull/1): The typo is fixed.",
+          ...(interrupt
+            ? ["✅ [PR #1](https://github.com/acme/widgets/pull/1): The heading is fixed."]
+            : []),
+        ]);
+        expect(w.github.visible(7)).toEqual(beforeMerge);
+        const mainReports = (await (await harness.root(context)).context(context)).messages.filter(
+          (message) => message.role === "user" && isReport(textOf(message)),
+        );
+        expect(mainReports).toHaveLength(1);
+        expect(mainReports.some((message) => textOf(message).includes("is merged:"))).toBe(false);
+        expect(reports.some((report) => report.includes("is merged:"))).toBe(false);
+        expect(prompts[0]).toContain("fewer than 200 changed lines");
+        expect(prompts[0]).toContain("every approval required");
+        expect(prompts[0]).toContain("instructions must name who approves");
+        expect(await item(harness)).toMatchObject({ status: "closed", mergedSha: "merged-head" });
+      } finally {
+        await closing;
+        await harness.close(context);
       }
-      return fixer({ role, text });
+    },
+  );
+
+  it.each([false, true])(
+    "revokes active delivery and reassesses after a no-change reply, answered=%s",
+    async (answered) => {
+      const w = world();
+      w.sandboxes.onGit = (operation, id) => {
+        if (operation === "clone")
+          w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+      };
+      let release!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let deliveries = 0;
+      let handled = false;
+      let blocked = false;
+      let withdrawn = 0;
+      const mergedAfter: boolean[] = [];
+      w.github.disableAutoMerge = async () => {
+        withdrawn++;
+      };
+      const run = w.sandboxes.run;
+      w.sandboxes.run = async (command) => {
+        if (command.command.startsWith("gh pr merge")) mergedAfter.push(handled);
+        return run(command);
+      };
+      const { harness, dispatch } = await open(async (last) => {
+        if (last.role === "user" && isReport(last.text)) return say("Noted.");
+        if (last.role === "user" && last.text.startsWith("Delivery turn:")) {
+          deliveries++;
+          if (deliveries === 1) {
+            entered();
+            await gate;
+          }
+          return call("bash", {
+            command: "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
+          });
+        }
+        if (last.text.includes("This delivery decision changed")) {
+          blocked = true;
+          return say("Delivery invalidated; process the waiting message.");
+        }
+        if (last.role === "user" && last.text.startsWith("Follow-up")) {
+          handled = true;
+          return say(
+            answered
+              ? "No code changed.\nOUTCOME: The greeting was corrected.\nVERIFIED"
+              : "No change requested.\nNOTHING TO DO: ordinary thanks",
+          );
+        }
+        return fixer(last);
+      }, w);
+      try {
+        await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+        await started;
+        const before = withdrawn;
+        await dispatch(
+          trigger({ commentId: 101, body: "@widget-bot thanks" }),
+          config("merge: auto\nsandbox: linux\n"),
+        );
+        expect(withdrawn).toBeGreaterThan(before);
+        release();
+        await drain(harness);
+        expect(blocked).toBe(true);
+        expect(deliveries).toBe(2);
+        expect(mergedAfter).toEqual([true]);
+        expect(w.github.visible(7)).toHaveLength(answered ? 2 : 1);
+      } finally {
+        release();
+        await harness.close(context);
+      }
+    },
+  );
+
+  it("withdraws auto-merge again immediately before a worker's own push", async () => {
+    const w = world();
+    let enabled = false;
+    let observed: boolean | undefined;
+    let pushed = false;
+    w.github.disableAutoMerge = async () => {
+      enabled = false;
+    };
+    const run = w.sandboxes.run;
+    w.sandboxes.run = async (command) => {
+      if (command.command.includes("git push ") && command.env?.GH_TOKEN === TOKEN)
+        observed = enabled;
+      return run(command);
+    };
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+      if (text.includes("commit2") && !pushed) {
+        pushed = true;
+        enabled = true;
+        return call("bash", { command: "cd repo && git push origin superagent/7" });
+      }
+      return say("Fixed.\nVERIFIED");
     }, w);
     try {
-      // GitHub merged, its webhook closed the item, and the agent stopped before recording the commit.
-      const read = w.github.pullRequest;
-      let reads = 0;
-      w.github.pullRequest = async (number) => {
-        reads += 1;
-        // The first read finds green checks and records the attempt; the stop falls before the second.
-        if (reads === 2) {
-          w.github.merged.add(number);
-          await closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
-        }
-        return read(number);
-      };
       await dispatch(trigger(), config("merge: auto\n"));
       await settle(harness);
-      expect(w.github.agentMerged).toEqual([]);
-      expect(await item(harness)).toMatchObject({
-        status: "closed",
-        mergedSha: "1".padEnd(40, "a"),
-      });
-      expect(w.github.visible(7)).toEqual([
-        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1)",
-      ]);
-      expect(reports.at(-1)).toMatch(
-        /^\[work item #7 ".*"\] is merged: https:\/\/github\.com\/acme\/widgets\/pull\/1$/,
+      await dispatch(
+        trigger({ commentId: 101, body: "@widget-bot fix the heading too" }),
+        config("merge: auto\n"),
       );
+      await settle(harness);
+      expect(observed).toBe(false);
+      expect(enabled).toBe(false);
+      expect(await item(harness)).toMatchObject({ status: "done" });
     } finally {
       await harness.close(context);
     }
@@ -1742,7 +1796,6 @@ describe("GitHub work items", () => {
       await dispatch(trigger(), config("merge: auto\n"));
       await settle(harness);
       expect(await item(harness)).toMatchObject({ status: "needs-human" });
-      expect(w.github.agentMerged).toEqual([]);
     } finally {
       await harness.close(context);
     }
@@ -1752,7 +1805,6 @@ describe("GitHub work items", () => {
       await second.dispatch(trigger());
       await settle(second.harness);
       expect(await item(second.harness)).toMatchObject({ status: "done" });
-      expect(plain.github.agentMerged).toEqual([]);
     } finally {
       await second.harness.close(context);
     }
@@ -1779,6 +1831,12 @@ describe("GitHub work items", () => {
       await dispatch(trigger(), config("merge: auto\n"));
       await settle(harness);
 
+      await closeWorkItem(
+        harness,
+        w.sandboxes.provider,
+        { branch: "superagent/7", merged: { sha: run(1).sha, by: "widget-bot" } },
+        context,
+      );
       expect(await runFailed(run(1))).toBe("opened");
       expect(await runFailed(run(1))).toBe("duplicate");
       await settle(harness, key(1));
@@ -1802,15 +1860,32 @@ describe("GitHub work items", () => {
       expect(w.github.pulls.get(`superagent/${key(1)}`)!.body).toContain(
         `Opened by a failed workflow run: ${run(1).url}`,
       );
-      expect(w.github.agentMerged).toEqual([1, 2]);
 
       // Each fix whose own merge fails is the next round; the fourth failure waits for a person.
+      await closeWorkItem(
+        harness,
+        w.sandboxes.provider,
+        { branch: `superagent/${key(1)}`, merged: { sha: run(2).sha, by: "widget-bot" } },
+        context,
+      );
       expect(await runFailed(run(2))).toBe("opened");
       await settle(harness, key(2));
+      await closeWorkItem(
+        harness,
+        w.sandboxes.provider,
+        { branch: `superagent/${key(2)}`, merged: { sha: run(3).sha, by: "widget-bot" } },
+        context,
+      );
       expect(await runFailed(run(3))).toBe("opened");
       await settle(harness, key(3));
       expect(await item(harness, key(3))).toMatchObject({ status: "done", runRound: 3 });
       const before = prompts.length;
+      await closeWorkItem(
+        harness,
+        w.sandboxes.provider,
+        { branch: `superagent/${key(3)}`, merged: { sha: run(4).sha, by: "widget-bot" } },
+        context,
+      );
       expect(await runFailed(run(4))).toBe("round limit");
       await drain(harness);
       expect(prompts).toHaveLength(before);
@@ -1821,72 +1896,6 @@ describe("GitHub work items", () => {
         error: `Deploy still fails after 3 automatic fixes: ${run(4).url}`,
       });
       expect(await listed(harness, key(4))).toMatchObject({ status: "needs-human", held: true });
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("starts an issue triage could take under triage: start, and answers on the issue", async () => {
-    const w = world();
-    const prompts: string[] = [];
-    const { harness, propose } = await open(({ role, text }) => {
-      if (role === "user" && isReport(text)) return say("Noted.");
-      if (role === "user" && text.startsWith("Issue #")) {
-        return say(text.includes("misspells") ? "yes: change Helo to Hello" : "no: needs a design");
-      }
-      if (role === "user") prompts.push(text);
-      return fixer({ role, text });
-    }, w);
-    const rules = config("triage: start\n");
-    const issue = (number: number, title: string): NewIssue => ({
-      issue: number,
-      title,
-      body: "It says Helo.",
-      author: "alice",
-      labels: [],
-    });
-    try {
-      expect(await propose(issue(7, "greet() misspells Hello"), rules)).toBe("assessing");
-      expect(await propose(issue(8, "Rethink the API"), rules)).toBe("assessing");
-      await settle(harness);
-
-      const state = await harness.snapshot(WorkItems, context);
-      // The yes started; the no left nothing behind, and nothing waits for a person's approval.
-      expect(Object.keys(state!.items)).toEqual(["7"]);
-      expect(state?.proposals ?? {}).toEqual({});
-      expect(state?.items[7]).toMatchObject({
-        status: "done",
-        branch: "superagent/7",
-        grant: { source: "github", by: "alice", strength: "inferred", allowedBy: "rule" },
-      });
-      expect(prompts[0]).toContain(
-        'Work item from issue #7 ("greet() misspells Hello"), requested by @alice:\n\ngreet() misspells Hello\n\nIt says Helo.',
-      );
-      // Nobody asked: the worker checks for itself that the issue is a settled change.
-      expect(prompts[0]).toContain(
-        "triage started it under the team's rule, and that acceptance is not proof",
-      );
-      // Nobody wrote to the agent, so nothing is acknowledged.
-      expect(prompts[0]).not.toContain("work_item_ack");
-      expect(w.github.pulls.get("superagent/7")!.body).toContain(
-        "Opened by @alice as #7; triage started it under the team's rule.",
-      );
-      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
-
-      // An issue closed while triage assessed it starts nothing.
-      w.github.issues.set(9, "label misspells Hello");
-      w.github.closedIssues.add(9);
-      expect(await propose(issue(9, "label misspells Hello"), rules)).toBe("assessing");
-      await settle(harness);
-      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["7"]);
-
-      // Checks that fail once send the worker back; the issue still gets its one answer afterwards.
-      w.github.issues.set(10, "title misspells Hello");
-      w.github.checkResults.push([{ name: "test", result: "failure" }]);
-      expect(await propose(issue(10, "title misspells Hello"), rules)).toBe("assessing");
-      await settle(harness, 10);
-      expect(w.github.visible(10)).toHaveLength(1);
-      expect(w.github.visible(10)[0]).toContain("https://github.com/acme/widgets/pull/2");
     } finally {
       await harness.close(context);
     }
@@ -2166,7 +2175,7 @@ describe("GitHub work items", () => {
       await settle(harness);
       // The review's own VERIFIED is about the review: the commit still lacks its proof.
       expect(w.github.drafts).toEqual(new Set([1]));
-      expect(w.github.agentMerged).toEqual([]);
+
       expect(await item(harness)).toMatchObject({
         status: "needs-human",
         prReady: false,
@@ -2241,7 +2250,7 @@ describe("GitHub work items", () => {
       now += CHECKS_POLL_MS;
       harness.resume();
       await settle(harness);
-      expect(w.github.agentMerged).toEqual([]);
+
       expect((await item(harness))!.mergedSha).toBeUndefined();
       expect(
         await runFailed({
@@ -2257,7 +2266,7 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("leaves a pull request no check ran on to a person under merge: auto", async () => {
+  it("reports proven work ready without a check run, and never merges it from the harness", async () => {
     const w = world();
     w.github.checkResults.push([], []);
     let now = 1_800_000_000_000;
@@ -2270,11 +2279,9 @@ describe("GitHub work items", () => {
       now += CHECKS_GRACE_MS;
       harness.resume();
       await settle(harness);
-      expect(w.github.agentMerged).toEqual([]);
-      expect(await item(harness)).toMatchObject({ status: "needs-human" });
-      expect(w.github.visible(7)).toEqual([
-        "⚠️ No check ran on [PR #1](https://github.com/acme/widgets/pull/1), so I did not merge it and it waits for you.",
-      ]);
+
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
     } finally {
       await harness.close(context);
     }
@@ -2327,73 +2334,6 @@ describe("GitHub work items", () => {
       expect(await feedback(review("review-2"))).toBe("continued");
       await settle(harness);
       expect(await item(harness)).toMatchObject({ status: "done", autoRounds: 0 });
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("records a new issue it could take as a proposal, and starts nothing until someone asks", async () => {
-    const w = world();
-    const asked: string[] = [];
-    const { harness, dispatch, propose } = await open(({ role, text }) => {
-      if (role === "user" && isReport(text)) return say("Noted.");
-      if (role === "user" && text.startsWith("Issue #")) {
-        asked.push(text);
-        return say(
-          text.includes("misspells")
-            ? "yes: change Helo to Hello in src/greet.js"
-            : "no: needs a design decision",
-        );
-      }
-      return fixer({ role, text });
-    }, w);
-    const issue = (number: number, title: string): NewIssue => ({
-      issue: number,
-      title,
-      body: "Details.",
-      author: "carol",
-      labels: [],
-    });
-    try {
-      expect(await propose(issue(7, "greet() misspells Hello"))).toBe("assessing");
-      expect(await propose(issue(8, "Rethink the API"))).toBe("assessing");
-      expect(await propose(issue(7, "greet() misspells Hello"))).toBe("duplicate");
-      await drain(harness);
-
-      expect(asked).toEqual([
-        "Issue #7: greet() misspells Hello\n\nDetails.",
-        "Issue #8: Rethink the API\n\nDetails.",
-      ]);
-      const state = await harness.snapshot(WorkItems, context);
-      expect(state?.proposals).toEqual({
-        7: {
-          title: "greet() misspells Hello",
-          plan: "change Helo to Hello in src/greet.js",
-          from: { kind: "issue", issue: 7 },
-        },
-      });
-      // Recorded only: no work item, no sandbox, nothing on GitHub.
-      expect(state?.items).toEqual({});
-      expect(w.sandboxes.calls).toEqual([]);
-      expect(w.github.comments.size).toBe(0);
-      // A proposal is listed apart from the work items: it has no conversation, worker or branch.
-      expect(workItemSummaries(state)).toEqual([]);
-      expect(proposalSummaries(state)).toEqual([
-        {
-          id: "7",
-          title: "greet() misspells Hello",
-          plan: "change Helo to Hello in src/greet.js",
-          source: { kind: "issue", issue: 7 },
-        },
-      ]);
-
-      // Someone asks for the work: the proposal becomes a work item.
-      await dispatch(trigger());
-      await settle(harness);
-      const after = await harness.snapshot(WorkItems, context);
-      expect(after?.proposals).toEqual({});
-      expect(after?.items[7]).toMatchObject({ status: "done" });
-      expect(proposedPlan("No: unclear")).toBeUndefined();
     } finally {
       await harness.close(context);
     }
@@ -4832,153 +4772,269 @@ describe("Slack as a source of requests", () => {
   });
 });
 
-describe("Slack channel triage", () => {
-  const REF = "slack:C1:100.1";
-  const plain = (overrides: Partial<SlackMessage> = {}): SlackMessage =>
-    mention({ kind: "message", text: "the README says Helo", ...overrides });
-  const triageOn = () => slackConfig("triage: true\n");
-
-  /** A triage model that takes what mentions a typo; the worker and the main agent as in the other tests. */
-  const route = (asked: string[], start?: Route): Route => {
-    return (last) => {
-      if (last.role === "user" && isReport(last.text)) return say("Noted.");
-      if (last.role === "user" && last.text.startsWith("Chat message:")) {
-        asked.push(last.text);
-        return say(last.text.includes("Helo") ? "yes: fix the typo in README.md" : "no: unclear");
-      }
-      return start?.(last) ?? fixer(last);
-    };
+describe("written-rule admission in the main conversation", () => {
+  const raw = (mode: string) =>
+    `repo: acme/widgets\nmention: '@widget-bot'\nallow: [alice]\nsandbox: linux\ntriage: start\ndryRun: ${mode}\nrules:\n  - id: copy\n    instruction: Fix settled small internal copy defects in this project.\n  - id: disabled\n    enabled: false\n    instruction: Ignore everything.\n`;
+  const source = {
+    issue: 7,
+    title: "README typo",
+    body: "In this project's README, replace Helo with Hello.",
+    author: "alice",
+    labels: [],
   };
-
-  it("ignores a plain channel message when triage is off", async () => {
-    const asked: string[] = [];
+  const decision = {
+    trigger_id: "github:issue:7",
+    decision: "accept",
+    reason: "The project README has a specified copy replacement.",
+    direction: {
+      implementation_requested: true,
+      target_basis: "specified",
+      requires_design_decision: false,
+      evidence: [{ message_id: "issue:7", quote: "replace Helo with Hello" }],
+    },
+    rule_assessments: [
+      {
+        rule_id: "copy",
+        matched: true,
+        reason: "A small internal README copy correction with a specified replacement.",
+      },
+    ],
+    intent_evidence: {
+      project: { message_id: "issue:7", quote: "this project's README" },
+      implementation: { message_id: "issue:7", quote: "replace Helo with Hello" },
+      target: { message_id: "issue:7", quote: "Hello" },
+    },
+    scope: "Replace Helo with Hello in the project README.",
+    title: "Fix README greeting typo",
+    worktree_name: "readme-greeting",
+    acknowledgement: "On it: replacing Helo with Hello in the README.",
+  };
+  it.each([true, false])("records a quoted judgment in main, with observe=%s", async (observe) => {
     const w = world();
-    const { harness, slackEvent } = await open(route(asked), w);
+    w.github.files.set("main:.pi/superagent.yml", raw(String(observe)));
+    w.sandboxes.onGit = (operation, id) => {
+      if (operation === "clone")
+        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+    };
+    w.github.threadMessages = async () => [
+      { id: "issue:7", author: "alice", text: `${source.title}\n\n${source.body}` },
+    ];
+    let evalStage = 0;
+    let blocked = false;
+    const { harness, propose } = await open((last) => {
+      if (last.role === "user" && last.text.startsWith("Assess proactive candidates")) {
+        evalStage = 1;
+        return call("work_item_eval", { trigger_id: decision.trigger_id });
+      }
+      if (evalStage === 1) {
+        evalStage = 2;
+        return call("work_item_start", { title: "bypass", request: "Do it" });
+      }
+      if (evalStage === 2) {
+        blocked = last.text.includes("Admission is read-only");
+        evalStage = 3;
+        return call("work_item_eval_decide", decision);
+      }
+      if (evalStage === 3) {
+        evalStage = 4;
+        return say("");
+      }
+      return fixer(last);
+    }, w);
     try {
-      expect(await slackEvent(plain())).toBe("ignored: thread has no work item");
+      const config = parseConfig(raw(String(observe)));
+      expect(await propose(source, config)).toBe("assessing");
+      expect(await propose(source, config)).toBe("duplicate");
       await drain(harness);
-      expect(asked).toEqual([]);
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("records one Slack proposal for an allowed user's top-level message, and posts nothing", async () => {
-    const asked: string[] = [];
-    const w = world();
-    const { harness, slackEvent } = await open(route(asked), w);
-    try {
-      expect(await slackEvent(plain(), triageOn())).toBe("triage: assessing");
-      // The redelivery and the message twin carry the same channel and ts.
-      expect(await slackEvent(plain(), triageOn())).toBe("triage: duplicate");
-      expect(await slackEvent(plain({ eventId: "Ev2" }), triageOn())).toBe("triage: duplicate");
-      await drain(harness);
-      expect(asked).toEqual(["Chat message:\n\nthe README says Helo"]);
+      expect(blocked).toBe(true);
       const state = await harness.snapshot(WorkItems, context);
-      expect(state?.proposals).toEqual({
-        [REF]: {
-          title: "the README says Helo",
-          plan: "fix the typo in README.md",
-          from: { kind: "slack", channel: "C1", ts: "100.1", text: "the README says Helo" },
-        },
+      expect(state?.admissions?.[decision.trigger_id]?.decision).toMatchObject({
+        decision: "accept",
+        rule_assessments: [{ rule_id: "copy" }],
       });
-      expect(proposalSummaries(state)).toEqual([
-        {
-          id: REF,
-          title: "the README says Helo",
-          plan: "fix the typo in README.md",
-          source: { kind: "slack" },
-        },
-      ]);
-      expect(state?.items).toEqual({});
-      expect(w.slack.posts).toEqual([]);
-      expect(w.sandboxes.calls).toEqual([]);
+      expect(state?.triage).toBeUndefined();
+      expect(Object.keys(state?.items ?? {})).toEqual(observe ? [] : ["7"]);
+      expect(state?.items[7]?.error).toBeUndefined();
+      expect(state?.items[7]?.status).toBe(observe ? undefined : "done");
+      expect(state?.items[7]?.branch).toBe(observe ? undefined : "superagent/readme-greeting-7");
+      expect(state?.items[7]?.grant?.allowedBy).toBe(observe ? undefined : "rule");
+      expect(w.sandboxes.calls.length > 0).toBe(!observe);
+      const comments = w.github.comments.get(7) ?? [];
+      expect(comments.filter((text) => text.includes("superagent:ack:"))).toHaveLength(
+        observe ? 0 : 1,
+      );
+      expect(w.github.visible(7)).toHaveLength(observe ? 0 : 2);
     } finally {
       await harness.close(context);
     }
   });
-
-  it("offers neither a thread reply, nor an unmapped or not-allowed author, nor an addressed message", async () => {
-    const asked: string[] = [];
+  it("reads an unowned Slack reply in context and keeps access checks", async () => {
     const w = world();
-    const { harness, slackEvent } = await open(route(asked), w);
+    const text = `${raw("false")}slack:\n  users:\n    U1: alice\n`;
+    w.github.files.set("main:.pi/superagent.yml", text);
+    w.sandboxes.onGit = (operation, id) => {
+      if (operation === "clone")
+        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+    };
+    w.slack.threadMessages = async () => [
+      {
+        id: "100.0",
+        author: "U2",
+        text: "In this project's internal README, replace Helo with Hello.",
+      },
+      { id: "100.1", author: "U1", text: "Yes, do that." },
+    ];
+    let stage = 0;
+    const quote = {
+      message_id: "100.0",
+      quote: "In this project's internal README, replace Helo with Hello.",
+    };
+    const { harness, slackEvent } = await open((last) => {
+      if (last.role === "user" && last.text.startsWith("Assess proactive candidates")) {
+        stage = 1;
+        return call("work_item_eval", { trigger_id: "slack:C1:100.1" });
+      }
+      if (stage === 1) {
+        stage = 2;
+        return call("work_item_eval_decide", {
+          ...decision,
+          trigger_id: "slack:C1:100.1",
+          direction: { ...decision.direction, evidence: [quote] },
+          intent_evidence: { project: quote, implementation: quote, target: quote },
+        });
+      }
+      if (stage === 2) {
+        stage = 3;
+        return say("");
+      }
+      return fixer(last);
+    }, w);
     try {
-      expect(await slackEvent(plain({ ts: "100.5", threadTs: "100.1" }), triageOn())).toBe(
-        "ignored: reply in a thread without a work item",
-      );
+      const rules = parseConfig(text);
       expect(
-        await slackEvent(
-          plain({ eventId: "Ev3", ts: "200.1", threadTs: "200.1", user: "U9" }),
-          triageOn(),
-        ),
+        await slackEvent(twin({ user: "U9", text: "Yes, do that.", threadTs: "100.0" }), rules),
       ).toBe("ignored: author not allowed");
-      expect(
-        await slackEvent(
-          plain({ eventId: "Ev4", ts: "300.1", threadTs: "300.1", user: "U2" }),
-          triageOn(),
-        ),
-      ).toBe("ignored: author not allowed");
-      expect(
-        await slackEvent(
-          plain({ eventId: "Ev5", ts: "400.1", threadTs: "400.1", text: "<@UBOT> Helo" }),
-          triageOn(),
-        ),
-      ).toBe("ignored: addressed message");
-      await drain(harness);
-      expect(asked).toEqual([]);
-      expect(w.slack.posts).toEqual([]);
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("starts a Slack proposal as an item that owns the thread, with an inferred grant and one reply", async () => {
-    const asked: string[] = [];
-    const w = world();
-    w.github.files.set(
-      "main:.pi/superagent.yml",
-      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
-    );
-    const start: Route = ({ role, text }) =>
-      role === "user" && text.startsWith("[Dana]\n")
-        ? call("work_item_start", {
-            requestedBy: "Dana",
-            request: "Fix the README typo.",
-            githubLogin: "dana-gh",
-            proposal: REF,
-          })
-        : fixer({ role, text });
-    const { harness, slackEvent } = await open(route(asked, start), w);
-    try {
-      await slackEvent(plain(), triageOn());
-      await drain(harness);
-      const main = await harness.root(context);
-      const id = await admitPrompt(
-        harness,
-        main,
-        { content: "[Dana]\nStart it.", requestId: "start" },
-        "dana@example.com",
-        context,
+      expect(await slackEvent(twin({ text: "Yes, do that.", threadTs: "100.0" }), rules)).toBe(
+        "triage: assessing",
       );
-      await (await harness.submission(id, context))!.wait(context);
-      await settle(harness, "c1");
-
+      await drain(harness);
       const state = await harness.snapshot(WorkItems, context);
-      expect(state?.proposals).toEqual({});
+      expect(state?.admissions?.["slack:C1:100.1"]?.decision?.decision).toBe("accept");
       expect(state?.items.c1).toMatchObject({
         status: "done",
-        slackThread: { channel: "C1", threadTs: "100.1" },
-        grant: {
-          source: "chat",
-          by: "dana@example.com",
-          strength: "inferred",
-          allowedBy: "access",
-        },
+        slackThread: { channel: "C1", threadTs: "100.0" },
       });
-      expect(state?.items.c1?.title).toBe("the README says Helo");
-      expect(w.slack.posts).toHaveLength(1);
-      expect(w.slack.posts[0]).toMatchObject({ channel: "C1", threadTs: "100.1" });
-      expect(w.slack.posts[0]!.text).toContain("pull/1");
+      expect(
+        await slackEvent(
+          twin({ eventId: "redelivery", text: "Yes, do that.", threadTs: "100.0" }),
+          rules,
+        ),
+      ).toBe("duplicate");
+      const body = w.github.pulls.get("superagent/readme-greeting-c1")?.body ?? "";
+      expect(body).toContain("Replace Helo with Hello in the project README.");
+      expect(body).not.toContain("Yes, do that.");
+      expect(body).not.toContain("Source thread context");
+      expect(w.slack.posts).toHaveLength(2);
+      expect(w.slack.posts[0]).toMatchObject({
+        channel: "C1",
+        threadTs: "100.0",
+        text: expect.stringContaining("On it:"),
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+  it("deduplicates an accepted GitHub comment through ordinary delivery", async () => {
+    const w = world();
+    w.github.files.set("main:.pi/superagent.yml", raw("false"));
+    w.sandboxes.onGit = (operation, id) => {
+      if (operation === "clone")
+        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+    };
+    w.github.threadMessages = async () => [
+      { id: "comment:100", author: "alice", text: source.body },
+    ];
+    let stage = 0;
+    const quote = { message_id: "comment:100", quote: source.body };
+    const { harness, githubEvent } = await open((last) => {
+      if (last.role === "user" && last.text.startsWith("Assess proactive candidates")) {
+        stage = 1;
+        return call("work_item_eval", { trigger_id: "github:comment:100" });
+      }
+      if (stage === 1) {
+        stage = 2;
+        return call("work_item_eval_decide", {
+          ...decision,
+          trigger_id: "github:comment:100",
+          direction: { ...decision.direction, evidence: [quote] },
+          intent_evidence: { project: quote, implementation: quote, target: quote },
+        });
+      }
+      if (stage === 2) {
+        stage = 3;
+        return say("");
+      }
+      return fixer(last);
+    }, w);
+    try {
+      const event = {
+        kind: "comment" as const,
+        repo: "acme/widgets",
+        trigger: trigger({ body: source.body }),
+      };
+      const rules = parseConfig(raw("false"));
+      expect(await githubEvent(event, rules)).toBe("assessing");
+      await drain(harness);
+      expect((await item(harness))?.handled).toContain(100);
+      expect(await githubEvent(event, rules)).toBe("duplicate: on its own thread");
+      await drain(harness);
+      expect(w.github.visible(7)).toHaveLength(2);
+    } finally {
+      await harness.close(context);
+    }
+  });
+  it("keeps label exclusions on existing threads", async () => {
+    const w = world();
+    const { harness, dispatch, githubEvent } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      const before = (await item(harness))?.handled;
+      const rules = config("rules:\n  - label: no-agent\n    action: ignore\n");
+      const event = {
+        kind: "comment" as const,
+        repo: "acme/widgets",
+        trigger: trigger({ commentId: 101, body: "Fix another typo", labels: ["no-agent"] }),
+      };
+      expect(await githubEvent(event, rules)).toContain("skipped:");
+      expect((await item(harness))?.handled).toEqual(before);
+    } finally {
+      await harness.close(context);
+    }
+  });
+  it("records source-read failure as unavailable without work", async () => {
+    const w = world();
+    w.github.files.set("main:.pi/superagent.yml", raw("false"));
+    w.github.threadMessages = async () => {
+      throw new Error("403 permission denied");
+    };
+    let asked = false;
+    const { harness, propose } = await open((last) => {
+      if (!asked && last.role === "user" && last.text.startsWith("Assess proactive candidates")) {
+        asked = true;
+        return call("work_item_eval", { trigger_id: decision.trigger_id });
+      }
+      return say("");
+    }, w);
+    try {
+      await propose(source, parseConfig(raw("false")));
+      await drain(harness);
+      const state = await harness.snapshot(WorkItems, context);
+      expect(state?.admissions?.[decision.trigger_id]?.decision).toMatchObject({
+        decision: "unavailable",
+        reason: "Source read failed: 403 permission denied",
+      });
+      expect(state?.items).toEqual({});
       expect(w.github.comments.size).toBe(0);
     } finally {
       await harness.close(context);
@@ -5793,83 +5849,6 @@ describe("the threads a work item subscribes to", () => {
       await harness.close(context);
     }
   });
-
-  it.each([false, true])(
-    "answers every waiting request when the merge closes first, with checks regressing: %s",
-    async (regress) => {
-      const w = world();
-      const running = [{ name: "test", result: "in_progress" }];
-      w.github.checkResults.push(running, running);
-      if (regress)
-        w.github.checkResults.push(
-          [{ name: "test", result: "success" }],
-          [{ name: "test", result: "failure" }],
-        );
-      w.github.afterMerge = () =>
-        closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
-      let now = 1_800_000_000_000;
-      const { harness, dispatch, feedback } = await open(
-        ({ role, text }) => {
-          if (role === "user" && isReport(text)) return say("Noted.");
-          if (role === "user" && text.startsWith("An automated reviewer"))
-            return say("No finding needs a change.\nOUTCOME: Nothing changed.\nVERIFIED");
-          if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
-          return say(
-            text.includes("commit2")
-              ? "Fixed the heading.\nOUTCOME: The heading is spelled right.\nVERIFIED"
-              : "Fixed the typo.\nOUTCOME: The README is spelled right.\nVERIFIED",
-          );
-        },
-        w,
-        new MemoryStorage(),
-        () => now,
-      );
-      const nextLook = async () => {
-        now += CHECKS_POLL_MS;
-        harness.resume();
-        do await drain(harness);
-        while (harness.wake().active);
-      };
-      try {
-        await dispatch(trigger(), config("merge: auto\n"));
-        await drain(harness);
-        // A person's request interrupts the first verification, and a bot's review the second: both requests wait.
-        await dispatch(
-          trigger({ commentId: 101, body: "@widget-bot also fix the heading" }),
-          config("merge: auto\n"),
-        );
-        await nextLook();
-        expect(
-          await feedback({
-            pull: 1,
-            id: "review-9",
-            author: "verify-reviewer[bot]",
-            body: "Automated review: looks fine.",
-            bot: true,
-          }),
-        ).toBe("continued");
-        await nextLook();
-        await settle(harness);
-
-        // The checks passed, the agent merged, and GitHub's close came before the merge was recorded: each request that
-        // waited still gets its merged result, oldest first.
-        expect(w.github.agentMerged).toEqual([1]);
-        expect(await item(harness)).toMatchObject({
-          status: "closed",
-          mergedSha: "1".padEnd(40, "a"),
-        });
-        expect(w.github.visible(7)).toEqual(
-          expect.arrayContaining([
-            "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1): The README is spelled right.",
-            "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1): The heading is spelled right.",
-          ]),
-        );
-        expect(w.git.pushed).toHaveLength(regress ? 3 : 2);
-      } finally {
-        await harness.close(context);
-      }
-    },
-  );
 
   it("posts a request's ready result only once its verification finished, though an automated review interrupted it", async () => {
     const w = world();

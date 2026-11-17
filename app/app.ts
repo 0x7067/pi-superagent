@@ -28,7 +28,12 @@ import {
 } from "./shared/client/work-items.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
+  IMAGE_REFUSALS,
+  IMAGE_TYPES,
   MAX_ENTRY_PAGE,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_IMAGE_BYTES,
+  MAX_MESSAGE_IMAGE_BYTES,
   MAX_PROMPT_CHARACTERS,
   MAX_SEARCH_TERM_CHARACTERS,
   ROOT_CONVERSATION_ID,
@@ -36,6 +41,8 @@ import {
   queuedWords,
   type ClientCommand,
   type ConversationSummary,
+  type ImageType,
+  type PromptImage,
   type ProposalSummary,
   type SearchMatch,
   type WorkItemSummary,
@@ -43,7 +50,15 @@ import {
   waitsForPerson,
   workStage,
 } from "./shared/protocol.ts";
-import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
+import type {
+  Answer,
+  Args,
+  Result,
+  Sources,
+  Storage,
+  Store,
+  StreamSocket,
+} from "./app.contract.d.ts";
 
 // The agent Worker's origin is the build's one setting for people (AGENT_URL); the socket's origin is derived from it
 // by scripts/exact-build.mjs, because a grant is read at build time and cannot compute one from the other.
@@ -51,7 +66,8 @@ const AGENT: string = import.meta.env.AGENT_URL ?? "";
 const SOCKET: string = import.meta.env.AGENT_SOCKET_URL ?? "";
 // The build this client is, as scripts/exact-build.mjs named it (the commit); a build made another way says so.
 const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
-export const grants = `net.fetch ${AGENT}\nnet.websocket ${SOCKET}`;
+// app:/tmp holds what the platform's picker copied and what the app made of it: read to send, written to shrink.
+export const grants = `net.fetch ${AGENT}\nnet.websocket ${SOCKET}\nfs.read app:/tmp\nfs.write app:/tmp`;
 
 /** A `conversation.entries` command waiting for its result: the earlier page or the gap it fills. */
 type PendingPage = { readonly conversationId: number } & (
@@ -618,6 +634,77 @@ const summaryOf = (args: Record<string, unknown>): string => {
   return typeof first === "string" ? firstLine(first) : "";
 };
 
+// ---- The images a person attaches to a message.
+
+/** The longest side an attached image keeps: a screenshot stays readable, and a phone's photo fits in a frame. */
+const MAX_IMAGE_DIMENSION = 1280;
+
+const imageType = (type: string): ImageType | undefined =>
+  IMAGE_TYPES.find((each) => each === type);
+
+/** A file's bytes in base64, which is how a prompt carries an image. */
+const toBase64 = (bytes: Uint8Array): string => {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  }
+  return btoa(binary);
+};
+
+const refusedShot = (error: string): Result<"prepareShot"> => ({
+  ok: false,
+  error,
+  path: "",
+  type: "",
+  name: "",
+  bytes: 0,
+});
+
+/**
+ * What the app makes of a picked file before the composer shows it: a picture a provider takes as it is, one shrunk to
+ * what a message may carry, or the words of a refusal. The file itself is left untouched, so a reload keeps the preview.
+ */
+const preparePicked = async (
+  [path, type, name, count]: Args<"prepareShot">,
+  _store: Store,
+  storage: Storage,
+): Promise<Result<"prepareShot">> => {
+  if (count >= MAX_IMAGES_PER_MESSAGE) return refusedShot(IMAGE_REFUSALS.count);
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(await storage.fs.readFile(path));
+  } catch {
+    return refusedShot("That file could not be read.");
+  }
+  const kind = imageType(type);
+  if (kind !== undefined && bytes.length <= MAX_IMAGE_BYTES) {
+    return { ok: true, error: "", path, type: kind, name, bytes: bytes.length };
+  }
+  // Everything else is decoded and encoded once more: a phone's photo is several megabytes, and a HEIC is no type a
+  // provider takes. The host applies the orientation and writes no location metadata.
+  const png = type === "image/png";
+  const to = `app:/tmp/upload/${crypto.randomUUID()}${png ? ".png" : ".jpg"}`;
+  try {
+    await storage.fs.mkdir("app:/tmp/upload").catch(() => undefined);
+    const out = await storage.fs.compressImage(path, to, {
+      maxDimension: MAX_IMAGE_DIMENSION,
+      maxBytes: MAX_IMAGE_BYTES,
+      ...(png ? { type: "image/png" as const } : {}),
+    });
+    return { ok: true, error: "", path: out.path, type: out.type, name, bytes: out.size };
+  } catch {
+    // A picture this host cannot decode, or one too large to shrink any further: refused in the person's words.
+    return refusedShot(kind === undefined ? IMAGE_REFUSALS.type : IMAGE_REFUSALS.size);
+  }
+};
+
+/**
+ * The images of a message as the transcript draws them: each as a data: URL's type and bytes, in the order the entry
+ * stored them.
+ */
+const photosOf = (images: readonly { readonly type: string; readonly data: string }[]) =>
+  images.map(({ type, data }) => ({ type, data }));
+
 /** The speaker the agent's host put in front of a person's prompt: "[kim]\ncontent". */
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
 
@@ -712,17 +799,19 @@ const queuedOf = (
   item: WorkItemSummary | undefined,
   who: string,
 ): Result<"follow">["queued"] => [
-  ...(active?.queued ?? []).map(({ submissionId, text }) => ({
+  ...(active?.queued ?? []).map(({ submissionId, text, images }) => ({
     key: String(submissionId),
     author: who,
     mine: true,
     paragraphs: splitParagraphs(text),
+    photos: photosOf(images),
   })),
   ...(item?.waiting ?? []).map(({ author, text }, index) => ({
     key: `w${index + 1}`,
     author,
     mine: author !== "" && author === who,
     paragraphs: splitParagraphs(text),
+    photos: [],
   })),
 ];
 
@@ -811,6 +900,7 @@ const messagesOf = (
       detail,
       text: row.text,
       paragraphs,
+      photos: photosOf(row.images),
       author,
       mine: role === "user" && (author === "" || author === who),
       tools,
@@ -1045,6 +1135,7 @@ const decisionsOf = (
       const origin = proposalOrigin(proposal);
       return {
         key: `p-${proposal.id}`,
+        identity: `p-${proposal.id}`,
         kind: "start",
         title: planned(proposal),
         sub: `${proposal.title} · proposed from ${origin}. Nothing runs until you start it.`,
@@ -1060,6 +1151,7 @@ const decisionsOf = (
       workStage(item) === "review"
         ? {
             key: `i-${item.conversationId}`,
+            identity: `i-${item.conversationId}:${item.questionKey ?? JSON.stringify(item.summary ?? item.error ?? "")}`,
             kind: "review",
             title: `Review ${pullRequestOf(item)}`,
             sub: "The worker is finished and waits for your review.",
@@ -1069,6 +1161,7 @@ const decisionsOf = (
           }
         : {
             key: `i-${item.conversationId}`,
+            identity: `i-${item.conversationId}:${item.questionKey ?? JSON.stringify(item.summary ?? item.error ?? "")}`,
             kind: "answer",
             title: asked(item),
             sub: named(item),
@@ -1268,18 +1361,36 @@ const sources: Sources = {
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
   follow: ([id, token, username, attempt, deepLink, wanted]) =>
     follow(id, token, username, attempt, deepLink, wanted),
+  prepareShot: preparePicked,
   // Answers once the server acknowledges the prompt (command.result), as usePiSession's submitPrompt does.
-  submitPrompt: ([id, conversationId, content]) => {
+  submitPrompt: async ([id, conversationId, content, shots], _store, storage) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
-    if (content.trim().length === 0) {
-      dispatch(runtime, { type: "error", message: "A prompt must contain text" });
-      return ack(false, "A prompt must contain text");
-    }
-    if (content.length > MAX_PROMPT_CHARACTERS) {
-      const message = `A prompt cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`;
+    // What the caller reads back is the words of a refusal, which the composer shows where it stands.
+    const refuse = (message: string): Result<"submitPrompt"> => {
       dispatch(runtime, { type: "error", message });
       return ack(false, message);
+    };
+    if (content.trim().length === 0 && shots.length === 0)
+      return refuse("A message must contain text or an image");
+    if (content.length > MAX_PROMPT_CHARACTERS)
+      return refuse(`A prompt cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`);
+    if (shots.length > MAX_IMAGES_PER_MESSAGE) return refuse(IMAGE_REFUSALS.count);
+    const images: PromptImage[] = [];
+    let total = 0;
+    for (const shot of shots) {
+      const kind = imageType(shot.type);
+      if (kind === undefined) return refuse(IMAGE_REFUSALS.type);
+      let bytes: Uint8Array;
+      try {
+        bytes = new Uint8Array(await storage.fs.readFile(shot.path));
+      } catch {
+        return refuse("That image could not be read.");
+      }
+      if (bytes.length > MAX_IMAGE_BYTES) return refuse(IMAGE_REFUSALS.size);
+      total += bytes.length;
+      if (total > MAX_MESSAGE_IMAGE_BYTES) return refuse(IMAGE_REFUSALS.total);
+      images.push({ type: kind, data: toBase64(bytes) });
     }
     if (runtime.outbox.has("prompt.submit"))
       return ack(false, "A prompt submission is already pending");
@@ -1293,6 +1404,7 @@ const sources: Sources = {
           requestId: crypto.randomUUID(),
           conversationId,
           content,
+          ...(images.length === 0 ? {} : { images }),
         },
         accepted,
       );

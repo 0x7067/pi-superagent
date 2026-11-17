@@ -78,7 +78,7 @@ Slack message), the worker calls `work_item_ack` with one sentence naming the ch
 settings page's “Save changes” button to “Save”." The harness posts it once per message, where the message was
 written: on the issue or pull request, in the line comment's review thread, or in the Slack thread. A post that
 fails is retried in the background until it goes through; one still pending when the result is due is posted just
-before it. Bots, failing checks, failed runs and triage get none, and neither does the chat, where the main agent
+before it. Bots, failing checks and failed runs get none; rule admission supplies its own acknowledgement, and neither does the chat, where the main agent
 confirms a request itself. A quick question is answered directly instead: a turn that changes nothing and asks
 nothing posts the worker's outcome sentence as the answer, where the person wrote, and the item goes back to where it
 stood, a person's hold included, as DeepSeek's report with `reply_to_trigger_id`.
@@ -136,10 +136,16 @@ rewrite replaced. The rewritten head has the old head's tree, so it keeps that h
 attaches no new evidence unless the worker commits on top of it. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
 reviewer is recorded as uncredited.
 
-People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request itself
-once its checks pass and its worker did not call the change unproven. Its pull request closes the issue with the
-merge, and the issue gets the one reply saying so. The rule exists so a repository can be kept by the agent alone,
-as this one is; a merge GitHub refuses waits for a person.
+People merge by default. With `merge: auto` and `sandbox: linux`, the worker gets a delivery turn after the verified
+ready result reaches the person. It may then run `gh pr merge --auto --merge --match-head-commit <sha>` for its own
+ready PR only when it changes fewer than 200 lines and every approval required by the assignment, rules and repository
+instructions covers that head. A user-visible change also needs the approver those instructions name. Otherwise a
+person merges. Readiness is reported without waiting for approvals. The owner approved using the existing agent
+account; no separate merge token is needed. Production stays on `merge: person`.
+
+New input and every push withdraw auto-merge first, including a reviewer's credit rewrite. A failed withdrawal stops
+the push. The worker reassesses the new head before enabling it again. The ready result is delivered before any
+merge, so a close webhook cannot lose that result or cause an extra completion message.
 
 ### Threads
 
@@ -233,10 +239,9 @@ with the person and where they asked, so it outlasts follow-ups, restarts and th
 of the worker names it. Questions and new technical clues do not lift it: only the person who set it does, by a
 message the worker reads as lifting it (`work_item_hold` without a condition); the harness refuses anyone else's lift.
 While it stands, bot reviews are recorded but not delivered, a failing check waits silently in the item's queue and
-reaches the worker once the hold lifts, after the person's message, and the agent merges nothing under `merge: auto`:
-the verification waits, and once the last hold lifts it goes on to the merge, even when the lifting turn pushes
-nothing new, unless that turn finds the change unproven: then the pull request goes back to a draft. The merge is
-announced as its own result. In the chat, the main agent passes a request to wait on to the worker, and `work_items`
+reaches the worker once the hold lifts, after the person's message. Delivery turns wait too: a hold never enables
+auto-merge. When the last hold lifts, verification and delivery continue even when nothing new was pushed; a change
+the lifting turn finds unproven goes back to a draft. In the chat, the main agent passes a request to wait on to the worker, and `work_items`
 shows each hold. The web app's row says who asked to wait ("On hold for ada"), and the work item's detail line adds
 what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
 workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
@@ -266,12 +271,17 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
   the pull request's link, or with its answer when the comment only asked something. A teammate with write access
   who mentions the agent without being on the allow list is told once why nothing happened; anyone else gets
   nothing.
-- **From triage.** With `triage: true`, each new issue is assessed once by a conversation with no tools: could the
-  agent resolve it alone with one small pull request? A yes is recorded as a proposal with a one-sentence plan and
-  shown under "Needs you" in the web UI. Nothing starts and nothing is written on GitHub; a person starts one with
-  its Start button or by telling the main agent. With `triage: start` the team decided ahead: a yes starts the
-  work item at once, for an issue whose author may ask for work and for an issue the agent filed itself, and the
-  answer is posted on the issue. Anyone else's issue is still only proposed.
+- **From written rules.** With `triage: true` (or `propose`), the main conversation records judgments about
+  unaddressed GitHub issues, comments and Slack discussion. With `triage: start`, an accepted candidate starts work
+  when its author may ask for it; `dryRun: true` always observes. No enabled written rules means no proactive work.
+  The main agent reads the thread, assesses every enabled rule once and quotes three independent facts: this project,
+  intent to implement a concrete change, and a settled target. Active acceptance posts one specific acknowledgement
+  at the source and opens one work item with an English branch name. Observe, ignore and unavailable judgments post
+  nothing and create no worker or sandbox. The worker independently rechecks direction and small internal scope.
+  Unsettled design feedback and conflicting rules are ignored; failed evidence reads are recorded as unavailable.
+  `work_item_eval` lists judgments and loads source context; `work_item_eval_read` expands a message, supplied image
+  or bounded repository file; `work_item_eval_decide` records the main agent's judgment. Existing proposals remain
+  available for people to start.
 - **From Slack.** Mentioning the bot starts a work item, or continues the one that owns the thread; a mention that
   names an issue (`@bot take #12`) works that issue. Setup and the mapping of Slack users are under
   [Slack](#slack).
@@ -438,10 +448,14 @@ Put Cloudflare Access in front of the agent Worker:
    maxConcurrent: 1
    dryRun: true # record work items only; set false when you trust it
    sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
-   triage: false # true: assess new issues and list the ones the agent could take; start: also start them
-   merge: person # auto: the agent merges its own proven pull requests once their checks pass
+   triage: false # true/propose: observe written-rule judgments; start: execute accepted work
+   merge: person # auto: the Linux worker may enable head-matched auto-merge under the delivery policy
    rules:
-     - { label: agent-ok, action: work } # allowed users' comments trigger work without a mention
+     - id: internal-copy
+       instruction: Fix settled small internal copy defects in this repository.
+       action: work
+       enabled: true # false excludes the rule from assessment
+     - { label: agent-ok, action: work } # legacy written label condition
      - { label: no-agent, action: ignore } # never act on these
    ```
 
@@ -464,7 +478,7 @@ chat, as a link to a conversation the app does not have. A chat without a reposi
 `GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
 stored and are not listed. The session holds the main conversation and one conversation per work item, each with
-its transcript, and an Activity tab; subagents, triage and history search run in conversations their tasks own,
+its transcript, and an Activity tab; subagents and history search run in conversations their tasks own,
 reached from Activity. Nothing makes another conversation a person talks in. Chats an earlier version let a person
 start or fork are deleted, with what they own, when the session starts
 ([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks included; one that a conversation
@@ -479,6 +493,37 @@ The session's events carry what the app shows first: each work item says when it
 failed, so automatic feedback waits for a person), its `holds` (each person who asked to wait, with what lifts it)
 and when its pull request is `prReady` (the worker finished and the pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions
 waiting to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
+
+### A message with an image
+
+A person can attach an image to a message in the app: the platform's picker from the composer (the photo library on
+a phone, a file dialog on the web), a small preview with the control that takes it off, and then a `prompt.submit`
+that carries it. The command keeps its `content` (the words, bounded at 100,000 characters as before) and adds
+`images`: up to four `{type, data}` parts, `data` the image's bytes in base64. An image alone is a message:
+`content` may be empty then, and the text part the model receives is the speaker's name.
+
+The protocol takes three types, PNG, JPEG and WebP — what every provider accepts inline and what the app's picker
+offers. A message may carry 256 KB per image and 512 KB in all; the app downscales a larger picture to 1280 pixels
+on its longer side and re-encodes a type no provider takes (a phone's HEIC), and a file it cannot make fit is
+refused in the composer in plain words ("An image can be at most 256 KB."). The Worker checks the same bounds at
+`parseClientCommand` and refuses with the same sentence, so another client meets the same limit. `MAX_CLIENT_FRAME_CHARACTERS`
+grows by what the images take in base64, so the frame that carries a full message is still refused past its bound.
+
+The limits exist because an image is not stored on a file host: it is a part of the conversation's own entry, in
+the Durable Object's SQLite row, and travels in one WebSocket frame. 512 KB in base64 is about 700 KB — well under
+the storage's row limit with the longest text a message may hold — and keeps one frame small enough to send and
+write in a moment. There is no R2 bucket, no new Durable Object and no `wrangler.jsonc` change: the image lives
+where `EntryRecord.model` already keeps a person's message, as pi-ai's image content part.
+
+So it survives eviction and reload like the text does: `conversation.view`, a page of `conversation.entries` and a
+gap filled after a reconnect all carry it, and the app draws it from the entry it paged in. Its own address is one
+the app makes when it draws (`data:`), not a URL the Worker serves, so nothing bypasses the sign-in: an image is
+visible to whoever can open that conversation today, and a work item's Copy link (`/w/42`) names the conversation,
+not the image: whoever opens it meets Cloudflare Access or a device token first, and the app draws the picture only
+from the transcript it is then allowed to page in.
+
+The camera is not one of the app's pickers: Exact refuses `capture` on a file input, and taking a photo is a native
+camera module of its own, which this change does not add. The photo library and the file dialog are.
 
 ## Slack
 
@@ -502,15 +547,15 @@ thread a work item owns, count; other channel messages and direct messages are i
 thread from someone who may not ask reaches its worker as context only, and a reply from an allowed person in an
 ended item's thread resumes it.
 
-With `triage: true` in `.pi/superagent.yml`, a top-level channel message from an allowed, mapped person that
-mentions nobody and sits in no working thread is assessed like a new issue: a yes appears under Needs you in the
-web UI, with Start, and nothing is posted to Slack. Starting it opens a work item that owns that thread, and the
-thread gets the one reply when the result is ready.
+Written-rule admission also reads unowned Slack threads, including a short reply confirming an earlier proposal.
+The author must be mapped and allowed. `triage: true` records the judgment; `triage: start` and `dryRun: false`
+allow accepted work to start and post its acknowledgement in the source thread. Existing work items, including
+ended ones, receive their thread's discussion through their subscriptions instead of becoming duplicate candidates.
 
 Set the app's Events request URL to `https://<worker>/api/slack/events` (Cloudflare Access must let that path
 through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, `message.channels` and
 `message.groups`, and give the bot the scopes `app_mentions:read`, `channels:history`, `groups:history` and
-`chat:write`.
+`chat:write` and `files:read` (for screenshots used as admission evidence).
 
 ## Configuration
 

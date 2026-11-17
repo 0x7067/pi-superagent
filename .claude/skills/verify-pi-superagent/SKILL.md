@@ -93,6 +93,8 @@ pi-superagent-verify` and `pnpm exec wrangler delete pi-superagent-sandboxes-ver
 
 ## Features
 
+- [features/admission.md](features/admission.md): main-conversation written-rule judgments, observe mode and active admission.
+
 - [features/sandbox.md](features/sandbox.md): the Nimbus sandbox, in the sandbox Worker, runs node, git, Python, files and
   commits.
 - [features/subagents.md](features/subagents.md): the main agent spawns a background subagent and wakes on its result.
