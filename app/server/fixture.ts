@@ -45,8 +45,6 @@
 // people's prompts, the speaker named in front as the host writes it, and a message handed to the work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
-//   GET /test/forked/<conversationId>/<entryId>       200 only when the last conversation.fork names them; a fork answers
-//                                                     with conversation 3, as a new conversation does.
 // Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
 // conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
@@ -75,7 +73,6 @@ let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
 let lastPrompt: string | undefined;
 let lastOpened: number | undefined;
-let lastForked: string | undefined;
 const received = new Map<string, number>();
 let credentials = 0;
 // How many device tokens were minted since the reset: each answer is another token, so a test tells an old one from a new one.
@@ -516,25 +513,21 @@ const stored = (id: number): unknown =>
 const range = (from: number, to: number): unknown[] =>
   Array.from({ length: to - from + 1 }, (_, index) => stored(from + index));
 
-const conversationsOf = (id: string): { id: number; owner?: { conversationId: number } }[] =>
-  id === "s-multi"
-    ? [{ id: 1 }, { id: 2 }]
-    : id === "s-shot"
-      ? [1, 2, 3, 4, 5].map((conversation) => ({ id: conversation }))
-      : id === "s-work"
-        ? [1, 2, 3, 4, 5, 6, 7, 8].map((conversation) => ({ id: conversation }))
-        : id === "s-quiet" || id === "s-people"
-          ? [{ id: 1 }, { id: 2 }]
-          : id === "s-activity"
-            ? [
-                { id: 1 },
-                { id: 5 },
-                { id: 6, owner: { conversationId: 1 } },
-                { id: 7 },
-                { id: 8 },
-                { id: 9 },
-              ]
-            : [{ id: 1 }];
+/**
+ * The session's conversations as the Worker lists them: the main one, and the others each owned by a task of it. A
+ * session with the activity graph lists the conversations its tasks work in (5 to 9), as the Worker does.
+ */
+const conversationsOf = (id: string): { id: number; owner?: { conversationId: number } }[] => {
+  const ids =
+    id === "s-work" || id === "s-shot"
+      ? [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      : id === "s-activity"
+        ? [1, 5, 6, 7, 8, 9]
+        : ["s-multi", "s-quiet", "s-people"].includes(id)
+          ? [1, 2]
+          : [1];
+  return ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
+};
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
 const workItems = (phase: "first" | "later"): unknown[] => [
@@ -640,6 +633,17 @@ const quietItems = (): unknown[] => [
     conversationId: 2,
     issue: 20,
     title: "Bump deps",
+    repo: "acme/web",
+    status: "running",
+  },
+];
+
+/** s-multi: the work item whose conversation is the second one, asked for in the chat. */
+const multiItems = (): unknown[] => [
+  {
+    id: "c1",
+    conversationId: 2,
+    title: "Answer the second question",
     repo: "acme/web",
     status: "running",
   },
@@ -821,6 +825,7 @@ const connect = (socket: Socket): void => {
       ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
         ? { workItems: quietItems() }
         : {}),
+      ...(socket.data.id === "s-multi" ? { workItems: multiItems() } : {}),
       ...(socket.data.id === "s-activity"
         ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
         : {}),
@@ -897,15 +902,6 @@ const handle = (socket: Socket, raw: string): void => {
       view: view(socket, command.conversationId),
     });
     send(socket, { ...result, ok: true });
-  } else if (command.type === "conversation.fork") {
-    lastForked = `${command.conversationId}/${command.entryId}`;
-    const id = 3;
-    send(socket, {
-      type: "conversation.created",
-      conversation: { id, parent: { conversationId: command.conversationId, at: command.entryId } },
-    });
-    send(socket, { type: "conversation.view", conversationId: id, view: view(socket, id) });
-    send(socket, { ...result, ok: true, conversationId: id });
   } else if (command.type === "prompt.submit") {
     if (command.content === "fail") {
       send(socket, {
@@ -963,7 +959,6 @@ const server = Bun.serve<Data>({
               received.clear();
               lastPrompt = undefined;
               lastOpened = undefined;
-              lastForked = undefined;
               connections.clear();
               credentials = 0;
               minted = 0;
@@ -1045,11 +1040,6 @@ const server = Bun.serve<Data>({
     const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);
     if (opened !== null && request.method === "GET") {
       const holds = lastOpened === Number(opened[1]);
-      return json({ holds }, holds ? 200 : 409);
-    }
-    const forked = /^\/test\/forked\/(\d+\/\d+)$/.exec(url.pathname);
-    if (forked !== null && request.method === "GET") {
-      const holds = lastForked === forked[1];
       return json({ holds }, holds ? 200 : 409);
     }
     const count = /^\/test\/received\/([^/]+)\/(\d+)$/.exec(url.pathname);

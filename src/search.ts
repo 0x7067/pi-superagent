@@ -4,6 +4,7 @@ import { obj, str } from "@earendil-works/pi-schema";
 import {
   AssistantEntry,
   configure,
+  ROOT_CONVERSATION_ID,
   type ConversationId,
   type Cursor,
   defineExtension,
@@ -72,9 +73,9 @@ function match(entry: EntryRecord, term: string): ConversationMatch | undefined 
 }
 
 /**
- * Case-insensitive substring search over ordinary turns in ownerless conversations. Owned conversations (subagents)
- * and every turn that invokes history search are skipped, so search questions and answers derived from earlier searches never
- * become evidence. Each page is read in its own commit so a scan never holds the Session's commit line for long.
+ * Case-insensitive substring search over the ordinary turns of the main conversation, where people talk to the agent.
+ * Every turn that invokes history search is skipped, so search questions and answers derived from earlier searches
+ * never become evidence. Each page is read in its own commit so a scan never holds the Session's commit line for long.
  */
 export async function searchConversations(
   api: Pick<ToolExecutionApi, "commit">,
@@ -94,44 +95,31 @@ export async function searchConversations(
     }
     return false;
   };
-  let conversationCursor: Cursor | undefined;
+  let turn: EntryRecord[] = [];
+  let entryCursor: Cursor | undefined;
   do {
-    const conversations = await api.commit(
-      (tx) => tx.scanConversations({}, PAGE_SIZE, conversationCursor),
+    const entries = await api.commit(
+      (tx) => tx.scanEntries({ conversationId: ROOT_CONVERSATION_ID }, PAGE_SIZE, entryCursor),
       context,
     );
-    for (const conversation of conversations.items) {
-      if (conversation.owner !== undefined) continue;
-      let turn: EntryRecord[] = [];
-      let entryCursor: Cursor | undefined;
-      do {
-        const entries = await api.commit(
-          (tx) => tx.scanEntries({ conversationId: conversation.id }, PAGE_SIZE, entryCursor),
-          context,
-        );
-        for (const entry of entries.items) {
-          // A fork's scan includes its inherited history; count each entry once, in the conversation that wrote it.
-          if (entry.conversationId !== conversation.id) continue;
-          // Entries are newest-first. Reaching the user entry completes one whole turn.
-          turn.push(entry);
-          if (UserEntry.is(entry)) {
-            if (appendTurn(turn)) return { matches, truncated: true };
-            turn = [];
-          }
-        }
-        entryCursor = entries.next;
-      } while (entryCursor !== undefined);
-      if (appendTurn(turn)) return { matches, truncated: true };
+    for (const entry of entries.items) {
+      // Entries are newest-first. Reaching the user entry completes one whole turn.
+      turn.push(entry);
+      if (UserEntry.is(entry)) {
+        if (appendTurn(turn)) return { matches, truncated: true };
+        turn = [];
+      }
     }
-    conversationCursor = conversations.next;
-  } while (conversationCursor !== undefined);
+    entryCursor = entries.next;
+  } while (entryCursor !== undefined);
+  if (appendTurn(turn)) return { matches, truncated: true };
   return { matches, truncated: false };
 }
 
 export const searchConversationsTool: ToolRegistration = {
   name: SEARCH_CONVERSATIONS_TOOL_NAME,
   description:
-    "Find user and assistant messages containing a term in ordinary top-level conversation turns. " +
+    "Find user and assistant messages containing a term in the main conversation's ordinary turns. " +
     `Case-insensitive substring match; returns at most ${MAX_MATCHES} matches with snippets.`,
   parameters: obj({
     term: str({ description: "Word or phrase to find, for example postgres" }),

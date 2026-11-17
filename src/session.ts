@@ -8,7 +8,6 @@ import {
   type ConversationRecord,
   type ConversationView,
   type Cursor,
-  defineDocFamily,
   type EntryId,
   Harness,
   type TaskGraph,
@@ -57,6 +56,7 @@ import { issueNimbusToken } from "@nimbus-sh/sdk/token";
 import { NIMBUS_SUBJECT, NIMBUS_TENANT } from "./sandbox/nimbus.ts";
 import {
   InvalidClientCommand,
+  inSession,
   MAX_CLIENT_FRAME_CHARACTERS,
   type ActivityGraph,
   parseClientCommand,
@@ -89,33 +89,6 @@ const reportError = (
 /** While work can run, the alarm stays this far ahead, so an evicted instance is woken to resume it. */
 const HEARTBEAT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
-
-type ConversationCommandReceipt =
-  | {
-      command: "conversation.create";
-      conversationId: ConversationId;
-    }
-  | {
-      command: "conversation.fork";
-      conversationId: ConversationId;
-      parentConversationId: ConversationId;
-      entryId: EntryId;
-    };
-
-const ConversationCommandReceipts = defineDocFamily<
-  {
-    receipt?: ConversationCommandReceipt;
-  },
-  null
->({
-  family: true,
-  kind: "app.conversation-command-receipt",
-  version: 1,
-  scope: "session",
-  initial: () => ({}),
-  // Written once per request ID, so there is no delta history to bound.
-  checkpointWhen: () => false,
-});
 
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
@@ -202,14 +175,6 @@ const attributedPrompt = (username: string, content: string): string => `[${user
 
 const conversationSummary = (conversation: ConversationRecord): ConversationSummary => ({
   id: conversation.id,
-  ...(conversation.parent === undefined
-    ? {}
-    : {
-        parent: {
-          conversationId: conversation.parent.conversationId,
-          at: conversation.parent.at,
-        },
-      }),
   ...(conversation.owner === undefined
     ? {}
     : { owner: { conversationId: conversation.owner.conversationId } }),
@@ -840,80 +805,13 @@ export class Session extends DurableObject<Env> {
         });
         return;
       }
-      case "conversation.create": {
-        const conversationId = await this.#harness.commit(async (tx) => {
-          const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
-          const existing = doc.receipt;
-          if (existing !== undefined) {
-            if (existing.command !== command.type) {
-              throw new Error(
-                `Request ${command.requestId} was already used for ${existing.command}`,
-              );
-            }
-            return existing.conversationId;
-          }
-          const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
-          doc.receipt = {
-            command: command.type,
-            conversationId: conversation.id,
-          };
-          return conversation.id;
-        }, BACKGROUND_CONTEXT);
-        await this.#watchConversation(socket, conversationId);
-        await this.#broadcastSessionSnapshot();
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          conversationId,
-        });
-        return;
-      }
-      case "conversation.fork": {
-        const parentConversationId = command.conversationId as ConversationId;
-        const entryId = command.entryId as EntryId;
-        const conversationId = await this.#harness.commit(async (tx) => {
-          const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
-          const existing = doc.receipt;
-          if (existing !== undefined) {
-            if (
-              existing.command !== command.type ||
-              existing.parentConversationId !== parentConversationId ||
-              existing.entryId !== entryId
-            ) {
-              throw new Error(`Request ${command.requestId} was already used for another command`);
-            }
-            return existing.conversationId;
-          }
-          const fork = await tx.forkConversation(parentConversationId, entryId, {
-            ownership: { kind: "ownerless" },
-          });
-          doc.receipt = {
-            command: command.type,
-            conversationId: fork.id,
-            parentConversationId,
-            entryId,
-          };
-          return fork.id;
-        }, BACKGROUND_CONTEXT);
-        await this.#watchConversation(socket, conversationId);
-        await this.#broadcastSessionSnapshot();
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          conversationId,
-        });
-        return;
-      }
       case "prompt.submit": {
         this.#setTyping(socket, false);
-        await this.#listPrompt(command.content);
+        // Refused before the session list hears of it: a prompt to a chat the session does not hold names nothing.
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
+        await this.#listPrompt(command.content);
         // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
         // still woken. An early alarm is harmless; a missing one strands the turn.
         await this.#arm({ ...this.#harness.wake(), active: true });
@@ -955,8 +853,17 @@ export class Session extends DurableObject<Env> {
     }
   }
 
+  /** One of the session's conversations (see `inSession`), or undefined for any other id. */
+  async #sessionConversation(id: ConversationId): Promise<Conversation | undefined> {
+    const record = await this.#harness.commit((tx) => tx.conversation(id), BACKGROUND_CONTEXT);
+    return record !== undefined && inSession(record)
+      ? await this.#harness.conversation(id, BACKGROUND_CONTEXT)
+      : undefined;
+  }
+
+  /** One of the session's conversations; any other id is refused, as one that does not exist. */
   async #requireConversation(id: ConversationId): Promise<Conversation> {
-    const conversation = await this.#harness.conversation(id, BACKGROUND_CONTEXT);
+    const conversation = await this.#sessionConversation(id);
     if (conversation === undefined) throw new Error(`Conversation ${id} does not exist`);
     return conversation;
   }
@@ -1018,7 +925,7 @@ export class Session extends DurableObject<Env> {
       let cursor: Cursor | undefined;
       do {
         const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        conversations.push(...page.items.map(conversationSummary));
+        conversations.push(...page.items.filter(inSession).map(conversationSummary));
         cursor = page.next;
       } while (cursor !== undefined);
       return conversations;
@@ -1067,13 +974,15 @@ export class Session extends DurableObject<Env> {
   async #restoreViews(): Promise<void> {
     for (const socket of this.#connections()) {
       const watching = connectionState(socket)?.watching;
-      if (watching !== undefined) {
-        await this.#watchConversation(
-          socket,
-          watching.conversationId as ConversationId,
-          watching.typing,
-        );
+      if (watching === undefined) continue;
+      const conversationId = watching.conversationId as ConversationId;
+      // A tab left on a chat an older version made, which the session no longer holds: that socket alone closes, as
+      // on a restart, so the tab reconnects to what the session lists, and the session starts for everyone else.
+      if ((await this.#sessionConversation(conversationId)) === undefined) {
+        socket.close(1012, "The conversation is no longer part of this session");
+        continue;
       }
+      await this.#watchConversation(socket, conversationId, watching.typing);
     }
   }
 
