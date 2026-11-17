@@ -6199,6 +6199,43 @@ describe("a message a worker hands back, and a thread it detaches", () => {
     }
   });
 
+  it("briefs a new handed-back worker fully when a later thread message arrived before it started", async () => {
+    const cloning = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let opened: Awaited<ReturnType<typeof open>> | undefined;
+    const campaign = handBack(
+      (text) =>
+        text.startsWith("[work item")
+          ? call("work_item_start", { handback: "h1", title: "Dark mode" })
+          : say("Noted."),
+      async (active, w) => {
+        opened = active;
+        const run = w.sandboxes.run;
+        w.sandboxes.run = async (command) => {
+          if (command.command.startsWith("git clone ") && w.git.repos.size > 0) {
+            cloning.resolve();
+            await release.promise;
+          }
+          return run(command);
+        };
+      },
+    );
+    await cloning.promise;
+    await opened!.dispatch(trigger({ commentId: 102, body: "Thanks!" }));
+    release.resolve();
+    const { harness, prompts } = await campaign;
+    try {
+      await settle(harness, "c1");
+      expect(
+        prompts.find((prompt) => prompt.includes('Work item "Dark mode", requested by alice')),
+      ).toContain("You are pi-superagent, working unattended on GitHub repository acme/widgets.");
+      expect(await item(harness, "c1")).toMatchObject({ status: "done" });
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
   it("passes a handed-back message to another item, resuming it, and never back to the item that handed it back", async () => {
     const tries = [
       call("work_item_start", { handback: "h1", issue: 7 }),
