@@ -65,7 +65,7 @@ export type Job = {
   /** Feedback nobody typed for the agent: a failing check or an automated reviewer. Counted in rounds. */
   auto?: boolean;
   /** The comment whose answer this request owes, when it has no comment of its own. */
-  replyTo?: number;
+  replyTo?: number | string;
   /** The pull request a review asked on: an answer goes there, and a fix needs no answer. */
   replyOn?: number;
   /** The Slack thread that asked: the answer is posted there instead of on GitHub. */
@@ -1030,7 +1030,29 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         try {
           const { github } = need();
           const pull = await github.pullRequest(number);
-          if (pull === null || pull.state === "closed" || pull.state === "merged") return ready();
+          if (pull === null || pull.state === "closed") return ready();
+          const mergedByAgent = (mergedSha: string) =>
+            runtime.commit(async (tx) => {
+              const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+              // Kept so a workflow that fails on this commit finds the work it came from.
+              if (current !== undefined) current.mergedSha = mergedSha;
+              return {
+                status: "running",
+                checkpoint: {
+                  phase: "reply",
+                  job,
+                  status: "done",
+                  message: `✅ Merged: ${item.prUrl}\n\n${summary}`,
+                  summary,
+                },
+              };
+            }, context);
+          if (pull.state === "merged") {
+            // A stop between GitHub's merge and its record here returns to this phase: the merge is read again, not
+            // repeated, so its commit is still recorded and its answer still given.
+            if (item.merge !== "auto" || item.mergedSha !== undefined) return ready();
+            return mergedByAgent(await github.merge(number, pull.head));
+          }
           const now = runtime.now();
           const failing = pull.checks.filter((check) => FAILED_CHECKS.has(check.result));
           const running = pull.checks.filter((check) => PENDING_CHECKS.has(check.result));
@@ -1067,7 +1089,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // The team's rule lets the agent merge what it proved: green checks and the worker's own verdict.
             let mergedSha: string;
             try {
-              mergedSha = await github.merge(number);
+              mergedSha = await github.merge(number, pull.head);
             } catch (error) {
               return answer(
                 "needs-human",
@@ -1075,21 +1097,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 true,
               );
             }
-            return runtime.commit(async (tx) => {
-              const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
-              // Kept so a workflow that fails on this commit finds the work it came from.
-              if (current !== undefined) current.mergedSha = mergedSha;
-              return {
-                status: "running",
-                checkpoint: {
-                  phase: "reply",
-                  job,
-                  status: "done",
-                  message: `✅ Merged: ${item.prUrl}\n\n${summary}`,
-                  summary,
-                },
-              };
-            }, context);
+            return mergedByAgent(mergedSha);
           }
           const names = failing.map((check) => check.name).join(", ");
           await runtime.commit(async (tx) => {
@@ -1109,7 +1117,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               };
             }
             current.autoRounds = rounds + 1;
-            const owed = job.commentId ?? job.replyTo;
+            // An issue triage started has no comment that asked: its answer stays known by the request itself.
+            const owed =
+              job.commentId ??
+              job.replyTo ??
+              (job.grant?.allowedBy === "rule" && job.run === undefined ? jobKey(job) : undefined);
             // Ahead of anything else waiting: the failure belongs to the request just worked on, and owes its answer.
             current.pending.unshift({
               id: `checks-${jobKey(job)}-${rounds + 1}`,
@@ -1217,7 +1229,18 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const current = state.items[keyOf(task.input)];
           if (current === undefined || current.status === "closed") {
             await promote(tx, state);
-            return done;
+            // The agent's own merge closed the item before this answer: the main conversation still hears of it,
+            // which is the one place a request from the chat is answered.
+            if (current?.mergedSha === undefined || reply.status !== "done") return done;
+            if (reply.summary !== undefined) current.summary = reply.summary;
+            return {
+              status: "running",
+              checkpoint: {
+                phase: "report",
+                key: jobKey(reply.job),
+                report: `[work item ${itemName(current)} "${current.title}"] is merged: ${current.prUrl ?? "no pull request"}`,
+              },
+            };
           }
           if (reply.held === true) {
             current.held = true;
@@ -1307,8 +1330,13 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   context,
                 )
               ).wait(context);
+        // An issue closed while it was assessed asks for nothing any more: its close found no work item to end.
+        const gone =
+          !("channel" in input) &&
+          settled?.status === "done" &&
+          (await need().github.issue(input.issue))?.closed === true;
         await runtime.commit(async (tx) => {
-          if (settled?.status !== "done" || settled.type !== "input") return done;
+          if (gone || settled?.status !== "done" || settled.type !== "input") return done;
           const answer = await tx.entry(AssistantEntry, settled.answer);
           const plan = proposedPlan(textOf(answer?.model?.[0] as AssistantMessage | undefined));
           const state = await tx.doc(WorkItems);

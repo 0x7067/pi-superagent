@@ -179,7 +179,9 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
     ) {
       return { kind: "ignored", reason: "malformed workflow_run" };
     }
-    if (field(payload, "workflow_run", "event") !== "push") {
+    // A push, or a workflow chained to one: a deploy that starts when CI completes reports `workflow_run` here.
+    const cause = field(payload, "workflow_run", "event");
+    if (cause !== "push" && cause !== "workflow_run") {
       return { kind: "ignored", reason: "workflow_run not for a push" };
     }
     if (field(payload, "workflow_run", "conclusion") !== "failure") {
