@@ -422,6 +422,20 @@ test "a link naming a conversation the client does not accept opens the main one
   expect state live.active == 1
   expect text "text-2-0" == "Hello agent"
 
+// A link to a chat an older version made, which the session no longer lists, is an old bookmark: it lands on the main chat.
+test "a link naming a conversation the session does not list opens the main one and shows its location"
+  at "/chat/9"
+  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  expect state live.active == 1
+  expect state routed == "1"
+  expect state live.error == ""
+  expect text "text-2-0" == "Hello agent"
+
 test "a link naming conversation 0 opens the main one and shows its location"
   at "/chat/0"
   request POST "/test/mode" {"reset": true, "scenario": "s-multi"}

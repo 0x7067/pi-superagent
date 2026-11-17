@@ -931,6 +931,61 @@ describe("chat application", () => {
     bob.socket.close(1000, "test complete");
   });
 
+  it("starts with a socket left on a chat the session no longer holds, and closes that socket alone", async () => {
+    const sessionId = uniqueName("restore-ownerless-watch");
+    // A chat an older version let a person start, which a tab still had open across the deploy.
+    const leftover = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      await harness.root(BACKGROUND_CONTEXT);
+      const conversation = await harness.createConversation(
+        { ownership: { kind: "ownerless" } },
+        BACKGROUND_CONTEXT,
+      );
+      return conversation.id;
+    });
+    const open = async (name: string) => {
+      const response = await fetchSession(
+        sessionId,
+        sessionSocketUrl(sessionId, name, `restore-${name.toLowerCase()}`),
+        { headers: { Upgrade: "websocket" } },
+      );
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      const closed = new Promise<number>((resolve) =>
+        socket.addEventListener("close", ({ code }) => resolve(code)),
+      );
+      socket.accept();
+      await messages.skipConnectFrames();
+      return { socket, messages, closed };
+    };
+    const alice = await open("Alice");
+    const bob = await open("Bob");
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    await runInDurableObject(stub, (_instance, state) => {
+      for (const socket of state.getWebSockets()) {
+        const attached = socket.deserializeAttachment() as { username: string };
+        if (attached.username === "Alice") {
+          socket.serializeAttachment({
+            username: "Alice",
+            watching: { conversationId: leftover, typing: false },
+          });
+        }
+      }
+    });
+    await evictDurableObject(stub);
+
+    // The session starts: Bob's command is answered, and Alice's socket is closed so her tab reconnects.
+    bob.socket.send(
+      JSON.stringify({ type: "conversation.open", requestId: "wake-restore", conversationId: 1 }),
+    );
+    await expect(
+      bob.messages.nextMatching<{ type: string; requestId?: string; ok?: boolean }>(
+        ({ type, requestId }) => type === "command.result" && requestId === "wake-restore",
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    expect(await alice.closed).toBe(1012);
+    bob.socket.close(1000, "test complete");
+  });
+
   it("closes the WebSocket after a malformed command frame", async () => {
     const response = await fetchSession(
       "malformed-frame",

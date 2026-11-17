@@ -78,27 +78,37 @@ const newest = (
 ).page.items[0];
 const start = newest === undefined ? undefined : newest.id + 1;
 let printed = 0;
+// Where the previous prompt's own message stands, so each prompt finds its own after it.
+let from = 0;
 for (const prompt of prompts) {
   await command({ type: "prompt.submit", conversationId, content: prompt });
-  // Done when the main agent has answered a subagent's final report, or answered directly without spawning.
+  // The session stores the prompt under the run's name; a busy conversation queues it behind a turn already running.
+  const own = lines([{ model: [{ role: "user", content: `[verify]\n${prompt}` }] }])[0];
+  // Done when the main agent has answered a subagent's final report, or answered directly without spawning, after this
+  // prompt's own message: a turn that ran before it is someone else's.
   for (;;) {
     if (Date.now() > deadline) throw new Error("timed out waiting for the main agent");
     await new Promise((resolve) => setTimeout(resolve, 4000));
     const transcript = lines(await entries(conversationId, start));
     for (const line of transcript.slice(printed)) console.log(`[main] ${line}`);
     printed = transcript.length;
-    const last = transcript.at(-1) ?? "";
-    const spawned = transcript.some((line) => line.includes("<call subagent_spawn"));
-    const reports = transcript.filter((line) =>
+    const at = transcript.indexOf(own, from);
+    if (at === -1) continue;
+    const turn = transcript.slice(at);
+    const last = turn.at(-1) ?? "";
+    const spawned = turn.some((line) => line.includes("<call subagent_spawn"));
+    const reports = turn.filter((line) =>
       /^user: \[\w+ \[subagent|^user: \[subagent .*\] (done|failed)/.test(line),
     ).length;
-    const spawns = transcript.filter((line) => line.includes("<call subagent_spawn")).length;
+    const spawns = turn.filter((line) => line.includes("<call subagent_spawn")).length;
     if (
       last.startsWith("assistant: ") &&
       !last.includes("<call ") &&
       (!spawned || reports >= spawns)
-    )
+    ) {
+      from = at + 1;
       break;
+    }
   }
 }
 for (const child of children) {

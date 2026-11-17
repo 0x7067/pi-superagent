@@ -1277,6 +1277,13 @@ const sources: Sources = {
     if (runtime === undefined) return ack(false, "The session is not connected");
     // An id the server would refuse by closing the socket is never sent: the main conversation stays open and the view names it.
     if (conversationId === undefined) return ack(false, BAD_LINK);
+    // Nor one the session does not list, such as a chat an older version made: an old bookmark lands on the main one.
+    if (
+      runtime.conversationOpened &&
+      !runtime.state.conversations.some(({ id: listed }) => listed === conversationId)
+    ) {
+      return ack(false, BAD_LINK);
+    }
     runtime.selectedConversation = conversationId;
     dispatch(runtime, { type: "select", conversationId });
     const sent = sendFrame(runtime, {

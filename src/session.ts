@@ -841,13 +841,17 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  /** One of the session's conversations (see `inSession`); any other id is refused, as one that does not exist. */
-  async #requireConversation(id: ConversationId): Promise<Conversation> {
+  /** One of the session's conversations (see `inSession`), or undefined for any other id. */
+  async #sessionConversation(id: ConversationId): Promise<Conversation | undefined> {
     const record = await this.#harness.commit((tx) => tx.conversation(id), BACKGROUND_CONTEXT);
-    const conversation =
-      record !== undefined && inSession(record)
-        ? await this.#harness.conversation(id, BACKGROUND_CONTEXT)
-        : undefined;
+    return record !== undefined && inSession(record)
+      ? await this.#harness.conversation(id, BACKGROUND_CONTEXT)
+      : undefined;
+  }
+
+  /** One of the session's conversations; any other id is refused, as one that does not exist. */
+  async #requireConversation(id: ConversationId): Promise<Conversation> {
+    const conversation = await this.#sessionConversation(id);
     if (conversation === undefined) throw new Error(`Conversation ${id} does not exist`);
     return conversation;
   }
@@ -951,13 +955,15 @@ export class Session extends DurableObject<Env> {
   async #restoreViews(): Promise<void> {
     for (const socket of this.#connections()) {
       const watching = connectionState(socket)?.watching;
-      if (watching !== undefined) {
-        await this.#watchConversation(
-          socket,
-          watching.conversationId as ConversationId,
-          watching.typing,
-        );
+      if (watching === undefined) continue;
+      const conversationId = watching.conversationId as ConversationId;
+      // A tab left on a chat an older version made, which the session no longer holds: that socket alone closes, as
+      // on a restart, so the tab reconnects to what the session lists, and the session starts for everyone else.
+      if ((await this.#sessionConversation(conversationId)) === undefined) {
+        socket.close(1012, "The conversation is no longer part of this session");
+        continue;
       }
+      await this.#watchConversation(socket, conversationId, watching.typing);
     }
   }
 
