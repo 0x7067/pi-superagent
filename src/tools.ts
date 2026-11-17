@@ -258,3 +258,31 @@ export const scheduleTool: ToolRegistration = {
     return scheduleResult(persisted, now);
   },
 };
+
+export const DEPLOYED_VERSION_TOOL_NAME = "deployed_version";
+
+/**
+ * Reports the commit the deployed Worker runs: the same tag `/api/sessions` answers with. A build deployed another way
+ * has none, and the tool says so rather than inventing one.
+ */
+export function deployedVersionTool(version: string) {
+  return {
+    name: DEPLOYED_VERSION_TOOL_NAME,
+    description:
+      "Report the commit of the deployed Worker that is running this conversation. Use when someone asks which version is deployed.",
+    parameters: obj({}),
+    replay: "safe",
+    execute: async () => ({
+      output: [
+        {
+          type: "text" as const,
+          text:
+            version === ""
+              ? "The deployed Worker reports no commit: it was deployed without a version tag."
+              : `The deployed Worker runs commit ${version}.`,
+        },
+      ],
+      details: { commit: version },
+    }),
+  } satisfies ToolRegistration;
+}

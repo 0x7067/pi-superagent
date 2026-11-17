@@ -175,6 +175,26 @@ describe("slackClient", () => {
     });
   });
 
+  it("posts a Markdown link as Slack's own link markup", async () => {
+    const bodies: unknown[] = [];
+    const client = slackClient({
+      token: "xoxb-1",
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return reply({ ok: true, ts: "11.2" });
+      },
+    });
+    await client.postMessage({
+      channel: "C1",
+      threadTs: "10.5",
+      text: "✅ [PR #12](https://github.com/acme/widgets/pull/12): The README says Hello. See `[x](y)`.",
+      key: "k1",
+    });
+    expect(bodies[0]).toMatchObject({
+      text: "✅ <https://github.com/acme/widgets/pull/12|PR #12>: The README says Hello. See `[x](y)`.",
+    });
+  });
+
   it("throws the Slack error when the answer is ok false", async () => {
     const client = slackClient({
       token: "xoxb-1",
@@ -298,5 +318,39 @@ describe("slack.users in superagent.yml", () => {
     const config = parseConfig(base);
     expect(config.slack).toBeUndefined();
     expect(slackLogin(config, "U1")).toBeUndefined();
+  });
+});
+
+describe("private Slack admission screenshots", () => {
+  it("authenticates Slack files and drops credentials on a public redirect", async () => {
+    const seen: Array<{ url: string; authorization: string | null }> = [];
+    const client = slackClient({
+      token: "private-slack-test",
+      fetch: async (input, init) => {
+        const url = String(input);
+        seen.push({ url, authorization: new Headers(init?.headers).get("Authorization") });
+        return seen.length === 1
+          ? new Response(null, {
+              status: 302,
+              headers: { location: "https://cdn.example.com/screenshot.png" },
+            })
+          : new Response(new Uint8Array([137, 80, 78, 71]), {
+              headers: { "content-type": "image/png" },
+            });
+      },
+    });
+    expect(
+      await client.readImage("https://files.slack.com/files-pri/T1-F1/screenshot.png"),
+    ).toEqual({ type: "image", data: "iVBORw==", mimeType: "image/png" });
+    expect(seen).toEqual([
+      {
+        url: "https://files.slack.com/files-pri/T1-F1/screenshot.png",
+        authorization: "Bearer private-slack-test",
+      },
+      { url: "https://cdn.example.com/screenshot.png", authorization: null },
+    ]);
+    await expect(client.readImage("https://example.com/private.png")).rejects.toThrow(
+      "files.slack.com",
+    );
   });
 });

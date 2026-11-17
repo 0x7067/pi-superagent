@@ -26,9 +26,15 @@ importers:
       '@nimbus-sh/config':
         specifier: 0.3.3
         version: 0.3.3
+      '@nimbus-sh/core':
+        specifier: 0.28.0
+        version: 0.28.0
       '@nimbus-sh/sdk':
         specifier: 0.22.0
         version: 0.22.0(@nimbus-sh/core@0.28.0)(@nimbus-sh/worker@0.26.0)
+      '@nimbus-sh/worker':
+        specifier: 0.26.0
+        version: 0.26.0
       '@platformatic/vfs':
         specifier: ^0.5.0
         version: 0.5.0
@@ -45,6 +51,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 5.20261109.1
         version: 5.20261109.1
+      '@nimbus-sh/cli':
+        specifier: 0.2.13
+        version: 0.2.13(@nimbus-sh/core@0.28.0)
       '@oxlint/plugins':
         specifier: 1.93.0
         version: 1.93.0
@@ -54,6 +63,9 @@ importers:
       oxlint:
         specifier: 1.93.0
         version: 1.93.0
+      portless:
+        specifier: 0.17.0
+        version: 0.17.0
       shx:
         specifier: 0.4.0
         version: 0.4.0
@@ -683,6 +695,11 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
+
+  '@nimbus-sh/cli@0.2.13':
+    resolution: {integrity: sha512-Kf7pPnD1Axam16tAuD4l+qR7WNyUNovc0T3NMNq8HdRTaYHDNJTkwk8hSItJt/Sz3AK9xXacqogFheu+NJhHlg==}
+    engines: {node: '>=20.10.0'}
+    hasBin: true
 
   '@nimbus-sh/config@0.3.3':
     resolution: {integrity: sha512-C2XGnUHBtoL+lUn4VUCqJPpvmmrXQ/wJF6alYdCFaTk4LysYeoFyZNMkpykJiysBGWpnWU3lQs7x1dKML2U6rQ==}
@@ -2091,6 +2108,12 @@ packages:
   pip-requirements-js@1.0.3:
     resolution: {integrity: sha512-1O9Bx0mPOZht3tW4LuxOA46qkD8A1AGymWXz3UwIMqGQgiTiOaFptsCf+9IE67qcbBrg8KHG6l8ePF7CoFRW/A==}
 
+  portless@0.17.0:
+    resolution: {integrity: sha512-UJdy5sGmNSwi8ETvVniUTqULJht16qvBR9rvsFqsVekEyabMH2xJ5mwIEYBmSSHVCUmQvAmaYAhBcCs8PA7IBA==}
+    engines: {node: '>=24'}
+    os: [darwin, linux, win32]
+    hasBin: true
+
   possible-typed-array-names@1.1.0:
     resolution: {integrity: sha512-/+5VFTchJDoVj3bhoqi6UeymcD00DAwb1nJwamzPvHEszJ4FpF6SNNbUbOS8yI56qHzdV8eK0qEfOSiodkTdxg==}
     engines: {node: '>= 0.4'}
@@ -3137,6 +3160,16 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  '@nimbus-sh/cli@0.2.13(@nimbus-sh/core@0.28.0)':
+    dependencies:
+      '@nimbus-sh/config': 0.3.3
+      '@nimbus-sh/sdk': 0.22.0(@nimbus-sh/core@0.28.0)(@nimbus-sh/worker@0.26.0)
+      '@nimbus-sh/worker': 0.26.0
+    transitivePeerDependencies:
+      - '@nimbus-sh/core'
+      - bufferutil
+      - utf-8-validate
 
   '@nimbus-sh/config@0.3.3': {}
 
@@ -4316,6 +4349,8 @@ snapshots:
   pip-requirements-js@1.0.3:
     dependencies:
       ohm-js: 17.5.0
+
+  portless@0.17.0: {}
 
   possible-typed-array-names@1.1.0: {}
 

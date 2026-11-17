@@ -19,7 +19,6 @@ const entry = (id: number, fields: Partial<TranscriptEntry> = {}): TranscriptEnt
   kind: "pi.user",
   role: "user",
   text: `text ${id}`,
-  canFork: false,
   ...fields,
 });
 const request = (id: number, text: string, ...callIds: string[]): TranscriptEntry =>
@@ -155,6 +154,24 @@ describe("correlating results with their requests", () => {
 });
 
 describe("transcript rows", () => {
+  it("carries the images a message holds, and groups a run of tool calls with their own", () => {
+    const chart = { type: "image/png", data: "iVBORw0KGgo=" };
+    const rows = transcriptRows(
+      [
+        entry(2, { text: "What is this?", images: [chart] }),
+        entry(3, { text: "", images: [chart] }),
+        request(4, "", "a"),
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows[0]).toMatchObject({ images: [chart], paragraphs: ["What is this?"] });
+    // A message of images alone has no words, and is still not a tool request.
+    expect(rows[1]).toMatchObject({ images: [chart], paragraphs: [""], detail: "" });
+    expect(rows[2]).toMatchObject({ images: [], detail: "Tool request" });
+  });
+
   it("shows a request's text, then its executions with the results folded in", () => {
     const rows = transcriptRows(
       [
@@ -203,6 +220,75 @@ describe("transcript rows", () => {
       nested: "",
       diagnostics: [{ severity: "Warn", message: "Output truncated" }],
     });
+  });
+
+  it("draws consecutive tool calls as one row: the first's id and time, every call in order", () => {
+    const rows = transcriptRows(
+      [
+        { ...request(2, "Let me look.", "a"), timestamp: Date.UTC(2026, 10, 13, 9, 5) },
+        result(3, "a"),
+        { ...request(4, "Now the build.", "b"), timestamp: Date.UTC(2026, 10, 13, 9, 6) },
+        result(5, "b"),
+        { ...request(6, "", "c"), timestamp: Date.UTC(2026, 10, 13, 9, 7) },
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect(row).toMatchObject({ id: 2, role: "assistant", label: "Assistant", detail: "" });
+    expect([row?.time, row?.at]).toEqual(["9:05 AM", Date.UTC(2026, 10, 13, 9, 5)]);
+    expect(row?.paragraphs).toEqual(["Let me look.", "Now the build."]);
+    expect(row?.executions.map(({ callId, paragraphs }) => [callId, paragraphs])).toEqual([
+      ["a", ["output of a"]],
+      ["b", ["output of b"]],
+      ["c", []],
+    ]);
+    expect(row?.executions.map(({ status }) => status)).toEqual([
+      "completed",
+      "completed",
+      "missing",
+    ]);
+  });
+
+  it("keeps a call of its own when the agent's words, a person or a lone result sit between them", () => {
+    const rows = transcriptRows(
+      [
+        request(2, "", "a"),
+        result(3, "a"),
+        entry(4, { role: "assistant", text: "The log is clean." }),
+        request(5, "", "b"),
+        result(6, "b"),
+        entry(7, { text: "And now?" }),
+        request(8, "", "c"),
+        result(9, "c"),
+        result(10, "lone"),
+        request(11, "", "d"),
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows.map(({ id, executions }) => [id, executions.length])).toEqual([
+      [2, 1],
+      [4, 0],
+      [5, 1],
+      [7, 0],
+      [8, 1],
+      [10, 1],
+      [11, 1],
+    ]);
+  });
+
+  it("never groups across an entry the client has not loaded", () => {
+    const rows = transcriptRows(
+      [request(2, "", "a"), result(3, "a"), request(9, "", "b")],
+      [],
+      false,
+      { ...options, gaps: [{ after: 3, upTo: 9 }] },
+    );
+    expect(rows.map(({ id }) => id)).toEqual([2, 9]);
   });
 
   it("shows a Tool request line under the Assistant title when the entry has no text", () => {
@@ -328,17 +414,6 @@ describe("every kind of entry the reducer makes", () => {
       [8, "Event", '{"a":1}'],
       [9, "Event", "app.bare"],
       [10, "Assistant", "The model failed"],
-    ]);
-    expect(rows.map(({ canFork }) => canFork)).toEqual([
-      true,
-      true,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      true,
     ]);
     expect(rows[2]?.paragraphs).toEqual(["Rules", "Be brief"]);
   });

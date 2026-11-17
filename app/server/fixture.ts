@@ -33,20 +33,24 @@
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
 // s-zone holds three user and assistant entries at 2023-11-04 20:00, 2023-11-14 22:15 and 2023-11-15 00:10 UTC.
-// s-dupe holds one assistant entry whose two tool calls share an id.
+// s-dupe holds one assistant entry whose two tool calls share an id. s-group holds two assistant entries that call tools
+// with nothing but their own words between them: one group of nine calls, more than a long group shows at once. s-split
+// holds a call, the assistant's own words and a second call, so each call stays an entry of its own.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
 // Work items: s-work holds a main conversation and seven work items (running, queued, done with a pull request ready, needs-human,
-// failed, closed, done), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
+// failed, closed, done and on a person's hold), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
 // session.work-items in which the needs-human item runs and the proposals are gone ("first" sends the first list again).
 // s-many holds twelve proposals, more than a phone's first screen shows.
 // s-quiet holds a main conversation and one running work item, so nothing waits for a person. s-people adds to it two
 // people's prompts, the speaker named in front as the host writes it, and a message handed to the work item's worker.
+// s-waiting holds a running work item and one request its worker has not picked up yet; s-waiting-many holds three,
+// from a teammate, a person in the chat, and a pull request's failed checks.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
+//   GET /test/prompt-images/<n>                       200 only when the last prompt.submit carried n images.
+// Sessions with an image: s-images holds a person's message that carries a chart, and a queued message with one.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
-//   GET /test/forked/<conversationId>/<entryId>       200 only when the last conversation.fork names them; a fork answers
-//                                                     with conversation 3, as a new conversation does.
-// Activity: s-activity holds a nested task graph of nine tasks in session.snapshot, every state and blocked reason among
-// them, and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
+// Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
+// conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
@@ -65,12 +69,15 @@ const defaults = {
   scenario: "s-alpha",
   served: true,
 };
+/** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */
+const SESSION_TITLE = "Fix the deploy's rollback";
+
 const mode = { ...defaults };
 let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
 let lastPrompt: string | undefined;
+let lastPromptImages = 0;
 let lastOpened: number | undefined;
-let lastForked: string | undefined;
 const received = new Map<string, number>();
 let credentials = 0;
 // How many device tokens were minted since the reset: each answer is another token, so a test tells an old one from a new one.
@@ -100,6 +107,15 @@ const usage = {
 // Entries are stamped a minute apart from a fixed instant (2023-11-14 22:13:20 UTC), long before any test runs, so the
 // transcript's times are fixed: an entry's id says its time.
 const stamp = (id: number): number => 1_700_000_000_000 + id * 60_000;
+/** A chart a person attached: what a real entry holds, a type and its bytes in base64 (120 by 80 pixels). */
+const CHART =
+  "iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAAAwUlEQVR42u3csQ2AIBRFUbYgcQKHdUoaWzaQDaQgfEg4N68lxBMrC1MprwUsfQoJNGjQAg0aNALQoAUaNGiBBi3QoEHreOicr+5AgwYNGjRo0KBBgwa9B/SMe0GDBg0aNGjQpz0waNCgQYMGDRo0aNCgQYMGDRr0yMWrzoIGDRo0aNCgQcecrc/dHWjQoEGDBg0aNGjQoEGDBg0aNGjQoEGDXg/tH+b/m/JGazzQoEELNGjQCECDFmjQoBUD7fNQzBr6k2DFSriMAgAAAABJRU5ErkJggg==";
+/** One image part of a message, as pi-ai's user content holds it. */
+const image = (data: string = CHART, mimeType = "image/png") => ({
+  type: "image",
+  data,
+  mimeType,
+});
 const user = (id: number, conversationId: number, content: string) => ({
   id,
   conversationId,
@@ -407,6 +423,33 @@ const view = (socket: Socket, conversationId: number): unknown => {
       ]),
     ];
   }
+  if (socket.data.id === "s-group" && conversationId === 1) {
+    // Two requests in a row, so the transcript draws one group: nine calls, more than it opens at once.
+    const reads = (ids: string[]): Call[] =>
+      ids.map((id) => ({ id, name: "read", arguments: { path: `${id}.txt` } }));
+    const first = reads(["a", "b", "c"]);
+    const second = reads(["d", "e", "f", "g", "h", "i"]);
+    entries = [
+      user(2, 1, "Check everything"),
+      requesting(3, "Reading the tree.", first),
+      ...first.map((call, index) => resulting(4 + index, call, `contents of ${call.id}`)),
+      requesting(7, "Now the checks.", second),
+      ...second.map((call, index) => resulting(8 + index, call, `contents of ${call.id}`)),
+    ];
+  }
+  if (socket.data.id === "s-split" && conversationId === 1) {
+    // The assistant's own words between two calls: each call is drawn at its own place.
+    entries = [
+      user(2, 1, "Check both files"),
+      requesting(3, "Reading the first.", [
+        { id: "one", name: "read", arguments: { path: "one.txt" } },
+      ]),
+      resulting(4, { id: "one", name: "read" }, "one is fine"),
+      assistant(5, 1, "The first file is fine."),
+      requesting(6, "", [{ id: "two", name: "read", arguments: { path: "two.txt" } }]),
+      resulting(7, { id: "two", name: "read" }, "two is fine"),
+    ];
+  }
   if (socket.data.id === "s-zone" && conversationId === 1) {
     // Three instants told by the zone of the viewer: one before the 2023 US clocks went back (PDT), one after (PST), one
     // just past midnight UTC of the day after.
@@ -419,6 +462,24 @@ const view = (socket: Socket, conversationId: number): unknown => {
       at(assistant(3, 1, "After the change"), 1_700_000_100_000),
       at(user(4, 1, "Past midnight"), 1_700_007_000_000),
     ];
+  }
+  if (socket.data.id === "s-images" && conversationId === 1) {
+    // A person's message that carries a picture, and a request queued behind a running turn that carries one.
+    entries = [
+      user(2, 1, [{ type: "text", text: "[kim]\nWhy does the chart end flat?" }, image()]),
+      assistant(3, 1, "The last two days have no data, so the line ends flat."),
+    ];
+    docs["pi.live"] = { run: { taskId: 5, inputs: [2], turns: 0 } };
+    docs["pi.inbox"] = {
+      items: [
+        {
+          id: 7,
+          mode: "followUp",
+          content: [{ type: "text", text: "And this chart?" }, image()],
+        },
+        { id: 8, mode: "write", content: "context only" },
+      ],
+    };
   }
   if (socket.data.id === "s-queue" && conversationId === 1) {
     entries = [user(2, 1, "Run the work")];
@@ -437,6 +498,21 @@ const view = (socket: Socket, conversationId: number): unknown => {
         { id: 9, mode: "write", content: "context only" },
       ],
     };
+  }
+  // s-waiting's worker is on a turn now, with requests it has not picked up yet behind that turn.
+  if (socket.data.id === "s-waiting" && conversationId === 2) {
+    entries = [
+      user(2, 2, "Bump the dependencies and open a pull request."),
+      assistant(3, 2, "Reading the lock file first."),
+    ];
+    docs["pi.live"] = { run: { taskId: 5, inputs: [2], turns: 1 } };
+  }
+  if (socket.data.id === "s-waiting-many" && conversationId === 2) {
+    entries = [
+      user(2, 2, "Free space on the runner before the export."),
+      assistant(3, 2, "Deleting the old layers first."),
+    ];
+    docs["pi.live"] = { run: { taskId: 5, inputs: [2], turns: 1 } };
   }
   // s-send stages one sent message: 1 queued behind a run, 2 started with no text yet, 3 streaming, 4 committed.
   if (socket.data.id === "s-send" && conversationId === 1 && sendStage > 0) {
@@ -484,16 +560,21 @@ const stored = (id: number): unknown =>
 const range = (from: number, to: number): unknown[] =>
   Array.from({ length: to - from + 1 }, (_, index) => stored(from + index));
 
-const conversationsOf = (id: string): { id: number }[] =>
-  id === "s-multi"
-    ? [{ id: 1 }, { id: 2 }]
-    : id === "s-shot"
-      ? [1, 2, 3, 4, 5].map((conversation) => ({ id: conversation }))
-      : id === "s-work"
-        ? [1, 2, 3, 4, 5, 6, 7, 8].map((conversation) => ({ id: conversation }))
-        : id === "s-quiet" || id === "s-people"
-          ? [{ id: 1 }, { id: 2 }]
-          : [{ id: 1 }];
+/**
+ * The session's conversations as the Worker lists them: the main one, and the others each owned by a task of it. A
+ * session with the activity graph lists the conversations its tasks work in (5 to 9), as the Worker does.
+ */
+const conversationsOf = (id: string): { id: number; owner?: { conversationId: number } }[] => {
+  const ids =
+    id === "s-work" || id === "s-shot"
+      ? [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      : id === "s-activity"
+        ? [1, 5, 6, 7, 8, 9]
+        : ["s-multi", "s-quiet", "s-people", "s-waiting", "s-waiting-many"].includes(id)
+          ? [1, 2]
+          : [1];
+  return ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
+};
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
 const workItems = (phase: "first" | "later"): unknown[] => [
@@ -556,6 +637,7 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     status: "closed",
     prUrl: "javascript:alert(1)",
   },
+  // Finished, and a person asked the agent to wait before it goes on.
   {
     id: "18",
     conversationId: 8,
@@ -564,6 +646,7 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     repo: "acme/web",
     status: "done",
     prUrl: "https://github.com/acme/web/pull/38",
+    holds: [{ by: "ada", until: "the product design is settled" }],
   },
 ];
 /** s-work's proposals: an issue and a Slack message, gone once started ("later"). */
@@ -592,6 +675,41 @@ const manyProposals = (): unknown[] =>
     plan: "Take it on.",
     source: { kind: "issue", issue: 40 + index },
   }));
+/**
+ * s-waiting: one work item runs with one request its worker has not picked up yet, a person's from the chat.
+ * s-waiting-many: three wait behind one running work item: a teammate's, a person's from the chat, and a pull request's
+ * failed checks, which nobody typed.
+ */
+const waitingItems = (): unknown[] => [
+  {
+    id: "20",
+    conversationId: 2,
+    issue: 20,
+    title: "Bump deps",
+    repo: "acme/web",
+    status: "running",
+    waiting: [{ author: "kim", text: "Also bump the lock file while you are in there." }],
+  },
+];
+const manyWaitingItems = (): unknown[] => [
+  {
+    id: "21",
+    conversationId: 2,
+    issue: 21,
+    title: "Free the runner's disk",
+    repo: "acme/web",
+    status: "running",
+    waiting: [
+      { author: "lena", text: "Please mention the changelog in the pull request." },
+      { author: "kim", text: "Hold the workflow change until the deploy lands." },
+      {
+        author: "",
+        text: "These checks failed on https://github.com/acme/web/pull/35:\n- build: failure",
+      },
+    ],
+  },
+];
+
 /** s-quiet: one work item that runs, and nothing that waits for a person. */
 const quietItems = (): unknown[] => [
   {
@@ -599,6 +717,17 @@ const quietItems = (): unknown[] => [
     conversationId: 2,
     issue: 20,
     title: "Bump deps",
+    repo: "acme/web",
+    status: "running",
+  },
+];
+
+/** s-multi: the work item whose conversation is the second one, asked for in the chat. */
+const multiItems = (): unknown[] => [
+  {
+    id: "c1",
+    conversationId: 2,
+    title: "Answer the second question",
     repo: "acme/web",
     status: "running",
   },
@@ -657,48 +786,97 @@ const scheduledTwo = (): unknown[] => [
   { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000 },
 ];
 
-const task = (id: number, conversationId: number, fields: object): unknown => ({
+const task = (id: number, kind: string, conversationId: number, fields: object): unknown => ({
   id,
-  kind: `kind-${id}`,
+  kind,
   conversationId,
-  background: false,
+  background: true,
   abortRequested: false,
   conversations: [],
   ...fields,
 });
-/** Nine tasks: 1 owns 2 and 3; 3 owns conversation 4, so 4 nests under it; 4 owns 5 and 6; 6 owns 7 and 8; 9 stands alone. */
+/**
+ * Eleven live tasks, as the server sends them: the run of a work item and a subagent's run are filed under the main
+ * conversation and tagged with the one they work for (`subject`). Main chat thinks; #21 runs a tool in its worker; a
+ * subagent (6) thinks; #19 sleeps between looks at its checks; #23's model sleeps before trying again; #17's run was
+ * started by a newer version, so it is stuck.
+ * The anchor and the scheduled delivery are plumbing.
+ */
 const activityGraph = (): unknown => ({
   tasks: Object.fromEntries(
     [
-      task(1, 1, { conversations: [2], state: { status: "running", phase: "turn" } }),
-      task(2, 2, { owner: 1, background: true, state: { status: "pending", phase: "queued" } }),
-      task(3, 3, {
-        owner: 1,
-        conversations: [4],
-        state: { status: "sleeping", phase: "backoff", until: 1_700_003_600_000 },
+      task(1, "pi.generation", 1, {
+        background: false,
+        state: { status: "running", phase: "turn" },
       }),
-      task(4, 4, { state: { status: "waiting", phase: "wait", on: [5, 6], policy: "failFast" } }),
-      task(5, 5, {
-        owner: 4,
-        abortRequested: true,
-        blocked: "missing_task",
-        state: { status: "completing", outcome: "failed" },
+      task(2, "app.subagent-anchor", 1, {
+        conversations: [5],
+        state: { status: "running", phase: "done" },
       }),
-      task(6, 6, {
-        owner: 4,
-        conversations: [7, 8],
-        state: { status: "waiting", phase: "wait", on: [7], policy: "allSettled" },
+      task(3, "app.work-item-run", 1, { subject: 5, state: { status: "running", phase: "run" } }),
+      task(4, "pi.tool", 5, { state: { status: "running", phase: "call" } }),
+      task(5, "app.subagent-run", 1, {
+        subject: 6,
+        label: "search the docs",
+        state: { status: "running", phase: "deliver" },
       }),
-      task(7, 7, { owner: 6, blocked: "task_too_old", state: { status: "pending", phase: "go" } }),
-      task(8, 8, {
-        owner: 6,
-        blocked: "migration_failed",
-        state: { status: "running", phase: "go" },
+      task(6, "pi.generation", 6, { state: { status: "running", phase: "turn" } }),
+      task(7, "app.work-item-run", 1, {
+        subject: 7,
+        state: { status: "sleeping", phase: "checks", until: 1_700_003_600_000 },
       }),
-      task(9, 1, { state: { status: "running", phase: "tick" } }),
+      task(8, "app.work-item-run", 1, {
+        subject: 8,
+        blocked: "task_too_old",
+        state: { status: "pending", phase: "run" },
+      }),
+      // #23's worker: its run awaits the worker's turn, and the model sleeps before trying a failed request again.
+      task(10, "app.work-item-run", 1, { subject: 9, state: { status: "running", phase: "run" } }),
+      task(11, "pi.generation", 9, {
+        state: { status: "sleeping", phase: "retry", until: 1_700_003_900_000 },
+      }),
+      task(9, "app.deliver-scheduled-instruction", 1, {
+        state: { status: "sleeping", phase: "mark", until: 1_700_090_000_000 },
+      }),
     ].map((each) => [String((each as { id: number }).id), each]),
   ),
 });
+/** s-activity's work items: one per worker conversation of the graph. */
+const activityItems = (): unknown[] => [
+  {
+    id: "21",
+    conversationId: 5,
+    issue: 21,
+    title: "Fix login redirect",
+    repo: "acme/web",
+    status: "running",
+  },
+  {
+    id: "19",
+    conversationId: 7,
+    issue: 19,
+    title: "Tidy the docs",
+    repo: "acme/web",
+    status: "running",
+    prUrl: "https://github.com/acme/web/pull/39",
+  },
+  {
+    id: "17",
+    conversationId: 8,
+    issue: 17,
+    title: "Rate limit",
+    repo: "acme/web",
+    status: "running",
+  },
+  {
+    id: "23",
+    conversationId: 9,
+    issue: 23,
+    title: "Bump the dependencies",
+    repo: "acme/web",
+    status: "running",
+  },
+];
 
 /** Appends one entry to the view the socket holds of a conversation, as the server's operations do. */
 const append = (socket: Socket, conversationId: number, entry: unknown): void => {
@@ -731,8 +909,11 @@ const connect = (socket: Socket): void => {
       ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
         ? { workItems: quietItems() }
         : {}),
+      ...(socket.data.id === "s-multi" ? { workItems: multiItems() } : {}),
+      ...(socket.data.id === "s-waiting" ? { workItems: waitingItems() } : {}),
+      ...(socket.data.id === "s-waiting-many" ? { workItems: manyWaitingItems() } : {}),
       ...(socket.data.id === "s-activity"
-        ? { activity: activityGraph(), scheduled: scheduledTwo() }
+        ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
         : {}),
     },
   });
@@ -807,15 +988,6 @@ const handle = (socket: Socket, raw: string): void => {
       view: view(socket, command.conversationId),
     });
     send(socket, { ...result, ok: true });
-  } else if (command.type === "conversation.fork") {
-    lastForked = `${command.conversationId}/${command.entryId}`;
-    const id = 3;
-    send(socket, {
-      type: "conversation.created",
-      conversation: { id, parent: { conversationId: command.conversationId, at: command.entryId } },
-    });
-    send(socket, { type: "conversation.view", conversationId: id, view: view(socket, id) });
-    send(socket, { ...result, ok: true, conversationId: id });
   } else if (command.type === "prompt.submit") {
     if (command.content === "fail") {
       send(socket, {
@@ -826,6 +998,7 @@ const handle = (socket: Socket, raw: string): void => {
       return;
     }
     lastPrompt = `${command.conversationId}/${command.content}`;
+    lastPromptImages = Array.isArray(command.images) ? command.images.length : 0;
     if (socket.data.id === "s-send") {
       sendStage = 1;
       send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
@@ -833,10 +1006,19 @@ const handle = (socket: Socket, raw: string): void => {
       return;
     }
     socket.data.next += 1;
+    const photos = Array.isArray(command.images) ? command.images : [];
+    // An entry carries an image the way the Worker stores one: the person's words, then the image parts.
+    const content =
+      photos.length === 0
+        ? command.content
+        : [
+            ...(command.content === "" ? [] : [{ type: "text", text: command.content }]),
+            ...photos.map((each: { type: string; data: string }) => image(each.data, each.type)),
+          ];
     append(
       socket,
       command.conversationId,
-      user(100 + socket.data.next, command.conversationId, command.content),
+      user(100 + socket.data.next, command.conversationId, content),
     );
     send(socket, { ...result, ok: true, submissionId: 1 });
   }
@@ -872,8 +1054,8 @@ const server = Bun.serve<Data>({
               usernames.clear();
               received.clear();
               lastPrompt = undefined;
+              lastPromptImages = 0;
               lastOpened = undefined;
-              lastForked = undefined;
               connections.clear();
               credentials = 0;
               minted = 0;
@@ -952,14 +1134,14 @@ const server = Bun.serve<Data>({
       const holds = lastPrompt === decodeURIComponent(prompted[1]!);
       return json({ holds }, holds ? 200 : 409);
     }
+    const counted = /^\/test\/prompt-images\/(\d+)$/.exec(url.pathname);
+    if (counted !== null && request.method === "GET") {
+      const holds = lastPromptImages === Number(counted[1]);
+      return json({ holds }, holds ? 200 : 409);
+    }
     const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);
     if (opened !== null && request.method === "GET") {
       const holds = lastOpened === Number(opened[1]);
-      return json({ holds }, holds ? 200 : 409);
-    }
-    const forked = /^\/test\/forked\/(\d+\/\d+)$/.exec(url.pathname);
-    if (forked !== null && request.method === "GET") {
-      const holds = lastForked === forked[1];
       return json({ holds }, holds ? 200 : 409);
     }
     const count = /^\/test\/received\/([^/]+)\/(\d+)$/.exec(url.pathname);
@@ -1017,7 +1199,16 @@ const server = Bun.serve<Data>({
       if (mode.sessions === "broken") return json({ error: "broken" }, 500);
       return json({
         sessions: mode.served
-          ? [{ id: "repo", title: "acme/web", activeAt: 2000, url: "/chat/1" }]
+          ? [
+              {
+                id: "repo",
+                // What the agent named the session after the work it is for, and the repository it serves.
+                title: SESSION_TITLE,
+                repo: "acme/web",
+                activeAt: 2000,
+                url: "/chat/1",
+              },
+            ]
           : [],
       });
     }

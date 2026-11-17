@@ -1,15 +1,19 @@
-// Points the built deploy config at a sandbox image in Cloudflare's registry, building and pushing it only when
-// sandbox/ changed. Run after `vite build`, before `wrangler deploy`.
+// Points the built deploy config of the sandbox Worker at a sandbox image in Cloudflare's registry, building and
+// pushing it only when sandbox/ changed. Run after `vite build -c vite.sandboxes.config.ts`, before its deploy
+// (scripts/deploy-sandboxes.mjs --pin does both).
+//   node scripts/pin-sandbox-image.mjs           push the image when it is missing, then pin it
+//   node scripts/pin-sandbox-image.mjs --check   print whether the image is in the registry (true or false)
+//   node scripts/pin-sandbox-image.mjs --push    push the image when it is missing, and pin nothing
 //
 // The image is tagged with the git tree hash of sandbox/, so the same directory always maps to the same tag: a deploy
-// that leaves sandbox/ alone reuses the pushed image instead of rebuilding and re-pushing about 1.4 GB. wrangler.jsonc
-// keeps the Dockerfile, which `pnpm dev` and hand deploys build as before.
+// that leaves sandbox/ alone reuses the pushed image instead of rebuilding and re-pushing several gigabytes.
+// wrangler.sandboxes.jsonc keeps the Dockerfile, which `pnpm dev` and hand deploys build as before.
 //
-// Needs CLOUDFLARE_ACCOUNT_ID and Cloudflare credentials; Docker only when the image has to be built.
+// Needs CLOUDFLARE_ACCOUNT_ID and Cloudflare credentials; Docker only to build the image, so the deploy workflow builds
+// on a machine with Docker and deploys anywhere.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 const REPOSITORY = "pi-superagent-sandbox";
 const REGISTRY = "registry.cloudflare.com";
@@ -33,6 +37,11 @@ const images = JSON.parse(
   wrangler("containers", "images", "list", "--json", "--filter", REPOSITORY),
 );
 const pushed = images.some((image) => image.name === REPOSITORY && image.tags.includes(tag));
+const mode = process.argv[2];
+if (mode === "--check") {
+  console.log(pushed ? "true" : "false");
+  process.exit(0);
+}
 if (pushed) {
   console.log(`Sandbox image ${REPOSITORY}:${tag} is already in the registry`);
 } else {
@@ -41,28 +50,28 @@ if (pushed) {
     stdio: "inherit",
   });
 }
+if (mode === "--push") process.exit(0);
 
-// The digest, read from the registry with short-lived pull credentials in a throwaway Docker config.
+// The digest, read from the registry's manifest with short-lived pull credentials: the digest Docker names it by.
 const credentials = JSON.parse(
   wrangler("containers", "registries", "credentials", REGISTRY, "--pull", "--json"),
 );
-const dockerConfig = mkdtempSync(join(tmpdir(), "sandbox-image-"));
-let digest;
-try {
-  const env = { ...process.env, DOCKER_CONFIG: dockerConfig };
-  run("docker", ["login", REGISTRY, "-u", credentials.username, "--password-stdin"], {
-    env,
-    input: credentials.password,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  // Read from the plain description, whose `Digest:` line every Buildx prints: the Buildx Ubuntu packages ignores
-  // `--format` for an image with one manifest.
-  const described = run("docker", ["buildx", "imagetools", "inspect", reference], { env });
-  digest = /^Digest:\s+(sha256:[0-9a-f]{64})$/m.exec(described)?.[1];
-  if (digest === undefined) throw new Error(`No digest for ${reference} in:\n${described}`);
-} finally {
-  rmSync(dockerConfig, { recursive: true, force: true });
-}
+const manifest = await fetch(`https://${REGISTRY}/v2/${account}/${REPOSITORY}/manifests/${tag}`, {
+  method: "HEAD",
+  headers: {
+    Accept: [
+      "application/vnd.oci.image.index.v1+json",
+      "application/vnd.docker.distribution.manifest.list.v2+json",
+      "application/vnd.oci.image.manifest.v1+json",
+      "application/vnd.docker.distribution.manifest.v2+json",
+    ].join(", "),
+    Authorization: `Basic ${Buffer.from(`${credentials.username}:${credentials.password}`).toString("base64")}`,
+  },
+  signal: AbortSignal.timeout(30_000),
+});
+const digest = manifest.headers.get("docker-content-digest");
+if (manifest.status !== 200 || !/^sha256:[0-9a-f]{64}$/.test(digest ?? ""))
+  throw new Error(`No digest for ${reference}: the registry answered ${manifest.status}`);
 
 // vite build writes the deploy config and points wrangler at it through .wrangler/deploy/config.json.
 const redirect = resolve(".wrangler/deploy/config.json");

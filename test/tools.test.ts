@@ -14,7 +14,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
-import { getWeatherTool, scheduleTool } from "../src/tools.ts";
+import { deployedVersionTool, getWeatherTool, scheduleTool } from "../src/tools.ts";
 
 /** The instant every harness clock in this file reads. */
 const NOW = Date.parse("2026-01-01T00:00:00.000Z");
@@ -37,6 +37,23 @@ describe("custom tools", () => {
       expect(result.output).toEqual([{ type: "text", text: JSON.stringify(result.details) }]);
     }
   });
+  it("reports the commit the deployed Worker runs, or says it has none", async () => {
+    const deployed = await deployedVersionTool("0123456789ab").execute();
+    expect(deployed.details).toEqual({ commit: "0123456789ab" });
+    expect(deployed.output).toEqual([
+      { type: "text", text: "The deployed Worker runs commit 0123456789ab." },
+    ]);
+
+    const untagged = await deployedVersionTool("").execute();
+    expect(untagged.details).toEqual({ commit: "" });
+    expect(untagged.output).toEqual([
+      {
+        type: "text",
+        text: "The deployed Worker reports no commit: it was deployed without a version tag.",
+      },
+    ]);
+  });
+
   it("creates background delivery tasks at the requested deadlines", async () => {
     const context = BACKGROUND_CONTEXT;
     const at = new Date(NOW + 30 * 60_000).toISOString();

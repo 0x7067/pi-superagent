@@ -11,7 +11,7 @@ import {
  * has work items (`inRepository`), where a person talks to the agent about the work; else its place in the session.
  */
 export const conversationLabel = (
-  { id, parent, owner }: ConversationSummary,
+  { id, owner }: ConversationSummary,
   workItem?: WorkItemSummary,
   inRepository = false,
 ): string => {
@@ -20,9 +20,9 @@ export const conversationLabel = (
   }
   if (id === ROOT_CONVERSATION_ID && inRepository) return "Chat";
   if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
-  if (owner !== undefined) return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
-  if (parent !== undefined) return `Fork (id: ${id}, from: ${parent.at})`;
-  return `Conversation (id: ${id})`;
+  return owner === undefined
+    ? `Conversation (id: ${id})`
+    : `Subagent (id: ${id}, owner: ${owner.conversationId})`;
 };
 
 /** The work items that have a conversation, by that conversation. */
@@ -46,6 +46,10 @@ export const startPrompt = ({ id, source }: ProposalSummary): string =>
 
 /** What the active work item's detail line shows; a link or the grant is "" when the item has none. */
 export interface WorkItemDetail {
+  /** What the item is called in the address a person shares: the issue number, or `c2` for work asked for in the chat. */
+  readonly key: string;
+  /** The item's own address in the app, the one its Copy link offers; a work item's key is what it names. */
+  readonly href: string;
   readonly issue: string;
   /** "" unless the repository is an `owner/name` GitHub allows: the text shows, with no link. */
   readonly issueUrl: string;
@@ -54,7 +58,15 @@ export interface WorkItemDetail {
   /** "" unless the pull request is an `https://github.com/` address. */
   readonly prUrl: string;
   readonly grant: string;
+  /** Who asked to wait and what lifts it, one sentence per hold; "" when nobody did. */
+  readonly hold: string;
 }
+
+/**
+ * A work item's own address in the app: its key, which is the issue number or `c2` for work asked for in the chat. It is
+ * what a person shares, so it names the item rather than the conversation the session happens to keep it in.
+ */
+export const workItemHref = (key: string): string => `/w/${encodeURIComponent(key)}`;
 
 // GitHub's owner (letters, digits and hyphens) and repository name (letters, digits, hyphens, underscores and dots).
 const GITHUB_REPOSITORY = /^[A-Za-z0-9-]+\/(?!\.+$)[A-Za-z0-9._-]+$/;
@@ -75,6 +87,8 @@ const githubPullRequest = (value: string): string => {
 };
 
 export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
+  key: item.id,
+  href: workItemHref(item.id),
   issue: item.issue === undefined ? "" : `Issue #${item.issue}`,
   issueUrl:
     item.issue === undefined || !GITHUB_REPOSITORY.test(item.repo)
@@ -83,4 +97,15 @@ export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
   hasPr: item.prUrl !== undefined,
   prUrl: item.prUrl === undefined ? "" : githubPullRequest(item.prUrl),
   grant: item.grant === undefined ? "" : grantSentence(item.grant),
+  hold: holdSentence(item),
 });
+
+/** Who asked to wait and what lifts it: "On hold for ada until the product design is settled". */
+export const holdSentence = (item: WorkItemSummary): string =>
+  (item.holds ?? []).map(({ by, until }) => `On hold for ${by} until ${until}`).join(". ");
+
+/** Who asked to wait, for a row's phrase: "On hold for ada"; "" when nobody did. */
+export const holdersOf = (item: WorkItemSummary): string =>
+  (item.holds ?? []).length === 0
+    ? ""
+    : `On hold for ${[...new Set(item.holds!.map(({ by }) => by))].join(" and ")}`;

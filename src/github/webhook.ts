@@ -113,7 +113,8 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
     const state = field(payload, "review", "state");
     const words = typeof body === "string" ? body.trim() : "";
     // An approval or a review whose words are all in its line comments asks nothing by itself.
-    if (words === "") return { kind: "ignored", reason: `${name} without words` };
+    if (words === "" && !(review && state === "approved"))
+      return { kind: "ignored", reason: `${name} without words` };
     return {
       kind: "feedback",
       repo,
@@ -124,8 +125,10 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
         body:
           (typeof path === "string" ? `On ${path}: ` : "") +
           (state === "changes_requested" ? "Changes requested. " : "") +
-          words,
+          (words || "Approved."),
         bot: field(payload, source, "user", "type") === "Bot" || author.endsWith("[bot]"),
+        // A line comment opens a review thread, where an answer to it belongs.
+        ...(review ? {} : { reviewCommentId: id }),
       },
     };
   }
@@ -162,7 +165,20 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
     // A work item's pull request is known by the branch it came from.
     const branch = field(payload, "pull_request", "head", "ref");
     if (typeof branch !== "string") return { kind: "ignored", reason: "malformed pull_request" };
-    return { kind: "closed", repo, closed: { branch } };
+    const sha = field(payload, "pull_request", "merge_commit_sha");
+    const by = field(payload, "pull_request", "merged_by", "login");
+    return {
+      kind: "closed",
+      repo,
+      closed: {
+        branch,
+        ...(field(payload, "pull_request", "merged") === true &&
+        typeof sha === "string" &&
+        typeof by === "string"
+          ? { merged: { sha, by } }
+          : {}),
+      },
+    };
   }
   if (name === "workflow_run" && action === "completed") {
     const id = field(payload, "workflow_run", "id");

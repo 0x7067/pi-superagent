@@ -59,7 +59,7 @@ const searchFrom = (harness: Harness, term: string) =>
   );
 
 describe("conversation search", () => {
-  it("finds user and assistant messages once across top-level conversations and forks", async () => {
+  it("finds user and assistant messages of the main conversation only", async () => {
     const harness = await openHarness([
       fauxAssistantMessage([fauxText("Postgres with one database per tenant.")]),
       fauxAssistantMessage([fauxText("Weather looks fine.")]),
@@ -71,7 +71,12 @@ describe("conversation search", () => {
       const fork = await root.fork(question.answer, { ownership: { kind: "ownerless" } }, context);
       await ask(fork, "What about the weather?");
 
-      // The fork inherits both root entries but wrote neither, so each appears once, in the root.
+      // A conversation an older version let a person fork is not searched: it is not one of the session's.
+      await expect(searchFrom(harness, "weather")).resolves.toEqual({
+        truncated: false,
+        matches: [],
+      });
+      // The fork inherits both root entries, and each appears once, in the root.
       await expect(searchFrom(harness, "database")).resolves.toEqual({
         truncated: false,
         matches: [
@@ -99,13 +104,13 @@ describe("conversation search", () => {
 });
 
 describe("history search subagent", () => {
-  it("searches ordinary top-level turns but excludes search turns and subagents", async () => {
+  it("searches the main conversation's ordinary turns but excludes search turns and other conversations", async () => {
     const harness = await openHarness([
+      // An ordinary turn in a conversation that is not the main one.
+      fauxAssistantMessage([fauxText("Postgres replicas should stay regional.")]),
       // Seed, in the root: the decision.
       fauxAssistantMessage([fauxText("Decision: Postgres, one database per tenant.")]),
-      // An ordinary turn in the conversation that will later search.
-      fauxAssistantMessage([fauxText("Postgres replicas should stay regional.")]),
-      // Asking conversation delegates.
+      // The root delegates.
       fauxAssistantMessage(
         [fauxToolCall(SEARCH_HISTORY_TOOL_NAME, { question: "Did we pick postgres?" })],
         { stopReason: "toolUse" },
@@ -115,23 +120,20 @@ describe("history search subagent", () => {
         stopReason: "toolUse",
       }),
       fauxAssistantMessage([fauxText("Yes, Postgres, per the earlier conversation.")]),
-      // Asking conversation reports.
+      // The root reports.
       fauxAssistantMessage([fauxText("Yes, you picked Postgres.")]),
     ]);
     try {
       const root = await harness.root(context);
-      await root.configure({ model }, context);
-      const rootDecision = await ask(root, "Let's decide on the database.");
-      const asking = await harness.createConversation(
-        { ownership: { kind: "ownerless" } },
-        context,
-      );
-      await asking.configure({ model, tools: [searchHistoryTool] }, context);
+      await root.configure({ model, tools: [searchHistoryTool] }, context);
+      const other = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
+      await other.configure({ model }, context);
+      await ask(other, "Keep the Postgres replicas regional.");
 
-      const localDecision = await ask(asking, "Keep the Postgres replicas regional.");
-      await ask(asking, "Did we pick postgres?");
+      const rootDecision = await ask(root, "Let's decide on the database.");
+      await ask(root, "Did we pick postgres?");
       const [final, toolResult] = (
-        await harness.commit((tx) => tx.scanEntries({ conversationId: asking.id }, 3), context)
+        await harness.commit((tx) => tx.scanEntries({ conversationId: root.id }, 3), context)
       ).items;
       expect(final?.model?.[0]).toMatchObject({
         role: "assistant",
@@ -139,7 +141,7 @@ describe("history search subagent", () => {
       });
       const children = (
         await harness.commit(
-          (tx) => tx.scanConversations({ ownerConversationId: asking.id }, 10),
+          (tx) => tx.scanConversations({ ownerConversationId: root.id }, 10),
           context,
         )
       ).items;
@@ -152,8 +154,8 @@ describe("history search subagent", () => {
         details: { conversationId: child.id },
       });
 
-      // The child found ordinary turns in both top-level conversations. It did not find its own
-      // conversation or the user and assistant messages of the turn that invoked search.
+      // The child found the main conversation's ordinary turn. It did not find the other conversation, its own
+      // conversation, or the user and assistant messages of the turn that invoked search.
       const childEntries = (
         await harness.commit((tx) => tx.scanEntries({ conversationId: child.id }, 20), context)
       ).items;
@@ -173,20 +175,6 @@ describe("history search subagent", () => {
           entryId: rootDecision.answer,
           role: "assistant",
           snippet: "Decision: Postgres, one database per tenant.",
-          at: expect.any(Number),
-        },
-        {
-          conversationId: asking.id,
-          entryId: localDecision.answer,
-          role: "assistant",
-          snippet: "Postgres replicas should stay regional.",
-          at: expect.any(Number),
-        },
-        {
-          conversationId: asking.id,
-          entryId: localDecision.entry,
-          role: "user",
-          snippet: "Keep the Postgres replicas regional.",
           at: expect.any(Number),
         },
       ]);

@@ -1,11 +1,14 @@
 # Nimbus sandbox
 
+Nimbus runs in the sandbox Worker, which the agent binds by `script_name`; a subagent's tools reach it. Drive it
+through one:
+
 ```sh
-NIMBUS_ENDPOINT=https://pi-superagent-nimbus.<account-subdomain>.workers.dev NIMBUS_JWT_SECRET=… node scripts/nimbus-probe.mjs
+AGENT_URL=… ADMIN_TOKEN=… node scripts/live-chat.mjs \
+  "Spawn one background subagent labelled probe. It must run each of these in its sandbox as a separate bash call and report each command's exact output and exit code: node --version; git --version; nimbus install python3; python3 -c 'print(6*7)'; printf hi > probe.txt && cat probe.txt; git init -q repo && cd repo && printf x > a && git add a && git -c user.name=p -c user.email=p@x commit -qm one && git log --oneline. Then tell me the results."
 ```
 
-`NIMBUS_JWT_SECRET` is the one in `.dev.vars`.
-
-Pass: `echo`, `node --version` and `git --version` exit 0; `git clone` completes; the written file reads back and
-`stat:` shows it; the commit appears in `git log`; `sleep 5` with a one-second deadline exits 124 (`command timed out
-after 1000ms`); `destroy` answers `"ok":true`.
+Pass, in the `[sub <n>]` lines: `node --version` prints `v22…` and `git --version` names `isomorphic-git`;
+`nimbus install python3` fetches `[cpython]` files from the runtime cache and ends ready; `python3` prints `42`; the
+file reads back `hi`; `git log --oneline` shows the commit `one`. `python3` before `nimbus install python3` answers
+`command not found` with an install hint: Nimbus installs Python on request, not on first use.

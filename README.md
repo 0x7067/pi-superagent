@@ -1,216 +1,362 @@
 # pi-superagent
 
-A proactive superagent on [`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable),
-running in a Cloudflare Durable Object, with tools that execute in [Nimbus](https://nimbus-os.dev/docs/) sandboxes.
-Modeled on [pi-superagent](https://github.com/aicodewith-team/pi-superagent), a port of DeepSeek's
-`dsh-superagent-prototype`: take as little human attention as possible, give as much value as possible.
+pi-superagent is a coding agent that serves one GitHub repository. Mention it on an issue, in Slack or in its
+web chat, and a worker takes the task from there: it works in its own sandbox, on its own branch, proves the
+change, and opens a draft pull request. The agent confirms a request once, stays quiet while it works, and writes
+again only when it needs a decision, cannot finish, or a result is ready.
 
-Its guiding document is [PHILOSOPHY.md](PHILOSOPHY.md): DeepSeek's philosophy, by which every change here is judged.
+That last sentence is the whole design. The guiding document is [PHILOSOPHY.md](PHILOSOPHY.md), DeepSeek's
+philosophy by way of their [dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype):
+take as little human attention as possible, and give as much value as possible. Every feature, message and screen
+here is judged by the attention it costs. The behavior matches their prompts, with Slack in place of Feishu and a
+web app in place of their panel.
 
-Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durable-cloudflare) sample (MIT).
+Under the hood it is a chat conversation in a Cloudflare Durable Object, built on
+[`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable), with tools that execute
+in [Nimbus](https://nimbus-os.dev/docs/) sandboxes. It started from the
+[pi-durable-cloudflare](https://github.com/earendil-works/pi-durable-cloudflare) sample (MIT), and is modeled on
+[pi-superagent](https://github.com/aicodewith-team/pi-superagent), a port of DeepSeek's prototype.
 
-## How it works
+## The life of a task
 
-- **Main agent.** A chat conversation in a Durable Object. It has no files or shell of its own; it delegates.
+A task is a **work item**. A person asks for work; the repository's `.pi/superagent.yml` decides whether that
+person may. The worker acknowledges with one sentence where the request was written; the agent clones the
+repository into a sandbox and runs the worker on the branch `superagent/<issue>`. When the branch first reaches
+GitHub the harness opens a draft pull request, and the item waits for that commit's checks before the pull
+request is ready for review (see Nothing unproven). The worker ends its answer with a verdict, `VERIFIED` or
+`UNVERIFIED`, and people merge, unless the repository opted into the agent
+merging its own proven pull requests. Closing the issue or the pull request ends the work item and releases its
+sandbox.
+
+One issue is one work item: a later mention reaches the same worker, sandbox and branch, and updates the same pull
+request. Where requests come from, and the kinds without an issue, are under [Starting work](#starting-work).
+
+## The pieces
+
+- **Main agent.** A chat conversation in a Durable Object. It has no files or shell of its own; it delegates. In
+  the served repository's session it follows the work items and can look at the work itself: `work_items` lists
+  them, `work_item_changes` shows a pull request with its checks and diff, `repository_file` reads a file at any
+  branch, and `work_item_result` gives the worker's own account. It changes nothing in the repository; workers do.
+  Its tools, its extensions and its prompt are the served repository's own files, and the Worker it runs in is that
+  repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
+  before calling a capability unavailable.
+  It is told once when a request ends (ready for review, needs an answer, failed) and passes that on in one
+  sentence.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the
-  task it wrote, short milestone reports sent with `report_to_parent` (`progress` at most once a minute per subagent,
-  `blocked` with one question, `ready`, `failed`, `dropped`), and the final result, cut to 2,000 characters. A
-  `blocked` report and the final result wake the main agent. `subagent_result` reads the full transcript on demand.
-- **GitHub work items.** A signed `issue_comment` webhook reaches the session of the served repository. The repo's
-  own `.pi/superagent.yml` (allow list, label rules) decides whether the comment opens work. The agent reacts 👀 to
-  the comment, clones the repo into a sandbox, runs a worker on branch `superagent/<issue>`, pushes, opens a pull
-  request and replies with the link, or with one question when the worker commits nothing. One work item per issue:
-  a later mention reaches the same worker, sandbox and branch and updates the same pull request. Closing the issue or
-  the pull request ends the work item and releases its sandbox. A teammate with write access who mentions the agent
-  without being on the allow list is told once why nothing happened; anyone else gets nothing.
-- **The repository's main conversation.** In the served repository's session the main agent follows the work items
-  and can look at the work itself: `work_items` lists them, `work_item_changes` shows a pull request with its checks
-  and diff, `repository_file` reads a file at any branch, and `work_item_result` gives the worker's own account. It
-  is told once when a request ends (ready for review, needs an answer, failed) and passes that on in one sentence.
-  It changes nothing in the repository; workers do.
-- **Work from the chat.** Anyone who can open the chat, which is the repository's session, can ask the main agent for work. `work_item_start` works on
-  an existing issue, or on a request of the person's own, which becomes a branch and a pull request without an
-  issue and is named `c1`, `c2`, and so on. `work_item_message` passes an instruction or an answer to a worker, and
-  `work_item_drop` stops an item and closes its pull request with the reason. Requests made in the chat are
-  answered in the chat: nothing is written on an issue. The agent asks a person's GitHub login once, to name them on
-  the pull request.
-- **Draft until proven.** A pull request opens as a draft. The work item then waits for the checks of its head
-  commit, asleep between looks: green marks it ready for review and only then tells the person; red sends the
-  failure back to the worker. A repository with no checks is ready after 90 seconds without one.
-- **Proof.** A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or
-  `UNVERIFIED: <what is missing>`. It reads the repository's `AGENTS.md` or README for how to run and test, and works
-  it out when they do not say. A change with nothing to run is proven by a written check; a change to what a user
-  sees needs real before and after screenshots. In a Linux sandbox the worker has Chromium, ffmpeg and `gh` signed in
-  as the agent, and once its pull request exists it attaches screenshots, video and logs to it itself. An unproven
-  change stays a draft and waits for a person.
-- **Triage.** With `triage: true` in `.pi/superagent.yml`, each new issue is assessed once by a conversation with no
-  tools: could the agent resolve it alone with one small pull request? A yes is recorded as a proposal with a
-  one-sentence plan and shown under "Needs you" in the web UI. Nothing starts and nothing is written on
-  GitHub; a person starts one with its Start button or by telling the main agent. With `triage: start` the team
-  decided ahead: a yes starts the work item at once, for an issue whose author may ask for work and for an issue the
-  agent filed itself, and the answer is posted on the issue. Anyone else's issue is still only proposed.
-- **Feedback.** What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull request (a comment, a review, a line
-  comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
-  automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
-  starts the rounds over. Feedback after the work item ended with its closed issue gets one reply naming the issue to
-  mention. People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request
-  itself once its checks pass and its worker did not call the change unproven. Its pull request closes the
-  issue with the merge, and the issue gets the one reply saying so. The rule exists so a repository can be
-  kept by the agent alone, as this one is; a merge GitHub refuses waits for a person.
-- **A failed run after its own merge.** When a workflow fails on the base branch at a commit the agent merged (a
-  deploy that rolled back, a check that only runs there), the run goes to a new work item with the run's address and
-  the pull request it came from, and its fix is merged the same way. A fix whose own merge fails again is the next
-  round; after three in a row the fourth opens under "Needs you" and no worker starts.
-- **Pushing, and giving up.** A work item's worker pushes its own branch with `git` and uses `gh`, signed in as the
-  agent's account, as in dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request
-  once the branch is on GitHub. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent
-  then posts that one message and holds: failing checks and bot reviews are recorded but not delivered until a person
-  writes again. Transient model failures are retried by the harness (three times, growing backoff) without a word
-  on GitHub.
+  task it wrote, short milestone reports sent with `report_to_parent` (`progress` at most once a minute per
+  subagent, `blocked` with one question, `ready`, `failed`, `dropped`), and the final result, cut to 2,000
+  characters. A `blocked` report and the final result wake the main agent. `subagent_result` reads the full
+  transcript on demand.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
-  ports. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
+  ports. It runs in the sandbox Worker, one `NimbusSession` Durable Object per sandbox, beside the Linux sandbox
+  (see Deploy). A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
   [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet
-  access, Node, Python, Go, pnpm, bun and uv preinstalled, and `mise` for everything else. The repository's files live
-  in the sandbox object's storage and survive the container, which stops after ten idle minutes; dependency folders
-  such as `node_modules` stay on the container's disk and are reinstalled after a stop. Clone and push run in the
-  Worker. A work item's worker gets the bot's token in its environment (`GH_TOKEN` for `gh`, and git asks `gh` for it
+  access, Node, Python, Go, pnpm, bun and uv preinstalled, and `mise` for everything else. The repository's files
+  live in the sandbox object's storage and survive the container, which stops after ten idle minutes; dependency
+  folders such as `node_modules` stay on the container's disk and are reinstalled after a stop. Clone and push run
+  in the Worker.
+
+  A work item's worker gets the bot's token in its environment (`GH_TOKEN` for `gh`, and git asks `gh` for it
   through a credential helper); the guard refuses commands that name the token, and output that repeats it is
   masked. That is a default, not a security boundary: the worker acts as the agent's account. Nimbus has no `gh`.
+
 - **Guard.** Subagents run without approval prompts, so a denylist blocks dangerous `bash` calls (sudo, `rm -rf /`,
-  force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary.
-- **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its SQLite
-  storage and continues; request IDs keep each task and each report delivered once.
+  force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary. A work item's
+  worker may force-push once, only in the turn that credits a reviewer, and only as
+  `git push --force-with-lease=<its branch>:<the remote head it was given> origin <its branch>`.
+- **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its
+  SQLite storage and continues; request IDs keep each task and each report delivered once.
 
-## Layout
+## How the agent behaves
 
-- [`src/index.ts`](src/index.ts): the Worker's routes: webhooks, Slack events, sessions, identity, tokens and the socket.
-- [`src/chat.ts`](src/chat.ts): models, extensions and the default agent.
-- [`src/subagents.ts`](src/subagents.ts): subagent records, the run and report tasks, and the `subagent_*` tools.
-- [`src/sandbox/`](src/sandbox): the sandbox port, the pi-durable execution environment over it, and the Nimbus client.
-- [`src/workitems.ts`](src/workitems.ts): GitHub work items: dispatch, the durable run task, close.
-- [`src/github/`](src/github): the config file, dispatch rules, webhook verification and the REST client.
-- [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
-- [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
-- [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions and the `schedule` tool.
-- [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
-- [`src/guard.ts`](src/guard.ts): the command denylist.
-- [`src/auth.ts`](src/auth.ts): who may call the chat API.
-- [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
-- [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used.
-- [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox
-  Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
-- [`src/protocol.ts`](src/protocol.ts): the commands, summaries and limits the Worker and the app share.
-- [`src/client/`](src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.
-- [`src/identity.ts`](src/identity.ts), [`request-ids.ts`](src/request-ids.ts), [`serial.ts`](src/serial.ts): a
-  person's name, the host's request ids and a per-key queue.
-- [`nimbus/`](nimbus): the Nimbus sandbox Worker, deployed separately and reached through a service binding.
+### Acknowledgement
 
-## Configuration
+Before substantial work on a person's message (a mention, a follow-up, a comment or review on the pull request, a
+Slack message), the worker calls `work_item_ack` with one sentence naming the change, such as "On it: changing the
+settings page's “Save changes” button to “Save”." The harness posts it once per message, where the message was
+written: on the issue or pull request, in the line comment's review thread, or in the Slack thread. A post that
+fails is retried in the background until it goes through; one still pending when the result is due is posted just
+before it. Bots, failing checks and failed runs get none; rule admission supplies its own acknowledgement, and neither does the chat, where the main agent
+confirms a request itself. A quick question is answered directly instead: a turn that changes nothing and asks
+nothing posts the worker's outcome sentence as the answer, where the person wrote, and the item goes back to where it
+stood, a person's hold included, as DeepSeek's report with `reply_to_trigger_id`.
 
-| Name                               | Kind   | Purpose                                                                                                        |
-| ---------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
-| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter.                                                                               |
-| `NIMBUS_JWT_SECRET`                | secret | Signs sandbox tokens; the same value is the Nimbus Worker's `JWT_SECRET`.                                      |
-| `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                    |
-| `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                               |
-| `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. The harness's clone and push and workers receive it. |
-| `GITHUB_WEBHOOK_SECRET`            | secret | Verifies GitHub's deliveries to `/api/github/webhook`.                                                         |
-| `GITHUB_REPO`, `GITHUB_BOT_LOGIN`  | var    | The one repository this deployment serves (`owner/name`) and the bot's login.                                  |
-| `SLACK_SIGNING_SECRET`             | secret | Verifies Slack's events to `/api/slack/events`.                                                                |
-| `SLACK_BOT_TOKEN`                  | secret | The Slack bot's token; without it Slack events are ignored.                                                    |
-| `SLACK_API_URL`                    | var    | Optional base URL standing in for `https://slack.com/api`, for tests and stand-in endpoints.                   |
-| `MAIN_MODEL`, `WORKER_MODEL`       | var    | OpenRouter model ids of the main agent and of subagents and workers. Both think at level `high`.               |
-| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                            |
+### One question at a time
 
-The chat API refuses every request that carries neither a valid Cloudflare Access token, a device token nor the admin token.
+When a decision only a person can make holds up part of the work, the worker calls `work_item_ask` with one
+concrete question and goes on with what is unambiguous and authorized. The harness records the question on the
+work item and posts it once where the person of the message the worker is on wrote (the issue, the pull request,
+the line comment's review thread or the Slack thread), or, when a bot, a check or a rule raised it, where the
+item's request was made, as its grant records. The worker can name an earlier person's message instead, such as
+the original request, by the id its follow-up prompt lists (`m1`, `m2`, …); the harness records each person's
+message and where it was written, and refuses an id it does not know. A question for work from the chat goes to
+the main conversation, which asks it there. Delivery is retried like an acknowledgement's, and comes after the
+acknowledgement of the same request. The same question again changes nothing, and a different one replaces it. A
+turn that ends with the question open posts nothing else and opens no pull request: the item waits for the answer.
+The decision is the person's: meanwhile the worker continues only work that is unambiguous and authorized. The
+answer reaches it as a follow-up that names the open question, and it clears the question explicitly with
+`work_item_ask` and no question once answered or no longer needed, as DeepSeek's `human_action: null`; a ready result
+clears it too. `BLOCKED` stays
+for when no work can go on until a person acts.
 
-The app tells the Worker of its own failures, since the Worker cannot see a browser's error or a screen that stayed
-blank: an uncaught error, and a loaded conversation whose transcript is still hidden after three seconds, go over
-the session's socket as `client.report` and into the Worker's log as "Client reported a failure", with the build's
-commit and the location. Each distinct failure is told once, ten at most per visit.
+### Nothing unproven
 
-A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access, press **Connect another device** on the landing page, and paste the token into the client. A token expires 90 days after it is issued, and a device token cannot create another one. Rotating `PERSON_TOKEN_SECRET` revokes every device token at once.
+A pull request opens as a draft. The work item then waits for the checks of its head commit, asleep between looks:
+green marks it ready for review and only then tells the person; red sends the failure back to the worker. A
+repository with no checks is ready after 90 seconds without one. A person's message or a bot's review comes before
+the checks: when it asks for nothing, or only asks something the worker answers, the verification goes on where it
+stopped, and otherwise the request it interrupted gets its result with the next result that finds the pull request
+ready, just before that one.
 
-## Why a request was accepted
+A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
+missing>`. It reads the repository's `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it
+has none, and works it out when they do not say. A change with nothing to run is proven by a written check; a change
+to what a user sees needs a passing interface test and a Before and After pair of real screenshots of the changed
+screen, Before from the base revision and After from the change. In a Linux sandbox the worker has Chromium,
+`agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull request exists it attaches
+screenshots, video and logs to it itself. An unproven change stays a draft and waits for a person.
 
-A work item keeps a grant: who asked, where (GitHub, Slack or the chat), whether a person asked or triage proposed
-and a person or the team's rule approved, and what let them in. It is written once, when the item opens, and the item detail shows it
-as one line. A config change leaves running work alone; each new comment, review or message is checked against the
-current config. A start from the web chat records the Cloudflare Access email, or `admin token`, of the person
-whose message asked for it. Work the agent starts from a schedule or a subagent report records no person.
+### Feedback and merging
 
-## Slack
+What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull
+request (a comment, a review, a line comment) goes to its worker without a mention, and a fix is answered by the
+push alone. Failing checks and automated reviewers get three automatic rounds per work item; after that it waits
+for a person, whose next request starts the rounds over. Feedback on the pull request of a work item a person
+stopped gets one reply naming the issue to mention.
 
-Slack is a second source of requests. Mentioning the bot in a channel starts a work item, or continues the one that
-owns the thread. A mention that names an issue (`@bot take #12`) works that issue on `superagent/12`, as an issue
-comment would; any other mention starts work without an issue. The thread gets one reply when a person must act or a
-result is ready, with the same text a GitHub comment would carry; no GitHub comment is posted for it.
+A person who reviews a work item's pull request (a review or a line comment, whether or not it asks for work) is
+credited on it once, as DeepSeek's workers credit reviewers. In the worker's next turn, `git filter-branch
+--msg-filter 'git interpret-trailers --if-exists addIfDifferent …'` gives every commit of the branch since its base one
+`Co-authored-by: <name> <id+login@users.noreply.github.com>` trailer per person credited so far, changing only commit
+messages, and the worker pushes the branch leased against the exact head it was given; a rejected push stops it with
+`BLOCKED`. Commits it adds later carry the same trailers. The work item records who was credited and the commits the
+rewrite replaced. The rewritten head has the old head's tree, so it keeps that head's proof and readiness: the turn
+attaches no new evidence unless the worker commits on top of it. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
+reviewer is recorded as uncredited.
 
-Who may ask is decided as on GitHub, by `allow` (or `allowWriters`) in `.pi/superagent.yml`. Map each Slack user id to
-a GitHub login under `slack.users`:
+People merge by default. With `merge: auto` and `sandbox: linux`, the worker gets a delivery turn after the verified
+ready result reaches the person. It may then run `gh pr merge --auto --merge --match-head-commit <sha>` for its own
+ready PR only when it changes fewer than 200 lines and every approval required by the assignment, rules and repository
+instructions covers that head. A user-visible change also needs the approver those instructions name. Otherwise a
+person merges. Readiness is reported without waiting for approvals. The owner approved using the existing agent
+account; no separate merge token is needed. Production stays on `merge: person`.
 
-```yaml
-slack:
-  users:
-    U012ABCDEF: octocat
-```
+New input and every push withdraw auto-merge first, including a reviewer's credit rewrite. A failed withdrawal stops
+the push. The worker reassesses the new head before enabling it again. The ready result is delivered before any
+merge, so a close webhook cannot lose that result or cause an extra completion message.
 
-A mention from someone unmapped or not allowed gets one explanation in its thread. Only mentions, and replies in a
-thread a work item owns, count; other channel messages and direct messages are ignored.
+### Threads
 
-With `triage: true` in `.pi/superagent.yml`, a top-level channel message from an allowed, mapped person that mentions
-nobody and sits in no working thread is assessed like a new issue: a yes appears under Needs you in the web UI, with
-Start, and nothing is posted to Slack. Starting it opens a work item that owns that thread, and the thread gets the
-one reply when the result is ready.
+A work item subscribes to the threads of the messages that started or joined it (its issue, its Slack threads) and
+to the thread of every pull request it opens, as DeepSeek's tickets do. It keeps them after it ends, when its issue
+or pull request closes or merges. A message there from a person who may ask for work (the allow list, or writers
+under `allowWriters`) reaches the item's worker without a mention, and resumes an ended item: the same worker
+conversation, branch and pull request, in a new sandbox. The worker decides what the message asks. For thanks or
+ordinary discussion it ends its turn with `NOTHING TO DO: <why>`; the harness then posts nothing, and the item goes
+back to where it stood, an ended one to ended.
 
-Set the app's Events request URL to `https://<worker>/api/slack/events` (Cloudflare Access must let that path
-through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, `message.channels` and
-`message.groups`, and give the bot the scopes `app_mentions:read`, `channels:history`, `groups:history` and
-`chat:write`.
+A pull request closed without merging is reopened when the work goes on; a new one opens only when GitHub refuses.
+After a merge, the work goes on a new branch from the base (`superagent/7.2`) and becomes a new pull request, and
+the answer still goes where the person asked.
+
+Anyone else's message, and a bot's, reaches the worker as context only, labelled so at the top of its next prompt
+(an ended item's when it resumes): it carries no authority, starts no work and gets no acknowledgement. Bots and
+checks wake no ended item, and an item a person stopped with `work_item_drop` stays stopped and takes nothing.
+
+A thread can also join an item after it started: a Slack thread whose mention names the item's issue, or the
+thread of a message the main agent passed to it (see Handing back). The item subscribes to that whole thread, and
+the subscription stays until its worker, having read the thread, finds it is not about the work and detaches it
+with `work_item_unrelated` and a one-sentence reason (DeepSeek's `orchestrator_thread_unrelated`). Later messages
+there no longer reach the item, and the message the worker was on gets no acknowledgement and no reply. An item's
+own threads (its issue, its pull requests, the Slack thread of its request) cannot be detached. A message on a
+thread several items follow reaches every one of them, as in DeepSeek: each worker decides it, an ended item
+resumes for it, and each answers it under its own key. The main agent can drop every item's subscription to a
+thread with `work_item_unsubscribe` (DeepSeek's `orchestrator_thread_unsubscribe`); a later mention there, or
+starting or passing on work from it, subscribes the item again.
+
+### Handing back
+
+A worker decides every person's message on its item's threads, first, before it acknowledges it. A request beyond
+the item, or for other work, it hands back with `work_item_handback` and a one-sentence reason, without acknowledging
+it, as DeepSeek's `orchestrator_trigger_handback`; so is a message that reports a problem beyond the item, even one
+that asks nothing of its pull request. Its prompt gives an example: while the item fixes a greeting, "separately, the
+calculator's sum subtracts; please fix that in its own pull request" is handed back. A message the worker already
+acknowledged, and the request that opened the item, stay the item's. The turn then posts nothing, and the item goes
+back to where it stood.
+
+The main agent receives the message with its id (`h1`, `h2`, …), the reason, who wrote it and where, and decides
+it as DeepSeek's router does. It can start it as new work (`work_item_start` with `handback`), pass it to another
+item, open or ended (`work_item_message` with `handback`; an ended item resumes unless a person stopped it), or
+ignore it with a reason (`work_item_ignore`). The harness refuses to give it back to any item that handed it back
+along the way, and to an item the message already reached on its thread, whose worker decides it itself. Passing
+it on subscribes the receiving item to the message's thread; a new item records where the message was written as
+where its request was made, so its questions go there. Its worker acknowledges and answers it where the person
+wrote. `work_items` lists the handed-back messages still undecided. One left undecided for 120 seconds expires and
+can no longer be routed, as DeepSeek's undecided candidates expire after its assessment timeout
+(`eval.timeoutSeconds`, 120 by default).
+
+### A failed run after its own merge
+
+When a workflow fails on the base branch at a commit the agent merged (a deploy that rolled back, a check that
+only runs there), the run goes to a new work item with the run's address and the pull request it came from, and its
+fix is merged the same way. A fix whose own merge fails again is the next round; after three in a row the fourth
+opens under "Needs you" and no worker starts.
+
+### Pushing, and giving up
+
+A work item's worker pushes its own branch with `git` and uses `gh`, signed in as the agent's account, as in
+dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request once the branch is on
+GitHub. A worker may open or adopt a pull request itself, as DeepSeek's do; it reports the actual number with its
+result (`PULL REQUEST: #<number>`), as their report's `pr_number`, and the harness binds that pull request to the item
+once GitHub shows it open on a branch of the repository: it becomes the item's pull request, its thread one the item
+subscribes to, and its branch the item's, which the harness publishes, verifies and answers on. An unreported one is
+found by the branch the worker's checkout stands on, as DeepSeek's host recovers a missing association. The harness
+always takes the work from the tip of the item's branch, never from wherever the checkout stands, so commits on
+another branch with no pull request never reach the item's pull request or its description: the turn stops with a
+message saying so. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent then posts that one
+message and holds: failing checks and bot reviews are recorded but not delivered until a person writes again, and
+any person's message lifts that hold. Transient model failures are retried by the harness (three times, growing
+backoff) without a word on GitHub.
+
+### Dropped work
+
+When the work ends with nothing for a person to do (not reproduced, not a defect, a decision already tracked
+elsewhere, no request), the worker ends with `DROPPED: <why>`, as DeepSeek's workers report `dropped`. The item closes
+without a message, to the thread or to the main conversation, and its sandbox is released; the reason stays on the
+item. A request whose verification the dropping message interrupted gets no result either. An open pull request stays
+as an explicitly incomplete draft: it becomes a draft again, and its description says the work stopped, what remains
+(the worker's reason), the checks that ran on its head and the worker's account. A person's later message on its
+threads resumes the item, as for any ended item; bots and checks do not. An item triage started ends this way when its
+own check of the issue fails.
+
+### A person's hold
+
+When a person asks the agent to wait, as for product design or their confirmation, the worker records it with
+`work_item_hold` and the release condition in their words, and its turn posts nothing. The hold is stored on the item
+with the person and where they asked, so it outlasts follow-ups, restarts and the item's end, and every later prompt
+of the worker names it. Questions and new technical clues do not lift it: only the person who set it does, by a
+message the worker reads as lifting it (`work_item_hold` without a condition); the harness refuses anyone else's lift.
+While it stands, bot reviews are recorded but not delivered, a failing check waits silently in the item's queue and
+reaches the worker once the hold lifts, after the person's message. Delivery turns wait too: a hold never enables
+auto-merge. When the last hold lifts, verification and delivery continue even when nothing new was pushed; a change
+the lifting turn finds unproven goes back to a draft. In the chat, the main agent passes a request to wait on to the worker, and `work_items`
+shows each hold. The web app's row says who asked to wait ("On hold for ada"), and the work item's detail line adds
+what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
+workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
+
+### The session watches its own work
+
+Every five minutes, while anything is alive, the session looks at what it runs — queued and running work items with
+their pending requests, the run of each, subagents, a scheduled instruction waiting for its time — and acts quietly.
+An item whose run ended without finishing it gets the run the work item gives it anyway: a new run when a request
+still waits, and otherwise the state it rested in, with one sentence to the main conversation when it is left waiting
+for a person. A worker whose turn has shown nothing new for twenty minutes is asked where it stands, once per
+unchanged piece of work, and a person hears of it once when it has gone on for an hour. A subagent nothing runs any
+more is reported once, since it will never report itself. An item on hold is left alone.
+
+Every judgement comes from state the session already stores — the work item, the live tasks, and the request and
+instant a run writes on the item as it takes it and passes each step — so a restart changes nothing and a repeated
+look costs nothing; each report and each nudge is delivered once under a request id built from that instant. A
+healthy session is never mentioned. The cadence is kept in storage and armed on the session's one alarm, so a
+reopened instance looks when the alarm it left says rather than an interval later, and a session with nothing alive
+keeps no look at all. It is a default, not a setting: a team that wants none removes the `#watchSession` and
+`#lookAround` calls from [`src/session.ts`](src/session.ts), which nothing else depends on.
+
+## Starting work
+
+- **On GitHub.** A signed `issue_comment` webhook reaches the session of the served repository, and the repo's own
+  `.pi/superagent.yml` (allow list, label rules) decides whether the comment opens work. The worker replies with
+  the pull request's link, or with its answer when the comment only asked something. A teammate with write access
+  who mentions the agent without being on the allow list is told once why nothing happened; anyone else gets
+  nothing.
+- **From written rules.** With `triage: true` (or `propose`), the main conversation records judgments about
+  unaddressed GitHub issues, comments and Slack discussion. With `triage: start`, an accepted candidate starts work
+  when its author may ask for it; `dryRun: true` always observes. No enabled written rules means no proactive work.
+  The main agent reads the thread, assesses every enabled rule once and quotes three independent facts: this project,
+  intent to implement a concrete change, and a settled target. Active acceptance posts one specific acknowledgement
+  at the source and opens one work item with an English branch name. Observe, ignore and unavailable judgments post
+  nothing and create no worker or sandbox. The worker independently rechecks direction and small internal scope.
+  Unsettled design feedback and conflicting rules are ignored; failed evidence reads are recorded as unavailable.
+  `work_item_eval` lists judgments and loads source context; `work_item_eval_read` expands a message, supplied image
+  or bounded repository file; `work_item_eval_decide` records the main agent's judgment. Existing proposals remain
+  available for people to start.
+- **From Slack.** Mentioning the bot starts a work item, or continues the one that owns the thread; a mention that
+  names an issue (`@bot take #12`) works that issue. Setup and the mapping of Slack users are under
+  [Slack](#slack).
+- **From the chat.** Anyone who can open the chat, which is the repository's session, can ask the main agent for
+  work. `work_item_start` works on an existing issue, or on a request of the person's own, which becomes a branch
+  and a pull request without an issue and is named `c1`, `c2`, and so on. `work_item_message` passes an instruction
+  or an answer to a worker, and `work_item_drop` stops an item and closes its pull request with the reason.
+  Requests made in the chat are answered in the chat: nothing is written on an issue. The agent asks a person's
+  GitHub login once, to name them on the pull request.
 
 ## Run it locally
 
-You need Node.js 22.19 or newer, pnpm 11 and Bun 1.4.
+You need Node.js 24 or newer (portless needs it), pnpm 11 and Bun 1.4.
 
 ```sh
 pnpm install
-cp .dev.vars.example .dev.vars                    # fill in the secrets
-AGENT_URL=http://localhost:5173 pnpm app:build    # the web app, built for the address the Worker answers on
-pnpm dev
+cp .dev.vars.example .dev.vars                                     # fill in the secrets, once, in the main checkout
+pnpm dev                                                           # prints the Worker's address
+AGENT_URL=$(pnpm exec portless get pi-superagent) pnpm app:build   # the web app, built for that address
 ```
 
-`pnpm dev` runs the agent Worker in workerd with the `verify` environment of `wrangler.jsonc`: no Cloudflare Access,
-the test repository `0x7067/pi-superagent-local`, and the deployed `pi-superagent-nimbus` Worker through a remote
-binding, which needs Cloudflare credentials (`wrangler login` or `CLOUDFLARE_API_TOKEN`).
+A worktree that treehouse or Claude Code creates copies `.dev.vars` from the main checkout (`.worktreeinclude`), so
+the main checkout's copy is the one to keep current. The manifest selects only the root file; build output stays in
+its own checkout. When adopting seeding in a pool that already has manually copied `.dev.vars` files, preserve those
+files outside idle slots before acquiring them: Treehouse refuses to overwrite files outside its seed inventory.
 
-The Linux sandbox runs `sandbox/Dockerfile` in local Docker, and its container needs FUSE. Miniflare grants it when
-Docker runs in a VM (Docker Desktop, Colima, WSL) or, on Linux, when Docker is rootless and `/dev/fuse` exists
-([Cloudflare's local development guide](https://developers.cloudflare.com/containers/guides/local-dev/#fuse-support)).
-Rootful Docker on Linux gets none. Install rootless Docker with `dockerd-rootless-setuptool.sh install` and start the
-Worker against it with `DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock pnpm dev`. Two settings of the rootless
-daemon matter when it runs next to a rootful one:
+`pnpm dev` runs through [portless](https://portless.sh), so the Worker keeps one address across restarts:
+`http://pi-superagent.localhost:1355`, or `http://<branch>.pi-superagent.localhost:1355` in a linked git worktree,
+so each worktree has its own. The first run starts portless's proxy on port 1355, with no sudo; `PORTLESS_PORT`
+and `PORTLESS_HTTPS` choose another (`PORTLESS_PORT=443 PORTLESS_HTTPS=1` serves `https://…localhost` and asks for
+sudo once). Browsers and curl resolve `*.localhost` names; Node on Linux does not, so before running the scripts
+against that address, run `pnpm exec portless hosts sync` once (it writes `/etc/hosts`, with sudo), or give them
+the `Local:` address Vite prints. `PORTLESS=0 pnpm dev --port <n>` runs the Worker directly on a port of your
+choosing.
+
+`pnpm dev` runs the agent Worker in workerd with the `verify` environment of `wrangler.jsonc`: no Cloudflare
+Access and the test repository `0x7067/pi-superagent-local`. Beside it, on a port of its own, it runs the sandbox
+Worker (`wrangler.sandboxes.jsonc`, `pi-superagent-sandboxes-verify`), which the agent reaches through Miniflare's dev
+registry. Nimbus reads the account's shared R2 caches remotely, for the runtimes it installs, which needs Cloudflare credentials (`wrangler
+login` or `CLOUDFLARE_API_TOKEN`).
+
+### The Linux sandbox locally
+
+The Linux sandbox runs `sandbox/Dockerfile` in local Docker, and its container needs FUSE. Miniflare grants it
+when Docker runs in a VM (Docker Desktop, Colima, WSL) or, on Linux, when Docker is rootless and `/dev/fuse`
+exists ([Cloudflare's local development
+guide](https://developers.cloudflare.com/containers/guides/local-dev/#fuse-support)). Rootful Docker on Linux gets
+none. Install rootless Docker with `dockerd-rootless-setuptool.sh install` and start the Worker against it with
+`DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock pnpm dev`. Two settings of the rootless daemon matter when it
+runs next to a rootful one:
 
 - workerd listens for its container sidecar on the Docker bridge's gateway address and falls back to loopback when
-  that address is not on the host. Give the rootless bridge a subnet no host interface uses and route host-gateway to
-  the host's loopback: `{"bip": "192.168.215.1/24", "host-gateway-ips": ["10.0.2.2"]}` in
+  that address is not on the host. Give the rootless bridge a subnet no host interface uses and route host-gateway
+  to the host's loopback: `{"bip": "192.168.215.1/24", "host-gateway-ips": ["10.0.2.2"]}` in
   `~/.config/docker/daemon.json` and `DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=false` on the service.
-- Tailscale 1.98 and newer sets `net.ipv4.conf.all.src_valid_mark=1` on the host, every new container inherits it, and
-  the sidecar's traffic is dropped ([tailscale#19796](https://github.com/tailscale/tailscale/issues/19796)). The
-  sidecar starts and the sandbox never does. To clear it for rootless containers only, set
+- Tailscale 1.98 and newer sets `net.ipv4.conf.all.src_valid_mark=1` on the host, every new container inherits it,
+  and the sidecar's traffic is dropped ([tailscale#19796](https://github.com/tailscale/tailscale/issues/19796)).
+  The sidecar starts and the sandbox never does. To clear it for rootless containers only, set
   `net.core.devconf_inherit_init_net=3` (new namespaces inherit from their creator) in `/etc/sysctl.d`, run the
-  daemon inside rootlesskit's namespace (`DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false`), and after it starts set
-  `src_valid_mark=0` there:
+  daemon inside rootlesskit's namespace (`DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false`), and after it starts
+  set `src_valid_mark=0` there:
   `nsenter -U --preserve-credentials -n -t "$(cat $XDG_RUNTIME_DIR/dockerd-rootless/child_pid)" sysctl -w net.ipv4.conf.all.src_valid_mark=0`.
+
+### The web app
 
 The interface is one [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the screens and
 `app.ts` the data logic, which reuses the session reducer in `src/client/`. The first `pnpm app:*` command fetches
-Exact at the commit in `app/EXACT_COMMIT` into `.exact/` and sets up its toolchain (Rust and Chromium), which takes
-several minutes once.
+Exact at the commit in `app/EXACT_COMMIT` into `.exact/` and sets up its toolchain (Rust and Chromium), which
+takes several minutes once. The sandbox image carries that checkout already set up (`EXACT=/opt/exact`), so a
+worker on this repository builds and tests the app at once.
 
 - `pnpm app:test` runs the app's web tests in headless Chromium against a fixed backend (`app/server/fixture.ts`),
-  which holds every state a real session only reaches now and then.
+  which holds every state a real session only reaches now and then. The backend answers on a port of the checkout's
+  own (`scripts/fixture-port.mjs`, Exact's rule), so checkouts on one machine test at once; `pnpm app:shot` uses it
+  too.
 - `AGENT_URL=<origin> pnpm app:build` writes the web build to `app/dist`, which the Worker serves. An Exact app
   calls absolute addresses only, so each deployment has its own build; `pnpm run deploy` sets the address itself.
 - `AGENT_URL=<origin> pnpm app:dev` runs the web app and rebuilds it on save.
@@ -223,31 +369,59 @@ several minutes once.
 
 ## Deploy
 
-Both Workers need the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers).
-Deploying the agent Worker builds `sandbox/Dockerfile`, so Docker must be running. The container backend of
-`@cloudflare/computer` is experimental; its package version and the `computerd` image tag in the Dockerfile must match.
+The agent is two Workers. `pi-superagent` (`wrangler.jsonc`) runs the sessions and serves the web app;
+`pi-superagent-sandboxes` (`wrangler.sandboxes.jsonc`, `src/sandboxes.ts`) runs the sandboxes its workers use, the
+Nimbus sandbox (`NimbusSession`) and the Linux sandbox (`LinuxSandbox`), which the agent binds by `script_name`. They
+change at different rates and need opposite things from a deploy. A session's work waits durably and outlives a
+reset, so the agent takes new code at once (`code_update_strategy: immediate`): a fix reaches a busy session without
+waiting for it to go idle. A sandbox's build or push would not outlive a reset, so the sandbox Worker leaves a working
+object on its old code until it goes idle, for up to an hour, and deploys only when what it ships changed.
+
+Both need the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers). Deploying
+the sandbox Worker builds `sandbox/Dockerfile`, so Docker must be running. The container backend of
+`@cloudflare/computer` is experimental; its package version and the `computerd` image tag in the Dockerfile must
+match. The sandbox Worker deploys first: the agent binds its classes.
 
 ```sh
-CLOUDFLARE_ACCOUNT_ID=<id> NIMBUS_JWT_SECRET=<hex> nimbus/deploy.sh   # sandbox Worker
-pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Worker and its web app
+pnpm sandboxes:deploy && pnpm exec wrangler secret put GITHUB_TOKEN -c wrangler.sandboxes.jsonc   # the sandboxes
+pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars                                      # the agent and its web app
 ```
 
-Every push to `main` deploys the agent Worker through `.github/workflows/deploy.yml` once CI passes, with the
-repository secret `CLOUDFLARE_API_TOKEN`. It ships the web app CI built for that commit and builds the sandbox image
-only when `sandbox/` changed: `scripts/pin-sandbox-image.mjs` tags the image with the directory's git tree hash and
-points the deploy at the pushed image by digest. Secrets and the Nimbus Worker still go up by hand.
+`pnpm sandboxes:deploy` (`scripts/deploy-sandboxes.mjs`) builds the sandbox Worker and tags it with a digest of what
+the build reads, as it is on disk: `src/sandboxes.ts`, `src/sandbox/`, its Wrangler and Vite configuration, the
+lockfile and `sandbox/` (with `--pin`, the committed `sandbox/`, whose image the registry holds). When the live
+version carries that tag it deploys nothing, so running it on every deploy of the agent leaves the sandboxes alone unless they changed.
 
-A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version for
-the session list, which names the tag it runs (`version`), and opens the repository's session. When either fails, it
-rolls back to the version that was live before and the job fails, so the agent stays reachable. The check uses the
-repository secret `ADMIN_TOKEN`, the same value as the Worker's. Durable Objects take the new code at once
-(`--durable-objects-code-update-mode immediate`), so open chats reconnect on a deploy. Cloudflare refuses a rollback
-across a Durable Object class change, and a rollback leaves the sandbox image where the deploy put it.
+Every push to `main` deploys through `.github/workflows/deploy.yml` once CI passes, with the repository secret
+`CLOUDFLARE_API_TOKEN`: the sandbox Worker when it changed, then the agent Worker with the web app CI built for that
+commit. It builds the sandbox image only when `sandbox/` changed: `scripts/pin-sandbox-image.mjs` tags the image
+with the directory's git tree hash and points the sandbox Worker's deploy at the pushed image by digest. Only that build needs Docker, so it runs on a virtual
+machine (`denguinho-vm`) and only then; the deploy itself runs in the CI image. Secrets still go up by hand.
 
-`nimbus/deploy.sh` prints `NIMBUS_RUNTIME_CATALOG_SHA256`; set it in `nimbus/wrangler.jsonc` and deploy that Worker
-again.
+A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version
+for the session list, which names the tag it runs (`version`), and opens the repository's session. When either
+fails, it rolls back to the version that was live before and the job fails, so the agent stays reachable. The
+check uses the repository secret `ADMIN_TOKEN`, the same value as the Worker's. The session takes the new code at
+once, and a deploy of the agent never resets a sandbox. A work item whose sandbox is reset anyway, past the sandbox
+Worker's hour, starts its step over by itself. A rollback of the agent takes effect at once. Cloudflare refuses a
+rollback across a Durable Object class change, and a rollback leaves the sandbox Worker and its image as they were.
 
-Then put Cloudflare Access in front of the agent Worker:
+`pnpm deploy:watch [commit]` (default `origin/main`) follows a commit there: it waits for the commit's CI run and
+the deploy that run triggers, printing a line when either changes state, then reads which versions Cloudflare
+serves and exits 0 only when one is tagged with the commit. It needs `gh` and a Wrangler login. `pnpm logs` tails
+the production Worker's log.
+
+Nimbus caches npm packages and its runtimes in three R2 buckets that every instance in the account shares:
+`nimbus-npm-cache`, `nimbus-npm-packument-cache` and `nimbus-runtime-cache-public`. A new account creates them
+once (`wrangler r2 bucket create <name>`) and publishes the runtimes with
+`CLOUDFLARE_ACCOUNT_ID=<id> pnpm nimbus:runtimes`, which prints the catalog's digest: set it as
+`NIMBUS_RUNTIME_CATALOG_SHA256` in `wrangler.sandboxes.jsonc`. Do the same when a Nimbus release ships new runtimes;
+Dependabot proposes each release as a weekly pull request. Another instance, for another repository, is the same two
+deploys under their own Worker names and `GITHUB_REPO`, the agent's `script_name` naming its own sandbox Worker.
+
+### Cloudflare Access
+
+Put Cloudflare Access in front of the agent Worker:
 
 1. A self-hosted application for the Worker's hostname, with an allow policy for the people who may chat and, for
    scripts, a service-auth policy for a service token.
@@ -255,9 +429,8 @@ Then put Cloudflare Access in front of the agent Worker:
    cannot sign in, and the Worker verifies its signature.
 3. Two more self-hosted applications, for `<hostname>/api/slack/events` and for the chat API paths
    `<hostname>/api/sessions` and `<hostname>/api/identity`, each with a bypass policy for everyone. Slack cannot
-   sign in and the Worker verifies its signature. On the chat API paths the Worker is the gate: it accepts a device
-   token, the admin token, or the sign-in cookie Access gave the browser, and refuses everything else with 401.
-   Creating a device token (`/api/tokens`) and the app's pages stay behind the first application.
+   sign in and the Worker verifies its signature. On the chat API paths the Worker is the gate: it accepts a
+   device token, the admin token, or the sign-in cookie Access gave the browser, and refuses everything else with 401. Creating a device token (`/api/tokens`) and the app's pages stay behind the first application.
 4. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
    audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
 
@@ -275,35 +448,209 @@ Then put Cloudflare Access in front of the agent Worker:
    maxConcurrent: 1
    dryRun: true # record work items only; set false when you trust it
    sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
-   triage: false # true: assess new issues and list the ones the agent could take; start: also start them
-   merge: person # auto: the agent merges its own proven pull requests once their checks pass
+   triage: false # true/propose: observe written-rule judgments; start: execute accepted work
+   merge: person # auto: the Linux worker may enable head-matched auto-merge under the delivery policy
    rules:
-     - { label: agent-ok, action: work } # allowed users' comments trigger work without a mention
+     - id: internal-copy
+       instruction: Fix settled small internal copy defects in this repository.
+       action: work
+       enabled: true # false excludes the rule from assessment
+     - { label: agent-ok, action: work } # legacy written label condition
      - { label: no-agent, action: ignore } # never act on these
    ```
 
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
    webhook secret, and the events Issue comments, Issues, Pull requests, Pull request reviews and Pull request
    review comments; with `merge: auto`, Workflow runs too.
-4. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
+4. Optionally, add `.pi/AGENTS.md` to say how the agent's worker runs, tests and proves a change in this
+   repository. Without it the worker reads the root `AGENTS.md` or the README, which also serve coding agents
+   working from a checkout.
+5. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
    let `/api/github/webhook` through; the signature is its authentication.
 
-The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older `/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A chat without a repository does not exist, so
-`GET /api/sessions` lists that one session and nothing else, any other session id answers 404, and there is no call
-that creates a session. Rows the session index kept of earlier chats stay stored and are not listed. The session holds
-one conversation per work item, each with its transcript, and an Activity tab.
+### The session
+
+The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older
+`/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A work item has an
+address of its own, `/w/42` for an issue and `/w/c2` for work asked for in the chat, which the conversation's Copy
+link offers and which opens that item's conversation; an address no work item of the session answers opens the main
+chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
+`GET /api/sessions` lists that one session and nothing else, any other session id
+answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
+stored and are not listed. The session holds the main conversation and one conversation per work item, each with
+its transcript, and an Activity tab; subagents and history search run in conversations their tasks own,
+reached from Activity. Nothing makes another conversation a person talks in. Chats an earlier version let a person
+start or fork are deleted, with what they own, when the session starts
+([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks included; one that a conversation
+the session holds was forked from stays and is not listed, opened, prompted or searched.
+
+The first prompt in its chat titles it: a task of its own asks the session's model for at most six words about the
+work (`app.name-session`), and the title is kept in the session index and listed by `/api/sessions`; the answer to
+the prompt never waits for it. Until the session has a title of its own, the list shows the repository's name,
+which `repo` carries whatever the title says. Search finds messages of the main conversation.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
-failed, so automatic feedback waits for a person) and when its pull request is `prReady` (the worker finished and the
-pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions waiting
-to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
+failed, so automatic feedback waits for a person), its `holds` (each person who asked to wait, with what lifts it)
+and when its pull request is `prReady` (the worker finished and the pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions
+waiting to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
+
+### A message with an image
+
+A person can attach an image to a message in the app: the platform's picker from the composer (the photo library on
+a phone, a file dialog on the web), a small preview with the control that takes it off, and then a `prompt.submit`
+that carries it. The command keeps its `content` (the words, bounded at 100,000 characters as before) and adds
+`images`: up to four `{type, data}` parts, `data` the image's bytes in base64. An image alone is a message:
+`content` may be empty then, and the text part the model receives is the speaker's name.
+
+The protocol takes three types, PNG, JPEG and WebP — what every provider accepts inline and what the app's picker
+offers. A message may carry 256 KB per image and 512 KB in all; the app downscales a larger picture to 1280 pixels
+on its longer side and re-encodes a type no provider takes (a phone's HEIC), and a file it cannot make fit is
+refused in the composer in plain words ("An image can be at most 256 KB."). The Worker checks the same bounds at
+`parseClientCommand` and refuses with the same sentence, so another client meets the same limit. `MAX_CLIENT_FRAME_CHARACTERS`
+grows by what the images take in base64, so the frame that carries a full message is still refused past its bound.
+
+The limits exist because an image is not stored on a file host: it is a part of the conversation's own entry, in
+the Durable Object's SQLite row, and travels in one WebSocket frame. 512 KB in base64 is about 700 KB — well under
+the storage's row limit with the longest text a message may hold — and keeps one frame small enough to send and
+write in a moment. There is no R2 bucket, no new Durable Object and no `wrangler.jsonc` change: the image lives
+where `EntryRecord.model` already keeps a person's message, as pi-ai's image content part.
+
+So it survives eviction and reload like the text does: `conversation.view`, a page of `conversation.entries` and a
+gap filled after a reconnect all carry it, and the app draws it from the entry it paged in. Its own address is one
+the app makes when it draws (`data:`), not a URL the Worker serves, so nothing bypasses the sign-in: an image is
+visible to whoever can open that conversation today, and a work item's Copy link (`/w/42`) names the conversation,
+not the image: whoever opens it meets Cloudflare Access or a device token first, and the app draws the picture only
+from the transcript it is then allowed to page in.
+
+The camera is not one of the app's pickers: Exact refuses `capture` on a file input, and taking a photo is a native
+camera module of its own, which this change does not add. The photo library and the file dialog are.
+
+## Slack
+
+Slack is a second source of requests. Mentioning the bot in a channel starts a work item, or continues the one
+that owns the thread. A mention that names an issue (`@bot take #12`) works that issue on `superagent/12`, as an
+issue comment would; any other mention starts work without an issue. The thread gets the worker's acknowledgement,
+then one reply when a person must act or a result is ready, with the same text a GitHub comment would carry; no
+GitHub comment is posted for it.
+
+Who may ask is decided as on GitHub, by `allow` (or `allowWriters`) in `.pi/superagent.yml`. Map each Slack user
+id to a GitHub login under `slack.users`:
+
+```yaml
+slack:
+  users:
+    U012ABCDEF: octocat
+```
+
+A mention from someone unmapped or not allowed gets one explanation in its thread. Only mentions, and replies in a
+thread a work item owns, count; other channel messages and direct messages are ignored. A reply in a work item's
+thread from someone who may not ask reaches its worker as context only, and a reply from an allowed person in an
+ended item's thread resumes it.
+
+Written-rule admission also reads unowned Slack threads, including a short reply confirming an earlier proposal.
+The author must be mapped and allowed. `triage: true` records the judgment; `triage: start` and `dryRun: false`
+allow accepted work to start and post its acknowledgement in the source thread. Existing work items, including
+ended ones, receive their thread's discussion through their subscriptions instead of becoming duplicate candidates.
+
+Set the app's Events request URL to `https://<worker>/api/slack/events` (Cloudflare Access must let that path
+through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, `message.channels` and
+`message.groups`, and give the bot the scopes `app_mentions:read`, `channels:history`, `groups:history` and
+`chat:write` and `files:read` (for screenshots used as admission evidence).
+
+## Configuration
+
+| Name                               | Kind   | Purpose                                                                                                         |
+| ---------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------- |
+| `OPENCODE_API_KEY`                 | secret | Model access through OpenCode Go, for models named `opencode-go/...`.                                           |
+| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                             |
+| `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                     |
+| `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                                |
+| `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. The harness's clone and push and workers receive it.  |
+| `GITHUB_WEBHOOK_SECRET`            | secret | Verifies GitHub's deliveries to `/api/github/webhook`.                                                          |
+| `GITHUB_REPO`, `GITHUB_BOT_LOGIN`  | var    | The one repository this deployment serves (`owner/name`) and the bot's login.                                   |
+| `SLACK_SIGNING_SECRET`             | secret | Verifies Slack's events to `/api/slack/events`.                                                                 |
+| `SLACK_BOT_TOKEN`                  | secret | The Slack bot's token; without it Slack events are ignored.                                                     |
+| `SLACK_API_URL`                    | var    | Optional base URL standing in for `https://slack.com/api`, for tests and stand-in endpoints.                    |
+| `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of workers; both think at `high`.                                 |
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                             |
+| `NIMBUS_RUNTIME_CATALOG_SHA256`    | var    | Sandbox Worker: pins the Python, Ruby and clang runtimes Nimbus installs from the shared R2 cache (see Deploy). |
+
+The chat API refuses every request that carries neither a valid Cloudflare Access token, a device token nor the
+admin token.
+
+A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access,
+press **Connect another device** on the landing page, and paste the token into the client. A token expires 90
+days after it is issued, and a device token cannot create another one. Rotating `PERSON_TOKEN_SECRET` revokes
+every device token at once.
+
+The app tells the Worker of its own failures, since the Worker cannot see a browser's error or a screen that
+stayed blank: an uncaught error, and a loaded conversation whose transcript is still hidden after three seconds,
+go over the session's socket as `client.report` and into the Worker's log as "Client reported a failure", with the
+build's commit and the location. Each distinct failure is told once, ten at most per visit.
+
+## Why a request was accepted
+
+A work item keeps a grant: who asked, where (GitHub, Slack or the chat), whether a person asked or triage proposed
+and a person or the team's rule approved, and what let them in. It is written once, when the item opens, and the
+item detail shows it as one line. A config change leaves running work alone; each new comment, review or message
+is checked against the current config. A start from the web chat records the Cloudflare Access email, or `admin
+token`, of the person whose message asked for it. Work the agent starts from a schedule or a subagent report
+records no person.
+
+## Layout
+
+- [`src/index.ts`](src/index.ts): the Worker's routes: webhooks, Slack events, sessions, identity, tokens and the socket.
+- [`src/chat.ts`](src/chat.ts): models, extensions and the default agent.
+- [`src/subagents.ts`](src/subagents.ts): subagent records, the run and report tasks, and the `subagent_*` tools.
+- [`src/sandbox/`](src/sandbox): the sandbox port, the pi-durable execution environment over it, and the Nimbus client.
+- [`src/workitems.ts`](src/workitems.ts): GitHub work items: dispatch, the durable run task, close.
+- [`src/github/`](src/github): the config file, dispatch rules, webhook verification and the REST client.
+- [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
+- [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
+- [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
+- [`src/monitor.ts`](src/monitor.ts): the session's regular look at its own work: what counts as stalled, what it does about it, and when it looks again.
+- [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
+- [`src/fetch.ts`](src/fetch.ts): the `fetch_url` tool: one public URL over HTTPS, read as data, never acted on.
+- [`src/guard.ts`](src/guard.ts): the command denylist.
+- [`src/auth.ts`](src/auth.ts): who may call the chat API.
+- [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
+- [`src/activity.ts`](src/activity.ts): tags each live task with the conversation it works for, so the Activity tab can tell one row per piece of work.
+- [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used.
+- [`src/sandboxes.ts`](src/sandboxes.ts): the sandbox Worker's entry: the Nimbus and Linux sandbox classes the agent binds by `script_name`.
+- [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
+- [`src/protocol.ts`](src/protocol.ts): the commands, summaries and limits the Worker and the app share.
+- [`src/client/`](src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.
+- [`src/identity.ts`](src/identity.ts), [`request-ids.ts`](src/request-ids.ts), [`serial.ts`](src/serial.ts): a person's name, the host's request ids and a per-key queue.
+- [`vite.config.ts`](vite.config.ts): builds the agent Worker with the web app. [`vite.sandboxes.config.ts`](vite.sandboxes.config.ts): builds the sandbox Worker with Nimbus's runtime assets and keeps Nimbus's startup.
 
 ## Verify
 
-`pnpm test` runs the suite in workerd with a scripted model and an in-memory sandbox. End-to-end verification, with
-the real model, both sandboxes and GitHub, runs against `pnpm dev`; a deployed copy is only for Cloudflare Access, the
-deploy and the container platform. Follow
+`pnpm test` runs the suite in workerd with a scripted model and an in-memory sandbox. End-to-end verification,
+with the real model, both sandboxes and GitHub, runs against `pnpm dev`; a deployed copy is only for Cloudflare
+Access, the deploy and the container platform. Follow
 [`.claude/skills/verify-pi-superagent`](.claude/skills/verify-pi-superagent/SKILL.md).
+
+## CI
+
+CI (`.github/workflows/ci.yml`) runs on the owner's machine through
+[runner-up](https://github.com/kunchenguid/runner-up): each job asks for the pool `denguinho-ci` and gets a fresh
+container of the CI image, `pi-superagent-ci:latest`. The image (`ci/runner/Dockerfile`) is GitHub's runner image
+with Node, pnpm, bun, the system libraries, rustup and Exact at `app/EXACT_COMMIT` already installed, the lockfile's
+packages in pnpm's store, and main's web app built once, so Exact's build caches are warm. A job spends seconds on
+setup instead of minutes.
+
+`ci/runner/build.sh` builds the image from `origin/main` into the machine's Docker, and only when main moved. A
+systemd user timer on the runner machine runs it every 30 minutes. An image behind main costs time, never
+correctness: a job installs what the lockfile added, and sets Exact up itself when `app/EXACT_COMMIT` names another
+commit. To try a change to the Dockerfile before it merges, run `ci/runner/build.sh <commit>` on the runner machine;
+the timer's next run puts main's image back.
+
+A pull request runs only the Vitest files its changes can reach (`vitest --changed`); a change to `wrangler.jsonc`,
+the lockfile or the Vitest config runs them all, and main always does. The web app's tests run only when
+`scripts/app-changed.mjs` finds an app input changed, split over three jobs (`pnpm app:test --shard <i>/3`) that
+take about as long as each other: the longest tests go first, each to the emptiest shard, by the times
+`app/test-times.json` records. A new test counts as the average until `node scripts/app-test-times.mjs` records it
+again.
 
 ## Commands
 

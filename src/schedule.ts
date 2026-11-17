@@ -1,5 +1,6 @@
 import { type ConversationId, defineDoc, defineTask } from "@earendil-works/pi-durable";
-import { formatScheduledInstruction, type ScheduledSummary } from "./protocol.ts";
+import { formatScheduledInstruction, type ScheduledSummary, TASK_KIND } from "./protocol.ts";
+import { settledOrWait } from "./settle.ts";
 
 export type ScheduleCadence = {
   readonly unit: "minute" | "hour" | "day" | "week" | "month";
@@ -212,7 +213,7 @@ export const ScheduleDeliveries = defineDoc<{
 });
 
 export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, DeliveryState, null>({
-  name: "app.deliver-scheduled-instruction",
+  name: TASK_KIND.scheduledDelivery,
   version: 1,
   initial: () => ({ phase: "wait" }),
   phases: {
@@ -235,6 +236,8 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
       }, context);
     },
     deliver: async (task, runtime, context) => {
+      // Waiting for the answer leaves the delivery recorded; it ends once the instruction is answered or fails.
+      let waiting = false;
       try {
         const conversation = await runtime.conversation(task.input.conversationId, context);
         if (conversation !== undefined) {
@@ -247,7 +250,15 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
             },
             context,
           );
-          await submission.wait(context);
+          waiting =
+            (await settledOrWait(
+              runtime,
+              task.input.conversationId,
+              submission,
+              task.state.checkpoint,
+              context,
+            )) === undefined;
+          if (waiting) return;
         } else {
           runtime.report(
             new Error(
@@ -256,10 +267,12 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
           );
         }
       } finally {
-        await runtime.commit(async (tx) => {
-          removeDelivery(await tx.doc(ScheduleDeliveries), task.input.id);
-          return { status: "running", checkpoint: { phase: "deliver" } };
-        }, context);
+        if (!waiting) {
+          await runtime.commit(async (tx) => {
+            removeDelivery(await tx.doc(ScheduleDeliveries), task.input.id);
+            return { status: "running", checkpoint: { phase: "deliver" } };
+          }, context);
+        }
       }
 
       await runtime.commit(

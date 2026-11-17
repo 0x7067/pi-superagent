@@ -96,7 +96,7 @@ describe("superagent.yml", () => {
     ],
     [
       "repo: a/b\nmention: '@bot'\nallow: [a]\nrules: [{label: x, action: nuke}]",
-      "each rule needs label + action",
+      "each rule needs id + instruction, or label + action",
     ],
     ["repo: [unclosed", "superagent.yml:"],
   ])("rejects an invalid file: %s", (text, message) => {
@@ -229,6 +229,161 @@ describe("write access to the repository", () => {
     expect(urls).toEqual([
       "https://api.github.com/repos/acme/widgets/collaborators/a%20b/permission",
     ]);
+  });
+});
+
+describe("review threads and pull request descriptions", () => {
+  const threadsPage = (nodes: unknown[], endCursor: string | null) => ({
+    data: {
+      repository: {
+        pullRequest: {
+          reviewThreads: { pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes },
+        },
+      },
+    },
+  });
+
+  it("finds the thread of a review comment across pages, replies to it and resolves it", async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    const pages = [
+      threadsPage(
+        [{ id: "T1", isResolved: true, comments: { nodes: [{ databaseId: 5, body: "a" }] } }],
+        "c1",
+      ),
+      threadsPage(
+        [
+          {
+            id: "T2",
+            isResolved: false,
+            comments: {
+              nodes: [
+                { databaseId: 6, body: "Typo." },
+                { databaseId: 7, body: "b" },
+              ],
+            },
+          },
+        ],
+        null,
+      ),
+    ];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (url, init) => {
+        const body: unknown = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+        calls.push({ url: String(url), body });
+        return new Response(
+          JSON.stringify(String(url).endsWith("/graphql") ? (pages.shift() ?? { data: {} }) : {}),
+        );
+      },
+    });
+    expect(await client.reviewThread(12, 7)).toEqual({
+      id: "T2",
+      root: 6,
+      resolved: false,
+      bodies: ["Typo.", "b"],
+    });
+    expect(calls[1]!.body).toMatchObject({
+      variables: { owner: "acme", name: "widgets", number: 12, after: "c1" },
+    });
+    await client.replyToReviewComment(12, 6, "Declined.");
+    expect(calls[2]).toEqual({
+      url: "https://api.github.com/repos/acme/widgets/pulls/12/comments/6/replies",
+      body: { body: "Declined." },
+    });
+    await client.resolveReviewThread("T2");
+    expect(calls[3]!.body).toMatchObject({ variables: { id: "T2" } });
+  });
+
+  it("withdraws enabled auto-merge and leaves a repeated withdrawal unchanged", async () => {
+    let enabled = true;
+    const methods: string[] = [];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (_url, init) => {
+        const method = init?.method ?? "GET";
+        methods.push(method);
+        if (method === "POST") {
+          enabled = false;
+          return Response.json({ data: {} });
+        }
+        return Response.json({
+          node_id: "PR12",
+          auto_merge: enabled ? { enabled_by: "widget-bot" } : null,
+        });
+      },
+    });
+    await client.disableAutoMerge(12);
+    await client.disableAutoMerge(12);
+    expect(enabled).toBe(false);
+    expect(methods).toEqual(["GET", "POST", "GET"]);
+  });
+
+  it("writes a pull request description only when the edit changes it", async () => {
+    const methods: string[] = [];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (_url, init) => {
+        methods.push(init?.method ?? "GET");
+        return new Response(JSON.stringify({ body: "same" }));
+      },
+    });
+    await client.editPullRequestBody(12, (body) => body);
+    expect(methods).toEqual(["GET"]);
+    await client.editPullRequestBody(12, (body) => `${body}!`);
+    expect(methods).toEqual(["GET", "GET", "PATCH"]);
+  });
+});
+
+describe("a branch's commits and a reviewer's account", () => {
+  it("lists a branch's commits across pages, by login when GitHub links one and by email otherwise", async () => {
+    const commit = (n: number) => ({
+      sha: `s${n}`,
+      commit: {
+        message: `m${n}`,
+        tree: { sha: `t${n}` },
+        author: { email: `a${n}@example.com` },
+        committer: { email: `c${n}@example.com` },
+      },
+      author: n === 1 ? { login: "dave" } : null,
+      committer: null,
+    });
+    const pages = [Array.from({ length: 100 }, (_, n) => commit(n + 1)), [commit(101)]];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      // The second page answers only a request for it.
+      fetch: async (url) =>
+        new Response(
+          JSON.stringify({
+            commits: String(url).endsWith(`page=${3 - pages.length}`) ? pages.shift() : [],
+          }),
+        ),
+    });
+    const commits = await client.compareCommits("main", "superagent/7");
+    expect(commits).toHaveLength(101);
+    expect(commits[0]).toEqual({
+      sha: "s1",
+      tree: "t1",
+      message: "m1",
+      author: "dave",
+      committer: "c1@example.com",
+    });
+  });
+
+  it("reads an account's id and name, and no account for an unknown login", async () => {
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (url) =>
+        String(url).endsWith("/users/alice")
+          ? new Response(JSON.stringify({ id: 11, login: "alice", name: "Alice Liddell" }))
+          : new Response("{}", { status: 404 }),
+    });
+    expect(await client.user("alice")).toEqual({ id: 11, name: "Alice Liddell" });
+    expect(await client.user("nobody")).toBeNull();
   });
 });
 
@@ -393,9 +548,10 @@ describe("GitHub deliveries", () => {
         author: "lint[bot]",
         body: "On src/greet.js: Typo here.",
         bot: true,
+        reviewCommentId: 6,
       },
     });
-    // An approval asks nothing.
+    // A textless approval still reaches reviewer credit and delivery.
     expect(
       parseEvent("pull_request_review", {
         action: "submitted",
@@ -403,7 +559,10 @@ describe("GitHub deliveries", () => {
         pull_request,
         review: { id: 7, state: "approved", body: null, user: { login: "alice" } },
       }),
-    ).toEqual({ kind: "ignored", reason: "pull_request_review without words" });
+    ).toMatchObject({
+      kind: "feedback",
+      feedback: { author: "alice", body: "Approved.", id: "review-7" },
+    });
   });
 
   it("reads a closed issue and a closed work item pull request as the end of the work item", () => {

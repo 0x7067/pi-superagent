@@ -33,3 +33,54 @@ test "the old session address with a conversation lands on that conversation"
   clock +1
   expect state routed == "2"
   expect text "text-3-0" == "Answer in the second conversation"
+
+// A work item has an address of its own, the one its Copy link offers: its key, so an issue's number or c2 for work asked
+// for in the chat. It opens that item's conversation, for anyone the app lets in; one that names no item of the session is
+// the link to a conversation the app does not have.
+test "a work item's own address opens the item's conversation"
+  at "/w/14"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.active == 4 within 15000
+  expect text "conversation-heading" == "Write docs"
+  expect state live.itemKey == "14"
+  expect state live.itemHref == "/w/14"
+  expect state routed == "4"
+
+test "work asked for in the chat has an address by its own key"
+  at "/w/c6"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.active == 6 within 15000
+  expect text "conversation-heading" == "Tidy the chat"
+  expect state live.itemKey == "c6"
+  expect state live.itemHref == "/w/c6"
+
+test "an address no work item of the session answers opens the main chat, as any conversation the app has not opens it"
+  at "/w/99"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  expect state live.active == 1
+  expect state routed == "1"
+
+test "a work item's first row copies its address, and says Copied until it offers it again"
+  at "/chat/2"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.active == 2 within 15000
+  expect text "item-copy-label" == "Copy link"
+  tap "item-copy"
+  expect text "item-copy-label" == "Copied"
+  expect state copiedKey == "12"
+  // It says Copied for 2 s, then offers the link again.
+  clock +2000
+  clock +1
+  expect state copiedKey == ""
+  expect text "item-copy-label" == "Copy link"

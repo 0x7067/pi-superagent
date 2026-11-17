@@ -3,16 +3,9 @@
   "name": "pi-superagent",
   "main": "src/index.ts",
   "compatibility_date": "2026-09-23",
-  // @cloudflare/computer, behind the Linux sandbox, needs Node's built-ins.
-  "compatibility_flags": ["nodejs_compat"],
-  "containers": [
-    {
-      // The Linux sandbox: each LinuxSandbox object starts its own container from this image.
-      "class_name": "LinuxSandbox",
-      "scheduling_policy": "durable_object",
-      "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
-    },
-  ],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  // A session's commits, model calls and GitHub requests run long in one invocation; the defaults cut them off.
+  "limits": { "cpu_ms": 300000, "subrequests": 10000000 },
   "durable_objects": {
     "bindings": [
       {
@@ -20,32 +13,39 @@
         "class_name": "Session",
       },
       {
+        // The Linux sandbox, in the sandbox Worker (wrangler.sandboxes.jsonc).
         "name": "LINUX_SANDBOX",
         "class_name": "LinuxSandbox",
+        "script_name": "pi-superagent-sandboxes",
       },
       {
         // The list of sessions the landing page shows.
         "name": "SESSION_INDEX",
         "class_name": "SessionIndex",
       },
+      {
+        // The Nimbus sandbox, in the sandbox Worker: one object per sandbox, holding its shell, processes and disk.
+        "name": "NIMBUS_SESSION",
+        "class_name": "NimbusSession",
+        "script_name": "pi-superagent-sandboxes",
+      },
     ],
+    // A deploy takes effect in the session at once: its work waits durably and survives a reset, and the sandboxes,
+    // whose builds and pushes would not, are another Worker with its own strategy.
+    "code_update_strategy": { "mode": "immediate" },
   },
-  "services": [
-    // The Nimbus sandbox Worker (see nimbus/), where subagent tools run.
-    { "binding": "NIMBUS", "service": "pi-superagent-nimbus" },
-  ],
   // The deployed version: its tag is the commit, which the deploy workflow reads back before it trusts a deploy.
   "version_metadata": { "binding": "VERSION" },
   "vars": {
-    // OpenRouter model ids; z-ai/glm-5.3-flash is the cheaper alternative.
-    "MAIN_MODEL": "deepseek/deepseek-v4.1-flash-1017",
-    "WORKER_MODEL": "deepseek/deepseek-v4.1-flash-1017",
+    // <provider>/<model id>, provider opencode-go (OpenCode Go) or openrouter; opencode-go/glm-5.3-flash is the cheaper alternative.
+    "MAIN_MODEL": "opencode-go/deepseek-v4.1-flash",
+    "WORKER_MODEL": "opencode-go/deepseek-v4.1-flash",
     // Cloudflare Access in front of the chat: the team domain (name.cloudflareaccess.com) and the application's
     // audience tag. Empty leaves only the admin token as the way in.
     "ACCESS_TEAM_DOMAIN": "pedroguimaraes.cloudflareaccess.com",
     "ACCESS_AUD": "28c82ee196c84468cb35119a5b5171aabedd52e8953f34e430479b55fcaacc09",
     // The one repository this deployment serves (owner/name) and the bot account that acts on it.
-    "GITHUB_REPO": "0x7067/pi-superagent-playground",
+    "GITHUB_REPO": "0x7067/pi-superagent",
     "GITHUB_BOT_LOGIN": "0x7067-superagent",
   },
   "exports": {
@@ -53,16 +53,25 @@
       "type": "durable-object",
       "storage": "sqlite",
     },
-    "LinuxSandbox": {
-      "type": "durable-object",
-      "storage": "sqlite",
-    },
     "SessionIndex": {
       "type": "durable-object",
       "storage": "sqlite",
     },
+    // The sandboxes moved to the sandbox Worker, with their storage: it deploys first, expecting them.
+    "LinuxSandbox": {
+      "type": "durable-object",
+      "state": "transferred",
+      "transferred_to": "pi-superagent-sandboxes",
+    },
+    "NimbusSession": {
+      "type": "durable-object",
+      "state": "transferred",
+      "transferred_to": "pi-superagent-sandboxes",
+    },
   },
   "assets": {
+    // The web app.
+    "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"],
   },
@@ -73,31 +82,46 @@
     },
   },
   // Local development and verification (see .claude/skills/verify-pi-superagent): `pnpm dev` runs this environment,
-  // and `pnpm run deploy:verify` deploys it as the Worker pi-superagent-verify with its own Durable Objects and its own
-  // container application (pi-superagent-linuxsandbox-verify). Environments inherit no bindings, so every one is
-  // repeated; the service binding only reads the production Nimbus Worker, remotely when local. No Cloudflare Access,
-  // and its own test repository, so it never answers production's.
+  // and `pnpm run deploy:verify` deploys it as the Worker pi-superagent-verify with its own Durable Objects, bound to
+  // the sandbox Worker pi-superagent-sandboxes-verify. Environments inherit no bindings, so every one is repeated. No
+  // Cloudflare Access, and its own test repository, so it never answers production's.
   "env": {
     "verify": {
-      "containers": [
-        {
-          "class_name": "LinuxSandbox",
-          "scheduling_policy": "durable_object",
-          "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
-        },
-      ],
       "durable_objects": {
         "bindings": [
           { "name": "SESSIONS", "class_name": "Session" },
-          { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
+          {
+            "name": "LINUX_SANDBOX",
+            "class_name": "LinuxSandbox",
+            "script_name": "pi-superagent-sandboxes-verify",
+          },
           { "name": "SESSION_INDEX", "class_name": "SessionIndex" },
+          {
+            "name": "NIMBUS_SESSION",
+            "class_name": "NimbusSession",
+            "script_name": "pi-superagent-sandboxes-verify",
+          },
         ],
+        "code_update_strategy": { "mode": "immediate" },
       },
-      "services": [{ "binding": "NIMBUS", "service": "pi-superagent-nimbus", "remote": true }],
+      "exports": {
+        "Session": { "type": "durable-object", "storage": "sqlite" },
+        "SessionIndex": { "type": "durable-object", "storage": "sqlite" },
+        "LinuxSandbox": {
+          "type": "durable-object",
+          "state": "transferred",
+          "transferred_to": "pi-superagent-sandboxes-verify",
+        },
+        "NimbusSession": {
+          "type": "durable-object",
+          "state": "transferred",
+          "transferred_to": "pi-superagent-sandboxes-verify",
+        },
+      },
       "version_metadata": { "binding": "VERSION" },
       "vars": {
-        "MAIN_MODEL": "deepseek/deepseek-v4.1-flash-1017",
-        "WORKER_MODEL": "deepseek/deepseek-v4.1-flash-1017",
+        "MAIN_MODEL": "opencode-go/deepseek-v4.1-flash",
+        "WORKER_MODEL": "opencode-go/deepseek-v4.1-flash",
         "ACCESS_TEAM_DOMAIN": "",
         "ACCESS_AUD": "",
         "GITHUB_REPO": "0x7067/pi-superagent-local",

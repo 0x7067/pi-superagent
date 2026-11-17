@@ -7,7 +7,6 @@ import type {
   InboxState,
   LiveState,
   RunFailure,
-  TaskGraph,
   ToolDiagnostic,
   TranscriptItem,
   TranscriptView,
@@ -16,6 +15,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import {
   ROOT_CONVERSATION_ID,
+  type ActivityGraph,
   parseScheduledInstruction,
   queuedInputs,
   type ConversationSummary,
@@ -35,6 +35,12 @@ const isResetEntry = (entry: EntryRecord): entry is TypedEntry<never> => entry.k
 const isToolResultEntry = (
   entry: EntryRecord,
 ): entry is TypedEntry<{ diagnostics: ToolDiagnostic[] }> => entry.kind === "pi.tool-result";
+
+/** An image a message carries, as its entry stored it: its type, and its bytes in base64. */
+export interface TranscriptImage {
+  readonly type: string;
+  readonly data: string;
+}
 
 export interface TranscriptToolCall {
   readonly callId: string;
@@ -64,8 +70,9 @@ export interface TranscriptEntry {
     | "reset"
     | "event";
   readonly text: string;
+  /** The images the message carries, drawn after its words; absent when it has none. */
+  readonly images?: readonly TranscriptImage[];
   readonly timestamp?: number;
-  readonly canFork: boolean;
   readonly diagnostics?: readonly ToolDiagnostic[];
   readonly toolCalls?: readonly TranscriptToolCall[];
   readonly toolResult?: TranscriptToolResult;
@@ -127,7 +134,7 @@ export interface SessionState {
   readonly conversations: readonly ConversationSummary[];
   readonly activeConversationId?: number;
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
-  readonly activity?: TaskGraph;
+  readonly activity?: ActivityGraph;
   readonly workItems: readonly WorkItemSummary[];
   readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
@@ -220,11 +227,7 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
       };
     }
     case "command.result":
-      if (!event.ok) return { ...state, error: event.error.message };
-      return event.conversationId === undefined ||
-        (event.command !== "conversation.create" && event.command !== "conversation.fork")
-        ? state
-        : { ...state, activeConversationId: event.conversationId, error: undefined };
+      return event.ok ? state : { ...state, error: event.error.message };
     case "error":
       return { ...state, error: event.error.message };
   }
@@ -330,12 +333,13 @@ function liveConversation(
 
 function transcriptEntry(entry: EntryRecord): TranscriptEntry {
   const first = entry.model?.[0];
+  const images = messageImages(entry.model);
   const base = {
     id: entry.id,
     conversationId: entry.conversationId,
     kind: entry.kind,
+    ...(images.length === 0 ? {} : { images }),
     ...(first === undefined ? {} : { timestamp: first.timestamp }),
-    canFork: false,
   };
   if (isCompactionEntry(entry)) {
     const text = first === undefined ? "" : messageText(first);
@@ -383,7 +387,6 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
     ...base,
     role,
     text,
-    canFork: role === "user" || role === "assistant",
     ...(toolCalls.length === 0 ? {} : { toolCalls }),
   };
 }
@@ -453,11 +456,33 @@ function contentText(content: string | readonly unknown[]): string {
     .map((part) => {
       if (!isRecord(part)) return "";
       if (part.type === "text" && typeof part.text === "string") return part.text;
-      if (part.type === "image") return "[Image]";
+      // An image with its bytes is drawn from them; one without is only named.
+      if (part.type === "image") return transcriptImage(part) === undefined ? "[Image]" : "";
       return "";
     })
     .filter(Boolean)
     .join("\n");
+}
+
+/** An image part, when it carries bytes and a type a host can draw. */
+function transcriptImage(part: Record<string, unknown>): TranscriptImage | undefined {
+  return part.type === "image" && typeof part.data === "string" && typeof part.mimeType === "string"
+    ? { type: part.mimeType, data: part.data }
+    : undefined;
+}
+
+/** Every image the entry's messages carry, in order. */
+function messageImages(messages: readonly Message[] | undefined): TranscriptImage[] {
+  return (messages ?? []).flatMap((message) =>
+    typeof message.content === "string"
+      ? []
+      : message.content.flatMap((part) => {
+          // Only a person's or a tool's content holds images; an assistant's never does.
+          if (!isRecord(part)) return [];
+          const image = transcriptImage(part);
+          return image === undefined ? [] : [image];
+        }),
+  );
 }
 
 function assistantText(content: readonly unknown[]): string {
