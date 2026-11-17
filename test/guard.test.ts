@@ -38,6 +38,7 @@ describe("command guard", () => {
     "rm -rf node_modules",
     "git status && git log --oneline | head",
     "curl -s https://example.com/data.json | jq .",
+    'git -c user.name="$(git config user.name)" commit -m "fix(greet): say Hello" && git push origin feature 2>&1 | tail -5',
   ])("allows %s", (command) => {
     expect(checkCommand(command)).toEqual({ ok: true });
   });
