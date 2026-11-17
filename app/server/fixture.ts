@@ -484,16 +484,16 @@ const stored = (id: number): unknown =>
 const range = (from: number, to: number): unknown[] =>
   Array.from({ length: to - from + 1 }, (_, index) => stored(from + index));
 
-/** The session's conversations as the Worker lists them: the main one, and the others each owned by a task of it. */
+/**
+ * The session's conversations as the Worker lists them: the main one, and the others each owned by a task of it. A
+ * session with the activity graph lists the conversations its tasks own (2 to 8), as the Worker does.
+ */
 const conversationsOf = (id: string): { id: number; owner?: { conversationId: number } }[] => {
-  const count =
-    id === "s-shot"
-      ? 5
-      : id === "s-work"
-        ? 8
-        : ["s-multi", "s-quiet", "s-people"].includes(id)
-          ? 2
-          : 1;
+  const count = ["s-work", "s-shot", "s-activity"].includes(id)
+    ? 8
+    : ["s-multi", "s-quiet", "s-people"].includes(id)
+      ? 2
+      : 1;
   return Array.from({ length: count }, (_, index) =>
     index === 0 ? { id: 1 } : { id: index + 1, owner: { conversationId: 1 } },
   );
