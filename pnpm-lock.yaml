@@ -26,9 +26,15 @@ importers:
       '@nimbus-sh/config':
         specifier: 0.3.3
         version: 0.3.3
+      '@nimbus-sh/core':
+        specifier: 0.28.0
+        version: 0.28.0
       '@nimbus-sh/sdk':
         specifier: 0.22.0
         version: 0.22.0(@nimbus-sh/core@0.28.0)(@nimbus-sh/worker@0.26.0)
+      '@nimbus-sh/worker':
+        specifier: 0.26.0
+        version: 0.26.0
       '@platformatic/vfs':
         specifier: ^0.5.0
         version: 0.5.0
