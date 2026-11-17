@@ -170,6 +170,8 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
           {
             id: value.id,
             title: titleOf("title" in value ? value.title : undefined),
+            // The repository's name, which the header shows; "" when the server sends none, and the title names it.
+            repo: "repo" in value && typeof value.repo === "string" ? value.repo : "",
             activeAt:
               "activeAt" in value && typeof value.activeAt === "number" ? value.activeAt : 0,
           },
@@ -681,6 +683,7 @@ const messagesOf = (
   const rows = transcriptRows(active?.entries ?? [], active?.tools ?? [], active?.live != null, {
     now: 0,
     formatTimes: false,
+    gaps,
   });
   const messages: Result<"follow">["entries"] = [];
   let next = 0;

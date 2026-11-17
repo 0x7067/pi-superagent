@@ -10,6 +10,10 @@ possible, and give as much value as possible_, decides every design question her
   unfinished work returns to a worker.
 - Prefer a default to a setting, and an attribute of an existing concept to a new concept.
 - The web UI shows first what waits for a person. A healthy state takes no space.
+- The agent's prompts and behavior match DeepSeek's
+  [dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype/tree/main/prompts), with Slack
+  in place of Feishu and the web UI in place of their panel. A change that departs from theirs needs the owner's
+  approval and its reason in the pull request.
 
 [README.md](README.md) explains how the system works and how to run, test and deploy it.
 
@@ -23,11 +27,14 @@ deploy checks itself and rolls back when its version does not answer.
 - A change to the web app (`app/`, `src/client/`) is proven by `pnpm app:test`, which builds the app and runs its
   tests in headless Chromium against the fixed backend `app/server/fixture.ts`. A new screen state gets a test in
   `app/*.test.contract` and, when the fixture lacks it, a scenario there.
-- One screenshot of the changed screen, after the tests pass:
+- A Before and After pair of the changed screen, after the tests pass:
   `pnpm app:shot <scenario> <file>.png ["<operation>"...]`, for example `pnpm app:shot s-work work.png` or
   `pnpm app:shot s-alpha chat.png "tap row-title-1"`. It starts the fixture on that scenario, opens the app, runs the
-  operations (Exact's agent ones: `tap`, `type`, `resize`) and writes the picture. Take one; a "before" picture is
-  not needed.
+  operations (Exact's agent ones: `tap`, `type`, `resize`) and writes the picture. Take the After in your checkout
+  and the Before with the same scenario and operations in a checkout of the base revision:
+  `git worktree add ../base origin/<base>`, then `pnpm install` and `pnpm app:shot` there. Label them Before and
+  After and name each one's commit. After-only evidence is incomplete: when the Before cannot be taken, say so and
+  leave the change unverified.
 - A change to `sandbox/Dockerfile` rebuilds the sandbox image on deploy, and a rollback leaves the new image in
   place. A change to a Durable Object class in `wrangler.jsonc` (a migration) cannot be rolled back. Say so in the
   pull request for either.

@@ -88,7 +88,7 @@ One chat per repository, and what waits for a person comes first. Everything els
   app" under it.
 - Activity rows use Home's 52-point row and 32-point tile, with the same glyph the conversations list gives the work.
 - One format for every instant: the time alone for today, otherwise the date and the time ("Nov 14, 2026 10:15 PM").
-  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name on Chats (without its owner on the phone, the full name on a wide window),
+  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name on Chats (without its owner on the phone, the full name on a wide window), and under it the session's own title, the work the agent named it for once its first request came (13pt, secondary, one line, absent until then),
   "Activity", "Search", and a conversation's title with the platform's Back.
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
@@ -129,6 +129,11 @@ One chat per repository, and what waits for a person comes first. Everything els
   row, whether the fold is open or not (its output in two lines when folded); opening adds the other steps around
   it. Opening one at the end of the transcript scrolls its timeline into view. Open, the line is a timeline: each step with its command and the first line of its
   output, all mono 13pt on one 20pt line rhythm, the status label never wrapping under the command. A duration appears only when the Worker reports a real one.
+- Consecutive calls are one line for all of them ("Used 9 tools"), not a line each: the agent's own words beside a
+  call belong to it, and a message of its own between two calls (a reply, a person's message, a result without its
+  request) ends the group. Open, a long group shows its first six calls and one more row, "Show all 9 calls", asks
+  for the rest, so a group costs one line however many calls it holds. Every call opens to its own arguments, details
+  and nested calls.
 - A message handed to a worker is one quiet line ("Messaged worker, Free the runner's disk").
 
 ### Colour

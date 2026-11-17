@@ -32,7 +32,7 @@ import {
   repoSessionName,
   type GitHubEvent,
 } from "./github/webhook.ts";
-import { sessionIndex, sessionTitle } from "./session-index.ts";
+import { sessionIndex } from "./session-index.ts";
 import {
   admitPrompt,
   closeWorkItem,
@@ -257,6 +257,17 @@ export class Session extends DurableObject<Env> {
     const slack = this.#slack();
     const agent = createAgent({
       repo: this.env.GITHUB_REPO,
+      // The session list keeps the title; a row made before the agent named sessions carries the repository's name,
+      // which is no title of its own.
+      sessionTitles: {
+        title: async () => {
+          const stored = await sessionIndex(this.env).title(REPO_SESSION_ID);
+          return stored === undefined || stored === this.env.GITHUB_REPO ? undefined : stored;
+        },
+        store: async (title) => {
+          await sessionIndex(this.env).setTitle(REPO_SESSION_ID, Date.now(), title);
+        },
+      },
       version: this.env.VERSION.tag ?? "",
       mainModel: openrouterModel(this.env.MAIN_MODEL),
       workerModel: openrouterModel(this.env.WORKER_MODEL),
@@ -930,10 +941,12 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  /** Keeps the session list current: this session was used now, and its first prompt names it. */
+  /** Keeps the session list current: this session was used now, and its first request gives it its title. */
   async #listPrompt(content: string): Promise<void> {
     try {
-      await sessionIndex(this.env).touch(REPO_SESSION_ID, Date.now(), sessionTitle(content));
+      await sessionIndex(this.env).touch(REPO_SESSION_ID, Date.now());
+      // Naming is its own task, so the prompt goes through and the model names the session after it.
+      await this.#agent.sessionTitles.name(this.#harness, content, BACKGROUND_CONTEXT);
     } catch (error) {
       // The list is a convenience; a prompt goes through without it.
       reportError("Session list update failed", error);

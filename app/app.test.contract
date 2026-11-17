@@ -3,13 +3,15 @@
 // the repository's session, so a test names which fixed session the fixture holds (scenario), and reloads to open it:
 // `at` leads a test and the app's first connection holds whatever the fixture held before.
 
-test "the app opens on the repository: its name, then its main chat, and nothing that waits"
+test "the app opens on the repository: its name, the session's own title, then its main chat, and nothing that waits"
   at "/"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
   expect text "repo-name" == "web"
+  // The work the session is for, as the agent named it, sits under the repository's name.
+  expect text "session-title" == "Fix the deploy's rollback"
   expect text "row-title-1" == "Main chat"
   expect tree missing "attention"
   expect tree missing "token-screen"
@@ -739,7 +741,7 @@ test "opening a fold marks it open and keeps it open until tapped again"
   request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
   reload
   clock settle
-  clock until state live.entries.4.id == 8 within 15000
+  clock until state live.entries.2.id == 8 within 15000
   tap "fold-3"
   expect state foldsOpen == "|3|"
   expect state foldLast == 3

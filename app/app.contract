@@ -12,10 +12,12 @@ font "Ioskeley Mono"
   500 = "assets/IoskeleyMono-Medium.ttf"
   600 = "assets/IoskeleyMono-SemiBold.ttf"
 
-// activeAt is when the session was last used, in epoch milliseconds (0 when the server did not say). title is the repository.
+// activeAt is when the session was last used, in epoch milliseconds (0 when the server did not say). title is what the
+// agent named the session after its work, and repo the repository that session serves.
 shape Session
   id: string
   title: string
+  repo: string
   activeAt: number
 
 // state is what the list said: ok (sessions holds the repository's session); none (no repository is served); token (a
@@ -271,6 +273,8 @@ component App
   state foldsOpen = "|"
   state foldLast = 0
   state foldSeq = 0
+  // The folds whose whole timeline was asked for (by message id, between bars): an open fold shows its first calls until then.
+  state callsAll = "|"
   // The decision being started, and the put-off lines that have run out, each key between bars.
   state starting = ""
   state gone = "|"
@@ -318,7 +322,9 @@ component App
   derive blocked = needsToken or needsSignin
   // The repository is the one session the Worker lists; none listed is none served.
   derive noRepo = not pending(list) and list.state == "none"
-  derive repoName = match first(list.sessions) { case some(s) => s.title, case none => "" }
+  derive repoName = match first(list.sessions) { case some(s) => s.repo != "" ? s.repo : s.title, case none => "" }
+  // What the agent named the session after the work it does, once it has a title of its own (not the repository's name).
+  derive sessionTitle = match first(list.sessions) { case some(s) => s.title == repoName ? "" : s.title, case none => "" }
   // The stored name is read when the identity is asked for, after `with`: a launch with one makes no request.
   resource identity = loadIdentity(token) with username when not blocked and not noRepo as shape Identity else empty()
   derive who = username != "" ? username : identity.name
@@ -474,6 +480,11 @@ component App
       foldSeq = foldSeq + 1
   action showFold
     scrollIntoView(`timeline-${foldLast}`, block="nearest")
+  action toggleCalls(id: number)
+    if callsAll.includes(`|${id}|`)
+      callsAll = callsAll.replaceAll(`|${id}|`, "|")
+    else
+      callsAll = `${callsAll}${id}|`
   action dismissPassed
     // Once its Undo has run out, the location stops asking for it, so its Needs you row brings it back again.
     if pinKey == wanted
@@ -700,8 +711,10 @@ component App
                 if e.name == "chats"
                   // The repository's conversations: one system list. A wide window shows it beside the open conversation.
                   column navigationKey=`${e.id}` navigationSplit="320" navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
-                    header display="flex" align-items="center" gap=8 padding="8px 16px"
-                      text (wide ? repoName : repoShort) role="heading" aria-level=1 flex=1 testId="repo-name"
+                    header display="flex" flex-direction="column" align-items="flex-start" gap=2 padding="8px 16px"
+                      text (wide ? repoName : repoShort) role="heading" aria-level=1 testId="repo-name"
+                      if sessionTitle != ""
+                        text sessionTitle font-size=13 color="text.secondary" line-clamp=1 max-width="100%" testId="session-title"
                     list id="home-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if lost
                         section testId="connection-section"
@@ -849,7 +862,7 @@ component App
                                   if revealed == m.id and m.at != 0
                                     Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork, tall=not wide)
                               if m.tools.length > 0
-                                Tools(mid=m.id, tools=m.tools, label=m.toolsLabel, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), toggle=toggleFold(m.id))
+                                Tools(mid=m.id, tools=m.tools, label=m.toolsLabel, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                               for r, k in m.relays key=k
                                 row gap=6 align-items="baseline" flex-wrap="wrap" color="text.secondary" font-size=13 testId=`relay-${m.id}-${k}`
                                   text "Messaged"
@@ -1102,7 +1115,9 @@ component Meta
         button press=fork(m.id) disabled=(not canSend) appearance="none" aria-label="Branch from this entry" min-height=(tall ? 44 : 28) padding="0 8px" font-size=13 font-weight=500 color="text.secondary" testId=`fork-${m.id}`
           text "Branch from here"
 
-// The machine work of one message: a folded line, a failed call named in red without opening it, and, open, a timeline.
+// The machine work of one message — a group of consecutive calls, or one call — as a folded line, a failed call named
+// in red without opening it, and, open, a timeline. A long timeline opens its first six calls and offers the rest, so a
+// group of twenty calls costs one line: the transcript stays readable, and any call is still one tap away.
 component Tools
   props
     mid: number
@@ -1110,8 +1125,11 @@ component Tools
     label: string
     tall: bool
     open: bool
+    full: bool
     toggle: action
+    showAll: action
   derive failed = tools.filter(x => x.status == "failed")
+  derive hidden = open and not full and tools.length > 6
   view
     column gap=2 testId=`tools-${mid}`
       button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) padding="0 10px" margin-left=-10 border-radius=8 testId=`fold-${mid}`
@@ -1122,8 +1140,11 @@ component Tools
       if open or failed.length > 0
         column gap=4 padding-left=4 animation="fadein 120ms ease both" id=`timeline-${mid}`
           for x, i in tools key=`${i}-${x.callId}`
-            if open or x.status == "failed"
+            if x.status == "failed" or (open and (full or i < 6))
               Step(mid=mid, i=i, x=x, open=open)
+          if hidden
+            button press=showAll appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) padding="0 10px" margin-left=8 border-radius=8 font-size=13 color="text.secondary" testId=`more-${mid}`
+              text `Show all ${tools.length} calls`
 
 // One step of an open timeline: the command and its time on the first line (the command opens the full arguments), the output under it.
 component Step

@@ -197,6 +197,8 @@ export interface RowOptions {
   readonly timeZone?: string;
   /** False when the view tells the times itself from `at` (the Exact app does, on the platform): `time` is then "". */
   readonly formatTimes?: boolean;
+  /** The entries the client has not loaded: a group of tool calls never spans one, so its button keeps its place. */
+  readonly gaps?: readonly { readonly after: number; readonly upTo: number }[];
 }
 
 function executionRow(
@@ -235,7 +237,8 @@ function executionRow(
 /**
  * The rows a transcript draws, in order. An assistant entry with tool calls shows its text, or a "Tool request"
  * line when it has none, then one execution per call; the results it is answered by are folded into those and not
- * rows of their own. A result with no request in the entries is a row of its own, without arguments.
+ * rows of their own. A result with no request in the entries is a row of its own, without arguments. Consecutive
+ * entries that call tools are drawn as one row, one group of calls (see `groupedToolRows`).
  */
 export function transcriptRows(
   entries: readonly TranscriptEntry[],
@@ -246,6 +249,8 @@ export function transcriptRows(
   const { resultsByRequest, groupedResultIds } = correlateToolResults(entries);
   const progress = new Map(tools.map((tool) => [tool.callId, tool]));
   const rows: TranscriptRow[] = [];
+  // The rows that call tools, by entry id: only they join into a group.
+  const requests = new Set<number>();
 
   for (const entry of entries) {
     if (groupedResultIds.has(entry.id)) continue;
@@ -266,6 +271,7 @@ export function transcriptRows(
     if (entry.toolCalls !== undefined && entry.toolCalls.length > 0) {
       const results = resultsByRequest.get(entry.id);
       const request = entry.text.length === 0;
+      requests.add(entry.id);
       rows.push({
         ...base,
         label: roleLabel(entry.role),
@@ -323,5 +329,57 @@ export function transcriptRows(
       executions: [],
     });
   }
-  return rows;
+  return groupedToolRows(rows, requests, options.gaps ?? []);
+}
+
+/** True when an entry the client has not loaded lies between the two ids, so a group must not span them. */
+const gapBetween = (
+  before: number,
+  after: number,
+  gaps: readonly { readonly after: number; readonly upTo: number }[],
+): boolean => gaps.some((gap) => gap.after >= before && gap.upTo <= after);
+
+/** Two rows as one group: the first one's id, title and fork, with every call and every word of both. */
+const joined = (group: TranscriptRow, row: TranscriptRow): TranscriptRow => {
+  const text =
+    group.text === "" ? row.text : row.text === "" ? group.text : `${group.text}\n\n${row.text}`;
+  return {
+    ...group,
+    // The group's time is its first call's, unless that one has none and a later call has one.
+    ...(group.at === 0 ? { time: row.time, timeIso: row.timeIso, at: row.at } : {}),
+    detail: text === "" ? "Tool request" : "",
+    text,
+    paragraphs: [...group.paragraphs, ...row.paragraphs],
+    diagnostics: [...group.diagnostics, ...row.diagnostics],
+    executions: [...group.executions, ...row.executions],
+  };
+};
+
+/**
+ * The rows with each run of consecutive tool calls drawn as one: a request whose next row is a request joins it, and
+ * only an assistant's own words or an entry of its own between them (a message, a result, an unloaded gap) keeps them
+ * apart. The group keeps the first row's id and time, so it is drawn where the first call is and told its time, and
+ * the words of the entries that follow it become its further paragraphs. Nothing about the entries changes: this is
+ * how a view lays them out.
+ */
+function groupedToolRows(
+  rows: readonly TranscriptRow[],
+  requests: ReadonlySet<number>,
+  gaps: readonly { readonly after: number; readonly upTo: number }[],
+): TranscriptRow[] {
+  const grouped: TranscriptRow[] = [];
+  for (const row of rows) {
+    const last = grouped.at(-1);
+    if (
+      last !== undefined &&
+      requests.has(last.id) &&
+      requests.has(row.id) &&
+      !gapBetween(last.id, row.id, gaps)
+    ) {
+      grouped[grouped.length - 1] = joined(last, row);
+      continue;
+    }
+    grouped.push(row);
+  }
+  return grouped;
 }
