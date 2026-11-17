@@ -1,3 +1,4 @@
+import { fetchPublicImage } from "../fetch.ts";
 import type { AdmissionMessage } from "../admission.ts";
 import { imagesIn } from "../admission.ts";
 /** The Slack operations the agent performs, as the bot. */
@@ -13,6 +14,7 @@ export interface SlackPort {
     key: string;
   }): Promise<string>;
   /** The key of every message the agent posted in the thread, oldest first. */
+  readImage(url: string): ReturnType<typeof fetchPublicImage>;
   threadMessages(args: { channel: string; threadTs: string }): Promise<AdmissionMessage[]>;
   repliedKeys(args: { channel: string; threadTs: string }): Promise<string[]>;
 }
@@ -79,6 +81,21 @@ export function slackClient(args: {
       const result = await read(`post to ${channel}`, response);
       if (typeof result.ts !== "string") throw new Error(`post to ${channel} failed: no ts`);
       return result.ts;
+    },
+    readImage: async (url) => {
+      if (new URL(url).hostname !== "files.slack.com")
+        throw new Error("Private Slack image must use files.slack.com");
+      return fetchPublicImage(url, (target, init) =>
+        send(target, {
+          ...init,
+          headers: {
+            ...init.headers,
+            ...(new URL(target).hostname === "files.slack.com"
+              ? { Authorization: `Bearer ${args.token}` }
+              : {}),
+          },
+        }),
+      );
     },
     threadMessages: async ({ channel, threadTs }) => {
       const messages: AdmissionMessage[] = [];

@@ -267,6 +267,11 @@ class FakeGitHub implements GitHubPort {
 
 /** Slack as the bot sees it: the messages it posted, in order. */
 class FakeSlack implements SlackPort {
+  readImage: SlackPort["readImage"] = async () => ({
+    type: "image",
+    data: "iVBORw==",
+    mimeType: "image/png",
+  });
   threadMessages: SlackPort["threadMessages"] = async () => [];
   readonly posts: Array<{ channel: string; threadTs: string; text: string; key: string }> = [];
   /** Slack threads as a read sees them: the keys of the replies already in each. */
@@ -4854,12 +4859,90 @@ describe("written-rule admission in the main conversation", () => {
         status: "done",
         slackThread: { channel: "C1", threadTs: "100.0" },
       });
+      expect(
+        await slackEvent(
+          twin({ eventId: "redelivery", text: "Yes, do that.", threadTs: "100.0" }),
+          rules,
+        ),
+      ).toBe("duplicate");
+      const body = w.github.pulls.get("superagent/readme-greeting-c1")?.body ?? "";
+      expect(body).toContain("Replace Helo with Hello in the project README.");
+      expect(body).not.toContain("Yes, do that.");
+      expect(body).not.toContain("Source thread context");
       expect(w.slack.posts).toHaveLength(2);
       expect(w.slack.posts[0]).toMatchObject({
         channel: "C1",
         threadTs: "100.0",
         text: expect.stringContaining("On it:"),
       });
+    } finally {
+      await harness.close(context);
+    }
+  });
+  it("deduplicates an accepted GitHub comment through ordinary delivery", async () => {
+    const w = world();
+    w.github.files.set("main:.pi/superagent.yml", raw("false"));
+    w.sandboxes.onGit = (operation, id) => {
+      if (operation === "clone")
+        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+    };
+    w.github.threadMessages = async () => [
+      { id: "comment:100", author: "alice", text: source.body },
+    ];
+    let stage = 0;
+    const quote = { message_id: "comment:100", quote: source.body };
+    const { harness, githubEvent } = await open((last) => {
+      if (last.role === "user" && last.text.startsWith("Assess proactive candidates")) {
+        stage = 1;
+        return call("work_item_eval", { trigger_id: "github:comment:100" });
+      }
+      if (stage === 1) {
+        stage = 2;
+        return call("work_item_eval_decide", {
+          ...decision,
+          trigger_id: "github:comment:100",
+          direction: { ...decision.direction, evidence: [quote] },
+          intent_evidence: { project: quote, implementation: quote, target: quote },
+        });
+      }
+      if (stage === 2) {
+        stage = 3;
+        return say("");
+      }
+      return fixer(last);
+    }, w);
+    try {
+      const event = {
+        kind: "comment" as const,
+        repo: "acme/widgets",
+        trigger: trigger({ body: source.body }),
+      };
+      const rules = parseConfig(raw("false"));
+      expect(await githubEvent(event, rules)).toBe("assessing");
+      await drain(harness);
+      expect((await item(harness))?.handled).toContain(100);
+      expect(await githubEvent(event, rules)).toBe("duplicate: on its own thread");
+      await drain(harness);
+      expect(w.github.visible(7)).toHaveLength(2);
+    } finally {
+      await harness.close(context);
+    }
+  });
+  it("keeps label exclusions on existing threads", async () => {
+    const w = world();
+    const { harness, dispatch, githubEvent } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      const before = (await item(harness))?.handled;
+      const rules = config("rules:\n  - label: no-agent\n    action: ignore\n");
+      const event = {
+        kind: "comment" as const,
+        repo: "acme/widgets",
+        trigger: trigger({ commentId: 101, body: "Fix another typo", labels: ["no-agent"] }),
+      };
+      expect(await githubEvent(event, rules)).toContain("skipped:");
+      expect((await item(harness))?.handled).toEqual(before);
     } finally {
       await harness.close(context);
     }

@@ -177,8 +177,10 @@ export async function handleGitHub(
     !config.allow.includes(event.trigger.author.toLowerCase())
       ? await hasWriteAccess(event.trigger.author)
       : false;
+  const decision = decide({ ...event.trigger, writer }, config);
   // Unaddressed messages first reach their existing subscribers; new work needs a written-rule judgment.
   if (
+    (decision.act || decision.why === "no mention") &&
     !mentions(event.trigger.body, config.mention) &&
     !own(event.trigger.author) &&
     event.trigger.bot !== true &&
@@ -223,7 +225,6 @@ export async function handleGitHub(
     }
     return "skipped: no mention";
   }
-  const decision = decide({ ...event.trigger, writer }, config);
   if (
     !decision.act &&
     decision.why === "not allowed" &&

@@ -519,7 +519,7 @@ ended ones, receive their thread's discussion through their subscriptions instea
 Set the app's Events request URL to `https://<worker>/api/slack/events` (Cloudflare Access must let that path
 through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, `message.channels` and
 `message.groups`, and give the bot the scopes `app_mentions:read`, `channels:history`, `groups:history` and
-`chat:write`.
+`chat:write` and `files:read` (for screenshots used as admission evidence).
 
 ## Configuration
 
