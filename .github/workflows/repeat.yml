@@ -9,7 +9,7 @@ on:
 
 jobs:
   repeat:
-    runs-on: ubuntu-latest
+    runs-on: denguinho-linux
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
