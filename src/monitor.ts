@@ -209,6 +209,10 @@ async function repairEndedRuns(
   main: Conversation | undefined,
   context: Context,
 ): Promise<Repair> {
+  const before = await harness.snapshot(WorkItems, context);
+  const config = Object.values(before?.items ?? {}).some((item) => item.status === "running")
+    ? await workItems.currentConfig()
+    : undefined;
   return harness.commit(async (tx) => {
     const state = await tx.doc(WorkItems);
     const running = Object.values(state.items).filter((item) => item.status === "running");
@@ -225,7 +229,7 @@ async function repairEndedRuns(
     const ended = new Set(
       running.filter((item) => !live.has(itemKey(item))).map((item) => itemKey(item)),
     );
-    if (ended.size > 0) await workItems.restartStalledRuns(tx);
+    if (ended.size > 0) await workItems.restartStalledRuns(tx, config);
 
     // Every item that holds a request nothing runs will never have it taken: whether this look ended its run, or the
     // session's own repair did when it opened or the harness faulted the run before this look.
