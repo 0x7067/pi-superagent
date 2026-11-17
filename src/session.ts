@@ -58,6 +58,7 @@ import {
 import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import { searchConversations } from "./search.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
+import { deleteConversations, unreachableConversations } from "./conversation-delete.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -197,6 +198,17 @@ export class Session extends DurableObject<Env> {
     if (current === null || current > fallback) await this.ctx.storage.setAlarm(fallback);
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
+    // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
+    // the Harness opens.
+    const removed = deleteConversations(
+      this.ctx.storage,
+      unreachableConversations(this.ctx.storage),
+    );
+    if (removed.deleted.length > 0 || removed.kept.length > 0) {
+      console.log(
+        JSON.stringify({ message: "Removed conversations the session does not hold", ...removed }),
+      );
+    }
     const nimbus = nimbusSandboxes({
       // The service binding routes the request; the host only has to parse.
       endpoint: "https://nimbus.internal",
