@@ -678,6 +678,33 @@ describe("a worker that pushes for itself and gives up on its own", () => {
     bot: true,
   });
 
+  it("gives repeated unstructured blockers a distinct answer identity for each request", async () => {
+    const w = world();
+    const { harness, dispatch, chatPrompt } = await open(
+      (last) =>
+        last.role === "user" && !isReport(last.text)
+          ? say("BLOCKED: Which account owns this repository?")
+          : say("Noted."),
+      w,
+    );
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const first = (await listed(harness))!;
+      expect(first.status).toBe("needs-human");
+      expect(first.questionKey).toBeDefined();
+      await chatPrompt(first.conversationId, "Team A", "blocker-answer-one");
+      await settle(harness);
+      const second = (await listed(harness))!;
+      expect(second.status).toBe("needs-human");
+      expect(second.summary).toBe(first.summary);
+      expect(second.questionKey).toBeDefined();
+      expect(second.questionKey).not.toBe(first.questionKey);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("holds after BLOCKED: one short message, automatic feedback recorded but not delivered, a person ends the hold", async () => {
     const w = world();
     const prompts: string[] = [];

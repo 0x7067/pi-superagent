@@ -308,6 +308,8 @@ export type WorkItem = {
   error?: string;
   /** What the worker said last: its summary of the change, or its question. */
   summary?: string;
+  /** The request whose unstructured blocked result waits for a reply. */
+  waitingOn?: string;
   /** The worker has its first prompt, with the rules; later requests are follow-ups. */
   briefed?: boolean;
   /** Automatic feedback rounds since a person last asked; at `MAX_AUTO_ROUNDS` the item waits for a person. */
@@ -821,7 +823,10 @@ export const workItemSummaries = (
       ...(stageOf(item) === "review" ? { prReady: true as const } : {}),
       ...(item.pending.length === 0 ? {} : { waiting: waitingOf(item) }),
       ...(item.summary === undefined ? {} : { summary: item.summary }),
-      ...(item.question === undefined ? {} : { questionKey: item.question.key }),
+      ...(item.question?.key === undefined &&
+      (item.status !== "needs-human" || item.waitingOn === undefined)
+        ? {}
+        : { questionKey: item.question?.key ?? item.waitingOn! }),
       ...(item.error === undefined ? {} : { error: item.error }),
       ...(item.grant === undefined ? {} : { grant: item.grant }),
       ...(item.correctedFrom === undefined ? {} : { correctedFrom: item.correctedFrom }),
@@ -3850,6 +3855,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // pending would send the item back to `take` with nothing to run.
             current.pending = current.pending.filter((pending) => pending.auto !== true);
           } else delete current.held;
+          if (reply.status === "needs-human") current.waitingOn = jobKey(reply.job);
           current.prReady = reply.prReady === true;
           if (reply.error === undefined) delete current.error;
           else current.error = reply.error;
