@@ -78,7 +78,7 @@ Slack message), the worker calls `work_item_ack` with one sentence naming the ch
 settings page's “Save changes” button to “Save”." The harness posts it once per message, where the message was
 written: on the issue or pull request, in the line comment's review thread, or in the Slack thread. A post that
 fails is retried in the background until it goes through; one still pending when the result is due is posted just
-before it. Bots, failing checks, failed runs and triage get none, and neither does the chat, where the main agent
+before it. Bots, failing checks and failed runs get none; rule admission supplies its own acknowledgement, and neither does the chat, where the main agent
 confirms a request itself. A quick question is answered directly instead: a turn that changes nothing and asks
 nothing posts the worker's outcome sentence as the answer, where the person wrote, and the item goes back to where it
 stood, a person's hold included, as DeepSeek's report with `reply_to_trigger_id`.
@@ -271,12 +271,17 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
   the pull request's link, or with its answer when the comment only asked something. A teammate with write access
   who mentions the agent without being on the allow list is told once why nothing happened; anyone else gets
   nothing.
-- **From triage.** With `triage: true`, each new issue is assessed once by a conversation with no tools: could the
-  agent resolve it alone with one small pull request? A yes is recorded as a proposal with a one-sentence plan and
-  shown under "Needs you" in the web UI. Nothing starts and nothing is written on GitHub; a person starts one with
-  its Start button or by telling the main agent. With `triage: start` the team decided ahead: a yes starts the
-  work item at once, for an issue whose author may ask for work and for an issue the agent filed itself, and the
-  answer is posted on the issue. Anyone else's issue is still only proposed.
+- **From written rules.** With `triage: true` (or `propose`), the main conversation records judgments about
+  unaddressed GitHub issues, comments and Slack discussion. With `triage: start`, an accepted candidate starts work
+  when its author may ask for it; `dryRun: true` always observes. No enabled written rules means no proactive work.
+  The main agent reads the thread, assesses every enabled rule once and quotes three independent facts: this project,
+  intent to implement a concrete change, and a settled target. Active acceptance posts one specific acknowledgement
+  at the source and opens one work item with an English branch name. Observe, ignore and unavailable judgments post
+  nothing and create no worker or sandbox. The worker independently rechecks direction and small internal scope.
+  Unsettled design feedback and conflicting rules are ignored; failed evidence reads are recorded as unavailable.
+  `work_item_eval` lists judgments and loads source context; `work_item_eval_read` expands a message, supplied image
+  or bounded repository file; `work_item_eval_decide` records the main agent's judgment. Existing proposals remain
+  available for people to start.
 - **From Slack.** Mentioning the bot starts a work item, or continues the one that owns the thread; a mention that
   names an issue (`@bot take #12`) works that issue. Setup and the mapping of Slack users are under
   [Slack](#slack).
@@ -443,10 +448,14 @@ Put Cloudflare Access in front of the agent Worker:
    maxConcurrent: 1
    dryRun: true # record work items only; set false when you trust it
    sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
-   triage: false # true: assess new issues and list the ones the agent could take; start: also start them
+   triage: false # true/propose: observe written-rule judgments; start: execute accepted work
    merge: person # auto: the Linux worker may enable head-matched auto-merge under the delivery policy
    rules:
-     - { label: agent-ok, action: work } # allowed users' comments trigger work without a mention
+     - id: internal-copy
+       instruction: Fix settled small internal copy defects in this repository.
+       action: work
+       enabled: true # false excludes the rule from assessment
+     - { label: agent-ok, action: work } # legacy written label condition
      - { label: no-agent, action: ignore } # never act on these
    ```
 
@@ -469,7 +478,7 @@ chat, as a link to a conversation the app does not have. A chat without a reposi
 `GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
 stored and are not listed. The session holds the main conversation and one conversation per work item, each with
-its transcript, and an Activity tab; subagents, triage and history search run in conversations their tasks own,
+its transcript, and an Activity tab; subagents and history search run in conversations their tasks own,
 reached from Activity. Nothing makes another conversation a person talks in. Chats an earlier version let a person
 start or fork are deleted, with what they own, when the session starts
 ([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks included; one that a conversation
@@ -507,15 +516,15 @@ thread a work item owns, count; other channel messages and direct messages are i
 thread from someone who may not ask reaches its worker as context only, and a reply from an allowed person in an
 ended item's thread resumes it.
 
-With `triage: true` in `.pi/superagent.yml`, a top-level channel message from an allowed, mapped person that
-mentions nobody and sits in no working thread is assessed like a new issue: a yes appears under Needs you in the
-web UI, with Start, and nothing is posted to Slack. Starting it opens a work item that owns that thread, and the
-thread gets the one reply when the result is ready.
+Written-rule admission also reads unowned Slack threads, including a short reply confirming an earlier proposal.
+The author must be mapped and allowed. `triage: true` records the judgment; `triage: start` and `dryRun: false`
+allow accepted work to start and post its acknowledgement in the source thread. Existing work items, including
+ended ones, receive their thread's discussion through their subscriptions instead of becoming duplicate candidates.
 
 Set the app's Events request URL to `https://<worker>/api/slack/events` (Cloudflare Access must let that path
 through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, `message.channels` and
 `message.groups`, and give the bot the scopes `app_mentions:read`, `channels:history`, `groups:history` and
-`chat:write`.
+`chat:write` and `files:read` (for screenshots used as admission evidence).
 
 ## Configuration
 

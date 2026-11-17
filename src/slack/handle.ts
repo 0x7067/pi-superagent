@@ -51,7 +51,6 @@ export async function handleSlack(
   const unowned = !owned;
   if (unowned) {
     if (config.triage === "off") return "ignored: thread has no work item";
-    if (event.threadTs !== event.ts) return "ignored: reply in a thread without a work item";
     // A message that names someone is addressed, perhaps to the bot: its mention event decides.
     if (/<@[A-Z0-9]+/.test(event.text)) return "ignored: addressed message";
   }
@@ -135,7 +134,7 @@ export async function handleSlack(
     return `skipped: ${decision.reason}`;
   }
   if (unowned) {
-    return `triage: ${await proposeSlackMessage(harness, workItems, { channel: event.channel, ts: event.ts, text }, context)}`;
+    return `triage: ${await proposeSlackMessage(harness, workItems, { channel: event.channel, ts: event.ts, threadTs: event.threadTs, author: login, user: event.user, text }, context, config)}`;
   }
   let issue: { number: number; title: string } | undefined;
   if (number !== undefined) {

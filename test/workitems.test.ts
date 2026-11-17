@@ -97,6 +97,7 @@ const trigger = (overrides: Partial<Trigger> = {}): Trigger => ({
 
 /** GitHub as the bot sees it: comments per issue and open pull requests per branch. */
 class FakeGitHub implements GitHubPort {
+  threadMessages: GitHubPort["threadMessages"] = async () => [];
   readonly withdrawals: number[] = [];
   disableAutoMerge = async (number: number) => {
     this.withdrawals.push(number);
@@ -251,6 +252,12 @@ class FakeGitHub implements GitHubPort {
 
 /** Slack as the bot sees it: the messages it posted, in order. */
 class FakeSlack implements SlackPort {
+  readImage: SlackPort["readImage"] = async () => ({
+    type: "image",
+    data: "iVBORw==",
+    mimeType: "image/png",
+  });
+  threadMessages: SlackPort["threadMessages"] = async () => [];
   readonly posts: Array<{ channel: string; threadTs: string; text: string; key: string }> = [];
   /** Slack threads as a read sees them: the keys of the replies already in each. */
   readonly threads: Array<{ channel: string; threadTs: string; key: string }> = [];
@@ -435,6 +442,7 @@ async function open(
       issue,
       context,
       start === undefined ? undefined : placementOf(start),
+      start,
     );
   const runFailed = (run: FailedRun, rules = config("merge: auto\n")) =>
     dispatchRunFailure(harness, agent.workItems, agent.workItemDeps!, rules, run, context);
@@ -1893,72 +1901,6 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("starts an issue triage could take under triage: start, and answers on the issue", async () => {
-    const w = world();
-    const prompts: string[] = [];
-    const { harness, propose } = await open(({ role, text }) => {
-      if (role === "user" && isReport(text)) return say("Noted.");
-      if (role === "user" && text.startsWith("Issue #")) {
-        return say(text.includes("misspells") ? "yes: change Helo to Hello" : "no: needs a design");
-      }
-      if (role === "user") prompts.push(text);
-      return fixer({ role, text });
-    }, w);
-    const rules = config("triage: start\n");
-    const issue = (number: number, title: string): NewIssue => ({
-      issue: number,
-      title,
-      body: "It says Helo.",
-      author: "alice",
-      labels: [],
-    });
-    try {
-      expect(await propose(issue(7, "greet() misspells Hello"), rules)).toBe("assessing");
-      expect(await propose(issue(8, "Rethink the API"), rules)).toBe("assessing");
-      await settle(harness);
-
-      const state = await harness.snapshot(WorkItems, context);
-      // The yes started; the no left nothing behind, and nothing waits for a person's approval.
-      expect(Object.keys(state!.items)).toEqual(["7"]);
-      expect(state?.proposals ?? {}).toEqual({});
-      expect(state?.items[7]).toMatchObject({
-        status: "done",
-        branch: "superagent/7",
-        grant: { source: "github", by: "alice", strength: "inferred", allowedBy: "rule" },
-      });
-      expect(prompts[0]).toContain(
-        'Work item from issue #7 ("greet() misspells Hello"), requested by @alice:\n\ngreet() misspells Hello\n\nIt says Helo.',
-      );
-      // Nobody asked: the worker checks for itself that the issue is a settled change.
-      expect(prompts[0]).toContain(
-        "triage started it under the team's rule, and that acceptance is not proof",
-      );
-      // Nobody wrote to the agent, so nothing is acknowledged.
-      expect(prompts[0]).not.toContain("work_item_ack");
-      expect(w.github.pulls.get("superagent/7")!.body).toContain(
-        "Opened by @alice as #7; triage started it under the team's rule.",
-      );
-      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
-
-      // An issue closed while triage assessed it starts nothing.
-      w.github.issues.set(9, "label misspells Hello");
-      w.github.closedIssues.add(9);
-      expect(await propose(issue(9, "label misspells Hello"), rules)).toBe("assessing");
-      await settle(harness);
-      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["7"]);
-
-      // Checks that fail once send the worker back; the issue still gets its one answer afterwards.
-      w.github.issues.set(10, "title misspells Hello");
-      w.github.checkResults.push([{ name: "test", result: "failure" }]);
-      expect(await propose(issue(10, "title misspells Hello"), rules)).toBe("assessing");
-      await settle(harness, 10);
-      expect(w.github.visible(10)).toHaveLength(1);
-      expect(w.github.visible(10)[0]).toContain("https://github.com/acme/widgets/pull/2");
-    } finally {
-      await harness.close(context);
-    }
-  });
-
   it("keeps the pull request a draft when the worker says its change is not proven", async () => {
     const w = world();
     const { harness, dispatch } = await open(({ role, text }) => {
@@ -2392,73 +2334,6 @@ describe("GitHub work items", () => {
       expect(await feedback(review("review-2"))).toBe("continued");
       await settle(harness);
       expect(await item(harness)).toMatchObject({ status: "done", autoRounds: 0 });
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("records a new issue it could take as a proposal, and starts nothing until someone asks", async () => {
-    const w = world();
-    const asked: string[] = [];
-    const { harness, dispatch, propose } = await open(({ role, text }) => {
-      if (role === "user" && isReport(text)) return say("Noted.");
-      if (role === "user" && text.startsWith("Issue #")) {
-        asked.push(text);
-        return say(
-          text.includes("misspells")
-            ? "yes: change Helo to Hello in src/greet.js"
-            : "no: needs a design decision",
-        );
-      }
-      return fixer({ role, text });
-    }, w);
-    const issue = (number: number, title: string): NewIssue => ({
-      issue: number,
-      title,
-      body: "Details.",
-      author: "carol",
-      labels: [],
-    });
-    try {
-      expect(await propose(issue(7, "greet() misspells Hello"))).toBe("assessing");
-      expect(await propose(issue(8, "Rethink the API"))).toBe("assessing");
-      expect(await propose(issue(7, "greet() misspells Hello"))).toBe("duplicate");
-      await drain(harness);
-
-      expect(asked).toEqual([
-        "Issue #7: greet() misspells Hello\n\nDetails.",
-        "Issue #8: Rethink the API\n\nDetails.",
-      ]);
-      const state = await harness.snapshot(WorkItems, context);
-      expect(state?.proposals).toEqual({
-        7: {
-          title: "greet() misspells Hello",
-          plan: "change Helo to Hello in src/greet.js",
-          from: { kind: "issue", issue: 7 },
-        },
-      });
-      // Recorded only: no work item, no sandbox, nothing on GitHub.
-      expect(state?.items).toEqual({});
-      expect(w.sandboxes.calls).toEqual([]);
-      expect(w.github.comments.size).toBe(0);
-      // A proposal is listed apart from the work items: it has no conversation, worker or branch.
-      expect(workItemSummaries(state)).toEqual([]);
-      expect(proposalSummaries(state)).toEqual([
-        {
-          id: "7",
-          title: "greet() misspells Hello",
-          plan: "change Helo to Hello in src/greet.js",
-          source: { kind: "issue", issue: 7 },
-        },
-      ]);
-
-      // Someone asks for the work: the proposal becomes a work item.
-      await dispatch(trigger());
-      await settle(harness);
-      const after = await harness.snapshot(WorkItems, context);
-      expect(after?.proposals).toEqual({});
-      expect(after?.items[7]).toMatchObject({ status: "done" });
-      expect(proposedPlan("No: unclear")).toBeUndefined();
     } finally {
       await harness.close(context);
     }
@@ -4897,153 +4772,269 @@ describe("Slack as a source of requests", () => {
   });
 });
 
-describe("Slack channel triage", () => {
-  const REF = "slack:C1:100.1";
-  const plain = (overrides: Partial<SlackMessage> = {}): SlackMessage =>
-    mention({ kind: "message", text: "the README says Helo", ...overrides });
-  const triageOn = () => slackConfig("triage: true\n");
-
-  /** A triage model that takes what mentions a typo; the worker and the main agent as in the other tests. */
-  const route = (asked: string[], start?: Route): Route => {
-    return (last) => {
-      if (last.role === "user" && isReport(last.text)) return say("Noted.");
-      if (last.role === "user" && last.text.startsWith("Chat message:")) {
-        asked.push(last.text);
-        return say(last.text.includes("Helo") ? "yes: fix the typo in README.md" : "no: unclear");
-      }
-      return start?.(last) ?? fixer(last);
-    };
+describe("written-rule admission in the main conversation", () => {
+  const raw = (mode: string) =>
+    `repo: acme/widgets\nmention: '@widget-bot'\nallow: [alice]\nsandbox: linux\ntriage: start\ndryRun: ${mode}\nrules:\n  - id: copy\n    instruction: Fix settled small internal copy defects in this project.\n  - id: disabled\n    enabled: false\n    instruction: Ignore everything.\n`;
+  const source = {
+    issue: 7,
+    title: "README typo",
+    body: "In this project's README, replace Helo with Hello.",
+    author: "alice",
+    labels: [],
   };
-
-  it("ignores a plain channel message when triage is off", async () => {
-    const asked: string[] = [];
+  const decision = {
+    trigger_id: "github:issue:7",
+    decision: "accept",
+    reason: "The project README has a specified copy replacement.",
+    direction: {
+      implementation_requested: true,
+      target_basis: "specified",
+      requires_design_decision: false,
+      evidence: [{ message_id: "issue:7", quote: "replace Helo with Hello" }],
+    },
+    rule_assessments: [
+      {
+        rule_id: "copy",
+        matched: true,
+        reason: "A small internal README copy correction with a specified replacement.",
+      },
+    ],
+    intent_evidence: {
+      project: { message_id: "issue:7", quote: "this project's README" },
+      implementation: { message_id: "issue:7", quote: "replace Helo with Hello" },
+      target: { message_id: "issue:7", quote: "Hello" },
+    },
+    scope: "Replace Helo with Hello in the project README.",
+    title: "Fix README greeting typo",
+    worktree_name: "readme-greeting",
+    acknowledgement: "On it: replacing Helo with Hello in the README.",
+  };
+  it.each([true, false])("records a quoted judgment in main, with observe=%s", async (observe) => {
     const w = world();
-    const { harness, slackEvent } = await open(route(asked), w);
+    w.github.files.set("main:.pi/superagent.yml", raw(String(observe)));
+    w.sandboxes.onGit = (operation, id) => {
+      if (operation === "clone")
+        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+    };
+    w.github.threadMessages = async () => [
+      { id: "issue:7", author: "alice", text: `${source.title}\n\n${source.body}` },
+    ];
+    let evalStage = 0;
+    let blocked = false;
+    const { harness, propose } = await open((last) => {
+      if (last.role === "user" && last.text.startsWith("Assess proactive candidates")) {
+        evalStage = 1;
+        return call("work_item_eval", { trigger_id: decision.trigger_id });
+      }
+      if (evalStage === 1) {
+        evalStage = 2;
+        return call("work_item_start", { title: "bypass", request: "Do it" });
+      }
+      if (evalStage === 2) {
+        blocked = last.text.includes("Admission is read-only");
+        evalStage = 3;
+        return call("work_item_eval_decide", decision);
+      }
+      if (evalStage === 3) {
+        evalStage = 4;
+        return say("");
+      }
+      return fixer(last);
+    }, w);
     try {
-      expect(await slackEvent(plain())).toBe("ignored: thread has no work item");
+      const config = parseConfig(raw(String(observe)));
+      expect(await propose(source, config)).toBe("assessing");
+      expect(await propose(source, config)).toBe("duplicate");
       await drain(harness);
-      expect(asked).toEqual([]);
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("records one Slack proposal for an allowed user's top-level message, and posts nothing", async () => {
-    const asked: string[] = [];
-    const w = world();
-    const { harness, slackEvent } = await open(route(asked), w);
-    try {
-      expect(await slackEvent(plain(), triageOn())).toBe("triage: assessing");
-      // The redelivery and the message twin carry the same channel and ts.
-      expect(await slackEvent(plain(), triageOn())).toBe("triage: duplicate");
-      expect(await slackEvent(plain({ eventId: "Ev2" }), triageOn())).toBe("triage: duplicate");
-      await drain(harness);
-      expect(asked).toEqual(["Chat message:\n\nthe README says Helo"]);
+      expect(blocked).toBe(true);
       const state = await harness.snapshot(WorkItems, context);
-      expect(state?.proposals).toEqual({
-        [REF]: {
-          title: "the README says Helo",
-          plan: "fix the typo in README.md",
-          from: { kind: "slack", channel: "C1", ts: "100.1", text: "the README says Helo" },
-        },
+      expect(state?.admissions?.[decision.trigger_id]?.decision).toMatchObject({
+        decision: "accept",
+        rule_assessments: [{ rule_id: "copy" }],
       });
-      expect(proposalSummaries(state)).toEqual([
-        {
-          id: REF,
-          title: "the README says Helo",
-          plan: "fix the typo in README.md",
-          source: { kind: "slack" },
-        },
-      ]);
-      expect(state?.items).toEqual({});
-      expect(w.slack.posts).toEqual([]);
-      expect(w.sandboxes.calls).toEqual([]);
+      expect(state?.triage).toBeUndefined();
+      expect(Object.keys(state?.items ?? {})).toEqual(observe ? [] : ["7"]);
+      expect(state?.items[7]?.error).toBeUndefined();
+      expect(state?.items[7]?.status).toBe(observe ? undefined : "done");
+      expect(state?.items[7]?.branch).toBe(observe ? undefined : "superagent/readme-greeting-7");
+      expect(state?.items[7]?.grant?.allowedBy).toBe(observe ? undefined : "rule");
+      expect(w.sandboxes.calls.length > 0).toBe(!observe);
+      const comments = w.github.comments.get(7) ?? [];
+      expect(comments.filter((text) => text.includes("superagent:ack:"))).toHaveLength(
+        observe ? 0 : 1,
+      );
+      expect(w.github.visible(7)).toHaveLength(observe ? 0 : 2);
     } finally {
       await harness.close(context);
     }
   });
-
-  it("offers neither a thread reply, nor an unmapped or not-allowed author, nor an addressed message", async () => {
-    const asked: string[] = [];
+  it("reads an unowned Slack reply in context and keeps access checks", async () => {
     const w = world();
-    const { harness, slackEvent } = await open(route(asked), w);
+    const text = `${raw("false")}slack:\n  users:\n    U1: alice\n`;
+    w.github.files.set("main:.pi/superagent.yml", text);
+    w.sandboxes.onGit = (operation, id) => {
+      if (operation === "clone")
+        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+    };
+    w.slack.threadMessages = async () => [
+      {
+        id: "100.0",
+        author: "U2",
+        text: "In this project's internal README, replace Helo with Hello.",
+      },
+      { id: "100.1", author: "U1", text: "Yes, do that." },
+    ];
+    let stage = 0;
+    const quote = {
+      message_id: "100.0",
+      quote: "In this project's internal README, replace Helo with Hello.",
+    };
+    const { harness, slackEvent } = await open((last) => {
+      if (last.role === "user" && last.text.startsWith("Assess proactive candidates")) {
+        stage = 1;
+        return call("work_item_eval", { trigger_id: "slack:C1:100.1" });
+      }
+      if (stage === 1) {
+        stage = 2;
+        return call("work_item_eval_decide", {
+          ...decision,
+          trigger_id: "slack:C1:100.1",
+          direction: { ...decision.direction, evidence: [quote] },
+          intent_evidence: { project: quote, implementation: quote, target: quote },
+        });
+      }
+      if (stage === 2) {
+        stage = 3;
+        return say("");
+      }
+      return fixer(last);
+    }, w);
     try {
-      expect(await slackEvent(plain({ ts: "100.5", threadTs: "100.1" }), triageOn())).toBe(
-        "ignored: reply in a thread without a work item",
-      );
+      const rules = parseConfig(text);
       expect(
-        await slackEvent(
-          plain({ eventId: "Ev3", ts: "200.1", threadTs: "200.1", user: "U9" }),
-          triageOn(),
-        ),
+        await slackEvent(twin({ user: "U9", text: "Yes, do that.", threadTs: "100.0" }), rules),
       ).toBe("ignored: author not allowed");
-      expect(
-        await slackEvent(
-          plain({ eventId: "Ev4", ts: "300.1", threadTs: "300.1", user: "U2" }),
-          triageOn(),
-        ),
-      ).toBe("ignored: author not allowed");
-      expect(
-        await slackEvent(
-          plain({ eventId: "Ev5", ts: "400.1", threadTs: "400.1", text: "<@UBOT> Helo" }),
-          triageOn(),
-        ),
-      ).toBe("ignored: addressed message");
-      await drain(harness);
-      expect(asked).toEqual([]);
-      expect(w.slack.posts).toEqual([]);
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("starts a Slack proposal as an item that owns the thread, with an inferred grant and one reply", async () => {
-    const asked: string[] = [];
-    const w = world();
-    w.github.files.set(
-      "main:.pi/superagent.yml",
-      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
-    );
-    const start: Route = ({ role, text }) =>
-      role === "user" && text.startsWith("[Dana]\n")
-        ? call("work_item_start", {
-            requestedBy: "Dana",
-            request: "Fix the README typo.",
-            githubLogin: "dana-gh",
-            proposal: REF,
-          })
-        : fixer({ role, text });
-    const { harness, slackEvent } = await open(route(asked, start), w);
-    try {
-      await slackEvent(plain(), triageOn());
-      await drain(harness);
-      const main = await harness.root(context);
-      const id = await admitPrompt(
-        harness,
-        main,
-        { content: "[Dana]\nStart it.", requestId: "start" },
-        "dana@example.com",
-        context,
+      expect(await slackEvent(twin({ text: "Yes, do that.", threadTs: "100.0" }), rules)).toBe(
+        "triage: assessing",
       );
-      await (await harness.submission(id, context))!.wait(context);
-      await settle(harness, "c1");
-
+      await drain(harness);
       const state = await harness.snapshot(WorkItems, context);
-      expect(state?.proposals).toEqual({});
+      expect(state?.admissions?.["slack:C1:100.1"]?.decision?.decision).toBe("accept");
       expect(state?.items.c1).toMatchObject({
         status: "done",
-        slackThread: { channel: "C1", threadTs: "100.1" },
-        grant: {
-          source: "chat",
-          by: "dana@example.com",
-          strength: "inferred",
-          allowedBy: "access",
-        },
+        slackThread: { channel: "C1", threadTs: "100.0" },
       });
-      expect(state?.items.c1?.title).toBe("the README says Helo");
-      expect(w.slack.posts).toHaveLength(1);
-      expect(w.slack.posts[0]).toMatchObject({ channel: "C1", threadTs: "100.1" });
-      expect(w.slack.posts[0]!.text).toContain("pull/1");
+      expect(
+        await slackEvent(
+          twin({ eventId: "redelivery", text: "Yes, do that.", threadTs: "100.0" }),
+          rules,
+        ),
+      ).toBe("duplicate");
+      const body = w.github.pulls.get("superagent/readme-greeting-c1")?.body ?? "";
+      expect(body).toContain("Replace Helo with Hello in the project README.");
+      expect(body).not.toContain("Yes, do that.");
+      expect(body).not.toContain("Source thread context");
+      expect(w.slack.posts).toHaveLength(2);
+      expect(w.slack.posts[0]).toMatchObject({
+        channel: "C1",
+        threadTs: "100.0",
+        text: expect.stringContaining("On it:"),
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+  it("deduplicates an accepted GitHub comment through ordinary delivery", async () => {
+    const w = world();
+    w.github.files.set("main:.pi/superagent.yml", raw("false"));
+    w.sandboxes.onGit = (operation, id) => {
+      if (operation === "clone")
+        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+    };
+    w.github.threadMessages = async () => [
+      { id: "comment:100", author: "alice", text: source.body },
+    ];
+    let stage = 0;
+    const quote = { message_id: "comment:100", quote: source.body };
+    const { harness, githubEvent } = await open((last) => {
+      if (last.role === "user" && last.text.startsWith("Assess proactive candidates")) {
+        stage = 1;
+        return call("work_item_eval", { trigger_id: "github:comment:100" });
+      }
+      if (stage === 1) {
+        stage = 2;
+        return call("work_item_eval_decide", {
+          ...decision,
+          trigger_id: "github:comment:100",
+          direction: { ...decision.direction, evidence: [quote] },
+          intent_evidence: { project: quote, implementation: quote, target: quote },
+        });
+      }
+      if (stage === 2) {
+        stage = 3;
+        return say("");
+      }
+      return fixer(last);
+    }, w);
+    try {
+      const event = {
+        kind: "comment" as const,
+        repo: "acme/widgets",
+        trigger: trigger({ body: source.body }),
+      };
+      const rules = parseConfig(raw("false"));
+      expect(await githubEvent(event, rules)).toBe("assessing");
+      await drain(harness);
+      expect((await item(harness))?.handled).toContain(100);
+      expect(await githubEvent(event, rules)).toBe("duplicate: on its own thread");
+      await drain(harness);
+      expect(w.github.visible(7)).toHaveLength(2);
+    } finally {
+      await harness.close(context);
+    }
+  });
+  it("keeps label exclusions on existing threads", async () => {
+    const w = world();
+    const { harness, dispatch, githubEvent } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      const before = (await item(harness))?.handled;
+      const rules = config("rules:\n  - label: no-agent\n    action: ignore\n");
+      const event = {
+        kind: "comment" as const,
+        repo: "acme/widgets",
+        trigger: trigger({ commentId: 101, body: "Fix another typo", labels: ["no-agent"] }),
+      };
+      expect(await githubEvent(event, rules)).toContain("skipped:");
+      expect((await item(harness))?.handled).toEqual(before);
+    } finally {
+      await harness.close(context);
+    }
+  });
+  it("records source-read failure as unavailable without work", async () => {
+    const w = world();
+    w.github.files.set("main:.pi/superagent.yml", raw("false"));
+    w.github.threadMessages = async () => {
+      throw new Error("403 permission denied");
+    };
+    let asked = false;
+    const { harness, propose } = await open((last) => {
+      if (!asked && last.role === "user" && last.text.startsWith("Assess proactive candidates")) {
+        asked = true;
+        return call("work_item_eval", { trigger_id: decision.trigger_id });
+      }
+      return say("");
+    }, w);
+    try {
+      await propose(source, parseConfig(raw("false")));
+      await drain(harness);
+      const state = await harness.snapshot(WorkItems, context);
+      expect(state?.admissions?.[decision.trigger_id]?.decision).toMatchObject({
+        decision: "unavailable",
+        reason: "Source read failed: 403 permission denied",
+      });
+      expect(state?.items).toEqual({});
       expect(w.github.comments.size).toBe(0);
     } finally {
       await harness.close(context);

@@ -3,6 +3,9 @@ export type SlackNote = {
   readonly channel: string;
   readonly ts: string;
   readonly text: string;
+  readonly threadTs?: string;
+  readonly author?: string;
+  readonly user?: string;
 };
 
 /** What a proposal from a Slack message is known by, in the list and in `work_item_start`. */

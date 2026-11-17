@@ -335,3 +335,34 @@ export function createFetchUrlTool(fetchLike: FetchLike = (url, init) => fetch(u
 
 /** The read-only fetch the main conversation gets: the Worker's own `fetch`, over https and the public internet. */
 export const fetchUrlTool = createFetchUrlTool();
+
+/** Admission reads screenshots through the same public-URL and redirect checks as the link reader. */
+export async function fetchPublicImage(
+  input: string,
+  fetchLike: FetchLike = (url, init) => fetch(url, init),
+) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MAX_FETCH_MILLISECONDS);
+  try {
+    const { response } = await followRedirects(checkedUrl(input), fetchLike, controller.signal);
+    const mimeType = (response.headers.get("content-type") ?? "").split(";")[0]!;
+    if (!response.ok) throw new Error(`Image read failed: HTTP ${response.status}`);
+    if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mimeType))
+      throw new Error(`Image read failed: unsupported content type ${mimeType}`);
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error("Image read failed: empty response");
+    let binary = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (binary.length + value.length > 8_000_000) {
+        await reader.cancel();
+        throw new Error("Image read failed: screenshot exceeds 8 MB");
+      }
+      for (const byte of value) binary += String.fromCharCode(byte);
+    }
+    return { type: "image" as const, data: btoa(binary), mimeType };
+  } finally {
+    clearTimeout(timer);
+  }
+}
