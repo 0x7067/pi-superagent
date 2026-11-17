@@ -33,6 +33,7 @@ import {
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
   type ClientCommand,
+  type ConversationSummary,
   type ProposalSummary,
   type SearchMatch,
   type WorkItemSummary,
@@ -789,7 +790,7 @@ const workOf = (
               : `Subagent: ${unit.label}`
             : summary === undefined
               ? `Conversation ${unit.conversationId}`
-              : chatTitle(summary);
+              : conversationLabel(summary, undefined, true);
   return {
     id: unit.conversationId,
     kind: item === undefined ? "chat" : kindOf(item),
