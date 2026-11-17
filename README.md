@@ -42,8 +42,9 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - **Proof.** A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or
   `UNVERIFIED: <what is missing>`. It reads the repository's `AGENTS.md` or README for how to run and test, and works
   it out when they do not say. A change with nothing to run is proven by a written check; a change to what a user
-  sees needs real before and after screenshots. In a Linux sandbox the worker has Chromium, ffmpeg and `gh` signed in
-  as the agent, and once its pull request exists it attaches screenshots, video and logs to it itself. An unproven
+  sees needs a passing interface test and one real screenshot of the changed screen, taken after the change. In a
+  Linux sandbox the worker has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once
+  its pull request exists it attaches screenshots, video and logs to it itself. An unproven
   change stays a draft and waits for a person.
 - **Triage.** With `triage: true` in `.pi/superagent.yml`, each new issue is assessed once by a conversation with no
   tools: could the agent resolve it alone with one small pull request? A yes is recorded as a proposal with a
@@ -207,7 +208,8 @@ daemon matter when it runs next to a rootful one:
 The interface is one [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the screens and
 `app.ts` the data logic, which reuses the session reducer in `src/client/`. The first `pnpm app:*` command fetches
 Exact at the commit in `app/EXACT_COMMIT` into `.exact/` and sets up its toolchain (Rust and Chromium), which takes
-several minutes once.
+several minutes once. The sandbox image carries that checkout already set up (`EXACT=/opt/exact`), so a worker on
+this repository builds and tests the app at once.
 
 - `pnpm app:test` runs the app's web tests in headless Chromium against a fixed backend (`app/server/fixture.ts`),
   which holds every state a real session only reaches now and then.

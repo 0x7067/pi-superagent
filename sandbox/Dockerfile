@@ -46,6 +46,23 @@ TOML
 
 RUN mise install && mise install node@22 python@3.12 && mise reshim
 
+# One command drives the installed Chromium for a screenshot or a video: open, wait, click, capture.
+RUN npm install -g agent-browser@0.43.0 && mise reshim
+ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium AGENT_BROWSER_NO_VERSION_CHECK=1
+
+# This repository's own web app builds with Exact, whose setup (Rust nightly, wasm tools) takes many minutes and fails
+# inside the mounted workspace. The image carries the checkout app/EXACT_COMMIT pins, set up, and scripts/exact-setup.mjs
+# uses it through EXACT. test/sandbox-image.test.ts keeps this commit equal to app/EXACT_COMMIT.
+ARG EXACT_COMMIT=c9019c14f8144c134ccaa8abe0714511dd45a943
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
+    && git init --quiet /opt/exact && cd /opt/exact \
+    && git remote add origin https://github.com/expo/exact \
+    && git fetch --quiet --depth 1 origin "$EXACT_COMMIT" \
+    && git -c advice.detachedHead=false checkout --quiet FETCH_HEAD \
+    && EXACT_FEEDBACK=0 bun scripts/exact.mjs setup
+# A build without debug information keeps Exact's build directory near 1 GB where it would take 5 GB of the disk.
+ENV EXACT=/opt/exact CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+
 COPY --from=computerd /usr/local/bin/computerd /usr/local/bin/computerd
 ENV PORT=8080 MOUNT_POINT=/workspace FUSE_MOUNT=auto EXEC_SHELL=/bin/bash
 EXPOSE 8080

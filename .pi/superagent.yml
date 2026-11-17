@@ -1,0 +1,15 @@
+# pi-superagent works on itself: production serves this repository (GITHUB_REPO in wrangler.jsonc).
+repo: 0x7067/pi-superagent
+mention: "@0x7067-superagent"
+allow:
+  - 0x7067
+baseBranch: main
+# One sandbox at a time bounds what the agent spends on work it started itself.
+maxConcurrent: 1
+dryRun: false
+sandbox: linux
+# An issue that triage finds clear and small starts without a mention.
+triage: start
+# The agent merges a pull request it proved once the checks pass; the merge deploys, and a deploy that fails its own
+# check rolls back and returns to a worker (.github/workflows/deploy.yml).
+merge: auto

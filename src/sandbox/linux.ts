@@ -16,7 +16,9 @@ class LinuxSandboxBase extends withWorkspaceContainer(class extends DurableObjec
     // Package installs need the internet. The GitHub token never enters the container: see `gitFetch`.
     egress: { mode: "direct" },
     name: "sandbox",
-    instance: "standard-2",
+    // The image carries the toolchains a worker builds with (about 10 GB), and an image may be as large as the disk:
+    // 4 vCPU, 12 GiB and 20 GB leave room to install and build.
+    instance: "standard-4",
     ignore: UNSYNCED,
   });
 }

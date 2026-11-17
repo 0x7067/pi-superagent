@@ -457,7 +457,7 @@ export const evidencePrompt = (item: WorkItem, number: number): string =>
     `Your commits are pushed and pull request #${number} is open as a draft: ${item.prUrl}`,
     "Put the proof of your change on it now. Change no code in this turn.",
     `- Gather what ${EVIDENCE_DIR} holds and run again what is missing: the tests, and the application itself when the change shows in it.`,
-    "- For a change to what a user sees, you need real before and after screenshots; a short video (ffmpeg is installed) for a flow.",
+    "- For a change to what a user sees, you need its passing interface test and one real screenshot of the changed screen; a short video for a flow.",
     `- Attach it yourself with gh, which is signed in as the agent: \`gh pr comment ${number} --body-file <notes>.md --attach <file> --attach <file>\`. Images and video go in --attach. The notes start with the line "${AUTOMATED_NOTICE}", say in a sentence what each file shows, and carry short log excerpts in code blocks.`,
     "- For a change with nothing to run, attach nothing: your written check is the proof.",
     `End with your verdict line: \`${VERIFIED}\`, or \`${UNVERIFIED}: <what is missing>\`.`,
@@ -518,10 +518,10 @@ export function workerPrompt(item: WorkItem, job: Job): string {
         ]
       : []),
     "- Prove your work. Read AGENTS.md or the README for how to run and test the project; when they do not say, work it out. Run the tests and typecheck, and the application itself when the change shows in it.",
-    "- A change with nothing to run, such as documentation, is proven by a written check of what you read. A change to what a user sees is proven only by real before and after screenshots: take the before screenshot before you change anything.",
+    "- A change with nothing to run, such as documentation, is proven by a written check of what you read. A change to what a user sees is proven by a passing test of the interface and one real screenshot of the changed screen, taken after the change. Size the proof to the change: one build, one screenshot.",
     ...(item.sandbox === "linux"
       ? [
-          `- Keep evidence outside the repository, in ${EVIDENCE_DIR}: command output in files, and screenshots from \`chromium --headless --no-sandbox --disable-gpu --window-size=1280,800 --screenshot=<file>.png <url>\`. You attach it to the pull request in a later turn.`,
+          `- Keep evidence outside the repository, in ${EVIDENCE_DIR}: command output in files, and screenshots. When AGENTS.md names a screenshot command, use it; otherwise one call takes one: \`agent-browser batch --bail "open <url>" "wait '<selector>'" "screenshot --full <file>.png" "close"\`, with \`click\` and \`wait --text\` steps before the screenshot as needed, and \`record start <file>.mp4\` and \`record stop\` around them for a video. You attach it to the pull request in a later turn.`,
         ]
       : []),
     "- Commit your work with clear messages (git add + git commit), then push the branch yourself: `git push origin <branch>`. You work as the agent's GitHub account, so git and gh are signed in. Never force-push. If a push is rejected or anything else fails, work out why and fix it (fetch, rebase or merge what is on origin, resolve conflicts keeping both changes' intent, push again) and keep going until it works. The harness opens the pull request as a draft once your branch is pushed.",

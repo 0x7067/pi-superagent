@@ -19,7 +19,8 @@
     "app:build": "node scripts/exact-build.mjs build",
     "app:test": "node scripts/exact-build.mjs test",
     "app:dev": "node scripts/exact-build.mjs dev",
-    "app:agent": "node scripts/exact-build.mjs agent"
+    "app:agent": "node scripts/exact-build.mjs agent",
+    "app:shot": "node scripts/app-shot.mjs"
   },
   "dependencies": {
     "@cloudflare/computer": "0.11.1",

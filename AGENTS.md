@@ -12,3 +12,23 @@ possible, and give as much value as possible_, decides every design question her
 - The web UI shows first what waits for a person. A healthy state takes no space.
 
 [README.md](README.md) explains how the system works and how to run, test and deploy it.
+
+## Working on this repository
+
+The agent serves this repository itself (`.pi/superagent.yml`): a merge to `main` deploys to production, and the
+deploy checks itself and rolls back when its version does not answer.
+
+- Set up with `pnpm install`. Prove any change with `pnpm lint`, `pnpm test` and `pnpm check`; run `pnpm format`
+  before a commit.
+- A change to the web app (`app/`, `src/client/`) is proven by `pnpm app:test`, which builds the app and runs its
+  tests in headless Chromium against the fixed backend `app/server/fixture.ts`. A new screen state gets a test in
+  `app/*.test.contract` and, when the fixture lacks it, a scenario there.
+- One screenshot of the changed screen, after the tests pass:
+  `pnpm app:shot <scenario> <file>.png ["<operation>"...]`, for example `pnpm app:shot s-work work.png` or
+  `pnpm app:shot s-alpha chat.png "tap row-title-1"`. It starts the fixture on that scenario, opens the app, runs the
+  operations (Exact's agent ones: `tap`, `type`, `resize`) and writes the picture. Take one; a "before" picture is
+  not needed.
+- A change to `sandbox/Dockerfile` rebuilds the sandbox image on deploy, and a rollback leaves the new image in
+  place. A change to a Durable Object class in `wrangler.jsonc` (a migration) cannot be rolled back. Say so in the
+  pull request for either.
+- `.github/workflows/` changes only by a person: leave those files alone and say what you would change.
