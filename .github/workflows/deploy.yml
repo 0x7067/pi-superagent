@@ -34,8 +34,11 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
       - run: pnpm install --frozen-lockfile --prefer-offline
+      # Assigned first, so a failed check fails this job instead of reading as a missing image.
       - id: check
-        run: echo "pushed=$(node scripts/pin-sandbox-image.mjs --check)" >> "$GITHUB_OUTPUT"
+        run: |
+          pushed=$(node scripts/pin-sandbox-image.mjs --check)
+          echo "pushed=$pushed" >> "$GITHUB_OUTPUT"
 
   # Builds and pushes the sandbox image when sandbox/ changed, on the pool `denguinho-vm`: a fresh Ubuntu virtual
   # machine (runner-up, KVM), the one place with a Docker daemon, which starts without Docker, its Buildx plugin and
