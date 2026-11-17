@@ -880,6 +880,21 @@ test "a worker's question is the decision's title, and the person answers it in 
   expect tree has "composer-bar"
   request POST "/test/mode" {"reset": true}
 
+test "Enter in a question's field answers its worker, as Send does"
+  at "/chat/2"
+  request POST "/test/mode" {"reset": true, "scenario": "s-blocked"}
+  reload
+  clock settle
+  clock until state live.decisions.0.kind == "answer" within 15000
+  // One line is enough to answer in: Enter in it sends what Send sends, to the same worker.
+  type "decision-answer" "Every step."
+  type "decision-answer" key "Enter"
+  clock settle
+  request GET "/test/prompt/2/Every%20step."
+  clock until state live.entries.2.text == "Every step." within 15000
+  expect text "text-101-0" == "Every step."
+  request POST "/test/mode" {"reset": true}
+
 test "a worker's question leads the row under Needs you, and Not now puts it off without answering it"
   at "/"
   size 390x844
