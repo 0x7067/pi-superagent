@@ -293,10 +293,11 @@ Then put Cloudflare Access in front of the agent Worker:
 The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older `/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A chat without a repository does not exist, so
 `GET /api/sessions` lists that one session and nothing else, any other session id answers 404, and there is no call
 that creates a session. Rows the session index kept of earlier chats stay stored and are not listed. The session holds
-one conversation per work item, each with its transcript, and an Activity tab. Its first request titles it: a task of
-its own asks the session's model for at most six words about the work (`app.name-session`), and the title is kept in
-the session index and listed by `/api/sessions`; the answer to the request never waits for it. Until the session has
-a title of its own, the list shows the repository's name, which `repo` carries whatever the title says.
+one conversation per work item, each with its transcript, and an Activity tab. The first prompt in its chat titles
+it: a task of its own asks the session's model for at most six words about the work (`app.name-session`), and the
+title is kept in the session index and listed by `/api/sessions`; the answer to the prompt never waits for it. Until
+the session has a title of its own, the list shows the repository's name, which `repo` carries whatever the title
+says.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
 failed, so automatic feedback waits for a person) and when its pull request is `prReady` (the worker finished and the
