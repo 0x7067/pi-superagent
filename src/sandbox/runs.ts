@@ -34,13 +34,15 @@ export function fileRuns(
     async start(key, command, options = {}) {
       const at = dir(key);
       // Recorded once its process started; until then a start may not have reached the sandbox, and runs again.
-      if ((await port.stat(`${at}/handle`)) !== null) return false;
+      if ((await port.stat(`${at}/owner`)) !== null) return false;
+      const attempt = crypto.randomUUID();
       await port.write(`${at}/cmd`, command);
       await port.write(
         `${at}/run`,
         [
           `d=${quote(at)}`,
           `mkdir "$d/lock" 2>/dev/null || exit 0`,
+          `echo "$1" > "$d/owner"`,
           `sh "$d/cmd" > "$d/out" 2> "$d/err"`,
           `echo $? > "$d/exit.tmp" && mv "$d/exit.tmp" "$d/exit"`,
           "",
@@ -49,8 +51,8 @@ export function fileRuns(
       if ((await port.stat(`${at}/started`)) === null) {
         await port.write(`${at}/started`, String(now()));
       }
-      const handle = await processes.start(`sh ${quote(`${at}/run`)}`, options);
-      await port.write(`${at}/handle`, handle);
+      const handle = await processes.start(`sh ${quote(`${at}/run`)} ${quote(attempt)}`, options);
+      await port.write(`${at}/handles/${attempt}`, handle);
       return true;
     },
 
@@ -70,7 +72,8 @@ export function fileRuns(
       const started = await read(`${at}/started`);
       if (started === undefined) return { status: "unknown" };
       const startedAt = Number(started);
-      const handle = await read(`${at}/handle`);
+      const owner = await read(`${at}/owner`);
+      const handle = owner === undefined ? undefined : await read(`${at}/handles/${owner.trim()}`);
       // Being started: the process is not recorded yet.
       if (handle === undefined || (await processes.running(handle))) {
         return { status: "running", startedAt };
