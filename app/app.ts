@@ -23,17 +23,26 @@ import {
   itemsByConversation,
   proposalOrigin,
   startPrompt,
+  holdersOf,
   workItemDetail,
 } from "./shared/client/work-items.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
+  IMAGE_REFUSALS,
+  IMAGE_TYPES,
   MAX_ENTRY_PAGE,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_IMAGE_BYTES,
+  MAX_MESSAGE_IMAGE_BYTES,
   MAX_PROMPT_CHARACTERS,
   MAX_SEARCH_TERM_CHARACTERS,
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
+  queuedWords,
   type ClientCommand,
   type ConversationSummary,
+  type ImageType,
+  type PromptImage,
   type ProposalSummary,
   type SearchMatch,
   type WorkItemSummary,
@@ -41,7 +50,15 @@ import {
   waitsForPerson,
   workStage,
 } from "./shared/protocol.ts";
-import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
+import type {
+  Answer,
+  Args,
+  Result,
+  Sources,
+  Storage,
+  Store,
+  StreamSocket,
+} from "./app.contract.d.ts";
 
 // The agent Worker's origin is the build's one setting for people (AGENT_URL); the socket's origin is derived from it
 // by scripts/exact-build.mjs, because a grant is read at build time and cannot compute one from the other.
@@ -49,7 +66,8 @@ const AGENT: string = import.meta.env.AGENT_URL ?? "";
 const SOCKET: string = import.meta.env.AGENT_SOCKET_URL ?? "";
 // The build this client is, as scripts/exact-build.mjs named it (the commit); a build made another way says so.
 const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
-export const grants = `net.fetch ${AGENT}\nnet.websocket ${SOCKET}`;
+// app:/tmp holds what the platform's picker copied and what the app made of it: read to send, written to shrink.
+export const grants = `net.fetch ${AGENT}\nnet.websocket ${SOCKET}\nfs.read app:/tmp\nfs.write app:/tmp`;
 
 /** A `conversation.entries` command waiting for its result: the earlier page or the gap it fills. */
 type PendingPage = { readonly conversationId: number } & (
@@ -101,6 +119,8 @@ type Runtime = {
   countedAttempt: number;
   conversationOpened: boolean;
   selectedConversation: number;
+  /** The work item key a launch address names (`/w/16`), or "": the conversation to open is that item's. */
+  wanted: string;
   /** The name this client joined as: the speaker of its own messages. */
   username: string;
 };
@@ -238,7 +258,7 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number, username: string): Runtime => ({
+const newRuntime = (conversation: number, username: string, wanted: string): Runtime => ({
   state: initialSessionState,
   views: new Map(),
   windows: new Map(),
@@ -251,6 +271,7 @@ const newRuntime = (conversation: number, username: string): Runtime => ({
   countedAttempt: -1,
   conversationOpened: false,
   selectedConversation: conversation,
+  wanted,
   username,
 });
 
@@ -458,7 +479,15 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   dispatch(runtime, { type: "event", event: parsed });
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
     runtime.conversationOpened = true;
-    const desired = runtime.selectedConversation;
+    // A work item's address names the item, whose conversation the session keeps: that one opens first, so the app lands on
+    // the item rather than on the main chat. A key the session has no item for opens the conversation the address's
+    // fallback names, and the location is corrected once the app sees no such item.
+    const wanted =
+      runtime.wanted === ""
+        ? undefined
+        : (parsed.session.workItems ?? []).find((item) => item.id === runtime.wanted)
+            ?.conversationId;
+    const desired = wanted ?? runtime.selectedConversation;
     const conversations = parsed.session.conversations;
     const conversationId = conversations.some(({ id }) => id === desired)
       ? desired
@@ -476,20 +505,10 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
         );
       }
     }
-    // Restore the previous watch first; replayed create commands then leave the newest conversation watched.
+    // Restore the previous watch first, then deliver the prompts the server has not acknowledged.
     runtime.outbox.replay((command) => socket.send(JSON.stringify(command)));
   }
-  if (parsed.type === "command.result") {
-    const acknowledged = runtime.outbox.acknowledge(parsed);
-    if (
-      acknowledged !== undefined &&
-      parsed.ok &&
-      parsed.conversationId !== undefined &&
-      acknowledged.type === "conversation.fork"
-    ) {
-      runtime.selectedConversation = parsed.conversationId;
-    }
-  }
+  if (parsed.type === "command.result") runtime.outbox.acknowledge(parsed);
 };
 
 // ---- What the contract draws.
@@ -555,6 +574,11 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemPr: false,
   itemPrUrl: "",
   itemGrant: "",
+  itemKey: "",
+  itemHref: "",
+  itemLink: "",
+  itemConversation: 0,
+  itemHold: "",
   activityLoaded: false,
   work: [],
   scheduled: [],
@@ -585,6 +609,77 @@ const summaryOf = (args: Record<string, unknown>): string => {
   const first = Object.values(args).find((value) => typeof value === "string");
   return typeof first === "string" ? firstLine(first) : "";
 };
+
+// ---- The images a person attaches to a message.
+
+/** The longest side an attached image keeps: a screenshot stays readable, and a phone's photo fits in a frame. */
+const MAX_IMAGE_DIMENSION = 1280;
+
+const imageType = (type: string): ImageType | undefined =>
+  IMAGE_TYPES.find((each) => each === type);
+
+/** A file's bytes in base64, which is how a prompt carries an image. */
+const toBase64 = (bytes: Uint8Array): string => {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  }
+  return btoa(binary);
+};
+
+const refusedShot = (error: string): Result<"prepareShot"> => ({
+  ok: false,
+  error,
+  path: "",
+  type: "",
+  name: "",
+  bytes: 0,
+});
+
+/**
+ * What the app makes of a picked file before the composer shows it: a picture a provider takes as it is, one shrunk to
+ * what a message may carry, or the words of a refusal. The file itself is left untouched, so a reload keeps the preview.
+ */
+const preparePicked = async (
+  [path, type, name, count]: Args<"prepareShot">,
+  _store: Store,
+  storage: Storage,
+): Promise<Result<"prepareShot">> => {
+  if (count >= MAX_IMAGES_PER_MESSAGE) return refusedShot(IMAGE_REFUSALS.count);
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(await storage.fs.readFile(path));
+  } catch {
+    return refusedShot("That file could not be read.");
+  }
+  const kind = imageType(type);
+  if (kind !== undefined && bytes.length <= MAX_IMAGE_BYTES) {
+    return { ok: true, error: "", path, type: kind, name, bytes: bytes.length };
+  }
+  // Everything else is decoded and encoded once more: a phone's photo is several megabytes, and a HEIC is no type a
+  // provider takes. The host applies the orientation and writes no location metadata.
+  const png = type === "image/png";
+  const to = `app:/tmp/upload/${crypto.randomUUID()}${png ? ".png" : ".jpg"}`;
+  try {
+    await storage.fs.mkdir("app:/tmp/upload").catch(() => undefined);
+    const out = await storage.fs.compressImage(path, to, {
+      maxDimension: MAX_IMAGE_DIMENSION,
+      maxBytes: MAX_IMAGE_BYTES,
+      ...(png ? { type: "image/png" as const } : {}),
+    });
+    return { ok: true, error: "", path: out.path, type: out.type, name, bytes: out.size };
+  } catch {
+    // A picture this host cannot decode, or one too large to shrink any further: refused in the person's words.
+    return refusedShot(kind === undefined ? IMAGE_REFUSALS.type : IMAGE_REFUSALS.size);
+  }
+};
+
+/**
+ * The images of a message as the transcript draws them: each as a data: URL's type and bytes, in the order the entry
+ * stored them.
+ */
+const photosOf = (images: readonly { readonly type: string; readonly data: string }[]) =>
+  images.map(({ type, data }) => ({ type, data }));
 
 /** The speaker the agent's host put in front of a person's prompt: "[kim]\ncontent". */
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
@@ -671,6 +766,32 @@ const foundOf = (
 };
 
 /**
+ * What waits to reach the worker, in the slot it commits to: the conversation's own inputs, then the requests the work
+ * item has not picked up yet, oldest first. A request is keyed `w1`, `w2`… since it has no submission of its own, and
+ * carries the name of whoever asked, which the view leaves out for the person reading it.
+ */
+const queuedOf = (
+  active: ConversationSnapshot | undefined,
+  item: WorkItemSummary | undefined,
+  who: string,
+): Result<"follow">["queued"] => [
+  ...(active?.queued ?? []).map(({ submissionId, text, images }) => ({
+    key: String(submissionId),
+    author: who,
+    mine: true,
+    paragraphs: splitParagraphs(text),
+    photos: photosOf(images),
+  })),
+  ...(item?.waiting ?? []).map(({ author, text }, index) => ({
+    key: `w${index + 1}`,
+    author,
+    mine: author !== "" && author === who,
+    paragraphs: splitParagraphs(text),
+    photos: [],
+  })),
+];
+
+/**
  * The messages the workspace draws, each with the gap right before it (the gap's `after`, else 0). Times go out as
  * instants (`at`): the view tells them on the platform, in the viewer's zone, each at its own offset.
  */
@@ -755,6 +876,7 @@ const messagesOf = (
       detail,
       text: row.text,
       paragraphs,
+      photos: photosOf(row.images),
       author,
       mine: role === "user" && (author === "" || author === who),
       tools,
@@ -764,7 +886,6 @@ const messagesOf = (
       prevAt,
       url,
       timeIso: row.timeIso,
-      canFork: row.canFork,
       diagnostics: [...row.diagnostics],
       gapBefore,
     });
@@ -796,10 +917,12 @@ const workOf = (
         : unit.role === "triage"
           ? "Triage"
           : unit.role === "subagent"
-            ? "Subagent"
+            ? unit.label === ""
+              ? "Subagent"
+              : `Subagent: ${unit.label}`
             : summary === undefined
               ? `Conversation ${unit.conversationId}`
-              : chatTitle(summary);
+              : conversationLabel(summary, undefined, true);
   return {
     id: unit.conversationId,
     kind: item === undefined ? "chat" : kindOf(item),
@@ -852,11 +975,27 @@ const waits = (item: WorkItemSummary): boolean => waitsForPerson(workStage(item)
 const kindOf = (item: WorkItemSummary): string =>
   workStage(item) === "running" ? "branch" : item.prUrl !== undefined ? "pr" : "issue";
 
-/** A work item's state as one short phrase: what is true of it now. */
+/**
+ * A work item's state as one short phrase: what is true of it now, and how many requests its worker has not picked up
+ * yet. Nothing waiting takes no space.
+ */
 const phraseOf = (item: WorkItemSummary): string => {
-  const issue = item.issue === undefined ? "" : `Issue #${item.issue}`;
+  const waiting = item.waiting?.length ?? 0;
+  // The count must stay readable in the narrow column beside a conversation, so it takes the issue number's place.
+  return waiting === 0 ? stateWords(item) : `${stateWords(item, true)} · ${queuedWords(waiting)}`;
+};
+
+/**
+ * What a work item does now, in one phrase: its stage, or the pull request that waits for a review. A brief one leaves
+ * the issue number out.
+ */
+const stateWords = (item: WorkItemSummary, brief = false): string => {
+  const issue = item.issue === undefined || brief ? "" : `Issue #${item.issue}`;
   const plain = (word: string): string => (issue === "" ? word : `${word} · ${issue}`);
   const stage = workStage(item);
+  // A person asked to wait: that, not the stage, is what is true of the work now.
+  const held = holdersOf(item);
+  if (held !== "" && stage !== "closed") return plain(held);
   switch (stage) {
     case "closed":
       return issue === "" ? "Closed" : `${issue} · closed`;
@@ -903,11 +1042,7 @@ const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
   return entry === undefined ? "" : firstLine(entry.text.replace(/\s+/g, " "), 90);
 };
 
-/** A conversation that is neither the main chat nor work: a fork says what it came from, any other its number. */
-const chatTitle = ({ id, parent }: ConversationSummary): string =>
-  parent === undefined ? `Conversation ${id}` : `Fork of conversation ${parent.conversationId}`;
-
-/** The conversation's list of the home: the main chat, the chats that are not work, then work items by who needs whom. */
+/** The conversations of the home: the main chat, then work items by who needs whom. */
 const homeOf = (
   state: SessionState,
   items: Map<number, WorkItemSummary>,
@@ -915,12 +1050,6 @@ const homeOf = (
 ): { rows: Row[]; doneRows: Row[] } => {
   const rows: Row[] = [];
   const done: Row[] = [];
-  const chats = state.conversations.filter(
-    (conversation) =>
-      !items.has(conversation.id) &&
-      conversation.owner === undefined &&
-      conversation.id !== ROOT_CONVERSATION_ID,
-  );
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
   if (main !== undefined) {
     rows.push({
@@ -928,15 +1057,6 @@ const homeOf = (
       kind: "chat",
       title: "Main chat",
       phrase: lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository",
-      mark: "",
-    });
-  }
-  for (const conversation of chats) {
-    rows.push({
-      id: conversation.id,
-      kind: "chat",
-      title: chatTitle(conversation),
-      phrase: lastSaid(state.snapshots[conversation.id]),
       mark: "",
     });
   }
@@ -1035,6 +1155,7 @@ const cadenceOf = (every: string | undefined): string =>
 const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   if (runtime === undefined) return emptyLive("connecting");
   const state = runtime.state;
+  const wanted = runtime.wanted;
   const activeId = state.activeConversationId ?? 0;
   const active = state.activeConversationId === undefined ? undefined : state.snapshots[activeId];
   const { messages, gapEnd } = messagesOf(active, runtime.username, state.workItems);
@@ -1056,9 +1177,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
           ? "Main chat"
           : activeSummary === undefined
             ? "Conversation"
-            : activeSummary.owner === undefined
-              ? chatTitle(activeSummary)
-              : conversationLabel(activeSummary, undefined, true),
+            : conversationLabel(activeSummary, undefined, true),
     ...detailsOf(active),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
@@ -1070,10 +1189,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     earlier: active?.earlier ?? false,
     gaps: active?.gaps.length ?? 0,
     gapEnd,
-    queued: (active?.queued ?? []).map(({ submissionId, text }) => ({
-      id: submissionId,
-      paragraphs: splitParagraphs(text),
-    })),
+    queued: queuedOf(active, activeItem, runtime.username),
     responding: active?.live != null,
     liveText: active?.live?.text ?? "",
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
@@ -1094,6 +1210,15 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemPr: detail?.hasPr ?? false,
     itemPrUrl: detail?.prUrl ?? "",
     itemGrant: detail?.grant ?? "",
+    itemKey: detail?.key ?? "",
+    itemHref: detail?.href ?? "",
+    // The link a person shares carries the app's own origin, which a native app has no address bar to give it.
+    itemLink: detail === undefined || AGENT === "" ? "" : `${AGENT}${detail.href}`,
+    // The conversation the work item a launch address names has; 0 (no such item) is the link the app answers as one it
+    // cannot open, as it answers a conversation it does not have.
+    itemConversation:
+      wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
+    itemHold: detail?.hold ?? "",
     activityLoaded: activity.loaded,
     work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
     scheduled: state.scheduled.map((each) => ({
@@ -1116,15 +1241,17 @@ const follow = (
   username: string,
   attempt: number,
   deepLink: string,
+  wanted: string,
 ): Promise<Result<"follow">> => {
   // The conversation a link names is opened with the session's first snapshot, when the React client accepts it.
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, wanted);
     runtimes.set(id, runtime);
   }
   const current = runtime;
+  current.wanted = wanted;
   current.username = username;
   const query = new URLSearchParams({ username });
   // The browser's socket cannot set headers, so the device token rides in the query.
@@ -1208,20 +1335,38 @@ const sources: Sources = {
     return { retryMs: retryDelay(runtime.failures) };
   },
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
-  follow: ([id, token, username, attempt, deepLink]) =>
-    follow(id, token, username, attempt, deepLink),
+  follow: ([id, token, username, attempt, deepLink, wanted]) =>
+    follow(id, token, username, attempt, deepLink, wanted),
+  prepareShot: preparePicked,
   // Answers once the server acknowledges the prompt (command.result), as usePiSession's submitPrompt does.
-  submitPrompt: ([id, conversationId, content]) => {
+  submitPrompt: async ([id, conversationId, content, shots], _store, storage) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
-    if (content.trim().length === 0) {
-      dispatch(runtime, { type: "error", message: "A prompt must contain text" });
-      return ack(false, "A prompt must contain text");
-    }
-    if (content.length > MAX_PROMPT_CHARACTERS) {
-      const message = `A prompt cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`;
+    // What the caller reads back is the words of a refusal, which the composer shows where it stands.
+    const refuse = (message: string): Result<"submitPrompt"> => {
       dispatch(runtime, { type: "error", message });
       return ack(false, message);
+    };
+    if (content.trim().length === 0 && shots.length === 0)
+      return refuse("A message must contain text or an image");
+    if (content.length > MAX_PROMPT_CHARACTERS)
+      return refuse(`A prompt cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`);
+    if (shots.length > MAX_IMAGES_PER_MESSAGE) return refuse(IMAGE_REFUSALS.count);
+    const images: PromptImage[] = [];
+    let total = 0;
+    for (const shot of shots) {
+      const kind = imageType(shot.type);
+      if (kind === undefined) return refuse(IMAGE_REFUSALS.type);
+      let bytes: Uint8Array;
+      try {
+        bytes = new Uint8Array(await storage.fs.readFile(shot.path));
+      } catch {
+        return refuse("That image could not be read.");
+      }
+      if (bytes.length > MAX_IMAGE_BYTES) return refuse(IMAGE_REFUSALS.size);
+      total += bytes.length;
+      if (total > MAX_MESSAGE_IMAGE_BYTES) return refuse(IMAGE_REFUSALS.total);
+      images.push({ type: kind, data: toBase64(bytes) });
     }
     if (runtime.outbox.has("prompt.submit"))
       return ack(false, "A prompt submission is already pending");
@@ -1235,6 +1380,7 @@ const sources: Sources = {
           requestId: crypto.randomUUID(),
           conversationId,
           content,
+          ...(images.length === 0 ? {} : { images }),
         },
         accepted,
       );
@@ -1273,24 +1419,19 @@ const sources: Sources = {
     if (runtime === undefined) return ack(false, "The session is not connected");
     // An id the server would refuse by closing the socket is never sent: the main conversation stays open and the view names it.
     if (conversationId === undefined) return ack(false, BAD_LINK);
+    // Nor one the session does not list, such as a chat an older version made: an old bookmark lands on the main one.
+    if (
+      runtime.conversationOpened &&
+      !runtime.state.conversations.some(({ id: listed }) => listed === conversationId)
+    ) {
+      return ack(false, BAD_LINK);
+    }
     runtime.selectedConversation = conversationId;
     dispatch(runtime, { type: "select", conversationId });
     const sent = sendFrame(runtime, {
       type: "conversation.open",
       requestId: crypto.randomUUID(),
       conversationId,
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  // A fork starts a conversation from an entry; the server's result makes it the watched one.
-  forkConversation: ([id, conversationId, entryId]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendRetriable(runtime, {
-      type: "conversation.fork",
-      requestId: crypto.randomUUID(),
-      conversationId,
-      entryId,
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },

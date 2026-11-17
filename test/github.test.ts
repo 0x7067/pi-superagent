@@ -96,7 +96,7 @@ describe("superagent.yml", () => {
     ],
     [
       "repo: a/b\nmention: '@bot'\nallow: [a]\nrules: [{label: x, action: nuke}]",
-      "each rule needs label + action",
+      "each rule needs id + instruction, or label + action",
     ],
     ["repo: [unclosed", "superagent.yml:"],
   ])("rejects an invalid file: %s", (text, message) => {
@@ -295,6 +295,31 @@ describe("review threads and pull request descriptions", () => {
     expect(calls[3]!.body).toMatchObject({ variables: { id: "T2" } });
   });
 
+  it("withdraws enabled auto-merge and leaves a repeated withdrawal unchanged", async () => {
+    let enabled = true;
+    const methods: string[] = [];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (_url, init) => {
+        const method = init?.method ?? "GET";
+        methods.push(method);
+        if (method === "POST") {
+          enabled = false;
+          return Response.json({ data: {} });
+        }
+        return Response.json({
+          node_id: "PR12",
+          auto_merge: enabled ? { enabled_by: "widget-bot" } : null,
+        });
+      },
+    });
+    await client.disableAutoMerge(12);
+    await client.disableAutoMerge(12);
+    expect(enabled).toBe(false);
+    expect(methods).toEqual(["GET", "POST", "GET"]);
+  });
+
   it("writes a pull request description only when the edit changes it", async () => {
     const methods: string[] = [];
     const client = githubClient({
@@ -309,6 +334,56 @@ describe("review threads and pull request descriptions", () => {
     expect(methods).toEqual(["GET"]);
     await client.editPullRequestBody(12, (body) => `${body}!`);
     expect(methods).toEqual(["GET", "GET", "PATCH"]);
+  });
+});
+
+describe("a branch's commits and a reviewer's account", () => {
+  it("lists a branch's commits across pages, by login when GitHub links one and by email otherwise", async () => {
+    const commit = (n: number) => ({
+      sha: `s${n}`,
+      commit: {
+        message: `m${n}`,
+        tree: { sha: `t${n}` },
+        author: { email: `a${n}@example.com` },
+        committer: { email: `c${n}@example.com` },
+      },
+      author: n === 1 ? { login: "dave" } : null,
+      committer: null,
+    });
+    const pages = [Array.from({ length: 100 }, (_, n) => commit(n + 1)), [commit(101)]];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      // The second page answers only a request for it.
+      fetch: async (url) =>
+        new Response(
+          JSON.stringify({
+            commits: String(url).endsWith(`page=${3 - pages.length}`) ? pages.shift() : [],
+          }),
+        ),
+    });
+    const commits = await client.compareCommits("main", "superagent/7");
+    expect(commits).toHaveLength(101);
+    expect(commits[0]).toEqual({
+      sha: "s1",
+      tree: "t1",
+      message: "m1",
+      author: "dave",
+      committer: "c1@example.com",
+    });
+  });
+
+  it("reads an account's id and name, and no account for an unknown login", async () => {
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (url) =>
+        String(url).endsWith("/users/alice")
+          ? new Response(JSON.stringify({ id: 11, login: "alice", name: "Alice Liddell" }))
+          : new Response("{}", { status: 404 }),
+    });
+    expect(await client.user("alice")).toEqual({ id: 11, name: "Alice Liddell" });
+    expect(await client.user("nobody")).toBeNull();
   });
 });
 
@@ -476,7 +551,7 @@ describe("GitHub deliveries", () => {
         reviewCommentId: 6,
       },
     });
-    // An approval asks nothing.
+    // A textless approval still reaches reviewer credit and delivery.
     expect(
       parseEvent("pull_request_review", {
         action: "submitted",
@@ -484,7 +559,10 @@ describe("GitHub deliveries", () => {
         pull_request,
         review: { id: 7, state: "approved", body: null, user: { login: "alice" } },
       }),
-    ).toEqual({ kind: "ignored", reason: "pull_request_review without words" });
+    ).toMatchObject({
+      kind: "feedback",
+      feedback: { author: "alice", body: "Approved.", id: "review-7" },
+    });
   });
 
   it("reads a closed issue and a closed work item pull request as the end of the work item", () => {

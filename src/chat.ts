@@ -1,4 +1,12 @@
-import { createModels } from "@earendil-works/pi-ai/models";
+import { envApiKeyAuth } from "@earendil-works/pi-ai";
+import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+import { createModels, createProvider } from "@earendil-works/pi-ai/models";
+import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
+import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
+import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/opencode-headers";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import {
   configure,
@@ -9,6 +17,7 @@ import {
   type HarnessOptions,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { fetchUrlTool } from "./fetch.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { DeliverScheduledInstruction } from "./schedule.ts";
@@ -25,7 +34,7 @@ import {
   type SessionTitles,
   type SessionTitlePort,
 } from "./session-title.ts";
-import { deployedVersionTool, scheduleTool } from "./tools.ts";
+import { DEPLOYED_VERSION_TOOL_NAME, deployedVersionTool, scheduleTool } from "./tools.ts";
 import {
   createRepositoryExtension,
   createWorkItemExtension,
@@ -33,17 +42,50 @@ import {
   type WorkItemExtension,
 } from "./workitems.ts";
 
+/**
+ * `opendesign`, the provider before OpenCode Go, answered by OpenCode Go with the same model ids. A task checkpoint
+ * keeps the model it started with: a compaction an earlier deployment left in `summarize` or `retry` asks for
+ * `opendesign/...`, and the session's model migration can change conversations but not checkpoints. Remove it once
+ * no unfinished task names `opendesign`.
+ */
+function opendesignOnOpencodeGo() {
+  return createProvider({
+    id: "opendesign",
+    name: "OpenCode Go",
+    auth: { apiKey: envApiKeyAuth("OpenCode API key", ["OPENCODE_API_KEY"]) },
+    models: Object.values(OPENCODE_GO_MODELS).map((model) => ({
+      ...model,
+      provider: "opendesign",
+    })),
+    api: {
+      "anthropic-messages": withOpenCodeSessionHeader(anthropicMessagesApi()),
+      "google-generative-ai": withOpenCodeSessionHeader(googleGenerativeAIApi()),
+      "openai-completions": withOpenCodeSessionHeader(openAICompletionsApi()),
+      "openai-responses": withOpenCodeSessionHeader(openAIResponsesApi()),
+    },
+  });
+}
+
 const models = createModels();
 models.setProvider(openrouterProvider());
+models.setProvider(opencodeGoProvider());
+models.setProvider(opendesignOnOpencodeGo());
 
-export const DEFAULT_MODEL_ID = "deepseek/deepseek-v4.1-flash-1017";
+export const DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash";
 export const DEFAULT_MAX_SUBAGENTS = 3;
 
-/** An OpenRouter model id, such as `z-ai/glm-5.3-flash`. */
-export const openrouterModel = (modelId: string | undefined): ModelRef => ({
-  provider: "openrouter",
-  modelId: modelId === undefined || modelId === "" ? DEFAULT_MODEL_ID : modelId,
-});
+/**
+ * A model named `<provider>/<model id>`, such as `opencode-go/deepseek-v4.1-flash` or
+ * `openrouter/z-ai/glm-5.3-flash`; empty or absent names the default.
+ */
+export function modelRef(name: string | undefined): ModelRef {
+  const spec = name === undefined || name === "" ? DEFAULT_MODEL : name;
+  const slash = spec.indexOf("/");
+  if (slash <= 0 || slash === spec.length - 1) {
+    throw new Error(`Model "${spec}" must be <provider>/<model id>`);
+  }
+  return { provider: spec.slice(0, slash), modelId: spec.slice(slash + 1) };
+}
 
 export type AgentConfig = {
   /** Model of the main chat agent. */
@@ -72,6 +114,10 @@ export type Agent = {
   readonly workItems: WorkItemExtension;
   /** What work items need besides GitHub; `undefined` while GitHub or the sandbox is not configured. */
   readonly workItemDeps: WorkItemDeps | undefined;
+  /** The model a new main conversation of this session gets. */
+  readonly mainModel: ModelRef;
+  /** The model of this session's work items and subagents. */
+  readonly workerModel: ModelRef;
   /** Names of the tools a new main conversation of this session gets. */
   readonly mainTools: readonly string[];
   /** The thinking level a new main conversation of this session gets. */
@@ -89,7 +135,7 @@ export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): Har
 /** Application-owned, platform-independent agent composition. */
 export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sandboxes = config.sandboxes;
-  const workerModel = config.workerModel ?? openrouterModel(undefined);
+  const workerModel = config.workerModel ?? modelRef(undefined);
   const sessionKey = config.sessionKey ?? "session";
   const workItemDeps: WorkItemDeps | undefined =
     config.workItems === undefined || sandboxes === undefined
@@ -116,12 +162,22 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const chatExtension = defineExtension({
     name: "chat",
     tasks: [DeliverScheduledInstruction],
-    tools: [scheduleTool, searchHistoryTool],
+    tools: [scheduleTool, searchHistoryTool, fetchUrlTool],
     sections: [
       section(
         "preamble",
         () =>
           "You are a concise assistant. User messages may begin with a display name in brackets; treat it as speaker attribution.",
+        { tag: false },
+      ),
+      section(
+        // The agent serves the repository it is made of: saying so lets it answer what it can do from its own files.
+        "self",
+        () =>
+          `The repository this session serves${config.repo === undefined ? "" : `, ${config.repo},`} is your own ` +
+          "code: your tools, your extensions and this prompt are files in it, and the Worker you run in is that " +
+          `repository's deployment, whose commit ${DEPLOYED_VERSION_TOOL_NAME} reports. When someone asks what you ` +
+          "can do, read those files before you call a capability unavailable.",
         { tag: false },
       ),
       section(
@@ -146,12 +202,14 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     github: config.workItems?.github,
     deps: workItemDeps,
     promote: workItems.promote,
+    worker: workItems.worker,
+    decideAdmission: workItems.decideAdmission,
   });
   registry.install(repository.extension);
   // Without GitHub the repository's tools could only fail, so the main agent does not get them.
   const withGitHub = config.workItems?.github !== undefined;
   const defaultAgent = {
-    model: config.mainModel ?? openrouterModel(undefined),
+    model: config.mainModel ?? modelRef(undefined),
     thinkingLevel: THINKING_LEVEL,
     extensions: [
       chatExtension,
@@ -163,6 +221,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     tools: [
       scheduleTool,
       searchHistoryTool,
+      fetchUrlTool,
       versionTool,
       ...subagents.parentTools,
       ...(withGitHub ? repository.tools : []),
@@ -203,6 +262,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     workItems,
     sessionTitles,
     workItemDeps,
+    mainModel: defaultAgent.model,
+    workerModel,
     mainTools: defaultAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     configureMain: (tx) => configure(tx, ROOT_CONVERSATION_ID, defaultAgent),

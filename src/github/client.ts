@@ -1,12 +1,13 @@
+import type { AdmissionMessage } from "../admission.ts";
+import { imagesIn } from "../admission.ts";
 /** The GitHub operations the agent performs, as the bot account. */
 export interface GitHubPort {
   /** Text of a file at a ref; `null` when it does not exist. */
   readFile(path: string, ref?: string): Promise<string | null>;
   /** Bodies of an issue's comments, oldest first. */
   commentBodies(issue: number): Promise<string[]>;
+  threadMessages(issue: number): Promise<AdmissionMessage[]>;
   comment(issue: number, body: string): Promise<void>;
-  /** Reacts to a comment as the bot. GitHub keeps one reaction of a kind per account, so repeating it changes nothing. */
-  react(commentId: number, reaction: "eyes"): Promise<void>;
   /** Whether `branch` exists in the repository. */
   branchExists(branch: string): Promise<boolean>;
   /** URL of the open pull request from `branch`; `null` when there is none. */
@@ -21,17 +22,21 @@ export interface GitHubPort {
   }): Promise<string>;
   /** Marks a draft pull request ready for review; one that is ready stays as it is. */
   markReady(number: number): Promise<void>;
-  /**
-   * Merges an open pull request into its base as one commit and returns that commit; one already merged stays as it
-   * is. `head` is the commit whose checks were read: GitHub refuses the merge when the branch has moved past it.
-   */
-  merge(number: number, head: string): Promise<string>;
+  /** Turns an open pull request back into a draft; a draft, or one closed or merged, stays as it is. */
+  markDraft(number: number): Promise<void>;
+  /** Withdraws auto-merge before new input is assessed or a new head is pushed. */
+  disableAutoMerge(number: number): Promise<void>;
   /** Title of an issue or pull request; `null` when it does not exist. */
   issueTitle(number: number): Promise<string | null>;
   /** An issue or pull request as a mention names it; `null` when the number does not exist. */
   issue(number: number): Promise<IssueInfo | null>;
   /** Closes a pull request, leaving the reason as a comment. Closing a closed one changes nothing. */
   closePullRequest(number: number, reason: string): Promise<void>;
+  /**
+   * Reopens a closed pull request; `false` when GitHub refuses, as it does when its branch is gone or another open pull
+   * request has the same branch.
+   */
+  reopenPullRequest(number: number): Promise<boolean>;
   /** A pull request as it stands now, with the checks of its head commit; `null` when it does not exist. */
   pullRequest(number: number): Promise<PullRequest | null>;
   /** The pull request's changes as a unified diff. */
@@ -46,7 +51,24 @@ export interface GitHubPort {
   replyToReviewComment(pull: number, rootCommentId: number, body: string): Promise<void>;
   /** Resolves a review thread by its node id; a resolved thread stays as it is. */
   resolveReviewThread(threadId: string): Promise<void>;
+  /** The commits on `head` that `base` lacks, oldest first, as the branches stand now (at most 250). */
+  compareCommits(base: string, head: string): Promise<BranchCommit[]>;
+  /** A GitHub account's id and display name; `null` when no account has that login. */
+  user(login: string): Promise<{ readonly id: number; readonly name: string | null } | null>;
 }
+
+/**
+ * A commit of a branch. `author` and `committer` are GitHub logins when GitHub links the commit's emails to
+ * accounts, and the emails themselves otherwise.
+ */
+export type BranchCommit = {
+  readonly sha: string;
+  /** The commit's tree: equal trees, equal content. */
+  readonly tree: string;
+  readonly message: string;
+  readonly author: string;
+  readonly committer: string;
+};
 
 /** A pull request's review thread: what resolving it takes, and what is already written in it. */
 export type ReviewThread = {
@@ -73,6 +95,7 @@ export type PullRequest = {
   readonly branch: string;
   /** The head commit, which the checks below belong to. */
   readonly head: string;
+  readonly mergedSha?: string;
   readonly additions: number;
   readonly deletions: number;
   readonly files: number;
@@ -163,6 +186,38 @@ export function githubClient(options: {
       if (response.status === 404) return null;
       return (await ok(response, `read ${path}`)).text();
     },
+    threadMessages: async (issue) => {
+      const response = await ok(await call(`/issues/${issue}`), `read issue #${issue}`);
+      const source = (await response.json()) as {
+        title: string;
+        body: string | null;
+        user: { login: string };
+      };
+      const body = `${source.title}\n\n${source.body ?? ""}`;
+      const messages: AdmissionMessage[] = [
+        { id: `issue:${issue}`, author: source.user.login, text: body, images: imagesIn(body) },
+      ];
+      for (let page = 1; ; page++) {
+        const result = await ok(
+          await call(`/issues/${issue}/comments?per_page=100&page=${page}`),
+          `read thread #${issue}`,
+        );
+        const comments = (await result.json()) as Array<{
+          id: number;
+          body: string | null;
+          user: { login: string };
+        }>;
+        messages.push(
+          ...comments.map((comment) => ({
+            id: `comment:${comment.id}`,
+            author: comment.user.login,
+            text: comment.body ?? "",
+            images: imagesIn(comment.body ?? ""),
+          })),
+        );
+        if (comments.length < 100) return messages;
+      }
+    },
     commentBodies: async (issue) => {
       const bodies: string[] = [];
       for (let page = 1; ; page++) {
@@ -179,15 +234,6 @@ export function githubClient(options: {
       await ok(
         await call(`/issues/${issue}/comments`, { method: "POST", body: JSON.stringify({ body }) }),
         `comment on #${issue}`,
-      );
-    },
-    react: async (commentId, reaction) => {
-      await ok(
-        await call(`/issues/comments/${commentId}/reactions`, {
-          method: "POST",
-          body: JSON.stringify({ content: reaction }),
-        }),
-        `react to comment ${commentId}`,
       );
     },
     branchExists: async (branch) => {
@@ -225,18 +271,26 @@ export function githubClient(options: {
         `mark pull request #${number} ready`,
       );
     },
-    merge: async (number, head) => {
+    markDraft: async (number) => {
       const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
-      const pull = (await found.json()) as { merged?: boolean; merge_commit_sha?: string };
-      if (pull.merged === true && pull.merge_commit_sha !== undefined) return pull.merge_commit_sha;
-      const merged = await ok(
-        await call(`/pulls/${number}/merge`, {
-          method: "PUT",
-          body: JSON.stringify({ merge_method: "squash", sha: head }),
-        }),
-        `merge pull request #${number}`,
+      const pull = (await found.json()) as { node_id: string; draft?: boolean; state: string };
+      if (pull.draft === true || pull.state !== "open") return;
+      // REST cannot turn a pull request into a draft; GraphQL can.
+      await graphql(
+        "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { clientMutationId } }",
+        { id: pull.node_id },
+        `mark pull request #${number} a draft`,
       );
-      return ((await merged.json()) as { sha: string }).sha;
+    },
+    disableAutoMerge: async (number) => {
+      const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
+      const pull = (await found.json()) as { node_id: string; auto_merge?: unknown };
+      if (pull.auto_merge == null) return;
+      await graphql(
+        "mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+        { id: pull.node_id },
+        `withdraw auto-merge of pull request #${number}`,
+      );
     },
     issueTitle: async (number) => {
       const response = await call(`/issues/${number}`);
@@ -287,6 +341,15 @@ export function githubClient(options: {
         `close pull request #${number}`,
       );
     },
+    reopenPullRequest: async (number) => {
+      const response = await call(`/pulls/${number}`, {
+        method: "PATCH",
+        body: JSON.stringify({ state: "open" }),
+      });
+      if (response.status === 422) return false;
+      await ok(response, `reopen pull request #${number}`);
+      return true;
+    },
     pullRequest: async (number) => {
       const found = await call(`/pulls/${number}`);
       if (found.status === 404) return null;
@@ -296,6 +359,7 @@ export function githubClient(options: {
         state: "open" | "closed";
         draft?: boolean;
         merged?: boolean;
+        merge_commit_sha?: string | null;
         additions: number;
         deletions: number;
         changed_files: number;
@@ -327,6 +391,7 @@ export function githubClient(options: {
                 : "open",
         branch: pull.head.ref,
         head: pull.head.sha,
+        ...(pull.merge_commit_sha ? { mergedSha: pull.merge_commit_sha } : {}),
         additions: pull.additions,
         deletions: pull.deletions,
         files: pull.changed_files,
@@ -341,6 +406,60 @@ export function githubClient(options: {
           };
         }),
       };
+    },
+    compareCommits: async (base, head) => {
+      type Person = { login?: string } | null;
+      type Signature = { email?: string } | null;
+      const commits: BranchCommit[] = [];
+      const what = `compare ${head} with ${base}`;
+      // GitHub lists at most 250 commits of a comparison, 100 to a page.
+      for (let page = 1; ; page++) {
+        const response = await ok(
+          await call(`/compare/${encodeURI(`${base}...${head}`)}?per_page=100&page=${page}`),
+          what,
+        );
+        const listed = (
+          (await response.json()) as {
+            commits: Array<{
+              sha: string;
+              commit: {
+                message: string;
+                tree: { sha: string };
+                author: Signature;
+                committer: Signature;
+              };
+              author: Person;
+              committer: Person;
+            }>;
+          }
+        ).commits;
+        commits.push(
+          ...listed.map((commit) => ({
+            sha: commit.sha,
+            tree: commit.commit.tree.sha,
+            message: commit.commit.message,
+            author: commit.author?.login ?? commit.commit.author?.email ?? "",
+            committer: commit.committer?.login ?? commit.commit.committer?.email ?? "",
+          })),
+        );
+        if (listed.length < 100) return commits;
+      }
+    },
+    user: async (login) => {
+      const response = await send(`https://api.github.com/users/${encodeURIComponent(login)}`, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${options.token}`,
+          "User-Agent": "pi-superagent",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      });
+      if (response.status === 404) return null;
+      const user = (await (await ok(response, `read user ${login}`)).json()) as {
+        id: number;
+        name?: string | null;
+      };
+      return { id: user.id, name: user.name ?? null };
     },
     canWrite: async (login) => {
       const response = await call(`/collaborators/${encodeURIComponent(login)}/permission`);

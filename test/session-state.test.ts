@@ -152,9 +152,8 @@ describe("session state", () => {
       expect.objectContaining({
         role: "scheduled",
         text: "Look outside the window",
-        canFork: false,
       }),
-      expect.objectContaining({ role: "scheduled", text: "Check again tomorrow", canFork: false }),
+      expect.objectContaining({ role: "scheduled", text: "Check again tomorrow" }),
     ]);
   });
 
@@ -198,13 +197,11 @@ describe("session state", () => {
       expect.objectContaining({
         role: "compaction",
         text: "User asked about weather.",
-        canFork: false,
       }),
-      expect.objectContaining({ role: "reset", text: "Context reset", canFork: false }),
+      expect.objectContaining({ role: "reset", text: "Context reset" }),
       expect.objectContaining({
         role: "reset",
         text: "Continue from the handoff.",
-        canFork: false,
       }),
     ]);
   });
@@ -429,9 +426,41 @@ describe("session state", () => {
       }),
     );
     expect(state.snapshots[1]?.queued).toEqual([
-      { submissionId: 5, mode: "followUp", text: "Next question" },
-      { submissionId: 6, mode: "steer", text: "Faster\n[Image]" },
+      { submissionId: 5, mode: "followUp", text: "Next question", images: [] },
+      { submissionId: 6, mode: "steer", text: "Faster\n[Image]", images: [] },
     ]);
+  });
+
+  it("reads an image a message carries, and leaves it out of the message's words", () => {
+    const chart =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOQs6kAAAFOANMiZ19PAAAAAElFTkSuQmCC";
+    const state = show(
+      initialSessionState,
+      viewOf([
+        {
+          id: 2,
+          conversationId: 1,
+          kind: "pi.user",
+          model: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "[kim]\nWhat is this?" },
+                { type: "image", data: chart, mimeType: "image/png" },
+              ],
+              timestamp: 1,
+            },
+          ],
+        },
+        user(3, "A chart with no words"),
+      ]),
+    );
+    expect(state.snapshots[1]?.entries[0]).toMatchObject({
+      text: "[kim]\nWhat is this?",
+      images: [{ type: "image/png", data: chart }],
+    });
+    // An entry without one carries no images at all, so a view asks for nothing it does not draw.
+    expect(state.snapshots[1]?.entries[1]).not.toHaveProperty("images");
   });
 
   it("offers earlier entries and missing ranges the client has not loaded", () => {
@@ -472,18 +501,6 @@ describe("session state", () => {
       }),
     });
     expect(state.activeConversationId).toBe(2);
-
-    state = sessionReducer(state, {
-      type: "event",
-      event: event({
-        type: "command.result",
-        command: "conversation.create",
-        requestId: "create-1",
-        ok: true,
-        conversationId: 4,
-      }),
-    });
-    expect(state.activeConversationId).toBe(4);
   });
 
   it("tracks the session activity graph from snapshots and updates", () => {
@@ -594,6 +611,15 @@ describe("session state", () => {
     ).toThrow("conversation.owner.conversationId must be a positive integer");
   });
 
+  it("keeps the version the session's code runs in the session snapshot", () => {
+    expect(
+      event({ type: "session.snapshot", session: { conversations: [], version: "02c83867eaba" } }),
+    ).toEqual({
+      type: "session.snapshot",
+      session: { conversations: [], version: "02c83867eaba" },
+    });
+  });
+
   it("adds a committed subagent conversation without replacing the session snapshot", () => {
     const initial = sessionReducer(initialSessionState, {
       type: "event",
@@ -644,6 +670,22 @@ describe("session state", () => {
     });
     expect(state.workItems).toEqual([done]);
     expect(state.proposals).toEqual([proposal]);
+
+    // A person's hold says who asked to wait and what lifts it; one without either is refused.
+    const held = { ...done, holds: [{ by: "ada", until: "the product design is settled" }] };
+    expect(
+      sessionReducer(state, {
+        type: "event",
+        event: event({ type: "session.work-items", workItems: [held], proposals: [] }),
+      }).workItems,
+    ).toEqual([held]);
+    expect(() =>
+      event({
+        type: "session.work-items",
+        workItems: [{ ...item, holds: [{ by: "ada" }] }],
+        proposals: [],
+      }),
+    ).toThrow("Work item is invalid");
 
     expect(() =>
       event({
