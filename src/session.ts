@@ -252,6 +252,7 @@ export class Session extends DurableObject<Env> {
     const slack = this.#slack();
     const agent = createAgent({
       repo: this.env.GITHUB_REPO,
+      version: this.env.VERSION.tag ?? "",
       mainModel: openrouterModel(this.env.MAIN_MODEL),
       workerModel: openrouterModel(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,

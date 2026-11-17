@@ -734,6 +734,7 @@ describe("chat application", () => {
             tools: [
               "schedule",
               "search_history",
+              "deployed_version",
               "subagent_spawn",
               "subagent_list",
               "subagent_status",

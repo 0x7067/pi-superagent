@@ -20,7 +20,7 @@ import {
   SandboxAssignment,
   THINKING_LEVEL,
 } from "./subagents.ts";
-import { scheduleTool } from "./tools.ts";
+import { deployedVersionTool, scheduleTool } from "./tools.ts";
 import {
   createRepositoryExtension,
   createWorkItemExtension,
@@ -56,6 +56,8 @@ export type AgentConfig = {
   readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack">;
   /** `owner/name` of the served repository, for the `gh` of a work item's worker. */
   readonly repo?: string;
+  /** The commit the deployed Worker runs, as `/api/sessions` reports it; empty when its build has no tag. */
+  readonly version?: string;
 };
 
 export type Agent = {
@@ -94,6 +96,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ? {}
       : { progressThrottleMs: config.progressThrottleMs }),
   });
+  const versionTool = deployedVersionTool(config.version ?? "");
+  const deployedVersionExtension = defineExtension({
+    name: "deployed-version",
+    tools: [versionTool],
+  });
   const chatExtension = defineExtension({
     name: "chat",
     tasks: [DeliverScheduledInstruction],
@@ -115,6 +122,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   });
   const registry = createRegistry();
   registry.install(chatExtension);
+  registry.install(deployedVersionExtension);
   registry.install(conversationSearchExtension);
   registry.install(subagents.parent);
   registry.install(codingExtension);
@@ -132,10 +140,16 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const defaultAgent = {
     model: config.mainModel ?? openrouterModel(undefined),
     thinkingLevel: THINKING_LEVEL,
-    extensions: [chatExtension, subagents.parent, ...(withGitHub ? [repository.extension] : [])],
+    extensions: [
+      chatExtension,
+      deployedVersionExtension,
+      subagents.parent,
+      ...(withGitHub ? [repository.extension] : []),
+    ],
     tools: [
       scheduleTool,
       searchHistoryTool,
+      versionTool,
       ...subagents.parentTools,
       ...(withGitHub ? repository.tools : []),
     ],
