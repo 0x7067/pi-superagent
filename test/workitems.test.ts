@@ -1245,6 +1245,29 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("leaves a pull request no check ran on to a person under merge: auto", async () => {
+    const w = world();
+    w.github.checkResults.push([], []);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch } = await open(fixer, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger(), config("merge: auto\n"));
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({ status: "running" });
+      // Past the time a check takes to appear, none has: the verdict alone does not merge.
+      now += CHECKS_GRACE_MS;
+      harness.resume();
+      await settle(harness);
+      expect(w.github.agentMerged).toEqual([]);
+      expect(await item(harness)).toMatchObject({ status: "needs-human" });
+      expect(w.github.visible(7)).toEqual([
+        "⚠️ No check ran on the PR, so I did not merge it and it waits for you: https://github.com/acme/widgets/pull/1",
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("gives a reviewer's words on the pull request to the worker, and caps an automated reviewer's rounds", async () => {
     const w = world();
     const prompts: string[] = [];
