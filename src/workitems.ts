@@ -19,7 +19,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
-import { AUTOMATED_NOTICE, type GitHubPort } from "./github/client.ts";
+import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/client.ts";
 import {
   TASK_KIND,
   workStage,
@@ -400,6 +400,21 @@ const samePerson = (left: string, right: string): boolean =>
 const holding = (item: WorkItem): boolean => item.held === true || (item.holds?.length ?? 0) > 0;
 
 /**
+ * The next request a worker takes. While a person's hold stands, automatic feedback (a failing check) waits in the queue,
+ * silently, and reaches the worker once the hold lifts; people's messages go ahead of it. Automatic feedback that queued
+ * before the worker gave up is recorded, not delivered.
+ */
+function nextJob(item: WorkItem): Job | undefined {
+  if ((item.holds?.length ?? 0) > 0) {
+    const index = item.pending.findIndex((pending) => pending.auto !== true);
+    return index === -1 ? undefined : item.pending.splice(index, 1)[0];
+  }
+  let job = item.pending.shift();
+  while (item.held === true && job?.auto === true) job = item.pending.shift();
+  return job;
+}
+
+/**
  * A person's message a worker returned as beyond its work item, as DeepSeek's `orchestrator_trigger_handback`: the main
  * agent decides it as a new request, by `id` (`h1`, `h2`, …). `from` is the item that handed it back, which never
  * takes it again.
@@ -625,6 +640,9 @@ export const workItemSummaries = (
       status: item.status,
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.held === true ? { held: true as const } : {}),
+      ...((item.holds?.length ?? 0) > 0
+        ? { holds: item.holds!.map(({ by, until }) => ({ by, until })) }
+        : {}),
       // Only a finished item: a later request starts the worker again, and the pull request waits no more.
       ...(stageOf(item) === "review" ? { prReady: true as const } : {}),
       ...(item.grant === undefined ? {} : { grant: item.grant }),
@@ -888,15 +906,44 @@ const SUMMARY_START = "<!-- superagent:summary -->";
 const SUMMARY_END = "<!-- /superagent:summary -->";
 
 /** The pull request's account of the change, between markers, so a later push can replace it. */
-const summarySection = (summary: string): string =>
-  `${SUMMARY_START}\n${technicalOf(summary)}\n${SUMMARY_END}`;
+const summarySection = (summary: string): string => accountSection(technicalOf(summary));
+const accountSection = (account: string): string => `${SUMMARY_START}\n${account}\n${SUMMARY_END}`;
 
 /** A description with its summary section replaced, or added when a description from before the markers lacks one. */
 export function withSummary(body: string, summary: string): string {
+  return withAccount(body, technicalOf(summary));
+}
+
+function withAccount(body: string, account: string): string {
   const start = body.indexOf(SUMMARY_START);
   const end = body.indexOf(SUMMARY_END);
-  if (start === -1 || end < start) return `${body}\n\n${summarySection(summary)}`;
-  return body.slice(0, start) + summarySection(summary) + body.slice(end + SUMMARY_END.length);
+  if (start === -1 || end < start) return `${body}\n\n${accountSection(account)}`;
+  return body.slice(0, start) + accountSection(account) + body.slice(end + SUMMARY_END.length);
+}
+
+/**
+ * The account of work its worker dropped while its pull request was open, as DeepSeek's "explicitly incomplete draft PR
+ * with actual checks and remaining issues": that it is unfinished, what remains (the worker's reason), the checks that
+ * ran on its head, then the worker's own account.
+ */
+export function incompleteAccount(
+  summary: string,
+  remaining: string,
+  head: string,
+  checks: PullRequest["checks"],
+): string {
+  return [
+    `**Incomplete: this work stopped and is not ready for review.** Remaining: ${remaining}`,
+    checks.length === 0
+      ? `No check ran on ${head.slice(0, 7)}.`
+      : [
+          `Checks on ${head.slice(0, 7)}:`,
+          ...checks.map((check) => `- ${check.name}: ${check.result}`),
+        ].join("\n"),
+    technicalOf(summary),
+  ]
+    .filter((part) => part !== "")
+    .join("\n\n");
 }
 
 /** What a container's worker is asked once its pull request exists: attach the proof to it. */
@@ -1337,6 +1384,8 @@ type RunState =
       settles?: string | null;
     }
   | { phase: "report"; commentId?: number; key?: string; report: string }
+  /** Work the worker dropped while its pull request was open: the pull request becomes an incomplete draft first. */
+  | { phase: "incomplete"; job: Job; summary: string; reason: string }
   /** An item that went back to ended releases the sandbox its resume made. */
   | { phase: "release"; sandboxId: string; sandbox?: SandboxKind; name: string };
 
@@ -2064,13 +2113,13 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const item = state.items[keyOf(task.input)];
-          let job = item?.status === "running" ? item.pending.shift() : undefined;
-          // Automatic feedback that queued before the item gave up, or while a person's hold stands, is recorded, not
-          // delivered.
-          while (item !== undefined && holding(item) && job?.auto === true) {
-            job = item.pending.shift();
-          }
+          const job = item?.status === "running" ? nextJob(item) : undefined;
           if (item === undefined || job === undefined) {
+            // Only automatic feedback waits, for a person who asked to wait: the item waits for them, silently.
+            if (item?.status === "running" && item.pending.length > 0) {
+              item.status = "needs-human";
+              delete item.resting;
+            }
             await promote(tx, state);
             return done;
           }
@@ -2285,8 +2334,9 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           }
           // A person asked for something: the automatic rounds start over, and a hold the worker set is lifted, so the
           // automatic feedback of this request's own checks reaches the worker.
+          // Automatic feedback a person's hold kept waiting is still to come, and counts as its rounds.
           if (current !== undefined && job.auto !== true) {
-            current.autoRounds = 0;
+            current.autoRounds = current.pending.filter((pending) => pending.auto === true).length;
             delete current.held;
           }
           const next = nextAfterTurn(current, summary);
@@ -2317,7 +2367,16 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         /** Where the run goes once the worker's turn asked for something: give up, wait for its answer, or publish. */
         function nextAfterTurn(current: WorkItem | undefined, summary: string): RunState {
           // Nothing for a person to do: the item ends without a message, as DeepSeek's `dropped` report closes a ticket.
+          // An open pull request stays as an explicitly incomplete draft.
           const dropped = droppedOf(summary);
+          if (
+            dropped !== undefined &&
+            current !== undefined &&
+            current.newBranch === undefined &&
+            pullNumberOf(current) !== undefined
+          ) {
+            return { phase: "incomplete", job, summary, reason: dropped };
+          }
           if (dropped !== undefined) {
             return {
               phase: "reply",
@@ -2724,19 +2783,6 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           await runtime.commit(async (tx) => {
             const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
             if (current === undefined) return done;
-            // Failing checks cannot resume work a person asked to wait on: they are recorded, and the request is answered.
-            if ((current.holds?.length ?? 0) > 0) {
-              return {
-                status: "running",
-                checkpoint: {
-                  phase: "reply",
-                  job,
-                  status: "needs-human",
-                  summary: `Checks fail while the work is on hold: ${names}.`,
-                  message: `⏸️ Checks fail on ${prLink(item)} (${names}), so it stays a draft until the hold is lifted.`,
-                },
-              };
-            }
             const rounds = current.autoRounds ?? 0;
             if (rounds >= MAX_AUTO_ROUNDS) {
               return {
@@ -2962,6 +3008,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               if (reply.summary !== undefined) current.summary = reply.summary;
               delete current.error;
               delete current.held;
+              delete current.prReady;
               delete current.question;
               delete current.interrupted;
               // Bots and checks wake no ended item.
@@ -3039,6 +3086,46 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             },
           };
         }, context);
+      },
+
+      incomplete: async (task, runtime, context) => {
+        const { job, summary, reason } = task.state.checkpoint as Extract<
+          RunState,
+          { phase: "incomplete" }
+        >;
+        const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
+        const number = item === undefined ? undefined : pullNumberOf(item);
+        // Marking a draft a draft, and writing the same description again, change nothing: a rerun converges.
+        if (number !== undefined) {
+          try {
+            const { github } = need();
+            const pull = await github.pullRequest(number);
+            if (pull !== null && (pull.state === "open" || pull.state === "draft")) {
+              if (pull.state === "open") await github.markDraft(number);
+              await github.editPullRequestBody(number, (body) =>
+                withAccount(body, incompleteAccount(summary, reason, pull.head, pull.checks)),
+              );
+            }
+          } catch (error) {
+            // The item still ends; the pull request misses its incomplete account.
+            runtime.report(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
+        await runtime.commit(
+          () => ({
+            status: "running",
+            checkpoint: {
+              phase: "reply",
+              job,
+              status: "closed",
+              message: "",
+              summary: reason,
+              quiet: true,
+              dropped: true,
+            },
+          }),
+          context,
+        );
       },
 
       release: async (task, runtime, context) => {

@@ -136,6 +136,9 @@ class FakeGitHub implements GitHubPort {
   markReady = async (number: number) => {
     this.drafts.delete(number);
   };
+  markDraft = async (number: number) => {
+    if (!this.merged.has(number) && !this.closedPulls.has(number)) this.drafts.add(number);
+  };
   /** Numbers of the pull requests the agent merged itself, in order. */
   readonly agentMerged: number[] = [];
   failNextMerge = false;
@@ -898,6 +901,49 @@ describe("a person's request to wait", () => {
         }
       },
     );
+  });
+
+  it("keeps a failing check silent while a person's hold stands, and gives it to the worker once the hold lifts", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const reports: string[] = [];
+    const route = holder(prompts, []);
+    const { harness, dispatch } = await open((last) => {
+      if (last.role === "user" && isReport(last.text)) reports.push(last.text);
+      return route(last);
+    }, w);
+    try {
+      w.github.checkResults.push([{ name: "test", result: "failure" }]);
+      await dispatch(trigger());
+      // The hold stands before the work is verified, as when a person asked to wait during its checks.
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).items["7"]!.holds = [
+          { by: "alice", until: "the product design is settled", to: { kind: "comment", on: 7 } },
+        ];
+      }, context);
+      await settle(harness);
+      // The failing check is recorded and waits; nobody hears of it, and the worker does not get it.
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        pending: [{ auto: true, request: expect.stringContaining("- test: failure") }],
+      });
+      expect(prompts).toHaveLength(1);
+      expect(w.github.comments.get(7)).toBeUndefined();
+      expect(reports).toHaveLength(0);
+
+      // Alice lifts the hold: her message goes first, then the worker gets the check that failed.
+      await dispatch(
+        trigger({ commentId: 103, body: "@widget-bot the design is ready, go ahead" }),
+      );
+      await settle(harness);
+      expect(prompts[1]).toContain("the design is ready, go ahead");
+      expect(prompts[2]).toContain("Automatic feedback on your pull request (round 1 of 3):");
+      expect(prompts[2]).toContain("- test: failure");
+      expect(await item(harness)).toMatchObject({ status: "done", pending: [] });
+      expect((await item(harness))!.holds).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
   });
 
   it("does not merge under merge: auto while a person's hold stands, and marks the proven pull request ready", async () => {
@@ -4753,6 +4799,50 @@ describe("the threads a work item subscribes to", () => {
       await drain(harness);
       expect(prompts).toHaveLength(2);
       expect(await item(harness)).toMatchObject({ status: "closed", stopped: true });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("leaves the open pull request of dropped work as an incomplete draft, with its checks and what remains", async () => {
+    const w = world();
+    const reports: string[] = [];
+    const record = recording([]);
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) reports.push(text);
+      if (role === "user" && text.includes("also fix the footer crash")) {
+        return say(
+          "Tried to reproduce the footer crash with the tests and the app; it does not happen.\nDROPPED: the footer crash does not reproduce",
+        );
+      }
+      return record({ role, text });
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect(w.github.drafts.has(1)).toBe(false);
+      reports.length = 0;
+
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot also fix the footer crash" }));
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        summary: "the footer crash does not reproduce",
+      });
+      expect((await item(harness))!.prReady).toBeUndefined();
+      // The pull request stays, as a draft that says it is unfinished, what remains and which checks ran.
+      expect(w.github.drafts.has(1)).toBe(true);
+      const body = w.github.pulls.get("superagent/7")!.body;
+      expect(body).toContain(
+        "**Incomplete: this work stopped and is not ready for review.** Remaining: the footer crash does not reproduce",
+      );
+      expect(body).toContain("Checks on head-1:\n- test: success");
+      expect(body).toContain("Tried to reproduce the footer crash with the tests and the app");
+      expect(body).not.toContain("Fixed the typo in README.md");
+      // Without a message.
+      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+      expect(reports).toHaveLength(0);
     } finally {
       await harness.close(context);
     }

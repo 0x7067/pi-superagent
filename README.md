@@ -129,16 +129,20 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - **Dropped work.** When the work ends with nothing for a person to do (not reproduced, not a defect, a decision
   already tracked elsewhere, no request), the worker ends with `DROPPED: <why>`, as DeepSeek's workers report
   `dropped`. The item closes without a message, to the thread or to the main conversation, and its sandbox is
-  released; the reason stays on the item. A person's later message on its threads resumes it, as for any ended item;
+  released; the reason stays on the item. An open pull request stays as an explicitly incomplete draft: it becomes a
+  draft again, and its description says the work stopped, what remains (the worker's reason), the checks that ran on
+  its head and the worker's account. A person's later message on its threads resumes it, as for any ended item;
   bots and checks do not. An item triage started ends this way when its own check of the issue fails.
 - **A person's hold.** When a person asks the agent to wait, as for product design or their confirmation, the worker
   records it with `work_item_hold` and the release condition in their words, and its turn posts nothing. The hold is
   stored on the item with the person and where they asked, so it outlasts follow-ups, restarts and the item's end, and
   every later prompt of the worker names it. Questions and new technical clues do not lift it: only the person who set
   it does, by a message the worker reads as lifting it (`work_item_hold` without a condition); the harness refuses
-  anyone else's lift. While it stands, failing checks and bot reviews are recorded but not delivered, and the agent
-  merges nothing under `merge: auto`. In the chat, the main agent passes a request to wait on to the worker, and
-  `work_items` shows each hold. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing
+  anyone else's lift. While it stands, bot reviews are recorded but not delivered, a failing check waits silently in
+  the item's queue and reaches the worker once the hold lifts, after the person's message, and the agent merges
+  nothing under `merge: auto`. In the chat, the main agent passes a request to wait on to the worker, and
+  `work_items` shows each hold. The web UI's row says who asked to wait ("On hold for ada"), and the work item's
+  detail line adds what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing
   fact and their workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
   ports. It runs inside the agent Worker, one `NimbusSession` Durable Object per sandbox, so the deploy that ships the
@@ -395,7 +399,8 @@ the session has a title of its own, the list shows the repository's name, which 
 says.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
-failed, so automatic feedback waits for a person) and when its pull request is `prReady` (the worker finished and the
+failed, so automatic feedback waits for a person), its `holds` (each person who asked to wait, with what lifts it)
+and when its pull request is `prReady` (the worker finished and the
 pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions waiting
 to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
 

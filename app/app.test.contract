@@ -603,7 +603,7 @@ test "finished work items fold under Done with a count, until opened"
   expect tree has "conversation-8"
   expect text "row-title-7" == "Old idea"
   expect text "row-phrase-7" == "Issue #16 · closed"
-  expect text "row-phrase-8" == "Finished · Issue #18"
+  expect text "row-phrase-8" == "On hold for ada · Issue #18"
   tap "done-toggle"
   expect tree missing "conversation-7"
 
@@ -846,6 +846,22 @@ test "the active work item's detail line links its issue and pull request and te
   expect text "item-pr" == "Pull request"
   expect state live.itemPrUrl == "https://github.com/acme/web/pull/40"
   expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
+
+test "a work item a person asked to wait on says who asked and what lifts it"
+  at "/chat/8"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 8 within 15000
+  expect text "item-hold" == "On hold for ada until the product design is settled"
+  // A work item nobody asked to wait on shows no hold.
+  back
+  clock settle
+  tap "conversation-2"
+  clock +1
+  clock until state live.active == 2 within 15000
+  expect tree missing "item-hold"
 
 test "a session with no work items lists the main chat alone"
   at "/"

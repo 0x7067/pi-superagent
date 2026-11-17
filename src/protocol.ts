@@ -160,10 +160,21 @@ export interface WorkItemSummary {
    * at rest with it has failed or asked, and one queued or running with it has a person's request to work on.
    */
   readonly held?: true;
+  /**
+   * People asked the agent to wait, each with the release condition in their words: the work goes on only once the
+   * person who set a hold lifts it, and automatic feedback waits meanwhile. It decides no stage.
+   */
+  readonly holds?: readonly WorkItemHold[];
   /** The worker finished and its pull request is ready, not a draft: it waits for a person's review. */
   readonly prReady?: true;
   /** Why the request that opened the item was accepted. */
   readonly grant?: Grant;
+}
+
+/** A person's request to wait on a work item: who asked, and what lifts it. */
+export interface WorkItemHold {
+  readonly by: string;
+  readonly until: string;
 }
 
 /** Work the agent could take and nobody has started: it has no conversation, worker or branch yet. */
@@ -585,7 +596,13 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       typeof item.repo !== "string" ||
       !isWorkStatus(item.status) ||
       (item.prUrl !== undefined && typeof item.prUrl !== "string") ||
-      (item.grant !== undefined && parseGrant(item.grant) === undefined)
+      (item.grant !== undefined && parseGrant(item.grant) === undefined) ||
+      (item.holds !== undefined &&
+        (!Array.isArray(item.holds) ||
+          !item.holds.every(
+            (hold: unknown) =>
+              isRecord(hold) && typeof hold.by === "string" && typeof hold.until === "string",
+          )))
     ) {
       throw new Error("Work item is invalid");
     }
@@ -599,6 +616,14 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       status: item.status,
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.held === true ? { held: true as const } : {}),
+      ...(Array.isArray(item.holds) && item.holds.length > 0
+        ? {
+            holds: (item.holds as Array<{ by: string; until: string }>).map(({ by, until }) => ({
+              by,
+              until,
+            })),
+          }
+        : {}),
       ...(item.prReady === true ? { prReady: true as const } : {}),
       ...(grant === undefined ? {} : { grant }),
     };

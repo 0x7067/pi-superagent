@@ -23,6 +23,7 @@ import {
   itemsByConversation,
   proposalOrigin,
   startPrompt,
+  holdersOf,
   workItemDetail,
 } from "./shared/client/work-items.ts";
 import { normalizeUsername } from "./shared/identity.ts";
@@ -545,6 +546,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemPr: false,
   itemPrUrl: "",
   itemGrant: "",
+  itemHold: "",
   activityLoaded: false,
   work: [],
   scheduled: [],
@@ -848,6 +850,9 @@ const phraseOf = (item: WorkItemSummary): string => {
   const issue = item.issue === undefined ? "" : `Issue #${item.issue}`;
   const plain = (word: string): string => (issue === "" ? word : `${word} · ${issue}`);
   const stage = workStage(item);
+  // A person asked to wait: that, not the stage, is what is true of the work now.
+  const held = holdersOf(item);
+  if (held !== "" && stage !== "closed") return plain(held);
   switch (stage) {
     case "closed":
       return issue === "" ? "Closed" : `${issue} · closed`;
@@ -1064,6 +1069,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemPr: detail?.hasPr ?? false,
     itemPrUrl: detail?.prUrl ?? "",
     itemGrant: detail?.grant ?? "",
+    itemHold: detail?.hold ?? "",
     activityLoaded: activity.loaded,
     work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
     scheduled: state.scheduled.map((each) => ({

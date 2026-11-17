@@ -38,7 +38,7 @@
 // holds a call, the assistant's own words and a second call, so each call stays an entry of its own.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
 // Work items: s-work holds a main conversation and seven work items (running, queued, done with a pull request ready, needs-human,
-// failed, closed, done), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
+// failed, closed, done and on a person's hold), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
 // session.work-items in which the needs-human item runs and the proposals are gone ("first" sends the first list again).
 // s-many holds twelve proposals, more than a phone's first screen shows.
 // s-quiet holds a main conversation and one running work item, so nothing waits for a person. s-people adds to it two
@@ -590,6 +590,7 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     status: "closed",
     prUrl: "javascript:alert(1)",
   },
+  // Finished, and a person asked the agent to wait before it goes on.
   {
     id: "18",
     conversationId: 8,
@@ -598,6 +599,7 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     repo: "acme/web",
     status: "done",
     prUrl: "https://github.com/acme/web/pull/38",
+    holds: [{ by: "ada", until: "the product design is settled" }],
   },
 ];
 /** s-work's proposals: an issue and a Slack message, gone once started ("later"). */
