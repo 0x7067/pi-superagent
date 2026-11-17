@@ -8629,6 +8629,25 @@ describe("the session's look at its own work", () => {
     }
   });
 
+  it("promotes queued work after configuration reads recover, without another request or restart", async () => {
+    const w = world();
+    const { harness, dispatch, workItems } = await open(fixer, w, new MemoryStorage(), () => NOW);
+    try {
+      await dispatch(trigger(), config("dryRun: true"));
+      const read = w.github.readFile;
+      w.github.readFile = async () => null;
+      await look(harness, workItems, NOW);
+      expect(await item(harness)).toMatchObject({ status: "queued" });
+      w.github.readFile = read;
+      await look(harness, workItems, NOW);
+      expect((await item(harness))!.status).not.toBe("queued");
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "done" });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("gives the item whose run ended a new run while a request still waits, without telling anyone", async () => {
     const w = world();
     const { harness, storage, dispatch, workItems } = await open(
