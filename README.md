@@ -286,7 +286,8 @@ pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars   # the Worker, its 
 Every push to `main` deploys the agent Worker through `.github/workflows/deploy.yml` once CI passes, with the
 repository secret `CLOUDFLARE_API_TOKEN`. It ships the web app CI built for that commit and builds the sandbox
 image only when `sandbox/` changed: `scripts/pin-sandbox-image.mjs` tags the image with the directory's git tree
-hash and points the deploy at the pushed image by digest. Secrets still go up by hand.
+hash and points the deploy at the pushed image by digest. Only that build needs Docker, so it runs on a virtual
+machine (`denguinho-vm`) and only then; the deploy itself runs in the CI image. Secrets still go up by hand.
 
 A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version
 for the session list, which names the tag it runs (`version`), and opens the repository's session. When either
