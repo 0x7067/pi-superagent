@@ -13,7 +13,7 @@ jobs:
   # Whether this change can affect the web app (scripts/app-changed.mjs follows the app's imports). Most changes don't,
   # and the app tests take about ten minutes.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: denguinho-linux
     outputs:
       app: ${{ steps.diff.outputs.app }}
     steps:
@@ -34,7 +34,7 @@ jobs:
           echo "app=$app" >> "$GITHUB_OUTPUT"
 
   check:
-    runs-on: ubuntu-latest
+    runs-on: denguinho-linux
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -46,7 +46,7 @@ jobs:
       - run: pnpm check
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: denguinho-linux
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -64,7 +64,7 @@ jobs:
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true' || github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: denguinho-linux
     timeout-minutes: 45
     env:
       EXACT_FEEDBACK: "0"
