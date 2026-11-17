@@ -106,6 +106,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
+- [`src/activity.ts`](src/activity.ts): tags each live task with the conversation it works for, so the Activity tab can
+  tell one row per piece of work.
 - [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used.
 - [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox
   Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
