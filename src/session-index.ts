@@ -4,23 +4,13 @@ import { DurableObject } from "cloudflare:workers";
 export type SessionListing = {
   /** The id in the session's URL. */
   readonly id: string;
-  /** The first prompt, shortened; absent until someone sends one. */
+  /** What the session is about, as the agent named it; absent until it has one. */
   readonly title?: string;
   readonly createdAt: number;
   readonly activeAt: number;
 };
 
-const MAX_TITLE_CHARACTERS = 80;
 const MAX_LISTED = 200;
-
-/** A prompt as a one-line title. */
-export const sessionTitle = (prompt: string): string => {
-  const line = prompt.replace(/\s+/gu, " ").trim();
-  const characters = Array.from(line);
-  return characters.length <= MAX_TITLE_CHARACTERS
-    ? line
-    : `${characters.slice(0, MAX_TITLE_CHARACTERS - 1).join("")}…`;
-};
 
 /**
  * The list of sessions. A session is a Durable Object found by name, and Cloudflare cannot enumerate names, so this
@@ -48,6 +38,27 @@ export class SessionIndex extends DurableObject<Env> {
          title = COALESCE(title, excluded.title)`,
       id,
       title ?? null,
+      at,
+      at,
+    );
+  }
+
+  /** The title the session was given, `undefined` while it has none. */
+  title(id: string): string | undefined {
+    const rows = this.ctx.storage.sql.exec<{ title: string | null }>(
+      `SELECT title FROM sessions WHERE id = ?`,
+      id,
+    );
+    return rows.toArray()[0]?.title ?? undefined;
+  }
+
+  /** Gives the session a title, replacing one it had: the agent names it from its first request. */
+  setTitle(id: string, at: number, title: string): void {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO sessions (id, title, created_at, active_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET title = excluded.title`,
+      id,
+      title,
       at,
       at,
     );

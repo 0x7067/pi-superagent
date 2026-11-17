@@ -89,7 +89,7 @@ One chat per repository, and what waits for a person comes first. Everything els
 - Activity rows use Home's 52-point row and 32-point tile. A task sits 16 points in per level only under an owner listed
   in its own section; any other starts at the edge with no rule, so the spinner and pause glyphs share one column.
 - One format for every instant: the time alone for today, otherwise the date and the time ("Nov 14, 2026 10:15 PM").
-  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name on Chats (without its owner on the phone, the full name on a wide window),
+  The platform formats the date at the instant's own zone offset, so a daylight-saving change cannot move its day. Dividers, Activity, Search and the reveal use it. Every screen starts with the platform's navigation bar: the repository's name on Chats (without its owner on the phone, the full name on a wide window), and under it the session's own title, the work the agent named it for once its first request came (13pt, secondary, one line, absent until then),
   "Activity", "Search", and a conversation's title with the platform's Back.
 - What no person said is never a bubble: a report from the agent's own work is one quiet line (icon, the work item's
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
