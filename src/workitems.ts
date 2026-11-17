@@ -880,7 +880,7 @@ const creditPrompt = (item: WorkItem, crediting: Crediting): string => {
   const people = crediting.credits.map((credit) => credit.login).join(", ");
   return [
     `Credit ${people} for reviewing pull request #${pull}, before anything else: rewrite the branch so each of its commits carries one Co-authored-by trailer per person credited so far. In ./${REPO_DIR}:`,
-    `1. Run \`git fetch origin +refs/heads/${item.baseBranch}:refs/remotes/origin/${item.baseBranch} +refs/heads/${branch}:refs/remotes/origin/${branch}\`, adding \`--unshallow\` after \`fetch\` when \`git rev-parse --is-shallow-repository\` prints true, then \`base=$(git merge-base HEAD origin/${item.baseBranch})\`. \`git rev-parse origin/${branch}\` must print ${old}; if it does not, stop and end with \`BLOCKED: the branch moved before the credit rewrite\`.`,
+    `1. Run \`git fetch origin +refs/heads/${item.baseBranch}:refs/remotes/origin/${item.baseBranch} +refs/heads/${branch}:refs/remotes/origin/${branch}\`, adding \`--unshallow\` after \`fetch\` when \`git rev-parse --is-shallow-repository\` prints true. \`git rev-parse origin/${branch}\` must print ${old}; if it does not, stop and end with \`BLOCKED: the branch moved before the credit rewrite\`. Your checkout may be behind it, as when a person pushed to the branch: with \`git status --porcelain\` printing nothing, run \`git merge --ff-only ${old}\`, and go on only when \`git rev-parse HEAD\` prints ${old}. When the worktree has changes, or HEAD has commits ${old} lacks, rewrite nothing: stop and end with \`BLOCKED: <why>\`. Then run \`base=$(git merge-base HEAD origin/${item.baseBranch})\`.`,
     `2. Run \`FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f --msg-filter 'git interpret-trailers --if-exists addIfDifferent ${trailerOptions(trailers)}' $base..HEAD\`, which changes only commit messages.`,
     `3. Run \`git push --force-with-lease=${branch}:${old} origin ${branch}\`, exactly so: it is the one forced push the guard lets through, and only in this turn. If the push is rejected, stop and end with \`BLOCKED: <the rejection>\`.`,
     `Never push an empty commit to credit a reviewer. Commits you add later carry the same trailers: commit with \`git commit ${trailerOptions(trailers)}\`.`,
@@ -3710,9 +3710,25 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const item = Object.values(items).find(
           (candidate) => candidate.conversationId === api.conversationId,
         );
-        return item?.crediting === undefined
-          ? undefined
-          : { branch: item.branch, sha: item.crediting.old };
+        const crediting = item?.crediting;
+        if (item === undefined || crediting === undefined) return undefined;
+        return {
+          branch: item.branch,
+          sha: crediting.old,
+          // A safeguard on top of DeepSeek's steps: the push must be the leased head with only its messages rewritten,
+          // never a stale checkout's history, which would drop what a person pushed on top of it.
+          check: async () => {
+            const box = need().sandboxes(item.sandboxId, item.sandbox);
+            const cwd = `${box.root}/${REPO_DIR}`;
+            const read = async (command: string) =>
+              (await box.exec(command, { cwd })).stdout.trim();
+            const tree = await read("git rev-parse HEAD^{tree}");
+            const count = await read(`git rev-list --count HEAD ^origin/${item.baseBranch}`);
+            return tree === crediting.tree && count === String(crediting.count)
+              ? undefined
+              : `the credit push must be ${crediting.old} with only its commit messages rewritten, and HEAD is not: bring HEAD to ${crediting.old} first`;
+          },
+        };
       }),
     ],
   });

@@ -20,9 +20,14 @@ const unquote = (word: string): string => word.replace(/['"]/g, "");
 
 /**
  * The one forced push a work item's worker may make: its reviewer-credit rewrite of `branch`, its own, leased against
- * `sha`, the exact commit the remote branch must still be at.
+ * `sha`, the exact commit the remote branch must still be at. `check` looks at what the push would send, before it
+ * runs: why it may not go, or `undefined` when it may.
  */
-export type Lease = { readonly branch: string; readonly sha: string };
+export type Lease = {
+  readonly branch: string;
+  readonly sha: string;
+  readonly check?: () => Promise<string | undefined>;
+};
 
 /** Whether one word after `git push` forces, deletes, mirrors or prunes: options, clusters and refspecs. */
 function rewritesRemote(word: string): boolean {
@@ -88,8 +93,15 @@ export const guardHook = (lease?: (api: HookApi, context: Context) => Promise<Le
       const command = call.arguments.command;
       // A throw blocks too, so a malformed call never reaches the shell.
       if (typeof command !== "string") return { block: "superagent guard: no command" };
-      const check = checkCommand(command, await lease?.(api, context));
-      return check.ok ? undefined : { block: `superagent guard: ${check.reason}` };
+      const given = await lease?.(api, context);
+      const check = checkCommand(command, given);
+      if (!check.ok) return { block: `superagent guard: ${check.reason}` };
+      // The command passes only by its lease: what it would push is checked before it runs.
+      if (given?.check !== undefined && !checkCommand(command).ok) {
+        const refused = await given.check();
+        if (refused !== undefined) return { block: `superagent guard: ${refused}` };
+      }
+      return undefined;
     },
   });
 
