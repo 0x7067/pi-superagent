@@ -37,6 +37,9 @@ request. Where requests come from, and the kinds without an issue, are under [St
   the served repository's session it follows the work items and can look at the work itself: `work_items` lists
   them, `work_item_changes` shows a pull request with its checks and diff, `repository_file` reads a file at any
   branch, and `work_item_result` gives the worker's own account. It changes nothing in the repository; workers do.
+  Its tools, its extensions and its prompt are the served repository's own files, and the Worker it runs in is that
+  repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
+  before calling a capability unavailable.
   It is told once when a request ends (ready for review, needs an answer, failed) and passes that on in one
   sentence.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
