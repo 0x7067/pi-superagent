@@ -250,7 +250,8 @@ several minutes once. The sandbox image carries that checkout already set up (`E
 this repository builds and tests the app at once.
 
 - `pnpm app:test` runs the app's web tests in headless Chromium against a fixed backend (`app/server/fixture.ts`),
-  which holds every state a real session only reaches now and then.
+  which holds every state a real session only reaches now and then. The backend answers on a port of the checkout's
+  own (`scripts/fixture-port.mjs`, Exact's rule), so checkouts on one machine test at once; `pnpm app:shot` uses it too.
 - `AGENT_URL=<origin> pnpm app:build` writes the web build to `app/dist`, which the Worker serves. An Exact app
   calls absolute addresses only, so each deployment has its own build; `pnpm run deploy` sets the address itself.
 - `AGENT_URL=<origin> pnpm app:dev` runs the web app and rebuilds it on save.
