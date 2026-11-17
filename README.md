@@ -237,10 +237,13 @@ You need Node.js 24 or newer (portless needs it), pnpm 11 and Bun 1.4.
 
 ```sh
 pnpm install
-cp .dev.vars.example .dev.vars                                     # fill in the secrets
+cp .dev.vars.example .dev.vars                                     # fill in the secrets, once, in the main checkout
 pnpm dev                                                           # prints the Worker's address
 AGENT_URL=$(pnpm exec portless get pi-superagent) pnpm app:build   # the web app, built for that address
 ```
+
+A worktree that treehouse or Claude Code creates copies `.dev.vars` from the main checkout (`.worktreeinclude`), so
+the main checkout's copy is the one to keep current.
 
 `pnpm dev` runs through [portless](https://portless.sh), so the Worker keeps one address across restarts:
 `http://pi-superagent.localhost:1355`, or `http://<branch>.pi-superagent.localhost:1355` in a linked git worktree,
