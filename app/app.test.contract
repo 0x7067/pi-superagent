@@ -558,6 +558,61 @@ test "the home's conversations are the main chat, and work items by who needs th
   expect tree missing "mark-3"
   expect text "mark-6" == "Failed"
 
+test "a work item's row says how many requests its worker has not picked up yet, and nothing when none waits"
+  at "/"
+  request POST "/test/mode" {"reset": true, "scenario": "s-waiting"}
+  reload
+  clock settle
+  clock until state live.rows.length == 2 within 15000
+  // The count keeps the narrow column readable: it takes the issue number's place.
+  expect text "row-phrase-2" == "Running · 1 request queued"
+  request POST "/test/mode" {"reset": true, "scenario": "s-waiting-many"}
+  reload
+  clock settle
+  clock until state live.rows.length == 2 within 15000
+  expect text "row-phrase-2" == "Running · 3 requests queued"
+  // A healthy item says nothing about requests, so nothing waiting takes no space.
+  request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
+  reload
+  clock settle
+  clock until state live.rows.length == 2 within 15000
+  expect text "row-phrase-2" == "Running · Issue #20"
+  request POST "/test/mode" {"reset": true}
+
+test "a work item's conversation shows the requests waiting behind the running turn, in order, marked as queued"
+  at "/chat/2"
+  request POST "/test/mode" {"reset": true, "scenario": "s-waiting-many"}
+  reload
+  clock settle
+  clock until state live.queued.length == 3 within 15000
+  // What waits sits where it will land: after the last committed message and above the turn being written.
+  expect tree has "queued-w1"
+  expect tree has "queued-w2"
+  expect tree has "queued-w3"
+  expect text "queued-text-w1-0" == "Please mention the changelog in the pull request."
+  expect text "queued-text-w2-0" == "Hold the workflow change until the deploy lands."
+  expect text "queued-text-w3-0" == "These checks failed on https://github.com/acme/web/pull/35:\n- build: failure"
+  expect text "queued-author-w1" == "lena"
+  expect state live.queued.0.mine == false
+  expect state live.queued.1.mine == true
+  // Checks nobody typed name no person, and wait on the side a machine's message takes.
+  expect tree missing "queued-author-w3"
+  expect state live.queued.2.mine == false
+  // The worker's own running turn says it is mid-work, not between turns.
+  expect state live.responding == true
+  expect text "live-text" == "Thinking…"
+  request POST "/test/mode" {"reset": true}
+
+test "a work item with nothing waiting shows no queued requests in its conversation"
+  at "/chat/2"
+  request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect state live.queued.length == 0
+  expect tree missing "queued-w1"
+  request POST "/test/mode" {"reset": true}
+
 test "the home keeps the last count of cards, so the first load holds that room and a quiet day holds none"
   at "/"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}

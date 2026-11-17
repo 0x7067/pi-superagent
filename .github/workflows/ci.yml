@@ -15,8 +15,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # What this change is compared with: the pull request's base, or the commit main was at before the push.
-  BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+  # What this change is compared with: for a pull request, the first parent of the checkout, which is GitHub's merge of
+  # the pull request into its base as the base stands now (the event's base.sha can be older, and comparing with it
+  # counts what main gained since as the pull request's); for a push, the commit main was at before it.
+  BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
 
 jobs:
   # Whether this change can affect the web app (scripts/app-changed.mjs follows the app's imports). Most changes don't.

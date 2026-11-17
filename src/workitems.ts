@@ -21,9 +21,11 @@ import {
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/client.ts";
 import {
+  queuedWords,
   TASK_KIND,
   workStage,
   type ProposalSummary,
+  type WaitingRequest,
   type WorkItemSummary,
   type WorkStage,
   type WorkStatus,
@@ -626,6 +628,14 @@ const proposalIssue = ({ from }: Proposal): number =>
 export const stageOf = (item: WorkItem): WorkStage =>
   workStage({ status: item.status, prReady: item.prReady ?? item.prUrl !== undefined });
 
+/** What the item's worker has not picked up: each request as it was sent, oldest first. */
+const waitingOf = (item: WorkItem): WaitingRequest[] =>
+  item.pending.map((job) => ({
+    // Feedback nobody typed, such as a pull request's failed checks, names no person.
+    author: job.auto === true ? "" : job.author,
+    text: job.request,
+  }));
+
 /** The work items as the chat lists them, by issue number. */
 export const workItemSummaries = (
   state: Pick<WorkItemsState, "items"> | undefined,
@@ -645,6 +655,7 @@ export const workItemSummaries = (
         : {}),
       // Only a finished item: a later request starts the worker again, and the pull request waits no more.
       ...(stageOf(item) === "review" ? { prReady: true as const } : {}),
+      ...(item.pending.length === 0 ? {} : { waiting: waitingOf(item) }),
       ...(item.grant === undefined ? {} : { grant: item.grant }),
     }))
     .sort(
@@ -4160,7 +4171,7 @@ const describeItem = (item: WorkItem): string =>
     `${itemName(item)} "${item.title}": ${STAGE_WORDS[stageOf(item)]}`,
     `branch ${item.branch}`,
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
-    ...(item.pending.length === 0 ? [] : [`${item.pending.length} request(s) waiting`]),
+    ...(item.pending.length === 0 ? [] : [queuedWords(item.pending.length)]),
     ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
     ...(item.holds ?? []).map((hold) => `on hold for ${hold.by} until ${hold.until}`),
   ].join(" · ");

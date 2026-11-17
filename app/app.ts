@@ -33,6 +33,7 @@ import {
   MAX_SEARCH_TERM_CHARACTERS,
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
+  queuedWords,
   type ClientCommand,
   type ConversationSummary,
   type ProposalSummary,
@@ -663,6 +664,30 @@ const foundOf = (
 };
 
 /**
+ * What waits to reach the worker, in the slot it commits to: the conversation's own inputs, then the requests the work
+ * item has not picked up yet, oldest first. A request is keyed `w1`, `w2`… since it has no submission of its own, and
+ * carries the name of whoever asked, which the view leaves out for the person reading it.
+ */
+const queuedOf = (
+  active: ConversationSnapshot | undefined,
+  item: WorkItemSummary | undefined,
+  who: string,
+): Result<"follow">["queued"] => [
+  ...(active?.queued ?? []).map(({ submissionId, text }) => ({
+    key: String(submissionId),
+    author: who,
+    mine: true,
+    paragraphs: splitParagraphs(text),
+  })),
+  ...(item?.waiting ?? []).map(({ author, text }, index) => ({
+    key: `w${index + 1}`,
+    author,
+    mine: author !== "" && author === who,
+    paragraphs: splitParagraphs(text),
+  })),
+];
+
+/**
  * The messages the workspace draws, each with the gap right before it (the gap's `after`, else 0). Times go out as
  * instants (`at`): the view tells them on the platform, in the viewer's zone, each at its own offset.
  */
@@ -845,9 +870,22 @@ const waits = (item: WorkItemSummary): boolean => waitsForPerson(workStage(item)
 const kindOf = (item: WorkItemSummary): string =>
   workStage(item) === "running" ? "branch" : item.prUrl !== undefined ? "pr" : "issue";
 
-/** A work item's state as one short phrase: what is true of it now. */
+/**
+ * A work item's state as one short phrase: what is true of it now, and how many requests its worker has not picked up
+ * yet. Nothing waiting takes no space.
+ */
 const phraseOf = (item: WorkItemSummary): string => {
-  const issue = item.issue === undefined ? "" : `Issue #${item.issue}`;
+  const waiting = item.waiting?.length ?? 0;
+  // The count must stay readable in the narrow column beside a conversation, so it takes the issue number's place.
+  return waiting === 0 ? stateWords(item) : `${stateWords(item, true)} · ${queuedWords(waiting)}`;
+};
+
+/**
+ * What a work item does now, in one phrase: its stage, or the pull request that waits for a review. A brief one leaves
+ * the issue number out.
+ */
+const stateWords = (item: WorkItemSummary, brief = false): string => {
+  const issue = item.issue === undefined || brief ? "" : `Issue #${item.issue}`;
   const plain = (word: string): string => (issue === "" ? word : `${word} · ${issue}`);
   const stage = workStage(item);
   // A person asked to wait: that, not the stage, is what is true of the work now.
@@ -1045,10 +1083,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     earlier: active?.earlier ?? false,
     gaps: active?.gaps.length ?? 0,
     gapEnd,
-    queued: (active?.queued ?? []).map(({ submissionId, text }) => ({
-      id: submissionId,
-      paragraphs: splitParagraphs(text),
-    })),
+    queued: queuedOf(active, activeItem, runtime.username),
     responding: active?.live != null,
     liveText: active?.live?.text ?? "",
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
