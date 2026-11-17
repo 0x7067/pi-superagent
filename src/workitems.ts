@@ -19,12 +19,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
-import {
-  AUTOMATED_NOTICE,
-  type BranchCommit,
-  type GitHubPort,
-  type PullRequest,
-} from "./github/client.ts";
+import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/client.ts";
 import {
   queuedWords,
   TASK_KIND,
@@ -391,32 +386,36 @@ export type WorkItem = {
    * it is set, the guard lets the worker's one leased push of it through.
    */
   crediting?: Crediting;
+  /**
+   * People who reviewed a pull request of this item that merged before they could be credited: DeepSeek rewrites no
+   * merged pull request and records the uncredited reviewer instead (`team/delivery.md`).
+   */
+  uncredited?: Array<{ login: string; pull: number }>;
 };
 
 /**
  * A person credited for reviewing one of the item's pull requests, as DeepSeek's workers credit reviewers
- * (`team/delivery.md`): `trailer` is the `Co-authored-by` line each of the agent's commits on that pull request carries.
- * `rewrote` records the rewrite of the branch that gave it to the commits already pushed: the agent's commits after
- * `from`, the last commit a person pushed (absent when none did, so the rewrite began at the base), up to `old`, the
- * remote head the push was leased against, rewritten as `from..to`. Absent when no commit of the agent's needed it.
+ * (`team/delivery.md`): `trailer` is the `Co-authored-by` line every commit of that pull request's branch carries.
+ * `rewrote` records the rewrite of the branch that gave it to the commits already pushed: the branch's commits since
+ * the base, up to `old`, the remote head the push was leased against, rewritten up to `to`. Absent when the branch had
+ * no commit to rewrite.
  */
 export type Credit = {
   login: string;
   pull: number;
   trailer: string;
-  rewrote?: { from?: string; old: string; to: string };
+  rewrote?: { old: string; to: string };
 };
 
 /**
- * A credit rewrite the worker is asked to make: the agent's `count` commits on top of `upstream` (the last commit a
- * person pushed, `from`, or else the parent of the branch's first commit) get the trailers of everyone credited on the
- * pull request, and the branch is pushed leased against `old`. `credits` are the people it credits now.
+ * A credit rewrite the worker is asked to make: the `count` commits of the branch since the base get the trailers of
+ * everyone credited on the pull request, and the branch is pushed leased against `old`, the head GitHub has for it,
+ * whose tree is `tree`. `credits` are the people it credits now.
  */
 export type Crediting = {
   pull: number;
   old: string;
-  from?: string;
-  upstream: string;
+  tree: string;
   count: number;
   credits: Credit[];
 };
@@ -857,29 +856,25 @@ const trailersLine = (item: WorkItem): string => {
 };
 
 /**
- * What a worker is asked first in the turn that credits reviewers, as DeepSeek's `team/delivery.md` does: rewrite the
- * agent's commits on the pull request so each carries one trailer per person credited so far, and push the branch
- * leased against the remote head it read. `filter-branch --msg-filter 'git interpret-trailers --if-exists
- * addIfDifferent'` becomes a rebase that amends each commit with the same trailers under the same `ifexists` rule.
+ * What a worker is asked first in the turn that credits reviewers, as DeepSeek's `team/delivery.md` says: rewrite every
+ * commit of the pull request's branch so each carries one trailer per person credited so far, changing only commit
+ * messages, and push the branch leased against the head the harness read from GitHub, the one push the guard lets
+ * through. A rejected push stops the work and is reported.
  */
 const creditPrompt = (item: WorkItem, crediting: Crediting): string => {
   const { pull, old } = crediting;
   const branch = item.branch;
-  const options = trailerOptions([
+  const trailers = [
     ...creditTrailers(item, pull),
     ...crediting.credits.map((credit) => credit.trailer),
-  ]);
+  ];
   const people = crediting.credits.map((credit) => credit.login).join(", ");
-  const after =
-    crediting.from === undefined
-      ? ""
-      : ` after ${crediting.from}, the last commit a person pushed,`;
   return [
-    `Credit ${people} for reviewing pull request #${pull}, before anything else: each of your commits on it${after} gets one Co-authored-by trailer per person credited so far. This changes only commit messages. Never rewrite a commit a person pushed, and never push an empty commit to credit a reviewer. In ./${REPO_DIR}:`,
-    `1. Run \`git fetch origin ${branch}\`, then \`git fetch --unshallow origin ${branch}\` if \`git rev-parse --is-shallow-repository\` prints true. Go on only when \`git rev-parse FETCH_HEAD\` and \`git rev-parse HEAD\` both print ${old} and \`git status --porcelain\` prints nothing; otherwise skip the credit and say why in your summary.`,
-    `2. Run \`git -c trailer.ifexists=addIfDifferent rebase --rebase-merges --exec 'git commit --amend --no-edit --no-verify ${options}' ${crediting.upstream}\`.`,
-    `3. Run \`git push --force-with-lease=${branch}:${old} origin ${branch}\`, exactly so: it is the one forced push the guard lets through, and only in this turn. If it is rejected, do not retry or force it: run \`git reset --hard ${old}\`, say so in your summary, and go on.`,
-    `Every commit you add after it carries the same trailers: commit with \`git commit ${options}\`.`,
+    `Credit ${people} for reviewing pull request #${pull}, before anything else: rewrite the branch so each of its commits carries one Co-authored-by trailer per person credited so far. In ./${REPO_DIR}:`,
+    `1. Run \`git fetch origin +refs/heads/${item.baseBranch}:refs/remotes/origin/${item.baseBranch} +refs/heads/${branch}:refs/remotes/origin/${branch}\`, adding \`--unshallow\` after \`fetch\` when \`git rev-parse --is-shallow-repository\` prints true, then \`base=$(git merge-base HEAD origin/${item.baseBranch})\`. \`git rev-parse origin/${branch}\` must print ${old}; if it does not, stop and end with \`BLOCKED: the branch moved before the credit rewrite\`.`,
+    `2. Run \`FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f --msg-filter 'git interpret-trailers --if-exists addIfDifferent ${trailerOptions(trailers)}' $base..HEAD\`, which changes only commit messages.`,
+    `3. Run \`git push --force-with-lease=${branch}:${old} origin ${branch}\`, exactly so: it is the one forced push the guard lets through, and only in this turn. If the push is rejected, stop and end with \`BLOCKED: <the rejection>\`.`,
+    `Never push an empty commit to credit a reviewer. Commits you add later carry the same trailers: commit with \`git commit ${trailerOptions(trailers)}\`.`,
   ].join("\n");
 };
 
@@ -1326,16 +1321,15 @@ function settleCredit(
 ): void {
   delete item.crediting;
   if (crediting === undefined || to === undefined) return;
-  const { from, old } = crediting;
-  const rewrote = { ...(from === undefined ? {} : { from }), old, to };
+  const rewrote = { old: crediting.old, to };
   item.credits = [
     ...(item.credits ?? []),
     ...crediting.credits.map((credit) => ({ ...credit, rewrote })),
   ];
   creditedOrDropped(item, crediting.credits);
-  // The rewritten commits have the trees of those they replace, so they are pushed and proven as those were.
-  if (item.pushedSha === old) item.pushedSha = to;
-  if (item.unproven?.sha === old) item.unproven.sha = to;
+  // "An approval of a commit also covers its rewritten copy, which has the same tree": so does its proof.
+  if (item.pushedSha === crediting.old) item.pushedSha = to;
+  if (item.unproven?.sha === crediting.old) item.unproven.sha = to;
 }
 
 /** Records what the proof of a pushed commit lacks; a commit proven in full clears the record. */
@@ -2267,44 +2261,35 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * and open or update the pull request, reply. Every phase ends in a checkpoint and every outside effect is looked up
    * before it is made, so a rerun after a restart converges on one comment, one branch and one pull request.
    */
-  /** Whether the agent's account both wrote and committed a commit: any other commit is one a person pushed. */
-  const agentsCommit = (commit: BranchCommit): boolean => {
-    const login = need().git.username.toLowerCase();
-    return [commit.author, commit.committer].every((who) => {
-      const name = who.toLowerCase();
-      return name === login || name === `${login}@users.noreply.github.com`;
-    });
-  };
-
   /** What a turn does about the reviewers waiting for credit. */
   type CreditPlan =
     | { readonly kind: "none" }
-    | { readonly kind: "drop" }
+    | { readonly kind: "drop"; readonly uncredited: ReadonlyArray<{ login: string; pull: number }> }
     | { readonly kind: "credit"; readonly credits: Credit[] }
     | { readonly kind: "rewrite"; readonly crediting: Crediting };
 
   /**
-   * How the worker's next turn credits the reviewers waiting for it on the item's pull request: a rewrite of the agent's
-   * commits after the last one a person pushed, or, when there are none, only the record, so the commits it adds carry
-   * the trailers. A review of a pull request the item no longer works on, or of a merged one, is not credited: DeepSeek
-   * rewrites no merged pull request.
+   * How the worker's next turn credits the reviewers waiting for it on the item's pull request: a rewrite of every
+   * commit of its branch, or, when the branch has none, only the record, so the commits it adds carry the trailers. A
+   * reviewer of a pull request that merged is not credited but recorded, and the agent's own account never is: it is
+   * the pull request's author and the commit author of its work.
    */
   async function planCredit(item: WorkItem, resumed: Resumed | undefined): Promise<CreditPlan> {
     const due = item.creditDue ?? [];
     if (due.length === 0) return { kind: "none" };
+    const { github, git } = need();
     const pull = pullNumberOf(item);
-    const reviewers = due.filter((entry) => entry.pull === pull);
-    if (
-      pull === undefined ||
-      reviewers.length === 0 ||
-      resumed?.merged !== undefined ||
-      item.newBranch !== undefined
-    ) {
-      return { kind: "drop" };
+    const reviewers = due.filter(
+      (entry) => entry.pull === pull && !samePerson(entry.login, git.username),
+    );
+    // The item moved on from the pull request those people reviewed only once it merged.
+    const merged = due.filter((entry) => entry.pull !== pull);
+    if (resumed?.merged !== undefined || item.newBranch !== undefined) {
+      return { kind: "drop", uncredited: due };
     }
-    const { github } = need();
+    if (pull === undefined || reviewers.length === 0) return { kind: "drop", uncredited: merged };
     const state = (await github.pullRequest(pull))?.state;
-    if (state === "merged") return { kind: "drop" };
+    if (state === "merged") return { kind: "drop", uncredited: due };
     // A closed pull request is reopened when its work goes on, and its reviewers are credited then.
     if (state === undefined || state === "closed") return { kind: "none" };
     const credits: Credit[] = [];
@@ -2312,38 +2297,29 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
       const user = await github.user(login);
       if (user !== null) credits.push({ login, pull, trailer: coAuthor(login, user) });
     }
-    if (credits.length === 0) return { kind: "drop" };
+    if (credits.length === 0) return { kind: "drop", uncredited: merged };
     const commits = await github.compareCommits(item.baseBranch, item.branch);
-    const last = commits.findLastIndex((commit) => !agentsCommit(commit));
-    const count = commits.length - (last + 1);
-    if (count === 0) return { kind: "credit", credits };
-    const from = last === -1 ? undefined : commits[last]!.sha;
+    if (commits.length === 0) return { kind: "credit", credits };
     return {
       kind: "rewrite",
       crediting: {
         pull,
         old: commits.at(-1)!.sha,
-        ...(from === undefined ? {} : { from }),
-        upstream: from ?? `${commits[0]!.sha}^`,
-        count,
+        tree: commits.at(-1)!.tree,
+        count: commits.length,
         credits,
       },
     };
   }
 
   /**
-   * The rewritten copy of the head a credit rewrite leased, once the rewrite is on GitHub: the last commit a person
-   * pushed is still there, so every commit of theirs is untouched, and each of the agent's commits after it carries
-   * every trailer. `undefined` while the branch is not so.
+   * The rewritten copy of the head a credit rewrite leased, once the rewrite is on GitHub: the branch moved off that
+   * head, each of its commits up to the copy carries every trailer, and the copy has the head's tree, since the rewrite
+   * changes only messages. `undefined` while the branch is not so.
    */
   async function rewrittenHead(item: WorkItem, crediting: Crediting): Promise<string | undefined> {
     const commits = await need().github.compareCommits(item.baseBranch, item.branch);
-    const at =
-      crediting.from === undefined
-        ? -1
-        : commits.findIndex((commit) => commit.sha === crediting.from);
-    if (crediting.from !== undefined && at === -1) return undefined;
-    const rewritten = commits.slice(at + 1, at + 1 + crediting.count);
+    const rewritten = commits.slice(0, crediting.count);
     const trailers = [
       ...creditTrailers(item, crediting.pull),
       ...crediting.credits.map((credit) => credit.trailer),
@@ -2353,7 +2329,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         commit.sha !== crediting.old &&
         trailers.every((trailer) => commit.message.includes(trailer)),
     );
-    return rewritten.length === crediting.count && credited ? rewritten.at(-1)!.sha : undefined;
+    const head = rewritten.at(-1);
+    return rewritten.length === crediting.count && credited && head?.tree === crediting.tree
+      ? head.sha
+      : undefined;
   }
 
   const WorkItemRun = defineTask<RunInput, RunState, null>({
@@ -2502,6 +2481,9 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             if (plan.kind === "rewrite") current.crediting = plan.crediting;
             if (plan.kind === "credit")
               current.credits = [...(current.credits ?? []), ...plan.credits];
+            if (plan.kind === "drop" && plan.uncredited.length > 0) {
+              current.uncredited = [...(current.uncredited ?? []), ...plan.uncredited];
+            }
             if (plan.kind === "credit" || plan.kind === "drop") {
               creditedOrDropped(current, item.creditDue ?? []);
             }

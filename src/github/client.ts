@@ -63,6 +63,8 @@ export interface GitHubPort {
  */
 export type BranchCommit = {
   readonly sha: string;
+  /** The commit's tree: equal trees, equal content. */
+  readonly tree: string;
   readonly message: string;
   readonly author: string;
   readonly committer: string;
@@ -388,7 +390,12 @@ export function githubClient(options: {
           (await response.json()) as {
             commits: Array<{
               sha: string;
-              commit: { message: string; author: Signature; committer: Signature };
+              commit: {
+                message: string;
+                tree: { sha: string };
+                author: Signature;
+                committer: Signature;
+              };
               author: Person;
               committer: Person;
             }>;
@@ -397,6 +404,7 @@ export function githubClient(options: {
         commits.push(
           ...listed.map((commit) => ({
             sha: commit.sha,
+            tree: commit.commit.tree.sha,
             message: commit.commit.message,
             author: commit.author?.login ?? commit.commit.author?.email ?? "",
             committer: commit.committer?.login ?? commit.commit.committer?.email ?? "",

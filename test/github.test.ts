@@ -318,6 +318,7 @@ describe("a branch's commits and a reviewer's account", () => {
       sha: `s${n}`,
       commit: {
         message: `m${n}`,
+        tree: { sha: `t${n}` },
         author: { email: `a${n}@example.com` },
         committer: { email: `c${n}@example.com` },
       },
@@ -340,6 +341,7 @@ describe("a branch's commits and a reviewer's account", () => {
     expect(commits).toHaveLength(101);
     expect(commits[0]).toEqual({
       sha: "s1",
+      tree: "t1",
       message: "m1",
       author: "dave",
       committer: "c1@example.com",

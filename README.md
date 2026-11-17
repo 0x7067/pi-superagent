@@ -117,11 +117,13 @@ for a person, whose next request starts the rounds over. Feedback on the pull re
 stopped gets one reply naming the issue to mention.
 
 A person who reviews a work item's pull request (a review or a line comment, whether or not it asks for work) is
-credited on it once, as DeepSeek's workers credit reviewers. In the worker's next turn, the agent's commits after the
-last commit a person pushed get one `Co-authored-by: <name> <id+login@users.noreply.github.com>` trailer per person
-credited so far, and the worker pushes the branch leased against the exact head it was given; commits it adds later
-carry the same trailers. The work item records who was credited and the commits the rewrite replaced. Bots are never
-credited, a person's commits are never rewritten, and a merged pull request is not rewritten.
+credited on it once, as DeepSeek's workers credit reviewers. In the worker's next turn, `git filter-branch
+--msg-filter 'git interpret-trailers --if-exists addIfDifferent …'` gives every commit of the branch since its base one
+`Co-authored-by: <name> <id+login@users.noreply.github.com>` trailer per person credited so far, changing only commit
+messages, and the worker pushes the branch leased against the exact head it was given; a rejected push stops it with
+`BLOCKED`. Commits it adds later carry the same trailers. The work item records who was credited and the commits the
+rewrite replaced. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
+reviewer is recorded as uncredited.
 
 People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request itself
 once its checks pass and its worker did not call the change unproven. Its pull request closes the issue with the

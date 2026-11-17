@@ -6375,6 +6375,7 @@ describe("credit for people who review a work item's pull request", () => {
   const sha = (n: number): string => n.toString(16).padStart(40, "0");
   const commit = (n: number, message: string, by = "widget-bot"): BranchCommit => ({
     sha: sha(n),
+    tree: `tree${n}`,
     message,
     author: by,
     committer: by,
@@ -6394,69 +6395,82 @@ describe("credit for people who review a work item's pull request", () => {
   const trailer = "Co-authored-by: Alice Liddell <11+alice@users.noreply.github.com>";
 
   /**
-   * GitHub's copy of `branch`, and the worker's sandbox: the credit's rebase rewrites, with its trailers, the commits after
-   * its upstream, and its leased push replaces the branch only while the branch is still at the leased sha.
+   * GitHub's copy of `branch`, and the worker's sandbox: the credit's filter-branch gives every commit of the branch
+   * the trailers it names, as `interpret-trailers --if-exists addIfDifferent` does, and its leased push replaces the
+   * branch only while the branch is still at the leased sha. `moved` is a push someone makes while the worker rewrites.
    */
-  function remote(w: World, branch: string, commits: BranchCommit[]): void {
+  function remote(
+    w: World,
+    branch: string,
+    commits: BranchCommit[],
+    moved?: BranchCommit,
+    /** A rewrite that loses content, which `--msg-filter` never does: its head gets another tree. */
+    lossy = false,
+  ): void {
     w.github.commits.set(branch, commits);
     let next = 100;
-    let rebased: BranchCommit[] | undefined;
+    let rewritten: BranchCommit[] | undefined;
     w.sandboxes.run = (call) => {
-      const rebase = /rebase --rebase-merges --exec '(.+)' (\S+)$/.exec(call.command);
-      if (rebase !== null) {
-        const trailers = [...rebase[1]!.matchAll(/--trailer "([^"]+)"/g)].map((match) => match[1]!);
-        const current = w.github.commits.get(branch)!;
-        const upstream = rebase[2]!;
-        const at = upstream.endsWith("^")
-          ? 0
-          : current.findIndex((candidate) => candidate.sha === upstream) + 1;
-        rebased = [
-          ...current.slice(0, at),
-          ...current.slice(at).map((kept) => ({
-            ...kept,
-            sha: sha(next++),
-            message: [
-              kept.message,
-              ...trailers.filter((added) => !kept.message.includes(added)),
-            ].join("\n"),
-          })),
-        ];
+      const filter = /git filter-branch -f --msg-filter '(.+)' \$base\.\.HEAD$/.exec(call.command);
+      if (filter !== null) {
+        const trailers = [...filter[1]!.matchAll(/--trailer "([^"]+)"/g)].map((match) => match[1]!);
+        rewritten = w.github.commits.get(branch)!.map((kept) => ({
+          ...kept,
+          sha: sha(next++),
+          message: [
+            kept.message,
+            ...trailers.filter((added) => !kept.message.includes(added)),
+          ].join("\n"),
+        }));
+        if (lossy) rewritten[rewritten.length - 1] = { ...rewritten.at(-1)!, tree: "lost" };
+        if (moved !== undefined) w.github.commits.set(branch, [...commits, moved]);
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       const lease = /git push --force-with-lease=\S+:(\S+) origin \S+$/.exec(call.command);
       if (lease !== null) {
-        if (rebased === undefined || w.github.commits.get(branch)!.at(-1)!.sha !== lease[1]) {
-          return { exitCode: 1, stdout: "", stderr: " ! [rejected] (stale info)" };
+        if (rewritten === undefined || w.github.commits.get(branch)!.at(-1)!.sha !== lease[1]) {
+          return { exitCode: 1, stdout: "", stderr: " ! [rejected] superagent/7 (stale info)" };
         }
-        w.github.commits.set(branch, rebased);
+        w.github.commits.set(branch, rewritten);
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       return w.git.run(call);
     };
   }
 
-  /** A worker that fixes the issue, runs the credit it is asked for with the commands it is given, and answers. */
-  const worker =
-    (prompts: string[]): Route =>
-    ({ role, text }) => {
+  /**
+   * A worker that fixes the issue, runs the credit it is asked for with the commands it is given, stops on a rejected
+   * push as it is told, and otherwise answers.
+   */
+  const worker = (prompts: string[]): Route => {
+    const pending: Array<ReturnType<typeof call>> = [];
+    let onRejection: string | undefined;
+    return ({ role, text }) => {
       if (role === "user" && isReport(text)) return say("Noted.");
-      if (role !== "user") return pending.shift() ?? say("Done.\nOUTCOME: Done.\nVERIFIED");
+      if (role !== "user") {
+        if (text.includes("[rejected]") && onRejection !== undefined) {
+          pending.length = 0;
+          return say(`${onRejection}: the credit push was rejected`);
+        }
+        return pending.shift() ?? say("Done.\nOUTCOME: Done.\nVERIFIED");
+      }
       prompts.push(text);
       if (text.includes("Credit ")) {
-        const rebase = /2\. Run `(.+?)`\.\n/.exec(text)![1]!;
+        // What the prompt says to end with when the push is rejected.
+        onRejection = /If the push is rejected, stop and end with `(\w+):/.exec(text)?.[1];
+        const filter = /2\. Run `(.+?)`, which/.exec(text)![1]!;
         const push = /3\. Run `(git push [^`]+)`/.exec(text)![1]!;
         pending.push(call("bash", { command: `cd repo && ${push}` }));
-        return call("bash", { command: `cd repo && ${rebase}` });
+        return call("bash", { command: `cd repo && ${filter}` });
       }
       if (prompts.length === 1) {
         return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
       }
       return say("Nothing to change.\nOUTCOME: Nothing needed changing.\nVERIFIED");
     };
-  let pending: Array<ReturnType<typeof call>> = [];
+  };
 
-  it("credits a person's first review once, rewriting the agent's commits with a leased push, and records it", async () => {
-    pending = [];
+  it("credits a person's first review once, on every commit of the branch, with a leased push, and records it", async () => {
     const w = world();
     w.github.users.set("alice", { id: 11, name: "Alice Liddell" });
     const prompts: string[] = [];
@@ -6464,18 +6478,26 @@ describe("credit for people who review a work item's pull request", () => {
     try {
       await dispatch(trigger());
       await settle(harness);
-      remote(w, "superagent/7", [commit(1, "fix: typo"), commit(2, "test: typo")]);
+      // A person's commit is part of the branch, and is credited like the agent's.
+      remote(w, "superagent/7", [
+        commit(1, "fix: typo"),
+        commit(2, "docs: note", "dave"),
+        commit(3, "test: typo"),
+      ]);
 
       await githubEvent(review());
       await settle(harness);
       const branch = w.github.commits.get("superagent/7")!;
       expect(branch.map((kept) => kept.message)).toEqual([
         `fix: typo\n${trailer}`,
+        `docs: note\n${trailer}`,
         `test: typo\n${trailer}`,
       ]);
       expect((await item(harness))!.credits).toEqual([
-        { login: "alice", pull: 1, trailer, rewrote: { old: sha(2), to: branch[1]!.sha } },
+        { login: "alice", pull: 1, trailer, rewrote: { old: sha(3), to: branch[2]!.sha } },
       ]);
+      // Only messages changed: the rewritten head has the old head's tree.
+      expect(branch[2]!.tree).toBe("tree3");
       expect((await item(harness))!.creditDue).toBeUndefined();
 
       // A second review from the same person credits nothing more; the commits the worker adds carry the trailer.
@@ -6490,39 +6512,75 @@ describe("credit for people who review a work item's pull request", () => {
     }
   });
 
-  it("leaves the commits a person pushed to the branch untouched", async () => {
-    pending = [];
+  it("stops and reports when the leased push is rejected, and credits nobody yet", async () => {
     const w = world();
     w.github.users.set("alice", { id: 11, name: "Alice Liddell" });
     const { harness, dispatch, githubEvent } = await open(worker([]), w);
     try {
       await dispatch(trigger());
       await settle(harness);
-      const person = commit(2, "docs: note", "dave");
-      remote(w, "superagent/7", [commit(1, "fix: typo"), person, commit(3, "test: typo")]);
+      const commits = [commit(1, "fix: typo")];
+      const moved = commit(2, "fix: footer", "dave");
+      remote(w, "superagent/7", commits, moved);
 
       await githubEvent(review());
       await settle(harness);
-      const branch = w.github.commits.get("superagent/7")!;
-      expect(branch.slice(0, 2)).toEqual([commit(1, "fix: typo"), person]);
-      expect(branch[2]!.message).toBe(`test: typo\n${trailer}`);
-      expect((await item(harness))!.credits).toEqual([
-        {
-          login: "alice",
-          pull: 1,
-          trailer,
-          rewrote: { from: sha(2), old: sha(3), to: branch[2]!.sha },
-        },
-      ]);
+      expect(w.github.commits.get("superagent/7")).toEqual([...commits, moved]);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        creditDue: [{ login: "alice", pull: 1 }],
+      });
+      expect((await item(harness))!.credits).toBeUndefined();
+      expect(w.github.visible(1).at(-1)).toContain("I am blocked: the credit push was rejected");
     } finally {
       await harness.close(context);
     }
   });
 
-  it("credits no bot", async () => {
-    pending = [];
+  it("credits nobody when the rewritten head's tree differs from the old head's", async () => {
+    const w = world();
+    w.github.users.set("alice", { id: 11, name: "Alice Liddell" });
+    const { harness, dispatch, githubEvent } = await open(worker([]), w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      remote(w, "superagent/7", [commit(1, "fix: typo")], undefined, true);
+
+      await githubEvent(review());
+      await settle(harness);
+      expect((await item(harness))!.credits).toBeUndefined();
+      expect((await item(harness))!.creditDue).toEqual([{ login: "alice", pull: 1 }]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("rewrites no merged pull request and records its reviewer as uncredited", async () => {
+    const w = world();
+    w.github.users.set("alice", { id: 11, name: "Alice Liddell" });
+    const { harness, dispatch, githubEvent } = await open(worker([]), w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const commits = [commit(1, "fix: typo")];
+      remote(w, "superagent/7", commits);
+      w.github.merged.add(1);
+      await closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
+
+      await githubEvent(review());
+      await settle(harness);
+      expect(w.github.commits.get("superagent/7")).toEqual(commits);
+      expect((await item(harness))!.credits).toBeUndefined();
+      expect((await item(harness))!.uncredited).toEqual([{ login: "alice", pull: 1 }]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("credits no bot and not the agent's own account", async () => {
     const w = world();
     w.github.users.set("reviewbot[bot]", { id: 12, name: "Review Bot" });
+    w.github.users.set("widget-bot", { id: 13, name: "Widget Bot" });
     const { harness, dispatch, githubEvent } = await open(worker([]), w);
     try {
       await dispatch(trigger());
@@ -6531,6 +6589,8 @@ describe("credit for people who review a work item's pull request", () => {
       remote(w, "superagent/7", commits);
 
       await githubEvent(review({ author: "reviewbot[bot]", bot: true }));
+      await settle(harness);
+      await githubEvent(review({ id: "review-7", author: "widget-bot" }));
       await settle(harness);
       expect(w.github.commits.get("superagent/7")).toEqual(commits);
       expect((await item(harness))!.credits).toBeUndefined();
