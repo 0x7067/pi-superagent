@@ -49,10 +49,12 @@ const name = config.name;
 // the digest: its comments and chunk names carry paths from the checkout, which differ from machine to machine.
 const inputs = workingTree([
   "src/sandboxes.ts",
-  "src/sandbox",
+  // Agent-side adapters are not shipped by this Worker.
+  ...readdirSync("src/sandbox")
+    .filter((name) => name !== "env.ts" && name !== "nimbus.ts")
+    .map((name) => `src/sandbox/${name}`),
   "wrangler.sandboxes.jsonc",
   "vite.sandboxes.config.ts",
-  "package.json",
   "pnpm-lock.yaml",
   "sandbox",
 ]);
@@ -107,11 +109,35 @@ const tags = (live ?? []).map(({ version_id, percentage }) => ({
 }));
 // A container application exists only once its class does: the deploy that took a class over from the agent could
 // not create it, and a later run that finds it missing deploys again.
-const listed = new Set(
-  JSON.parse(run(WRANGLER, ["containers", "list", "--json"])).map(
-    (application) => application.name,
-  ),
-);
+// Wrangler's JSON listing drops the continuation token. Follow the API pages directly instead.
+const credentials = JSON.parse(run(WRANGLER, ["auth", "token", "--json"]));
+const headers =
+  credentials.type === "api_key"
+    ? { "X-Auth-Key": credentials.key, "X-Auth-Email": credentials.email }
+    : { Authorization: `Bearer ${credentials.token}` };
+const account =
+  process.env.CLOUDFLARE_ACCOUNT_ID ??
+  config.account_id ??
+  (() => {
+    const accounts = JSON.parse(run(WRANGLER, ["whoami", "--json"])).accounts;
+    if (accounts.length !== 1) throw new Error("Set CLOUDFLARE_ACCOUNT_ID to select the account");
+    return accounts[0].id;
+  })();
+const listed = new Set();
+let pageToken;
+do {
+  const url = new URL(
+    `https://api.cloudflare.com/client/v4/accounts/${account}/containers/dash/applications`,
+  );
+  if (pageToken) url.searchParams.set("page_token", pageToken);
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) throw new Error(`Container listing failed: HTTP ${response.status}`);
+  const page = await response.json();
+  if (page.success === false || !Array.isArray(page.result))
+    throw new Error("Invalid container listing");
+  for (const application of page.result) listed.add(application.name);
+  pageToken = page.result_info?.next_page_token;
+} while (pageToken);
 const missing = (config.containers ?? [])
   .map((container) => container.name)
   .filter((application) => !listed.has(application));
@@ -125,10 +151,11 @@ console.log(
 
 if (dryRun) process.exit(0);
 if (pin) run("node", [resolve("scripts/pin-sandbox-image.mjs")], true);
+let deployTag = tag;
 const deployOnce = () => {
   const result = spawnSync(
     WRANGLER,
-    ["deploy", "-c", configPath, "--tag", tag, "--message", `sandboxes ${tag}`],
+    ["deploy", "-c", configPath, "--tag", deployTag, "--message", `sandboxes ${deployTag}`],
     { encoding: "utf8", env: resolvedEnv, stdio: ["ignore", "pipe", "pipe"] },
   );
   process.stdout.write(result.stdout);
@@ -150,6 +177,8 @@ if (deploy.status !== 0 && /declared in `exports` but not yet provisioned/.test(
     (binding) => binding.script_name !== undefined || !expecting.has(binding.class_name),
   );
   writeFileSync(configPath, JSON.stringify(built));
+  // Bootstrap omits self-bindings; it must never satisfy the complete configuration's digest check.
+  deployTag = `${tag}-bootstrap`;
   console.log(
     `${name}: its classes have not arrived from the agent; deploying without its bindings to them`,
   );
