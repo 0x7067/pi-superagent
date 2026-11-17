@@ -10,6 +10,10 @@ possible, and give as much value as possible_, decides every design question her
   unfinished work returns to a worker.
 - Prefer a default to a setting, and an attribute of an existing concept to a new concept.
 - The web UI shows first what waits for a person. A healthy state takes no space.
+- The agent's prompts and behavior match DeepSeek's
+  [dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype/tree/main/prompts), with Slack
+  in place of Feishu and the web UI in place of their panel. A change that departs from theirs needs the owner's
+  approval and its reason in the pull request.
 
 [README.md](README.md) explains how the system works and how to run, test and deploy it.
 
