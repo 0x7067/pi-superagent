@@ -1166,13 +1166,14 @@ describe("chat application", () => {
       socket.close(1000, "test complete");
     });
 
-    it("keeps one with unfinished work, and one a conversation the session holds was forked from", async () => {
+    it("stops the unfinished work of one it deletes, and keeps one a conversation the session holds was forked from", async () => {
       const sessionId = uniqueName("keep-leftover-chats");
       const seeded = await seedSession(
         sessionId,
         seedOptions(["Waiting answer", "Forked answer"]),
         async (harness) => {
           const root = await harness.root(BACKGROUND_CONTEXT, { agent });
+          // A chat whose scheduled delivery still sleeps, owning a conversation of its own.
           const waiting = await harness.createConversation(
             { ownership: { kind: "ownerless" }, agent },
             BACKGROUND_CONTEXT,
@@ -1185,7 +1186,7 @@ describe("chat application", () => {
           );
           const answer = await ask(forked, "Forked question");
           // A conversation the main conversation's task owns, forked from the old chat: it reads that chat's entries.
-          const { task } = await sleepingTaskWithChild(root);
+          const { task, child: rootChild } = await sleepingTaskWithChild(root);
           const fork = await forked.fork(
             answer,
             { ownership: { kind: "task", taskId: task } },
@@ -1196,21 +1197,19 @@ describe("chat application", () => {
             waitingChild: sleeping.child,
             forked: forked.id,
             fork: fork.id,
+            rootChild,
           };
         },
       );
 
       const after = await stored(sessionId);
       expect(after.conversations).toEqual(
-        expect.arrayContaining([
-          1,
-          seeded.waiting,
-          seeded.waitingChild,
-          seeded.forked,
-          seeded.fork,
-        ]),
+        [1, seeded.forked, seeded.fork, seeded.rootChild].sort((a, b) => a - b),
       );
-      expect(after.entries).toEqual(expect.arrayContaining([seeded.waiting, seeded.forked]));
+      // The sleeping delivery went with its chat; the main conversation's stays.
+      expect(after.tasks).not.toContain(seeded.waiting);
+      expect(after.tasks).toContain(1);
+      expect(after.entries).toContain(seeded.forked);
     });
   });
 
