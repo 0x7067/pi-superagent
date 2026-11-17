@@ -95,10 +95,10 @@ message and where it was written, and refuses an id it does not know. A question
 the main conversation, which asks it there. Delivery is retried like an acknowledgement's, and comes after the
 acknowledgement of the same request. The same question again changes nothing, and a different one replaces it. A
 turn that ends with the question open posts nothing else and opens no pull request: the item waits for the answer.
-The worker never makes the asked decision itself. The answer reaches it as a follow-up that names the open question,
-and it clears the question with `work_item_ask` and no question; the harness refuses that until a person's message
-reached the item after the question was asked, or the worker handed back the message it is on. A ready result
-clears it too, and a drop ends it with the item. `BLOCKED` stays
+The decision is the person's: meanwhile the worker continues only work that is unambiguous and authorized. The
+answer reaches it as a follow-up that names the open question, and it clears the question explicitly with
+`work_item_ask` and no question once answered or no longer needed, as DeepSeek's `human_action: null`; a ready result
+clears it too. `BLOCKED` stays
 for when no work can go on until a person acts.
 
 ### Nothing unproven
