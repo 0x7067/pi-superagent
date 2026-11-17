@@ -175,6 +175,26 @@ describe("slackClient", () => {
     });
   });
 
+  it("posts a Markdown link as Slack's own link markup", async () => {
+    const bodies: unknown[] = [];
+    const client = slackClient({
+      token: "xoxb-1",
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return reply({ ok: true, ts: "11.2" });
+      },
+    });
+    await client.postMessage({
+      channel: "C1",
+      threadTs: "10.5",
+      text: "✅ [PR #12](https://github.com/acme/widgets/pull/12): The README says Hello. See `[x](y)`.",
+      key: "k1",
+    });
+    expect(bodies[0]).toMatchObject({
+      text: "✅ <https://github.com/acme/widgets/pull/12|PR #12>: The README says Hello. See `[x](y)`.",
+    });
+  });
+
   it("throws the Slack error when the answer is ok false", async () => {
     const client = slackClient({
       token: "xoxb-1",

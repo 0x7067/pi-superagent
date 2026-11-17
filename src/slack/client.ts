@@ -28,6 +28,10 @@ function replyKey(message: unknown): string | undefined {
   return typeof payload.key === "string" ? payload.key : undefined;
 }
 
+/** The agent writes its messages in Markdown; Slack's own markup writes a link as `<url|label>`. */
+export const mrkdwn = (text: string): string =>
+  text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, "<$2|$1>");
+
 /** Slack's Web API for posting the agent's replies. */
 export function slackClient(args: {
   token: string;
@@ -65,7 +69,7 @@ export function slackClient(args: {
         body: JSON.stringify({
           channel,
           thread_ts: threadTs,
-          text,
+          text: mrkdwn(text),
           metadata: { event_type: REPLY_EVENT, event_payload: { key } },
         }),
       });
