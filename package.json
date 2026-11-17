@@ -20,7 +20,8 @@
     "app:test": "node scripts/exact-build.mjs test",
     "app:dev": "node scripts/exact-build.mjs dev",
     "app:agent": "node scripts/exact-build.mjs agent",
-    "app:shot": "node scripts/app-shot.mjs"
+    "app:shot": "node scripts/app-shot.mjs",
+    "nimbus:runtimes": "nimbus runtime sync --bucket nimbus-runtime-cache-public"
   },
   "dependencies": {
     "@cloudflare/computer": "0.11.1",
@@ -39,6 +40,7 @@
     "@cloudflare/vite-plugin": "^1.68.0",
     "@cloudflare/vitest-plugin": "1.6.1",
     "@cloudflare/workers-types": "5.20261109.1",
+    "@nimbus-sh/cli": "0.2.13",
     "@oxlint/plugins": "1.93.0",
     "oxfmt": "0.78.0",
     "oxlint": "1.93.0",
