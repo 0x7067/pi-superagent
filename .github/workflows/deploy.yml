@@ -100,16 +100,17 @@ jobs:
           # wrangler itself: `pnpm exec` writes its own lines to the same output.
           version=$(node_modules/.bin/wrangler deployments status --json --name pi-superagent | jq -er '.versions | max_by(.percentage) | .version_id')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # Tagged with its commit, which the Worker reports back. Durable Objects take the new code at once, so the
-      # check below meets it; by default an active object keeps its old code for up to five minutes.
+      # Tagged with its commit, which the Worker reports back. Durable Objects follow wrangler.jsonc's
+      # code_update_strategy: an object that is working keeps its old code until it goes idle, for up to an hour, so a
+      # deploy does not cut off work in flight.
       - id: tag
         run: echo "tag=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
       - run: >
           node scripts/assert-deploy-target.mjs pi-superagent &&
           pnpm exec wrangler deploy --tag "${{ steps.tag.outputs.tag }}" --message "$(git log -1 --format=%s)"
-          --durable-objects-code-update-mode immediate
       # The new version must answer as itself: the session list names this commit, and the repository's session
-      # opens and sends its snapshot. Lives here, not in scripts/, so that only a person can change it.
+      # opens and sends its snapshot. A session that is working may still answer on its old code; an idle one starts
+      # on the new. Lives here, not in scripts/, so that only a person can change it.
       - id: check
         env:
           AGENT_URL: https://pi-superagent.pedroguimaraes.workers.dev

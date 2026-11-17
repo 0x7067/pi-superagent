@@ -320,9 +320,12 @@ machine (`denguinho-vm`) and only then; the deploy itself runs in the CI image. 
 A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version
 for the session list, which names the tag it runs (`version`), and opens the repository's session. When either
 fails, it rolls back to the version that was live before and the job fails, so the agent stays reachable. The
-check uses the repository secret `ADMIN_TOKEN`, the same value as the Worker's. Durable Objects take the new code
-at once (`--durable-objects-code-update-mode immediate`), so open chats reconnect on a deploy. Cloudflare refuses a
-rollback across a Durable Object class change, and a rollback leaves the sandbox image where the deploy put it.
+check uses the repository secret `ADMIN_TOKEN`, the same value as the Worker's. A Durable Object that is working
+keeps its old code until it goes idle, for up to an hour (`code_update_strategy` in `wrangler.jsonc`), so a deploy
+does not cut off a turn, a build or a push; an idle one starts on the new code. A work item whose sandbox is reset
+anyway, past that hour or on a rollback, starts its step over by itself. A rollback takes effect at once
+(`--durable-objects-code-update-mode immediate`). Cloudflare refuses a rollback across a Durable Object class change,
+and a rollback leaves the sandbox image where the deploy put it.
 
 Nimbus caches npm packages and its runtimes in three R2 buckets that every instance in the account shares:
 `nimbus-npm-cache`, `nimbus-npm-packument-cache` and `nimbus-runtime-cache-public`. A new account creates them
