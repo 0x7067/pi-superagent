@@ -8,6 +8,7 @@ import {
   defineDoc,
   defineExtension,
   defineTask,
+  type EntryId,
   type Extension,
   type Harness,
   LiveDoc,
@@ -507,6 +508,11 @@ export function workerPrompt(item: WorkItem, job: Job): string {
       : item.issue === undefined
         ? `Work item "${item.title}", requested by ${job.author} in the chat:`
         : `Work item from issue #${item.issue} ("${item.title}"), requested by ${asker(job)}:`,
+    ...(item.grant?.fork === undefined
+      ? []
+      : [
+          `This is a second try at ${item.grant.fork.item}, forked from its message ${item.grant.fork.entry}: the history before this request is the earlier try. Do the work differently, as the request says.`,
+        ]),
     "",
     job.request,
     "",
@@ -906,6 +912,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               title: `[superagent] ${item.title}`.slice(0, 120),
               body:
                 `${AUTOMATED_NOTICE}\n\n${requestLine(item, job)}\n\n${summary}\n\n` +
+                // A fork starts from the same base as the item it came from, so the two branches may conflict.
+                (item.grant?.fork === undefined
+                  ? ""
+                  : `A second try at ${item.grant.fork.item} from message ${item.grant.fork.entry}: both branches start from ${item.baseBranch} and may conflict.\n\n`) +
                 // The agent's own merge finishes the issue, so GitHub closes it with the merge.
                 (item.merge === "auto" && item.issue !== undefined
                   ? `Closes #${item.issue}.\n\n`
@@ -1580,6 +1590,174 @@ async function enqueue(
   }
 }
 
+/** What a fork of a work item's conversation is taken from, and what the person wants done differently. */
+export type ForkInput = {
+  readonly parentConversationId: ConversationId;
+  readonly entryId: EntryId;
+  /** The new direction, in the person's words. Without it the item waits for the person's next message. */
+  readonly direction?: string;
+  /** The person's display name, for the worker and the pull request. */
+  readonly by: string;
+  /** The person's GitHub login, when the chat knows it. */
+  readonly login?: string;
+  /** Why the fork was accepted; the fork's origin is added to it. */
+  readonly grant?: Grant;
+  /** What the direction's request is known by across reruns; defaults to the fork's conversation. */
+  readonly jobId?: string;
+  /** The tool call that made the fork, recorded so a rerun of it finds the item. */
+  readonly byTask?: string;
+};
+
+/** What a fork opened: its conversation, and the item's key and title when it opened one. */
+export type ForkResult = {
+  readonly conversationId: ConversationId;
+  readonly item?: { readonly key: string; readonly title: string };
+};
+
+/**
+ * Opens a work item that does the work differently, from a message of another item's conversation: the fork keeps the
+ * history up to that message, and gets its own conversation, sandbox, branch and pull request. A fork of an issue's
+ * item is a chat-style item of its own, so one item per issue still holds. Without a direction nothing runs.
+ */
+export async function forkWorkItemInTx(
+  tx: Tx,
+  state: WorkItemsState,
+  deps: Pick<WorkItemDeps, "workerModel" | "sessionKey">,
+  promote: WorkItemExtension["promote"],
+  input: ForkInput,
+): Promise<ForkResult> {
+  const parent = Object.values(state.items).find(
+    (candidate) => candidate.conversationId === input.parentConversationId,
+  );
+  // A conversation that is no work item's is forked as a plain conversation, as it always was.
+  if (parent === undefined) {
+    const fork = await tx.forkConversation(input.parentConversationId, input.entryId, {
+      ownership: { kind: "ownerless" },
+    });
+    return { conversationId: fork.id };
+  }
+  const fork = await tx.forkConversation(input.parentConversationId, input.entryId, {
+    ownership: { kind: "ownerless" },
+  });
+  const number = (state.chatSequence ?? 0) + 1;
+  state.chatSequence = number;
+  const key = `c${number}`;
+  const sandboxId = `${deps.sessionKey}-${fork.id}`;
+  const assignment = await tx.doc(SandboxAssignment, fork.id);
+  assignment.id = sandboxId;
+  assignment.kind = parent.sandbox ?? "nimbus";
+  assignment.github = true;
+  const base = input.grant ?? {
+    source: "chat" as const,
+    by: input.by,
+    strength: "explicit" as const,
+    allowedBy: "access" as const,
+  };
+  const grant: Grant = {
+    ...base,
+    fork: {
+      item: itemName(parent),
+      conversationId: parent.conversationId,
+      entry: input.entryId,
+      ...(input.byTask === undefined ? {} : { byTask: input.byTask }),
+    },
+  };
+  state.items[key] = {
+    id: key,
+    title:
+      parent.issue === undefined
+        ? `A second try at "${parent.title}"`
+        : `A second try at #${parent.issue}`,
+    repo: parent.repo,
+    baseBranch: parent.baseBranch,
+    branch: `superagent/chat-${number}`,
+    conversationId: fork.id,
+    sandboxId,
+    sandbox: parent.sandbox ?? "nimbus",
+    ...(parent.merge === "auto" ? { merge: "auto" as const } : {}),
+    status: "queued",
+    prepared: false,
+    handled: [],
+    pending: [],
+    grant,
+  };
+  const item = state.items[key]!;
+  const direction = input.direction?.trim() ?? "";
+  if (direction !== "") {
+    const login = input.login ?? state.logins?.[input.by.toLowerCase()];
+    await enqueue(tx, state, promote, item, {
+      id: input.jobId ?? `fork-${fork.id}`,
+      request: direction,
+      author: input.by,
+      ...(login === undefined || login === "" ? {} : { login }),
+      grant,
+    });
+  }
+  return { conversationId: fork.id, item: { key, title: item.title } };
+}
+
+/** `forkWorkItemInTx` in a commit of its own, for a caller that has no transaction open. */
+export async function forkWorkItem(
+  harness: Harness,
+  workItems: WorkItemExtension,
+  deps: Pick<WorkItemDeps, "workerModel" | "sessionKey">,
+  input: ForkInput,
+  context: Context,
+): Promise<ForkResult> {
+  await harness.root(context);
+  harness.resume();
+  return harness.commit(async (tx) => {
+    const state = await tx.doc(WorkItems);
+    return forkWorkItemInTx(tx, state, deps, workItems.promote, input);
+  }, context);
+}
+
+/**
+ * A person's message in a work item's conversation is a request to its worker, as one passed on from the chat is: it
+ * joins the item's queue, so the harness prepares the sandbox and opens the pull request. A conversation that is no
+ * work item's is left to the caller, which admits the prompt as it always did.
+ */
+export async function dispatchChatPrompt(
+  harness: Harness,
+  workItems: WorkItemExtension,
+  input: {
+    readonly conversationId: ConversationId;
+    readonly content: string;
+    readonly requestId: string;
+    readonly author: string;
+    readonly identity?: string;
+  },
+  context: Context,
+): Promise<"not a work item" | "enqueued" | "closed"> {
+  harness.resume();
+  return harness.commit(async (tx) => {
+    const state = await tx.doc(WorkItems);
+    const item = Object.values(state.items).find(
+      (candidate) => candidate.conversationId === input.conversationId,
+    );
+    if (item === undefined) return "not a work item";
+    if (item.status === "closed") return "closed";
+    const id = `chat-${input.requestId}`;
+    if (item.pending.some((pending) => pending.id === id)) return "enqueued";
+    await enqueue(tx, state, workItems.promote, item, {
+      id,
+      request: input.content,
+      author: input.author,
+      ...(input.identity === undefined
+        ? {}
+        : {
+            grant: {
+              source: "chat" as const,
+              by: input.identity,
+              strength: "explicit" as const,
+              allowedBy: "access" as const,
+            },
+          }),
+    });
+    return "enqueued";
+  }, context);
+}
+
 /**
  * Records a triggering comment and starts work on it. One work item per issue while it is open: a later comment
  * joins its queue and reaches the same worker, which keeps its sandbox, branch and context.
@@ -2102,6 +2280,9 @@ const describeItem = (item: WorkItem): string =>
     `branch ${item.branch}`,
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [`${item.pending.length} request(s) waiting`]),
+    ...(item.grant?.fork === undefined
+      ? []
+      : [`forked from ${item.grant.fork.item} at message ${item.grant.fork.entry}`]),
     ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
   ].join(" · ");
 
@@ -2430,6 +2611,71 @@ export function createRepositoryExtension(options: {
     },
   };
 
+  const forkTool: ToolRegistration = {
+    name: "work_item_fork",
+    description:
+      "Start a new work item that does the work differently, from a message of an existing work item's " +
+      "conversation. The new item keeps the history up to that message, gets its own branch and pull request, " +
+      "and runs the direction the person gives. Without a direction nothing runs until the person writes in the " +
+      "new item. Returns at once; the outcome arrives later as a [work item …] message.",
+    parameters: obj({
+      id: ITEM_ID,
+      entry: opt(
+        int({
+          description:
+            "The message's id in the item's conversation; leave it out to fork from the newest message",
+          minimum: 1,
+        }),
+      ),
+      direction: opt(
+        str({
+          description:
+            "What the new item should do differently, in the person's words; leave it out when they have not said yet",
+        }),
+      ),
+      requestedBy: str({ description: "Display name of the person who asked" }),
+    }),
+    // A rerun finds the item the first run made, by the id of the task that called.
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const { id, entry, direction, requestedBy } = args as {
+        id: string;
+        entry?: number;
+        direction?: string;
+        requestedBy: string;
+      };
+      const deps = need();
+      return text(
+        await api.commit(async (tx) => {
+          const state = await tx.doc(WorkItems);
+          const parent = state.items[keyFrom(id)];
+          if (parent === undefined) throw new Error(`no work item ${id}`);
+          const byTask = String(api.taskId);
+          const known = Object.values(state.items).find(
+            (candidate) => candidate.grant?.fork?.byTask === byTask,
+          );
+          if (known !== undefined) return `Started ${itemName(known)} "${known.title}".`;
+          const entryId = entry ?? (await tx.latestEntryId(parent.conversationId));
+          if (entryId === undefined) {
+            return `Nothing to fork: ${itemName(parent)} has no message yet.`;
+          }
+          const grant = await chatGrant(tx, api, "explicit");
+          const { item } = await forkWorkItemInTx(tx, state, deps, options.promote, {
+            parentConversationId: parent.conversationId,
+            entryId: entryId as EntryId,
+            ...(direction === undefined ? {} : { direction }),
+            by: requestedBy.trim(),
+            byTask,
+            ...(grant === undefined ? {} : { grant }),
+          });
+          return item === undefined
+            ? `Nothing to fork: ${itemName(parent)} has no conversation to branch.`
+            : `Started ${item.key} "${item.title}" from ${itemName(parent)}.`;
+        }, context),
+      );
+    },
+  };
+
   const dropTool: ToolRegistration = {
     name: "work_item_drop",
     description:
@@ -2457,7 +2703,16 @@ export function createRepositoryExtension(options: {
     },
   };
 
-  const tools = [listTool, resultTool, changesTool, fileTool, startTool, messageTool, dropTool];
+  const tools = [
+    listTool,
+    resultTool,
+    changesTool,
+    fileTool,
+    startTool,
+    messageTool,
+    forkTool,
+    dropTool,
+  ];
   const extension = defineExtension({
     name: "repository",
     tools,
@@ -2480,8 +2735,10 @@ export function createRepositoryExtension(options: {
           "proposal is started with work_item_start's proposal argument, the reference work_items shows.\n" +
           "- When a person asks for work, start it with work_item_start and confirm once, in one sentence that " +
           "names what will be made. When they answer a worker's question or want running work changed, pass " +
-          "their words on with work_item_message. When they want work stopped, use work_item_drop. Act only on " +
-          "what a person in this chat asked; never start or stop work on your own.\n" +
+          "their words on with work_item_message. When they want a work item's work done differently, fork it " +
+          "from a message with work_item_fork and their direction: the new item keeps the history up to that " +
+          "message and gets its own branch and pull request. When they want work stopped, use work_item_drop. Act " +
+          "only on what a person in this chat asked; never start or stop work on your own.\n" +
           "- Work that needs the repository's files or history is a work item, or a look of your own with " +
           "repository_file and work_item_changes. A subagent has no access to the repository, so never give it " +
           "such work.\n" +

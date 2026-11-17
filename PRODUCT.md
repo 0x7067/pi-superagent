@@ -57,7 +57,9 @@ One chat per repository, and what waits for a person comes first. Everything els
 
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation. The app
-  offers no way to start a separate conversation: the only other chat is a branch a person makes from a message.
+  offers no way to start a separate conversation: the only other chat is a branch a person makes from a message. A
+  branch from a work item's message starts a work item of its own, not a chat: it keeps the history up to that
+  message, gets its own sandbox, branch and draft pull request, and runs the direction the person gives there.
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
   pull request #35"). It is the first section of the Chats list and absent when nothing waits. The section header
   carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its
@@ -105,9 +107,10 @@ One chat per repository, and what waits for a person comes first. Everything els
 - The agent writes plain prose with no name and no box. People are bubbles: the person on the right, teammates on
   the left under their name.
 - Time is a centred divider before the first message and wherever more than ten minutes passed or the day changed
-  (the date only when it is not today). A tap on a message shows its exact time and "Branch from here" under it, a second tap
-  hides them (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a
-  message never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
+  (the date only when it is not today). A tap on a message shows its exact time and, under it, "Branch from here" —
+  or, in a work item's conversation, "Start a new item from here", which forks the work into an item of its own — a
+  second tap hides them (44pt tall on the phone). The row is brought into view clear of the composer, and tapping
+  prose or a message never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
 - A chat opens at its end: the transcript stays invisible until the first scroll to the end has run, then fades in.
   A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line
   with a spinner until there is text, then the text alone, so committing changes nothing. A queued message is a sent
@@ -118,7 +121,8 @@ One chat per repository, and what waits for a person comes first. Everything els
   square outline, and the bar takes a ring while the textarea itself holds focus (its own focus state, not one shared
   with other fields). Send fills the moment there is text. The foot reads "<model> · thinking <level>" in mono 13pt on one line: a long model name ends in an ellipsis, the level never wraps and Send keeps its place.
 - The header is the platform's navigation bar and holds the title only. The work item's Issue and Pull request links
-  are the first row of the transcript's content. A chat opens already at its end, with no travelling scroll.
+  are the first row of the transcript's content; a forked item's row also links the item it came from ("From #7"). A
+  chat opens already at its end, with no travelling scroll.
 - What arrives conditionally (the offline row, the Needs-you section, the work item's chips, a message's row, the
   decision's box, the transcript's first paint) fades in over 160ms; nothing pops.
 - Machine work folds to one line ("Used 4 tools", a 44pt row on the phone). A failed step stays in place, as the same

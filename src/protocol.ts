@@ -250,6 +250,11 @@ export type ClientCommand =
       readonly requestId: string;
       readonly conversationId: number;
       readonly entryId: number;
+      /**
+       * What the new item should do differently, when the fork is of a work item's conversation. Without it the item
+       * waits for the person's next message there.
+       */
+      readonly direction?: string;
     }
   | {
       readonly type: "prompt.submit";
@@ -662,13 +667,24 @@ export function parseClientCommand(message: string): ClientCommand {
       };
     case "conversation.create":
       return { type: value.type, requestId };
-    case "conversation.fork":
+    case "conversation.fork": {
+      const direction = value.direction;
+      if (direction !== undefined && typeof direction !== "string") {
+        throw new InvalidClientCommand("direction must be a string");
+      }
+      if (direction !== undefined && direction.length > MAX_PROMPT_CHARACTERS) {
+        throw new InvalidClientCommand(
+          `direction cannot exceed ${MAX_PROMPT_CHARACTERS} characters`,
+        );
+      }
       return {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
         entryId: requireId(value.entryId, "entryId"),
+        ...(direction === undefined ? {} : { direction }),
       };
+    }
     case "prompt.submit": {
       if (typeof value.content !== "string" || value.content.trim().length === 0) {
         throw new InvalidClientCommand("content must contain text");

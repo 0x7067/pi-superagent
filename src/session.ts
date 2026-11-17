@@ -36,7 +36,9 @@ import { sessionIndex } from "./session-index.ts";
 import {
   admitPrompt,
   closeWorkItem,
+  dispatchChatPrompt,
   dispatchRunFailure,
+  forkWorkItemInTx,
   placementOf,
   dispatchFeedback,
   dispatchWorkItem,
@@ -862,6 +864,8 @@ export class Session extends DurableObject<Env> {
       case "conversation.fork": {
         const parentConversationId = command.conversationId as ConversationId;
         const entryId = command.entryId as EntryId;
+        const deps = this.#agent.workItemDeps;
+        const connection = connectionState(socket);
         const conversationId = await this.#harness.commit(async (tx) => {
           const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
           const existing = doc.receipt;
@@ -875,16 +879,45 @@ export class Session extends DurableObject<Env> {
             }
             return existing.conversationId;
           }
-          const fork = await tx.forkConversation(parentConversationId, entryId, {
-            ownership: { kind: "ownerless" },
-          });
+          // A fork of a work item's conversation starts a work item of its own; any other fork is a conversation.
+          const forked =
+            deps === undefined
+              ? (
+                  await tx.forkConversation(parentConversationId, entryId, {
+                    ownership: { kind: "ownerless" },
+                  })
+                ).id
+              : (
+                  await forkWorkItemInTx(
+                    tx,
+                    await tx.doc(WorkItems),
+                    deps,
+                    this.#agent.workItems.promote,
+                    {
+                      parentConversationId,
+                      entryId,
+                      ...(command.direction === undefined ? {} : { direction: command.direction }),
+                      by: connection?.identity ?? connection?.username ?? "Guest",
+                      ...(connection?.identity === undefined
+                        ? {}
+                        : {
+                            grant: {
+                              source: "chat" as const,
+                              by: connection.identity,
+                              strength: "explicit" as const,
+                              allowedBy: "access" as const,
+                            },
+                          }),
+                    },
+                  )
+                ).conversationId;
           doc.receipt = {
             command: command.type,
-            conversationId: fork.id,
+            conversationId: forked,
             parentConversationId,
             entryId,
           };
-          return fork.id;
+          return forked;
         }, BACKGROUND_CONTEXT);
         await this.#watchConversation(socket, conversationId);
         await this.#broadcastSessionSnapshot();
@@ -899,10 +932,47 @@ export class Session extends DurableObject<Env> {
       }
       case "prompt.submit": {
         this.#setTyping(socket, false);
-        await this.#listPrompt(command.content);
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
+        const connection = connectionState(socket);
+        // A person's message in a work item's conversation is a request to its worker, as one passed on from the
+        // chat is: the harness prepares the sandbox and opens the pull request. Any other conversation takes it.
+        const routed = await dispatchChatPrompt(
+          this.#harness,
+          this.#agent.workItems,
+          {
+            conversationId: conversation.id,
+            content: command.content,
+            requestId: command.requestId,
+            author: connection?.username ?? "Guest",
+            ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
+          },
+          BACKGROUND_CONTEXT,
+        );
+        if (routed === "closed") {
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: false,
+            error: { code: "closed", message: "This work item is closed." },
+          });
+          return;
+        }
+        if (routed === "enqueued") {
+          // Arm before the worker runs: an instance that dies in between is still woken.
+          await this.#arm({ ...this.#harness.wake(), active: true });
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: true,
+            conversationId: conversation.id,
+          });
+          return;
+        }
+        await this.#listPrompt(command.content);
         // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
         // still woken. An early alarm is harmless; a missing one strands the turn.
         await this.#arm({ ...this.#harness.wake(), active: true });

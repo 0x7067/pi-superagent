@@ -27,6 +27,7 @@ import {
   CHECKS_GRACE_MS,
   CHECKS_POLL_MS,
   closeWorkItem,
+  dispatchChatPrompt,
   dispatchFeedback,
   dispatchWorkItem,
   explainEnded,
@@ -34,6 +35,7 @@ import {
   type Feedback,
   type NewIssue,
   admitPrompt,
+  forkWorkItem,
   proposedPlan,
   proposeWorkItem,
   placementOf,
@@ -341,6 +343,32 @@ async function open(
     );
   const runFailed = (run: FailedRun, rules = config("merge: auto\n")) =>
     dispatchRunFailure(harness, agent.workItems, agent.workItemDeps!, rules, run, context);
+  const fork = (parentConversationId: number, entryId: number, direction?: string, by = "kim") =>
+    forkWorkItem(
+      harness,
+      agent.workItems,
+      agent.workItemDeps!,
+      {
+        parentConversationId: parentConversationId as never,
+        entryId: entryId as never,
+        ...(direction === undefined ? {} : { direction }),
+        by,
+      },
+      context,
+    );
+  const chatPrompt = (conversationId: number, content: string, requestId: string) =>
+    dispatchChatPrompt(
+      harness,
+      agent.workItems,
+      {
+        conversationId: conversationId as never,
+        content,
+        requestId,
+        author: "kim",
+        identity: "kim@example.com",
+      },
+      context,
+    );
   const slackEvent = (event: SlackMessage, rules = slackConfig()) =>
     handleSlack(
       {
@@ -354,7 +382,7 @@ async function open(
       },
       context,
     );
-  return { harness, dispatch, feedback, propose, runFailed, slackEvent };
+  return { harness, dispatch, feedback, propose, runFailed, slackEvent, fork, chatPrompt };
 }
 
 type World = {
@@ -1962,6 +1990,140 @@ describe("GitHub work items", () => {
         }
       },
     );
+  });
+});
+
+describe("forking a work item's message", () => {
+  /** The newest entry of a conversation, as a fork is taken from it. */
+  const latest = async (harness: Awaited<ReturnType<typeof open>>["harness"], id: number) =>
+    (await harness.commit((tx) => tx.latestEntryId(id as never), context))!;
+
+  it("opens a new item with its own branch and pull request, keeping the history up to the message", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      const entryId = await latest(harness, parent.conversationId);
+      const forked = await fork(
+        parent.conversationId,
+        entryId,
+        "Try a different approach: retry the charge instead of the webhook.",
+      );
+      expect(forked.item).toEqual({ key: "c1", title: "A second try at #7" });
+      const child = (await item(harness, "c1"))!;
+      expect(child).toMatchObject({
+        id: "c1",
+        title: "A second try at #7",
+        branch: "superagent/chat-1",
+      });
+      expect(child.conversationId).not.toBe(parent.conversationId);
+      expect(child.sandboxId).not.toBe(parent.sandboxId);
+      expect(child.grant?.fork).toEqual({
+        item: "#7",
+        conversationId: parent.conversationId,
+        entry: entryId,
+      });
+      await settle(harness, "c1");
+      const done = (await item(harness, "c1"))!;
+      expect(done.prUrl).toBe("https://github.com/acme/widgets/pull/2");
+      // The pull request says where the try came from, and that the two branches may conflict.
+      expect(w.github.pulls.get("superagent/chat-1")?.body).toContain(
+        `A second try at #7 from message ${entryId}: both branches start from main and may conflict.`,
+      );
+      // The parent item is still open, on its own branch and pull request.
+      expect(await item(harness, 7)).toMatchObject({
+        status: "done",
+        branch: "superagent/7",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps one item per issue when an issue item is forked", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      await fork(parent.conversationId, await latest(harness, parent.conversationId), "Try again.");
+      await settle(harness, "c1");
+      // The fork is a chat-style item of its own, not #7 again.
+      expect((await item(harness, "c1"))?.issue).toBeUndefined();
+      expect((await item(harness, 7))?.conversationId).toBe(parent.conversationId);
+      // A later comment on #7 continues the issue's item, not the fork.
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot also update the changelog" }));
+      await settle(harness);
+      expect((await item(harness, 7))?.handled).toContain(101);
+      expect((await item(harness, "c1"))?.handled).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("runs nothing for a fork with no direction, and starts it when the person writes in it", async () => {
+    const w = world();
+    const { harness, dispatch, fork, chatPrompt } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      const forked = await fork(
+        parent.conversationId,
+        await latest(harness, parent.conversationId),
+      );
+      await drain(harness);
+      const child = (await item(harness, "c1"))!;
+      expect(child).toMatchObject({ status: "queued", prepared: false, pending: [] });
+      expect(child.prUrl).toBeUndefined();
+      expect(w.github.pulls.has("superagent/chat-1")).toBe(false);
+      // The person writes the direction in the new item's conversation: it becomes the item's first request.
+      expect(await chatPrompt(forked.conversationId, "Retry the charge instead.", "p1")).toBe(
+        "enqueued",
+      );
+      await settle(harness, "c1");
+      expect((await item(harness, "c1"))?.prUrl).toBe("https://github.com/acme/widgets/pull/2");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("forks from the chat with the main agent's tool, and the fork's worker does the work", async () => {
+    const w = world();
+    const toolResults: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === "[kim]\nTry the charge path instead.") {
+        return call("work_item_fork", {
+          id: "7",
+          direction: "Try the charge path instead.",
+          requestedBy: "kim",
+        });
+      }
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+      if (/^Started/.test(text)) toolResults.push(text);
+      return say("Done and verified.");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: "[kim]\nTry the charge path instead.", requestId: "fork" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      expect(toolResults).toEqual(['Started c1 "A second try at #7" from #7.']);
+      expect((await item(harness, "c1"))?.prUrl).toBe("https://github.com/acme/widgets/pull/2");
+    } finally {
+      await harness.close(context);
+    }
   });
 });
 

@@ -54,6 +54,8 @@ export interface WorkItemDetail {
   /** "" unless the pull request is an `https://github.com/` address. */
   readonly prUrl: string;
   readonly grant: string;
+  /** The item this one was forked from, when it was: its name and the conversation to open. */
+  readonly fork?: { readonly label: string; readonly conversationId: number };
 }
 
 // GitHub's owner (letters, digits and hyphens) and repository name (letters, digits, hyphens, underscores and dots).
@@ -83,4 +85,12 @@ export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
   hasPr: item.prUrl !== undefined,
   prUrl: item.prUrl === undefined ? "" : githubPullRequest(item.prUrl),
   grant: item.grant === undefined ? "" : grantSentence(item.grant),
+  ...(item.grant?.fork === undefined
+    ? {}
+    : {
+        fork: {
+          label: `From ${item.grant.fork.item}`,
+          conversationId: item.grant.fork.conversationId,
+        },
+      }),
 });

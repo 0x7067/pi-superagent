@@ -224,6 +224,13 @@ shape Live
   itemPr: bool
   itemPrUrl: string
   itemGrant: string
+  // The open conversation is a work item's, and the item it was forked from when it was: its name and conversation.
+  itemFork: bool
+  itemForkLabel: string
+  itemForkConversation: number
+  // What a tap on a message offers: a new item from a work item's message, or a branch of any other conversation.
+  forkLabel: string
+  forkAria: string
   activityLoaded: bool
   activityCount: number
   activityCountLabel: string
@@ -806,6 +813,9 @@ component App
                                   text "Pull request" testId="item-pr"
                               if live.itemGrant != ""
                                 text live.itemGrant color="text.tertiary" testId="item-grant"
+                              if live.itemForkLabel != ""
+                                link href=path("chat", `${live.itemForkConversation}`) display="flex" align-items="center" gap=6 min-height=(wide ? 36 : 44) padding="0 12px" border-radius=8 background-color="surface.well" testId="item-fork"
+                                  text live.itemForkLabel
                           // A short conversation sits at the foot, above the composer; what leads the content stays at the top.
                           row flex=1 aria-hidden=true
                           if live.error != ""
@@ -834,7 +844,7 @@ component App
                                     for p, i in m.paragraphs key=i
                                       text p overflow-wrap="break-word" testId=`text-${m.id}-${i}`
                                   if revealed == m.id
-                                    Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork, tall=not wide)
+                                    Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork, forkLabel=live.forkLabel, forkAria=live.forkAria, tall=not wide)
                               if m.role == "note"
                                 // What the agent's own work reported into the conversation, as one quiet line: no person said it.
                                 // detail is how it ended: ready (a pull request waits for review), failed, or "" for any other report.
@@ -866,7 +876,7 @@ component App
                                   for d, j in m.diagnostics key=j
                                     text `${d.severity}: ${d.message}` font-size=13 color="text.secondary" testId=`diag-${m.id}-${j}`
                                   if revealed == m.id and m.at != 0
-                                    Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork, tall=not wide)
+                                    Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork, forkLabel=live.forkLabel, forkAria=live.forkAria, tall=not wide)
                               if m.tools.length > 0
                                 Tools(mid=m.id, tools=m.tools, label=m.toolsLabel, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                               for r, k in m.relays key=k
@@ -1105,14 +1115,16 @@ component Meta
     offset: number
     canSend: bool
     fork: action
+    forkLabel: string
+    forkAria: string
     tall: bool
   view
     row gap=12 align-items="center" min-height=(tall ? 44 : 28) font-size=13 color="text.secondary" animation="fadein 120ms ease both" id=`meta-${m.id}`
       if m.at != 0
         Stamp(at=m.at, day=day, offset=offset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
       if m.canFork
-        button press=fork(m.id) disabled=(not canSend) appearance="none" aria-label="Branch from this entry" min-height=(tall ? 44 : 28) padding="0 8px" font-size=13 font-weight=500 color="text.secondary" testId=`fork-${m.id}`
-          text "Branch from here"
+        button press=fork(m.id) disabled=(not canSend) appearance="none" aria-label=forkAria min-height=(tall ? 44 : 28) padding="0 8px" font-size=13 font-weight=500 color="text.secondary" testId=`fork-${m.id}`
+          text forkLabel
 
 // The machine work of one message — a group of consecutive calls, or one call — as a folded line, a failed call named
 // in red without opening it, and, open, a timeline. A long timeline opens its first six calls and offers the rest, so a

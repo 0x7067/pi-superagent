@@ -305,6 +305,13 @@ const view = (socket: Socket, conversationId: number): unknown => {
       },
     ];
   }
+  if (socket.data.id === "s-fork" && conversationId === 3) {
+    // A work item forked from #7's message: the history up to that message, then the new try's own work.
+    entries = [
+      user(2, 3, "Fix the billing bug by retrying the charge."),
+      assistant(3, 3, "I retried the charge in the webhook handler."),
+    ];
+  }
   if (socket.data.id === "s-people" && conversationId === 1) {
     // Prompts the host attributes to a speaker, and a message handed to a work item's worker.
     entries = [
@@ -523,9 +530,11 @@ const conversationsOf = (id: string): { id: number }[] =>
       ? [1, 2, 3, 4, 5].map((conversation) => ({ id: conversation }))
       : id === "s-work"
         ? [1, 2, 3, 4, 5, 6, 7, 8].map((conversation) => ({ id: conversation }))
-        : id === "s-quiet" || id === "s-people"
-          ? [{ id: 1 }, { id: 2 }]
-          : [{ id: 1 }];
+        : id === "s-fork"
+          ? [{ id: 1 }, { id: 2 }, { id: 3 }]
+          : id === "s-quiet" || id === "s-people"
+            ? [{ id: 1 }, { id: 2 }]
+            : [{ id: 1 }];
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
 const workItems = (phase: "first" | "later"): unknown[] => [
@@ -633,6 +642,34 @@ const quietItems = (): unknown[] => [
     title: "Bump deps",
     repo: "acme/web",
     status: "running",
+  },
+];
+
+/** s-fork: an issue's item and a second try at it, forked from one of its messages. */
+const forkItems = (): unknown[] => [
+  {
+    id: "7",
+    conversationId: 2,
+    issue: 7,
+    title: "Billing bug",
+    repo: "acme/web",
+    status: "running",
+    prUrl: "https://github.com/acme/web/pull/50",
+  },
+  {
+    id: "c1",
+    conversationId: 3,
+    title: "A second try at #7",
+    repo: "acme/web",
+    status: "running",
+    prUrl: "https://github.com/acme/web/pull/51",
+    grant: {
+      source: "chat",
+      by: "kim",
+      strength: "explicit",
+      allowedBy: "access",
+      fork: { item: "#7", conversationId: 2, entry: 3 },
+    },
   },
 ];
 
@@ -763,6 +800,7 @@ const connect = (socket: Socket): void => {
       ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
         ? { workItems: quietItems() }
         : {}),
+      ...(socket.data.id === "s-fork" ? { workItems: forkItems() } : {}),
       ...(socket.data.id === "s-activity"
         ? { activity: activityGraph(), scheduled: scheduledTwo() }
         : {}),

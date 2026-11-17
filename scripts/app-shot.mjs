@@ -47,7 +47,10 @@ let status = 1;
     [
       resolve(root, "scripts/exact-build.mjs"),
       "agent",
+      // The app starts on its first commit, which a frozen clock never reaches: settle it, then let the start run.
+      "clock settle",
       'clock until state live.status == "live" within 15000',
+      "clock +1",
       ...ops,
       `screenshot ${resolve(file)}`,
     ],

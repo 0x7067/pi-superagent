@@ -1349,6 +1349,21 @@ test "a tap on a message shows its time and Branch from here under it, and a sec
   expect tree missing "fork-3"
   request POST "/test/mode" {"reset": true}
 
+test "a work item's message row starts a new item, and the item links the one it came from"
+  at "/chat/3"
+  request POST "/test/mode" {"reset": true, "scenario": "s-fork"}
+  reload
+  clock settle
+  clock until state live.active == 3 within 15000
+  expect state live.itemFork == true
+  expect text "item-fork" == "From #7"
+  expect text "item-grant" == "Forked by kim on the chat from #7 at message 3"
+  tap "bubble-2"
+  expect text "fork-2" == "Start a new item from here"
+  tap "fork-2"
+  request GET "/test/forked/3/2"
+  request POST "/test/mode" {"reset": true}
+
 test "on a phone the decision shows its title, its sub line and both buttons, Not now then Undo restores it, and a run-out Not now pins the next"
   at "/chat/1"
   size 390x844
