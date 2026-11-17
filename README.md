@@ -111,12 +111,22 @@ stopped, and otherwise the request it interrupted gets its result with the next 
 ready, just before that one.
 
 A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
-missing>`. It reads the repository's `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it
-has none, and works it out when they do not say. A change with nothing to run is proven by a written check; a change
-to what a user sees needs a passing interface test and a Before and After pair of real screenshots of the changed
-screen, Before from the base revision and After from the change. In a Linux sandbox the worker has Chromium,
-`agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull request exists it attaches
-screenshots, video and logs to it itself. An unproven change stays a draft and waits for a person.
+missing>`. The repository's CI is what runs the suites, so the worker pushes early: a draft pull request from its
+first push is expected, not a failure, and the checks of its head commit are the run that counts. In its sandbox it
+runs only the cheap checks that catch a mistake before it costs a CI round — the formatter, the linter, the
+type-checker and the tests covering the files it touched where those are quick — and what CI cannot do. A red check
+returns to it as feedback, and it fixes and pushes again; the three automatic rounds bound that loop, so a worker
+cannot spin.
+
+Nothing is proven by a run nobody saw: an item becomes ready for review only when the checks of its head commit are
+green, and a worker that says `VERIFIED` of a suite it did not run has proven nothing. It reads the repository's
+`.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it has none, and works it out when they do
+not say. A change with nothing to run is proven by a written check. A change to what a user sees still needs a passing
+interface test and a Before and After pair of real screenshots of the changed screen, Before from the base revision
+and After from the change: CI cannot look at a screen, so the worker runs that test and takes that pair itself. In a
+Linux sandbox it has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull
+request exists it attaches screenshots, video and logs to it itself. An unproven change stays a draft and waits for a
+person.
 
 ### Feedback and merging
 
