@@ -124,6 +124,10 @@ One chat per repository, and what waits for a person comes first. Everything els
 
 - The agent writes plain prose with no name and no box. People are bubbles: the person on the right, teammates on
   the left under their name.
+- An image a person attached is drawn in their bubble above its words, at 260 by 200 points, from the entry the
+  transcript paged in: not a placeholder, not a link, and nothing to press. A message of one image alone is that
+  picture in a bubble, with no text and no "(image)" line. An image waiting behind a running turn is drawn in its
+  queued bubble, which stays at 60% opacity with the rest of it.
 - Time is a centred divider before the first message and wherever more than ten minutes passed or the day changed
   (the date only when it is not today). A tap on a message shows its exact time under it, a second tap hides it
   (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a message never
@@ -139,7 +143,13 @@ One chat per repository, and what waits for a person comes first. Everything els
 - The space under the last message equals the measured height of what floats (decision and composer), in every state.
 - The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
   square outline, and the bar takes a ring while the textarea itself holds focus (its own focus state, not one shared
-  with other fields). Send fills the moment there is text. The foot reads "<model> · thinking <level>" in mono 13pt on one line: a long model name ends in an ellipsis, the level never wraps and Send keeps its place.
+  with other fields). Send fills the moment there is text or an image. The foot reads "<model> · thinking <level>" in mono 13pt on one line: a long model name ends in an ellipsis, the level never wraps and Send keeps its place.
+- Attaching an image is one plain control at the left of the input row, the same height as it and inside the same one
+  glass surface: a picture glyph, no label, no second bar, and the foot line is untouched. It opens the platform's
+  picker (the photo library on a phone, a file dialog on the web). What is attached shows above the input as a row of
+  small previews, each a 32pt thumbnail with the control that takes it away, and a refusal ("An image can be at most
+  256 KB.") is one red line in its place. The message is sendable with words, with images, or with both; nothing about
+  the composer's focus or its read-only state while sending changes.
 - The header is the platform's navigation bar and holds the title only. The work item's Issue and Pull request links,
   and Copy link, are the first row of the transcript's content. A chat opens already at its end, with no travelling scroll.
 - What arrives conditionally (the offline row, the Needs-you section, the work item's chips, a message's row, the

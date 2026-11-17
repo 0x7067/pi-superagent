@@ -52,6 +52,7 @@ import {
   MAX_CLIENT_FRAME_CHARACTERS,
   type ActivityGraph,
   parseClientCommand,
+  promptContent,
   type ClientCommand,
   type ConversationSummary,
   type ServerEvent,
@@ -759,9 +760,9 @@ export class Session extends DurableObject<SessionEnv> {
           this.#harness,
           conversation,
           {
-            content: attributedPrompt(
-              connectionState(socket)?.username ?? "Guest",
-              command.content,
+            content: promptContent(
+              attributedPrompt(connectionState(socket)?.username ?? "Guest", command.content),
+              command.images,
             ),
             requestId: command.requestId,
           },

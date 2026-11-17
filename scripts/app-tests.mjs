@@ -3,11 +3,21 @@
 // in any file and any order. Shards are filled from app/test-times.json, each test's recorded time alone
 // (scripts/app-test-times.mjs writes it): the longest test goes to the emptiest shard, then the next longest. A test
 // the record lacks counts as the recorded average.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
 
 export const appDir = resolve(import.meta.dirname, "..", "app");
 export const timesFile = resolve(appDir, "test-times.json");
+
+/**
+ * A test's picked files are named from the file that holds it: a shard lives in app/.shards, so a link beside it reaches
+ * the app's own fixtures (`fixtures/photo.png` is the same file in a shard and in app/*.test.contract).
+ */
+export const linkShardFixtures = () => {
+  mkdirSync(resolve(appDir, ".shards"), { recursive: true });
+  const link = resolve(appDir, ".shards", "fixtures");
+  if (!existsSync(link)) symlinkSync(resolve(appDir, "fixtures"), link, "dir");
+};
 
 /** Every test of app/*.test.contract, in file order: its name and its text from its `test "` line to the next. */
 export const appTests = () =>

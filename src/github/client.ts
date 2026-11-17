@@ -1,9 +1,12 @@
+import type { AdmissionMessage } from "../admission.ts";
+import { imagesIn } from "../admission.ts";
 /** The GitHub operations the agent performs, as the bot account. */
 export interface GitHubPort {
   /** Text of a file at a ref; `null` when it does not exist. */
   readFile(path: string, ref?: string): Promise<string | null>;
   /** Bodies of an issue's comments, oldest first. */
   commentBodies(issue: number): Promise<string[]>;
+  threadMessages(issue: number): Promise<AdmissionMessage[]>;
   comment(issue: number, body: string): Promise<void>;
   /** Whether `branch` exists in the repository. */
   branchExists(branch: string): Promise<boolean>;
@@ -21,11 +24,8 @@ export interface GitHubPort {
   markReady(number: number): Promise<void>;
   /** Turns an open pull request back into a draft; a draft, or one closed or merged, stays as it is. */
   markDraft(number: number): Promise<void>;
-  /**
-   * Merges an open pull request into its base as one commit and returns that commit; one already merged stays as it
-   * is. `head` is the commit whose checks were read: GitHub refuses the merge when the branch has moved past it.
-   */
-  merge(number: number, head: string): Promise<string>;
+  /** Withdraws auto-merge before new input is assessed or a new head is pushed. */
+  disableAutoMerge(number: number): Promise<void>;
   /** Title of an issue or pull request; `null` when it does not exist. */
   issueTitle(number: number): Promise<string | null>;
   /** An issue or pull request as a mention names it; `null` when the number does not exist. */
@@ -95,6 +95,7 @@ export type PullRequest = {
   readonly branch: string;
   /** The head commit, which the checks below belong to. */
   readonly head: string;
+  readonly mergedSha?: string;
   readonly additions: number;
   readonly deletions: number;
   readonly files: number;
@@ -185,6 +186,38 @@ export function githubClient(options: {
       if (response.status === 404) return null;
       return (await ok(response, `read ${path}`)).text();
     },
+    threadMessages: async (issue) => {
+      const response = await ok(await call(`/issues/${issue}`), `read issue #${issue}`);
+      const source = (await response.json()) as {
+        title: string;
+        body: string | null;
+        user: { login: string };
+      };
+      const body = `${source.title}\n\n${source.body ?? ""}`;
+      const messages: AdmissionMessage[] = [
+        { id: `issue:${issue}`, author: source.user.login, text: body, images: imagesIn(body) },
+      ];
+      for (let page = 1; ; page++) {
+        const result = await ok(
+          await call(`/issues/${issue}/comments?per_page=100&page=${page}`),
+          `read thread #${issue}`,
+        );
+        const comments = (await result.json()) as Array<{
+          id: number;
+          body: string | null;
+          user: { login: string };
+        }>;
+        messages.push(
+          ...comments.map((comment) => ({
+            id: `comment:${comment.id}`,
+            author: comment.user.login,
+            text: comment.body ?? "",
+            images: imagesIn(comment.body ?? ""),
+          })),
+        );
+        if (comments.length < 100) return messages;
+      }
+    },
     commentBodies: async (issue) => {
       const bodies: string[] = [];
       for (let page = 1; ; page++) {
@@ -249,18 +282,15 @@ export function githubClient(options: {
         `mark pull request #${number} a draft`,
       );
     },
-    merge: async (number, head) => {
+    disableAutoMerge: async (number) => {
       const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
-      const pull = (await found.json()) as { merged?: boolean; merge_commit_sha?: string };
-      if (pull.merged === true && pull.merge_commit_sha !== undefined) return pull.merge_commit_sha;
-      const merged = await ok(
-        await call(`/pulls/${number}/merge`, {
-          method: "PUT",
-          body: JSON.stringify({ merge_method: "squash", sha: head }),
-        }),
-        `merge pull request #${number}`,
+      const pull = (await found.json()) as { node_id: string; auto_merge?: unknown };
+      if (pull.auto_merge == null) return;
+      await graphql(
+        "mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+        { id: pull.node_id },
+        `withdraw auto-merge of pull request #${number}`,
       );
-      return ((await merged.json()) as { sha: string }).sha;
     },
     issueTitle: async (number) => {
       const response = await call(`/issues/${number}`);
@@ -329,6 +359,7 @@ export function githubClient(options: {
         state: "open" | "closed";
         draft?: boolean;
         merged?: boolean;
+        merge_commit_sha?: string | null;
         additions: number;
         deletions: number;
         changed_files: number;
@@ -360,6 +391,7 @@ export function githubClient(options: {
                 : "open",
         branch: pull.head.ref,
         head: pull.head.sha,
+        ...(pull.merge_commit_sha ? { mergedSha: pull.merge_commit_sha } : {}),
         additions: pull.additions,
         deletions: pull.deletions,
         files: pull.changed_files,
