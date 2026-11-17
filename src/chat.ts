@@ -202,6 +202,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     github: config.workItems?.github,
     deps: workItemDeps,
     promote: workItems.promote,
+    currentConfig: workItems.currentConfig,
     worker: workItems.worker,
     decideAdmission: workItems.decideAdmission,
   });
