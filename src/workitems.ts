@@ -1104,7 +1104,11 @@ export type RunInput = { issue?: number; id?: string };
 /** The key of the work item a run task works on. */
 export const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
 
-type WorkItemState = { items: Record<string, WorkItem> };
+/**
+ * What a promotion reads and changes. `maxConcurrent` is the copy of the file's limit an earlier version stored: it is
+ * dropped at the first promotion, since the file decides how many items run, read at each decision.
+ */
+type WorkItemState = { items: Record<string, WorkItem>; maxConcurrent?: number };
 
 /** What a worker conversation runs with: the coding tools, the guard, and its acknowledgement tool. */
 export type WorkerAgent = {
@@ -2672,6 +2676,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * A file that cannot be read, or that only records work, starts nothing: no stored copy decides in its place.
    */
   async function promote(tx: Tx, state: WorkItemState, config?: Promotion): Promise<void> {
+    // A document an earlier version kept the limit in loses that copy: nothing reads it, and the file decides.
+    delete state.maxConcurrent;
     if (config === undefined || config.dryRun) return;
     const items = Object.values(state.items);
     let running = items.filter((item) => item.status === "running").length;

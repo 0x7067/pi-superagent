@@ -2469,6 +2469,31 @@ describe("GitHub work items", () => {
       }
     });
 
+    it("drops the limit an earlier version kept in a stored document", async () => {
+      // The document as version 2 of the work items wrote it, with the file's limit in it.
+      const WorkItemsV2 = defineDoc<{ maxConcurrent: number; items: Record<string, never> }>({
+        kind: WORK_ITEMS_KIND,
+        version: 2,
+        scope: "session",
+        initial: () => ({ maxConcurrent: 1, items: {} }),
+        checkpointWhen: () => false,
+      });
+      const w = world();
+      const { harness, deliver } = await open(fixer, w);
+      try {
+        await harness.commit(async (tx) => {
+          (await tx.doc(WorkItemsV2)).maxConcurrent = 3;
+        }, context);
+        wrote(w, CONFIG_TEXT);
+        expect(await deliver(comment(100))).toBe("opened: mentioned by allowed user");
+        await settle(harness, 7);
+        // The promotion that starts the request drops the copy: nothing reads it, and the file decides the limit.
+        expect(await stored(harness)).not.toHaveProperty("maxConcurrent");
+      } finally {
+        await harness.close(context);
+      }
+    });
+
     it("keeps no value of the file in a durable document", async () => {
       const w = world();
       const { harness, deliver } = await open(fixer, w);
