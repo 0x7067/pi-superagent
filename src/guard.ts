@@ -255,6 +255,7 @@ export function checkCommand(command: string, lease?: Lease): CommandCheck {
 export const guardHook = (
   lease?: (api: HookApi, context: Context) => Promise<Lease | undefined>,
   beforePush?: (api: HookApi, context: Context) => Promise<void>,
+  beforeCommand?: (command: string, api: HookApi, context: Context) => Promise<string | undefined>,
 ) =>
   hook(ToolTask, {
     beforeTool: async (call, api, context) => {
@@ -262,6 +263,8 @@ export const guardHook = (
       const command = call.arguments.command;
       // A throw blocks too, so a malformed call never reaches the shell.
       if (typeof command !== "string") return { block: "superagent guard: no command" };
+      const refused = await beforeCommand?.(command, api, context);
+      if (refused !== undefined) return { block: `superagent guard: ${refused}` };
       const given = await lease?.(api, context);
       const check = checkCommand(command, given);
       if (!check.ok) return { block: `superagent guard: ${check.reason}` };

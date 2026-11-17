@@ -1583,7 +1583,13 @@ describe("GitHub work items", () => {
             return say("The test passes.\nVERIFIED");
           if (role === "user" && text.startsWith("An automated reviewer"))
             return say("No finding needs a change.\nOUTCOME: Nothing changed.\nVERIFIED");
-          if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+          if (role === "user")
+            return call("bash", {
+              command:
+                "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
+            });
+          if (text.includes("only in the harness's delivery turn"))
+            return call("bash", { command: "cd repo && git commit -am 'fix'" });
           return say(
             text.includes("commit2")
               ? "Fixed.\nOUTCOME: The heading is fixed.\nVERIFIED"

@@ -4042,6 +4042,18 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           );
           if (item !== undefined) await withdraw(item);
         },
+        async (command, api, context) => {
+          if (!/\bgh\s+pr\s+merge\b/.test(command) || /--disable-auto\b/.test(command))
+            return undefined;
+          const item = Object.values((await api.snapshot(WorkItems, context))?.items ?? {}).find(
+            (candidate) => candidate.conversationId === api.conversationId,
+          );
+          if (item?.active?.job.delivery !== true)
+            return "Enable auto-merge only in the harness's delivery turn, after the current ready result reaches the person. Finish this turn first.";
+          if (!/--auto\b/.test(command) || !/--match-head-commit\b/.test(command))
+            return "Delivery requires --auto and --match-head-commit for the inspected head.";
+          return undefined;
+        },
       ),
     ],
   });
