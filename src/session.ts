@@ -100,6 +100,8 @@ type ConversationCommandReceipt =
       conversationId: ConversationId;
       parentConversationId: ConversationId;
       entryId: EntryId;
+      /** The conversation a correction replaced, so a retry still stops the earlier try's run. */
+      replaced?: ConversationId;
     };
 
 const ConversationCommandReceipts = defineDocFamily<
@@ -866,7 +868,7 @@ export class Session extends DurableObject<Env> {
         const entryId = command.entryId as EntryId;
         const deps = this.#agent.workItemDeps;
         const connection = connectionState(socket);
-        const conversationId = await this.#harness.commit(async (tx) => {
+        const forked = await this.#harness.commit(async (tx) => {
           const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
           const existing = doc.receipt;
           if (existing !== undefined) {
@@ -877,56 +879,66 @@ export class Session extends DurableObject<Env> {
             ) {
               throw new Error(`Request ${command.requestId} was already used for another command`);
             }
-            return existing.conversationId;
+            return { conversationId: existing.conversationId, replaced: existing.replaced };
           }
-          // A fork of a work item's conversation starts a work item of its own; any other fork is a conversation.
-          const forked =
+          // A fork of a work item's conversation corrects that item or starts one of its own; any other fork is a
+          // conversation.
+          const result =
             deps === undefined
-              ? (
-                  await tx.forkConversation(parentConversationId, entryId, {
-                    ownership: { kind: "ownerless" },
-                  })
-                ).id
-              : (
-                  await forkWorkItemInTx(
-                    tx,
-                    await tx.doc(WorkItems),
-                    deps,
-                    this.#agent.workItems.promote,
-                    {
-                      parentConversationId,
-                      entryId,
-                      ...(command.direction === undefined ? {} : { direction: command.direction }),
-                      by: connection?.identity ?? connection?.username ?? "Guest",
-                      ...(connection?.identity === undefined
-                        ? {}
-                        : {
-                            grant: {
-                              source: "chat" as const,
-                              by: connection.identity,
-                              strength: "explicit" as const,
-                              allowedBy: "access" as const,
-                            },
-                          }),
-                    },
-                  )
-                ).conversationId;
+              ? {
+                  conversationId: (
+                    await tx.forkConversation(parentConversationId, entryId, {
+                      ownership: { kind: "ownerless" },
+                    })
+                  ).id,
+                  replaced: undefined,
+                }
+              : await forkWorkItemInTx(
+                  tx,
+                  await tx.doc(WorkItems),
+                  deps,
+                  this.#agent.workItems.promote,
+                  {
+                    parentConversationId,
+                    entryId,
+                    ...(command.direction === undefined ? {} : { direction: command.direction }),
+                    ...(command.kind === undefined ? {} : { kind: command.kind }),
+                    by: connection?.identity ?? connection?.username ?? "Guest",
+                    ...(connection?.identity === undefined
+                      ? {}
+                      : {
+                          grant: {
+                            source: "chat" as const,
+                            by: connection.identity,
+                            strength: "explicit" as const,
+                            allowedBy: "access" as const,
+                          },
+                        }),
+                  },
+                );
           doc.receipt = {
             command: command.type,
-            conversationId: forked,
+            conversationId: result.conversationId,
             parentConversationId,
             entryId,
+            ...(result.replaced === undefined ? {} : { replaced: result.replaced }),
           };
-          return forked;
+          return { conversationId: result.conversationId, replaced: result.replaced };
         }, BACKGROUND_CONTEXT);
-        await this.#watchConversation(socket, conversationId);
+        // A correction replaces the item's conversation: the earlier try's run stops, so it cannot push after the fork.
+        if (forked.replaced !== undefined) {
+          await (
+            await this.#harness.conversation(forked.replaced, BACKGROUND_CONTEXT)
+          )?.abort(BACKGROUND_CONTEXT);
+        }
+        await this.#watchConversation(socket, forked.conversationId);
         await this.#broadcastSessionSnapshot();
         this.#send(socket, {
           type: "command.result",
           command: command.type,
           requestId: command.requestId,
           ok: true,
-          conversationId,
+          conversationId: forked.conversationId,
         });
         return;
       }

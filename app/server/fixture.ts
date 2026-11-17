@@ -76,6 +76,7 @@ const usernames = new Set<string>();
 let lastPrompt: string | undefined;
 let lastOpened: number | undefined;
 let lastForked: string | undefined;
+let lastForkKind: string | undefined;
 const received = new Map<string, number>();
 let credentials = 0;
 // How many device tokens were minted since the reset: each answer is another token, so a test tells an old one from a new one.
@@ -312,6 +313,13 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(3, 3, "I retried the charge in the webhook handler."),
     ];
   }
+  if (socket.data.id === "s-fork" && conversationId === 4) {
+    // #7 corrected from its message: the history up to that message, then the corrected try's own work.
+    entries = [
+      user(2, 4, "Fix the billing bug by retrying the charge."),
+      assistant(3, 4, "I retried the charge in the webhook handler."),
+    ];
+  }
   if (socket.data.id === "s-people" && conversationId === 1) {
     // Prompts the host attributes to a speaker, and a message handed to a work item's worker.
     entries = [
@@ -531,7 +539,7 @@ const conversationsOf = (id: string): { id: number }[] =>
       : id === "s-work"
         ? [1, 2, 3, 4, 5, 6, 7, 8].map((conversation) => ({ id: conversation }))
         : id === "s-fork"
-          ? [{ id: 1 }, { id: 2 }, { id: 3 }]
+          ? [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }]
           : id === "s-quiet" || id === "s-people"
             ? [{ id: 1 }, { id: 2 }]
             : [{ id: 1 }];
@@ -645,16 +653,18 @@ const quietItems = (): unknown[] => [
   },
 ];
 
-/** s-fork: an issue's item and a second try at it, forked from one of its messages. */
+/** s-fork: an issue's item corrected from one of its messages, and a second try at it in an item of its own. */
 const forkItems = (): unknown[] => [
   {
     id: "7",
-    conversationId: 2,
+    conversationId: 4,
     issue: 7,
     title: "Billing bug",
     repo: "acme/web",
     status: "running",
     prUrl: "https://github.com/acme/web/pull/50",
+    grant,
+    correctedFrom: { entry: 3, conversationId: 2 },
   },
   {
     id: "c1",
@@ -879,6 +889,7 @@ const handle = (socket: Socket, raw: string): void => {
     send(socket, { ...result, ok: true });
   } else if (command.type === "conversation.fork") {
     lastForked = `${command.conversationId}/${command.entryId}`;
+    lastForkKind = command.kind ?? "";
     const id = 3;
     send(socket, {
       type: "conversation.created",
@@ -944,6 +955,7 @@ const server = Bun.serve<Data>({
               lastPrompt = undefined;
               lastOpened = undefined;
               lastForked = undefined;
+              lastForkKind = undefined;
               connections.clear();
               credentials = 0;
               minted = 0;
@@ -1030,6 +1042,11 @@ const server = Bun.serve<Data>({
     const forked = /^\/test\/forked\/(\d+\/\d+)$/.exec(url.pathname);
     if (forked !== null && request.method === "GET") {
       const holds = lastForked === forked[1];
+      return json({ holds }, holds ? 200 : 409);
+    }
+    const forkKind = /^\/test\/fork-kind\/([^/]+)$/.exec(url.pathname);
+    if (forkKind !== null && request.method === "GET") {
+      const holds = lastForkKind === forkKind[1];
       return json({ holds }, holds ? 200 : 409);
     }
     const count = /^\/test\/received\/([^/]+)\/(\d+)$/.exec(url.pathname);

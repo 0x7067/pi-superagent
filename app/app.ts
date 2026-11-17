@@ -558,8 +558,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemFork: false,
   itemForkLabel: "",
   itemForkConversation: 0,
-  forkLabel: "Branch from here",
-  forkAria: "Branch from this entry",
+  itemCorrected: "",
   activityLoaded: false,
   activityCount: 0,
   activityCountLabel: "0 active tasks",
@@ -1100,10 +1099,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemFork: activeItem !== undefined,
     itemForkLabel: detail?.fork?.label ?? "",
     itemForkConversation: detail?.fork?.conversationId ?? 0,
-    // A fork of a work item's message starts a work item of its own; any other fork branches a conversation.
-    forkLabel: activeItem === undefined ? "Branch from here" : "Start a new item from here",
-    forkAria:
-      activeItem === undefined ? "Branch from this entry" : "Start a new work item from this entry",
+    itemCorrected: detail?.corrected ?? "",
     activityLoaded: activity.loaded,
     activityCount: activity.count,
     activityCountLabel: activity.countLabel,
@@ -1332,8 +1328,9 @@ const sources: Sources = {
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
-  // A fork starts a conversation from an entry; the server's result makes it the watched one.
-  forkConversation: ([id, conversationId, entryId]) => {
+  // A fork starts a conversation from an entry, or corrects a work item from it; the server's result makes it the
+  // watched one.
+  forkConversation: ([id, conversationId, entryId, kind]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
     const sent = sendRetriable(runtime, {
@@ -1341,6 +1338,7 @@ const sources: Sources = {
       requestId: crypto.randomUUID(),
       conversationId,
       entryId,
+      ...(kind === "correct" || kind === "new" ? { kind } : {}),
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },

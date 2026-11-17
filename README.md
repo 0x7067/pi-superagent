@@ -36,13 +36,16 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   `work_item_drop` stops an item and closes its pull request with the reason. Requests made in the chat are
   answered in the chat: nothing is written on an issue. The agent asks a person's GitHub login once, to name them on
   the pull request.
-- **A second try.** A message of a work item's conversation can be forked into a work item of its own: "Branch from
-  here" in the app, or `work_item_fork` from the chat, starts a new item that keeps the history up to that message,
-  gets its own sandbox, branch and draft pull request, and runs the direction the person gives. A fork of an issue's
-  item is a chat-style item (`c…`) named "A second try at #7", so one item per issue still holds; its grant records
-  who forked and from which item and message, and its links show the parent item. Both items may be alive at once,
-  with two branches from the same base that may conflict, and the pull request says so. A fork with no direction runs
-  nothing until the person writes in the new item.
+- **A second try.** A message of a work item's conversation can be forked in two ways. "Correct from here" (the
+  default, and `work_item_fork`'s `kind=correct`) continues the same item: the fork becomes its conversation, the tail
+  after the message stays in storage, and the worker carries on the same sandbox, branch and pull request with the
+  person's direction. "New item from here" (`kind=new`) opens a work item of its own that keeps the history up to that
+  message, gets its own sandbox, branch and draft pull request, and runs the direction. A new item forked from an
+  issue's item is a chat-style item (`c…`) named "A second try at #7", so one item per issue still holds; its grant
+  records who forked and from which item and message, and its links show the parent item. Both items may be alive at
+  once, with two branches from the same base that may conflict, and the pull request says so. A fork with no direction
+  runs nothing until the person writes in the new conversation. The correction is the default because it is the
+  smaller change and the common retry; a new item is for a direction that should be reviewed on its own.
 - **Draft until proven.** A pull request opens as a draft. The work item then waits for the checks of its head
   commit, asleep between looks: green marks it ready for review and only then tells the person; red sends the
   failure back to the worker. A repository with no checks is ready after 90 seconds without one.

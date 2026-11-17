@@ -123,6 +123,8 @@ export interface WorkItemSummary {
   readonly prReady?: true;
   /** Why the request that opened the item was accepted. */
   readonly grant?: Grant;
+  /** The item's conversation was replaced by a correction from one of its messages. */
+  readonly correctedFrom?: { readonly entry: number; readonly conversationId: number };
 }
 
 /** Work the agent could take and nobody has started: it has no conversation, worker or branch yet. */
@@ -255,6 +257,11 @@ export type ClientCommand =
        * waits for the person's next message there.
        */
       readonly direction?: string;
+      /**
+       * `correct` continues the same item from the message, on its sandbox, branch and pull request; `new` opens an
+       * item of its own. Default `correct`.
+       */
+      readonly kind?: "correct" | "new";
     }
   | {
       readonly type: "prompt.submit";
@@ -552,6 +559,17 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
   });
 };
 
+const parseCorrectedFrom = (
+  value: unknown,
+): { readonly entry: number; readonly conversationId: number } | undefined => {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new Error("Work item correction is invalid");
+  return {
+    entry: requireId(value.entry, "workItem.correctedFrom.entry"),
+    conversationId: requireId(value.conversationId, "workItem.correctedFrom.conversationId"),
+  };
+};
+
 const parseWorkItems = (value: unknown): WorkItemSummary[] => {
   if (!Array.isArray(value)) throw new Error("Work items payload is invalid");
   return value.map((item: unknown) => {
@@ -567,6 +585,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       throw new Error("Work item is invalid");
     }
     const grant = parseGrant(item.grant);
+    const correctedFrom = parseCorrectedFrom(item.correctedFrom);
     return {
       id: item.id,
       conversationId: requireId(item.conversationId, "workItem.conversationId"),
@@ -578,6 +597,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       ...(item.held === true ? { held: true as const } : {}),
       ...(item.prReady === true ? { prReady: true as const } : {}),
       ...(grant === undefined ? {} : { grant }),
+      ...(correctedFrom === undefined ? {} : { correctedFrom }),
     };
   });
 };
@@ -677,12 +697,17 @@ export function parseClientCommand(message: string): ClientCommand {
           `direction cannot exceed ${MAX_PROMPT_CHARACTERS} characters`,
         );
       }
+      const kind = value.kind;
+      if (kind !== undefined && kind !== "correct" && kind !== "new") {
+        throw new InvalidClientCommand("kind must be correct or new");
+      }
       return {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
         entryId: requireId(value.entryId, "entryId"),
         ...(direction === undefined ? {} : { direction }),
+        ...(kind === undefined ? {} : { kind }),
       };
     }
     case "prompt.submit": {

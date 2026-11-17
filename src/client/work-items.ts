@@ -56,6 +56,8 @@ export interface WorkItemDetail {
   readonly grant: string;
   /** The item this one was forked from, when it was: its name and the conversation to open. */
   readonly fork?: { readonly label: string; readonly conversationId: number };
+  /** "" unless the item's conversation was replaced by a correction: the message it was corrected from. */
+  readonly corrected: string;
 }
 
 // GitHub's owner (letters, digits and hyphens) and repository name (letters, digits, hyphens, underscores and dots).
@@ -93,4 +95,6 @@ export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
           conversationId: item.grant.fork.conversationId,
         },
       }),
+  corrected:
+    item.correctedFrom === undefined ? "" : `Corrected from message ${item.correctedFrom.entry}`,
 });

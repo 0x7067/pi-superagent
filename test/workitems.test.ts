@@ -343,7 +343,13 @@ async function open(
     );
   const runFailed = (run: FailedRun, rules = config("merge: auto\n")) =>
     dispatchRunFailure(harness, agent.workItems, agent.workItemDeps!, rules, run, context);
-  const fork = (parentConversationId: number, entryId: number, direction?: string, by = "kim") =>
+  const fork = (
+    parentConversationId: number,
+    entryId: number,
+    direction?: string,
+    by = "kim",
+    kind?: "correct" | "new",
+  ) =>
     forkWorkItem(
       harness,
       agent.workItems,
@@ -352,6 +358,7 @@ async function open(
         parentConversationId: parentConversationId as never,
         entryId: entryId as never,
         ...(direction === undefined ? {} : { direction }),
+        ...(kind === undefined ? {} : { kind }),
         by,
       },
       context,
@@ -2010,6 +2017,8 @@ describe("forking a work item's message", () => {
         parent.conversationId,
         entryId,
         "Try a different approach: retry the charge instead of the webhook.",
+        "kim",
+        "new",
       );
       expect(forked.item).toEqual({ key: "c1", title: "A second try at #7" });
       const child = (await item(harness, "c1"))!;
@@ -2050,7 +2059,13 @@ describe("forking a work item's message", () => {
       await dispatch(trigger());
       await settle(harness);
       const parent = (await item(harness, 7))!;
-      await fork(parent.conversationId, await latest(harness, parent.conversationId), "Try again.");
+      await fork(
+        parent.conversationId,
+        await latest(harness, parent.conversationId),
+        "Try again.",
+        "kim",
+        "new",
+      );
       await settle(harness, "c1");
       // The fork is a chat-style item of its own, not #7 again.
       expect((await item(harness, "c1"))?.issue).toBeUndefined();
@@ -2075,6 +2090,9 @@ describe("forking a work item's message", () => {
       const forked = await fork(
         parent.conversationId,
         await latest(harness, parent.conversationId),
+        undefined,
+        "kim",
+        "new",
       );
       await drain(harness);
       const child = (await item(harness, "c1"))!;
@@ -2101,6 +2119,7 @@ describe("forking a work item's message", () => {
         return call("work_item_fork", {
           id: "7",
           direction: "Try the charge path instead.",
+          kind: "new",
           requestedBy: "kim",
         });
       }
@@ -2124,6 +2143,137 @@ describe("forking a work item's message", () => {
     } finally {
       await harness.close(context);
     }
+  });
+
+  it("corrects the item from a message: its conversation moves to the fork, the branch and pull request stay, and no second item appears", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      const entryId = await latest(harness, parent.conversationId);
+      const corrected = await fork(
+        parent.conversationId,
+        entryId,
+        "Try the charge path instead.",
+        "kim",
+        "correct",
+      );
+      expect(corrected.kind).toBe("correct");
+      expect(corrected.item).toEqual({ key: "7", title: "Typo in README" });
+      expect(corrected.replaced).toBe(parent.conversationId);
+      const moved = (await item(harness, 7))!;
+      expect(moved.conversationId).toBe(corrected.conversationId);
+      expect(moved.conversationId).not.toBe(parent.conversationId);
+      expect(moved.branch).toBe("superagent/7");
+      expect(moved.sandboxId).toBe(parent.sandboxId);
+      expect(moved.prUrl).toBe("https://github.com/acme/widgets/pull/1");
+      expect(moved.grant).toEqual(parent.grant);
+      expect(moved.correctedFrom).toEqual({
+        entry: entryId,
+        conversationId: parent.conversationId,
+      });
+      // No second item appears.
+      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["7"]);
+      await settle(harness);
+      const done = (await item(harness, 7))!;
+      expect(done.prUrl).toBe("https://github.com/acme/widgets/pull/1");
+      expect(w.github.pulls.size).toBe(1);
+      expect(w.git.pushed.map((push) => push.branch)).toEqual(["superagent/7", "superagent/7"]);
+      // The replaced tail is still readable in the conversation it was written in.
+      const tail = await harness.commit(
+        (tx) => tx.scanEntries({ conversationId: parent.conversationId }, 50),
+        context,
+      );
+      expect(tail.items.length).toBeGreaterThan(0);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("runs nothing for a correction with no direction, and starts it when the person writes in the new conversation", async () => {
+    const w = world();
+    const { harness, dispatch, fork, chatPrompt } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      const corrected = await fork(
+        parent.conversationId,
+        await latest(harness, parent.conversationId),
+        undefined,
+        "kim",
+        "correct",
+      );
+      await drain(harness);
+      const moved = (await item(harness, 7))!;
+      expect(moved.conversationId).toBe(corrected.conversationId);
+      expect(moved.pending).toEqual([]);
+      expect(moved.prUrl).toBe("https://github.com/acme/widgets/pull/1");
+      expect(w.github.pulls.size).toBe(1);
+      // The person writes the direction in the new conversation: it becomes the item's next request.
+      expect(await chatPrompt(corrected.conversationId, "Retry the charge instead.", "p1")).toBe(
+        "enqueued",
+      );
+      await settle(harness);
+      expect((await item(harness, 7))?.prUrl).toBe("https://github.com/acme/widgets/pull/1");
+      expect(w.github.pulls.size).toBe(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("survives an eviction mid-way through a correction, with one item, one branch and one pull request", async () => {
+    const w = world();
+    const route: Route = ({ role, text }) => {
+      if (role === "user")
+        return call("bash", { command: "cd repo && git commit -am 'fix: typo'" });
+      if (text.includes("change")) return say("Fixed the typo after an interrupted run.");
+      return call("bash", { command: "cd repo && git commit -am 'fix: typo'" });
+    };
+    await runInDurableObject(
+      env.SESSIONS.getByName(uniqueName("work-item-correction-restart")),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const first = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
+        await first.dispatch(trigger());
+        await settle(first.harness);
+        const parent = (await item(first.harness, 7))!;
+        const entryId = await latest(first.harness, parent.conversationId);
+        const corrected = await first.fork(
+          parent.conversationId,
+          entryId,
+          "Try the charge path instead.",
+          "kim",
+          "correct",
+        );
+        // The process dies after the correction's commit, before its worker finishes.
+        await first.harness.close(context);
+
+        const second = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
+        try {
+          second.harness.resume();
+          await settle(second.harness);
+          const moved = (await item(second.harness, 7))!;
+          expect(moved.conversationId).toBe(corrected.conversationId);
+          expect(moved.branch).toBe("superagent/7");
+          expect(moved.prUrl).toBe("https://github.com/acme/widgets/pull/1");
+          expect(Object.keys((await second.harness.snapshot(WorkItems, context))!.items)).toEqual([
+            "7",
+          ]);
+          expect(w.github.pulls.size).toBe(1);
+          // The replaced tail is still readable.
+          const tail = await second.harness.commit(
+            (tx) => tx.scanEntries({ conversationId: parent.conversationId }, 50),
+            context,
+          );
+          expect(tail.items.length).toBeGreaterThan(0);
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
   });
 });
 

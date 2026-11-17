@@ -58,8 +58,10 @@ One chat per repository, and what waits for a person comes first. Everything els
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation. The app
   offers no way to start a separate conversation: the only other chat is a branch a person makes from a message. A
-  branch from a work item's message starts a work item of its own, not a chat: it keeps the history up to that
-  message, gets its own sandbox, branch and draft pull request, and runs the direction the person gives there.
+  branch from a work item's message offers two kinds, not a chat: "Correct from here" (the default) continues the
+  same item on its sandbox, branch and pull request, replacing the tail after the message with the fork's history;
+  "New item from here" starts a work item of its own, with its own sandbox, branch and draft pull request. Both keep
+  the history up to the message and run the direction the person gives there.
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
   pull request #35"). It is the first section of the Chats list and absent when nothing waits. The section header
   carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its
@@ -108,9 +110,9 @@ One chat per repository, and what waits for a person comes first. Everything els
   the left under their name.
 - Time is a centred divider before the first message and wherever more than ten minutes passed or the day changed
   (the date only when it is not today). A tap on a message shows its exact time and, under it, "Branch from here" —
-  or, in a work item's conversation, "Start a new item from here", which forks the work into an item of its own — a
-  second tap hides them (44pt tall on the phone). The row is brought into view clear of the composer, and tapping
-  prose or a message never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
+  or, in a work item's conversation, "Correct from here" and "New item from here", the two kinds of fork — a second
+  tap hides them (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a
+  message never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
 - A chat opens at its end: the transcript stays invisible until the first scroll to the end has run, then fades in.
   A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line
   with a spinner until there is text, then the text alone, so committing changes nothing. A queued message is a sent

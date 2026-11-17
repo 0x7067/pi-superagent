@@ -1359,9 +1359,28 @@ test "a work item's message row starts a new item, and the item links the one it
   expect text "item-fork" == "From #7"
   expect text "item-grant" == "Forked by kim on the chat from #7 at message 3"
   tap "bubble-2"
-  expect text "fork-2" == "Start a new item from here"
-  tap "fork-2"
+  expect text "fork-correct-2" == "Correct from here"
+  expect text "fork-new-2" == "New item from here"
+  tap "fork-new-2"
   request GET "/test/forked/3/2"
+  request GET "/test/fork-kind/new"
+  request POST "/test/mode" {"reset": true}
+
+test "a work item's message row corrects the item from here, and the item says where it was corrected"
+  at "/chat/4"
+  request POST "/test/mode" {"reset": true, "scenario": "s-fork"}
+  reload
+  clock settle
+  clock until state live.active == 4 within 15000
+  expect state live.itemFork == true
+  expect text "item-corrected" == "Corrected from message 3"
+  expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
+  tap "bubble-2"
+  expect text "fork-correct-2" == "Correct from here"
+  expect text "fork-new-2" == "New item from here"
+  tap "fork-correct-2"
+  request GET "/test/forked/4/2"
+  request GET "/test/fork-kind/correct"
   request POST "/test/mode" {"reset": true}
 
 test "on a phone the decision shows its title, its sub line and both buttons, Not now then Undo restores it, and a run-out Not now pins the next"
