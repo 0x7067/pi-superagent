@@ -1,8 +1,8 @@
-# One screenshot of the app
+# A screenshot of the app
 
-`pnpm app:shot` takes the one screenshot a change to what a person sees needs (AGENTS.md). It starts the fixed backend
-(`app/server/fixture.ts`), has it hold a scenario, opens the app as Exact's agent does, waits for the session to be
-live and writes the picture. Needs nothing from the local Worker.
+`pnpm app:shot` takes each picture of the Before and After pair a change to what a person sees needs (AGENTS.md,
+`.pi/AGENTS.md`). It starts the fixed backend (`app/server/fixture.ts`), has it hold a scenario, opens the app as
+Exact's agent does, waits for the session to be live and writes the picture. Needs nothing from the local Worker.
 
 ```sh
 pnpm app:shot s-work shot.png 2>&1 | grep -E 'AGENT_URL =|did not answer|^op 1|^screenshot'

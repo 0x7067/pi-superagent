@@ -100,11 +100,11 @@ repository with no checks is ready after 90 seconds without one.
 
 A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
 missing>`. It reads the repository's `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it
-has none, and works it out when they do not say. A change with nothing to run is proven by a written check; a
-change to what a user sees needs a passing interface test and one real screenshot of the changed screen, taken after
-the change. In a Linux sandbox the worker has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as
-the agent, and once its pull request exists it attaches screenshots, video and logs to it itself. An unproven change
-stays a draft and waits for a person.
+has none, and works it out when they do not say. A change with nothing to run is proven by a written check; a change
+to what a user sees needs a passing interface test and a Before and After pair of real screenshots of the changed
+screen, Before from the base revision and After from the change. In a Linux sandbox the worker has Chromium,
+`agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull request exists it attaches
+screenshots, video and logs to it itself. An unproven change stays a draft and waits for a person.
 
 ### Feedback and merging
 
