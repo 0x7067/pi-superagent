@@ -15,6 +15,9 @@ export const HOST_REQUEST_PREFIX = {
   workItemEvidence: "work-item-evidence:",
   workItemReport: "work-item-report:",
   workItemQuestion: "work-item-question:",
+  /** The session's own monitor: a nudge to a worker that has shown nothing new, and a report to a person. */
+  monitorNudge: "monitor-nudge:",
+  monitorReport: "monitor-report:",
   triage: "triage:",
   triageSlack: "triage-slack:",
 } as const;

@@ -11,11 +11,15 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import {
+  type ConversationId,
   Harness,
   MemoryStorage,
   defineDoc,
   ROOT_CONVERSATION_ID,
   type Storage,
+  type TaskGraph,
+  type TaskGraphWatch,
+  type TaskId,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
@@ -51,6 +55,15 @@ import {
   WorkItems,
 } from "../src/workitems.ts";
 import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
+import {
+  lookAtSession,
+  MONITOR_MAX_REVIVALS,
+  MONITOR_REPORT_MS,
+  MONITOR_STALL_MS,
+  nextLookAfter,
+} from "../src/monitor.ts";
+import { Subagents } from "../src/subagents.ts";
+import { type WorkItemExtension } from "../src/workitems.ts";
 import { TASK_KIND } from "../src/protocol.ts";
 import type { Grant } from "../src/grant.ts";
 import type { SlackPort } from "../src/slack/client.ts";
@@ -381,7 +394,16 @@ async function open(
       },
       context,
     );
-  return { harness, dispatch, feedback, propose, runFailed, slackEvent };
+  return {
+    harness,
+    storage,
+    dispatch,
+    feedback,
+    propose,
+    runFailed,
+    slackEvent,
+    workItems: agent.workItems,
+  };
 }
 
 type World = {
@@ -4062,6 +4084,285 @@ describe("Slack requests judged as GitHub comments are", () => {
       expect(w.slack.posts).toEqual([]);
       expect((await item(harness, "c1"))?.slackReplied).toBeUndefined();
     } finally {
+      await harness.close(context);
+    }
+  });
+});
+
+describe("the session's look at its own work", () => {
+  const NOW = 1_800_000_000_000;
+
+  /** The session's live tasks, watched as the session watches them. */
+  const watching = (harness: Harness) => harness.watchTaskGraph(context);
+
+  /** One look at the session's work, at `now`, over that watch. */
+  const look = (
+    harness: Harness,
+    workItems: WorkItemExtension,
+    graph: TaskGraphWatch,
+    now: number,
+  ) =>
+    lookAtSession({
+      harness,
+      workItems,
+      graph: () => graph.value,
+      now,
+      context,
+    });
+
+  /** Waits until the work item's run reaches one of these phases: the engine's own progress, not the clock's. */
+  const untilPhase = async (graph: TaskGraphWatch, phases: readonly string[]): Promise<void> => {
+    const reached = Promise.withResolvers<void>();
+    const seen = (tasks: TaskGraph): void => {
+      const run = Object.values(tasks.tasks).find((node) => node.kind === TASK_KIND.workItemRun);
+      if (run !== undefined && "phase" in run.state && phases.includes(run.state.phase)) {
+        reached.resolve();
+      }
+    };
+    seen(graph.value);
+    graph.start(async (call) => {
+      if (call.kind === "value") seen(call.value);
+    });
+    await reached.promise;
+  };
+
+  /** What a conversation holds, message by message. */
+  const said = async (harness: Harness, conversationId: ConversationId): Promise<string[]> => {
+    const conversation = await harness.conversation(conversationId, context);
+    return (await conversation!.context(context)).messages.map(textOf);
+  };
+
+  /** The requests the session sent a conversation under one request-id prefix, as it stored them. */
+  const sent = async (
+    storage: Storage,
+    conversationId: ConversationId,
+    prefix: string,
+  ): Promise<string[]> => {
+    const page = await storage.scanSubmissions({ conversationId }, 100, undefined, context);
+    return page.items.flatMap((submission) =>
+      submission.requestId?.startsWith(prefix) === true ? [submission.requestId] : [],
+    );
+  };
+  /** The nudges the session sent a worker, and what it told the main conversation. */
+  const nudges = (storage: Storage, worker: ConversationId) =>
+    sent(storage, worker, HOST_REQUEST_PREFIX.monitorNudge);
+  const reports = (storage: Storage) =>
+    sent(storage, ROOT_CONVERSATION_ID, HOST_REQUEST_PREFIX.monitorReport);
+
+  /** A worker whose first turn hangs, as one stuck on a model call does, until the test lets it go. */
+  const hanging = () => {
+    const gate = Promise.withResolvers<void>();
+    let first = true;
+    const route: Route = async (last) => {
+      if (last.role === "user" && !isReport(last.text) && first) {
+        first = false;
+        await gate.promise;
+      }
+      return isReport(last.text) ? say("Noted.") : fixer(last);
+    };
+    return { gate, route };
+  };
+
+  /** The item as a run that died leaves it: running, its request in hand, no task to take it. */
+  const deadRun = async (harness: Harness, revived?: number): Promise<void> => {
+    await harness.commit(async (tx) => {
+      const current = (await tx.doc(WorkItems)).items[7]!;
+      const job = current.pending.shift()!;
+      current.status = "running";
+      current.active = { job, since: NOW };
+      if (revived !== undefined) current.revived = revived;
+    }, context);
+  };
+
+  it("says and starts nothing while the session's work is moving, and nothing once it rests", async () => {
+    const w = world();
+    const { gate, route } = hanging();
+    const { harness, storage, dispatch, workItems } = await open(
+      route,
+      w,
+      new MemoryStorage(),
+      () => NOW,
+    );
+    const graph = await watching(harness);
+    try {
+      await dispatch(trigger());
+      const worker = (await item(harness))!.conversationId;
+      await untilPhase(graph, ["prepare", "run"]);
+
+      // The worker's turn has just started: there is nothing to nudge and nobody to tell.
+      const moving = await look(harness, workItems, graph, NOW);
+      expect(moving).toMatchObject({ nudged: [], revived: [], stalled: [], told: [] });
+      expect(moving.alive).toBeGreaterThan(0);
+
+      gate.resolve();
+      await settle(harness);
+      expect((await item(harness))!.status).toBe("done");
+      expect(await nudges(storage, worker)).toEqual([]);
+      expect(await reports(storage)).toEqual([]);
+
+      // A session with nothing left to watch costs nothing, and keeps no look either.
+      const rested = await look(harness, workItems, graph, NOW + 24 * 60 * 60_000);
+      expect(rested).toMatchObject({ alive: 0, nudged: [], revived: [], stalled: [], told: [] });
+      expect(nextLookAfter(rested.alive, NOW)).toBeUndefined();
+    } finally {
+      gate.resolve();
+      await graph.stop();
+      await harness.close(context);
+    }
+  });
+
+  it("nudges a worker that shows nothing new once, and tells a person once when it goes on", async () => {
+    const w = world();
+    const { gate, route } = hanging();
+    const { harness, storage, dispatch, workItems } = await open(
+      route,
+      w,
+      new MemoryStorage(),
+      () => NOW,
+    );
+    const graph = await watching(harness);
+    try {
+      await dispatch(trigger());
+      const worker = (await item(harness))!.conversationId;
+      await untilPhase(graph, ["prepare", "run"]);
+
+      // Longer than a turn takes with nothing new: the worker hears once, and is asked for where it stands.
+      const stalled = await look(harness, workItems, graph, NOW + MONITOR_STALL_MS + 60_000);
+      expect(stalled.nudged).toEqual(["7"]);
+      expect(await nudges(storage, worker)).toHaveLength(1);
+      // The same work, unchanged: the next look nudges nothing and tells nobody.
+      const again = await look(harness, workItems, graph, NOW + MONITOR_STALL_MS + 120_000);
+      expect(again).toMatchObject({ nudged: [], told: [] });
+      expect(await nudges(storage, worker)).toHaveLength(1);
+      expect(await reports(storage)).toEqual([]);
+
+      // Far longer than a turn takes: a person hears of it, once, in one sentence.
+      const late = await look(harness, workItems, graph, NOW + MONITOR_REPORT_MS + 60_000);
+      expect(late.told).toHaveLength(1);
+      expect(await reports(storage)).toHaveLength(1);
+      const later = await look(harness, workItems, graph, NOW + MONITOR_REPORT_MS + 120_000);
+      expect(later.told).toEqual([]);
+      expect(await reports(storage)).toHaveLength(1);
+
+      gate.resolve();
+      await settle(harness);
+      expect((await item(harness))!.status).toBe("done");
+      // The nudge reached the worker as the turn it held ended, and the work went on from there.
+      expect((await said(harness, worker)).some((text) => text.includes("] Nothing new for"))).toBe(
+        true,
+      );
+      expect(await said(harness, ROOT_CONVERSATION_ID)).toContain(
+        '[work item #7 "Typo in README"] may be stuck: nothing new for 61 minutes, so it may need a look.',
+      );
+    } finally {
+      gate.resolve();
+      await graph.stop();
+      await harness.close(context);
+    }
+  });
+
+  it("starts the run of a request nobody picked up again, and lets it finish", async () => {
+    const w = world();
+    const { harness, storage, dispatch, workItems } = await open(
+      fixer,
+      w,
+      new MemoryStorage(),
+      () => NOW,
+    );
+    const graph = await watching(harness);
+    try {
+      // A request the session only recorded: no run task exists, so nothing would ever take it.
+      expect(await dispatch(trigger(), config("dryRun: true"))).toBe("dry-run");
+      await deadRun(harness);
+
+      const revived = await look(harness, workItems, graph, NOW);
+      expect(revived.revived).toEqual(["7"]);
+      expect(await reports(storage)).toEqual([]);
+
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({
+        status: "done",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+      });
+      expect(w.github.pulls.size).toBe(1);
+    } finally {
+      await graph.stop();
+      await harness.close(context);
+    }
+  });
+
+  it("waits for a person, once, when the runs it started keep dying", async () => {
+    const w = world();
+    const { harness, storage, dispatch, workItems } = await open(
+      fixer,
+      w,
+      new MemoryStorage(),
+      () => NOW,
+    );
+    const graph = await watching(harness);
+    try {
+      await dispatch(trigger(), config("dryRun: true"));
+      // Every restart the session allows is spent already: nothing it does moves the item.
+      await deadRun(harness, MONITOR_MAX_REVIVALS);
+
+      const stopped = await look(harness, workItems, graph, NOW);
+      expect(stopped.stalled).toEqual(["7"]);
+      expect(stopped.revived).toEqual([]);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        held: true,
+        error: `its run died ${MONITOR_MAX_REVIVALS + 1} times without finishing`,
+      });
+      // The request it held is not lost: it waits at the head of the item's queue.
+      expect((await item(harness))!.pending).toHaveLength(1);
+      expect(await reports(storage)).toHaveLength(1);
+      expect(await said(harness, ROOT_CONVERSATION_ID)).toContain(
+        `[work item #7 "Typo in README"] stopped: its run died ${MONITOR_MAX_REVIVALS + 1} times without finishing, so it waits for you.`,
+      );
+
+      const again = await look(harness, workItems, graph, NOW + 60 * 60_000);
+      expect(again).toMatchObject({ stalled: [], revived: [], told: [] });
+      expect(await reports(storage)).toHaveLength(1);
+    } finally {
+      await graph.stop();
+      await harness.close(context);
+    }
+  });
+
+  it("reports a subagent that nothing runs any more, once", async () => {
+    const w = world();
+    const { harness, storage, workItems } = await open(fixer, w, new MemoryStorage(), () => NOW);
+    const graph = await watching(harness);
+    try {
+      await harness.root(context);
+      // A subagent recorded as running whose run task is gone will never report to the main agent.
+      await harness.commit(async (tx) => {
+        const agents = (await tx.doc(Subagents, ROOT_CONVERSATION_ID)).agents;
+        agents.s1 = {
+          id: "s1",
+          label: "Survey the docs",
+          task: "Survey the docs",
+          conversationId: 9 as ConversationId,
+          sandboxId: "box",
+          reports: [],
+          spawnedBy: 1 as TaskId,
+          lastProgressAt: NOW - 30 * 60_000,
+          state: "running",
+        };
+      }, context);
+
+      const first = await look(harness, workItems, graph, NOW);
+      expect(first.told).toHaveLength(1);
+      const second = await look(harness, workItems, graph, NOW + 60_000);
+      expect(second.told).toEqual([]);
+      expect(await reports(storage)).toHaveLength(1);
+      expect(
+        (await said(harness, ROOT_CONVERSATION_ID)).filter((text) =>
+          text.startsWith("[subagent s1 · Survey the docs]"),
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await graph.stop();
       await harness.close(context);
     }
   });

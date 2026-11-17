@@ -36,6 +36,15 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   `work_item_drop` stops an item and closes its pull request with the reason. Requests made in the chat are
   answered in the chat: nothing is written on an issue. The agent asks a person's GitHub login once, to name them on
   the pull request.
+- **The session watches its own work.** Every five minutes, while anything is alive, the session looks at what it
+  runs — queued and running work items with their pending requests, the worker of each, subagents, a scheduled
+  instruction waiting for its time — and acts quietly: a request nobody picked up or a run that died is started again,
+  twice, and the item then waits for a person who is told once; a worker whose turn has shown nothing new for twenty
+  minutes is asked where it stands, once per unchanged piece of work; a subagent nothing runs any more is reported
+  once. Every judgement comes from state the session already stores — the work item, the live tasks, the timestamp a
+  run writes as it moves — so a restart changes nothing and a repeated look costs nothing, and a healthy session is
+  never mentioned. It is a default, not a setting, and an idle session keeps no look at all: a team that wants none
+  removes the call in `#lookAround` of [`src/session.ts`](src/session.ts); nothing else depends on it.
 - **Draft until proven.** A pull request opens as a draft. The work item then waits for the checks of its head
   commit, asleep between looks: green marks it ready for review and only then tells the person; red sends the
   failure back to the worker. A repository with no checks is ready after 90 seconds without one.
@@ -115,6 +124,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
+- [`src/monitor.ts`](src/monitor.ts): the session's regular look at its own work: what counts as stalled, what it does about it, and when it looks next.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
