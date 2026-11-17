@@ -54,6 +54,7 @@ import {
   type ClientCommand,
   type ConversationSummary,
   type ServerEvent,
+  TASK_KIND,
 } from "./protocol.ts";
 import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import { searchConversations } from "./search.ts";
@@ -253,8 +254,17 @@ export class Session extends DurableObject<Env> {
       {
         ...agent.options,
         // `kind` says what happened, e.g. `task_faulted` or `task_interrupted`, with the task and extension.
-        onReport: ({ error, ...report }) =>
-          reportError("Harness reported a failure", error, report),
+        onReport: ({ error, ...report }) => {
+          reportError("Harness reported a failure", error, report);
+          // A faulted run leaves its work item running with nothing to run it: the item gets a new run.
+          if (report.kind === "task_faulted" && report.task?.kind === TASK_KIND.workItemRun) {
+            void this.#harness
+              .commit((tx) => agent.workItems.restartStalledRuns(tx), BACKGROUND_CONTEXT)
+              .catch((failure: unknown) =>
+                reportError("Restarting a faulted work item run failed", failure),
+              );
+          }
+        },
         // Called after open and whenever the next wake changes. With `onWake`, the Harness keeps no timer for
         // sleeps: the alarm calls `resume()`. A failed alarm write resets the object; it arms again on restart.
         onWake: (wake) => void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed")),
@@ -289,6 +299,8 @@ export class Session extends DurableObject<Env> {
         agent.mainTools.every((name) => tools.includes(name));
       if (!current) await agent.configureMain(tx);
     }, BACKGROUND_CONTEXT);
+    // A work item whose run a lost instance's harness faulted is still running with nothing to run it.
+    await harness.commit((tx) => agent.workItems.restartStalledRuns(tx), BACKGROUND_CONTEXT);
 
     // A storage error closes the harness. Reset the object so the next event reopens it.
     void harness.closed.then((end) => {
