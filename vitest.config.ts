@@ -2,8 +2,6 @@ import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
-  // src/index.ts re-exports Nimbus's classes for the deployed Worker; tests run without them (see the stand-in below).
-  resolve: { alias: { "@nimbus-sh/sdk/entrypoints": "./test/nimbus-entrypoints.ts" } },
   // Workerd cannot read Vitest 5's host-filesystem module cache.
   // The first request of a file loads the whole Worker module graph, which takes several seconds untransformed.
   test: {
@@ -42,22 +40,28 @@ export default defineConfig({
           ACCESS_TEAM_DOMAIN: "",
           ACCESS_AUD: "",
         },
-        // Tests give subagents an in-memory sandbox; nothing reaches Nimbus. Its Durable Object is a stand-in that
-        // refuses every call, so a sandbox a test leaves behind fails at once instead of booting a real one.
+        // Tests give subagents an in-memory sandbox; nothing reaches the sandbox Worker. Its Durable Objects are
+        // stand-ins that refuse every call, so a sandbox a test leaves behind fails at once instead of booting a real one.
         durableObjects: {
           NIMBUS_SESSION: { className: "NimbusSession", scriptName: "nimbus-unavailable" },
+          LINUX_SANDBOX: { className: "LinuxSandbox", scriptName: "nimbus-unavailable" },
         },
         workers: [
           {
             name: "nimbus-unavailable",
             modules: true,
             compatibilityDate: "2026-09-23",
-            durableObjects: { NIMBUS_SESSION: "NimbusSession" },
+            durableObjects: { NIMBUS_SESSION: "NimbusSession", LINUX_SANDBOX: "LinuxSandbox" },
             script: `
               import { DurableObject } from "cloudflare:workers";
               export class NimbusSession extends DurableObject {
                 fetch() {
                   return new Response("Nimbus is not available in tests", { status: 503 });
+                }
+              }
+              export class LinuxSandbox extends DurableObject {
+                fetch() {
+                  return new Response("The Linux sandbox is not available in tests", { status: 503 });
                 }
               }
               export default { fetch: () => new Response(null, { status: 404 }) };

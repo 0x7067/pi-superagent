@@ -1,0 +1,118 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // The sandboxes the agent's workers run in, in a Worker of their own: the Nimbus sandbox (NimbusSession) and the
+  // Linux sandbox (LinuxSandbox). The agent (wrangler.jsonc) binds both by `script_name`. A deploy of the agent takes
+  // effect in its session at once, and leaves these objects, with the builds and pushes they run, alone; this Worker
+  // is deployed only when its own code changes (`pnpm sandboxes:deploy`).
+  "name": "pi-superagent-sandboxes",
+  "main": "src/sandboxes.ts",
+  "compatibility_date": "2026-09-23",
+  // @cloudflare/computer, behind the Linux sandbox, needs Node's built-ins. Nimbus refuses to start unless the Worker
+  // can see a client leave a response it is serving.
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  // Nimbus runs a sandbox's shell commands inside this Worker's Durable Objects; the 30 s default kills long ones.
+  "limits": { "cpu_ms": 300000, "subrequests": 10000000 },
+  // Spawns the isolates in which Nimbus runs node, npm, vite and its other tools.
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "containers": [
+    {
+      // The Linux sandbox: each LinuxSandbox object starts its own container from this image. A container application
+      // belongs to its class's namespace and moved here with it, under the name the agent Worker gave it.
+      "name": "pi-superagent-linuxsandbox",
+      "class_name": "LinuxSandbox",
+      "scheduling_policy": "durable_object",
+      "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
+    },
+  ],
+  "durable_objects": {
+    // Nimbus finds its own namespace by this binding, and the Linux sandbox's container its workspace by that one.
+    "bindings": [
+      { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
+      { "name": "NIMBUS_SESSION", "class_name": "NimbusSession" },
+    ],
+    // A deploy leaves a sandbox that is working on its old code until it goes idle, for up to an hour, so it does not
+    // cut off a build or a push in flight. Work a reset cuts off anyway starts over by itself.
+    "code_update_strategy": { "mode": "deferred", "max_delay": 3600 },
+  },
+  // Nimbus's caches, shared by every instance in the account: npm tarballs and packuments, and the Python, Ruby and
+  // clang runtimes that NIMBUS_RUNTIME_CATALOG_SHA256 pins (`pnpm nimbus:runtimes` refreshes them).
+  "r2_buckets": [
+    { "binding": "NPM_TARBALL_CACHE", "bucket_name": "nimbus-npm-cache" },
+    { "binding": "NPM_PACKUMENT_CACHE", "bucket_name": "nimbus-npm-packument-cache" },
+    { "binding": "NIMBUS_RUNTIME_CACHE", "bucket_name": "nimbus-runtime-cache-public" },
+  ],
+  "vars": {
+    // The repository whose git requests the Linux sandbox signs with GITHUB_TOKEN (a secret of this Worker too).
+    "GITHUB_REPO": "0x7067/pi-superagent",
+    "NIMBUS_RUNTIME_CATALOG_SHA256": "ff55c69911e82fcd3f527848bf8e0bd4a3939887ad03c500b2af4db3137b818a",
+  },
+  // These namespaces moved from the agent Worker with their existing sandbox storage.
+  "exports": {
+    "LinuxSandbox": {
+      "type": "durable-object",
+      "storage": "sqlite",
+    },
+    // Re-exported from @nimbus-sh/sdk/entrypoints in src/sandboxes.ts.
+    "NimbusSession": {
+      "type": "durable-object",
+      "storage": "sqlite",
+    },
+  },
+  "assets": {
+    // Nimbus loads its runtimes and tools from the assets under /_assets (vite.sandboxes.config.ts copies them in).
+    "binding": "ASSETS",
+  },
+  "observability": { "enabled": true },
+  // The sandboxes of the verification copy (pnpm dev, pnpm run deploy:verify), bound by pi-superagent-verify.
+  "env": {
+    "verify": {
+      "name": "pi-superagent-sandboxes-verify",
+      "containers": [
+        {
+          "name": "pi-superagent-linuxsandbox-verify",
+          "class_name": "LinuxSandbox",
+          "scheduling_policy": "durable_object",
+          "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
+        },
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
+          { "name": "NIMBUS_SESSION", "class_name": "NimbusSession" },
+        ],
+        "code_update_strategy": { "mode": "deferred", "max_delay": 3600 },
+      },
+      "worker_loaders": [{ "binding": "LOADER" }],
+      // The shared caches, remotely when local: Nimbus installs Python, Ruby and clang from the runtime cache, which an
+      // empty local bucket does not have.
+      "r2_buckets": [
+        { "binding": "NPM_TARBALL_CACHE", "bucket_name": "nimbus-npm-cache", "remote": true },
+        {
+          "binding": "NPM_PACKUMENT_CACHE",
+          "bucket_name": "nimbus-npm-packument-cache",
+          "remote": true,
+        },
+        {
+          "binding": "NIMBUS_RUNTIME_CACHE",
+          "bucket_name": "nimbus-runtime-cache-public",
+          "remote": true,
+        },
+      ],
+      "vars": {
+        "GITHUB_REPO": "0x7067/pi-superagent-local",
+        "NIMBUS_RUNTIME_CATALOG_SHA256": "ff55c69911e82fcd3f527848bf8e0bd4a3939887ad03c500b2af4db3137b818a",
+      },
+      "exports": {
+        "LinuxSandbox": {
+          "type": "durable-object",
+          "storage": "sqlite",
+        },
+        "NimbusSession": {
+          "type": "durable-object",
+          "storage": "sqlite",
+        },
+      },
+      "observability": { "enabled": true },
+    },
+  },
+}

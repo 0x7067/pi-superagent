@@ -1,12 +1,13 @@
-// Points the built deploy config at a sandbox image in Cloudflare's registry, building and pushing it only when
-// sandbox/ changed. Run after `vite build`, before `wrangler deploy`.
+// Points the built deploy config of the sandbox Worker at a sandbox image in Cloudflare's registry, building and
+// pushing it only when sandbox/ changed. Run after `vite build -c vite.sandboxes.config.ts`, before its deploy
+// (scripts/deploy-sandboxes.mjs --pin does both).
 //   node scripts/pin-sandbox-image.mjs           push the image when it is missing, then pin it
 //   node scripts/pin-sandbox-image.mjs --check   print whether the image is in the registry (true or false)
 //   node scripts/pin-sandbox-image.mjs --push    push the image when it is missing, and pin nothing
 //
 // The image is tagged with the git tree hash of sandbox/, so the same directory always maps to the same tag: a deploy
-// that leaves sandbox/ alone reuses the pushed image instead of rebuilding and re-pushing several gigabytes. wrangler.jsonc
-// keeps the Dockerfile, which `pnpm dev` and hand deploys build as before.
+// that leaves sandbox/ alone reuses the pushed image instead of rebuilding and re-pushing several gigabytes.
+// wrangler.sandboxes.jsonc keeps the Dockerfile, which `pnpm dev` and hand deploys build as before.
 //
 // Needs CLOUDFLARE_ACCOUNT_ID and Cloudflare credentials; Docker only to build the image, so the deploy workflow builds
 // on a machine with Docker and deploys anywhere.
