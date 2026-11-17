@@ -45,7 +45,7 @@ test "a sleeping task's wake time is told in the viewer's zone"
   request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
   reload
   clock settle
-  clock until state live.work.length == 5 within 15000
+  clock until state live.work.length == 6 within 15000
   back
   clock settle
   tap "tab-activity"

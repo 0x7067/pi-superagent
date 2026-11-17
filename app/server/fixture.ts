@@ -45,8 +45,8 @@
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 //   GET /test/forked/<conversationId>/<entryId>       200 only when the last conversation.fork names them; a fork answers
 //                                                     with conversation 3, as a new conversation does.
-// Activity: s-activity holds nine live tasks in session.snapshot (a work item's run and a subagent's tagged with the
-// conversation they work for, a stuck one, plumbing), the three work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
+// Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
+// conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
@@ -494,7 +494,14 @@ const conversationsOf = (id: string): { id: number; owner?: { conversationId: nu
         : id === "s-quiet" || id === "s-people"
           ? [{ id: 1 }, { id: 2 }]
           : id === "s-activity"
-            ? [{ id: 1 }, { id: 5 }, { id: 6, owner: { conversationId: 1 } }, { id: 7 }, { id: 8 }]
+            ? [
+                { id: 1 },
+                { id: 5 },
+                { id: 6, owner: { conversationId: 1 } },
+                { id: 7 },
+                { id: 8 },
+                { id: 9 },
+              ]
             : [{ id: 1 }];
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
@@ -669,9 +676,10 @@ const task = (id: number, kind: string, conversationId: number, fields: object):
   ...fields,
 });
 /**
- * Nine live tasks, as the server sends them: the run of a work item and a subagent's run are filed under the main
+ * Eleven live tasks, as the server sends them: the run of a work item and a subagent's run are filed under the main
  * conversation and tagged with the one they work for (`subject`). Main chat thinks; #21 runs a tool in its worker; a
- * subagent (6) thinks; #19 sleeps between looks at its checks; #17's run was started by a newer version, so it is stuck.
+ * subagent (6) thinks; #19 sleeps between looks at its checks; #23's model sleeps before trying again; #17's run was
+ * started by a newer version, so it is stuck.
  * The anchor and the scheduled delivery are plumbing.
  */
 const activityGraph = (): unknown => ({
@@ -701,6 +709,11 @@ const activityGraph = (): unknown => ({
         subject: 8,
         blocked: "task_too_old",
         state: { status: "pending", phase: "run" },
+      }),
+      // #23's worker: its run awaits the worker's turn, and the model sleeps before trying a failed request again.
+      task(10, "app.work-item-run", 1, { subject: 9, state: { status: "running", phase: "run" } }),
+      task(11, "pi.generation", 9, {
+        state: { status: "sleeping", phase: "retry", until: 1_700_003_900_000 },
       }),
       task(9, "app.deliver-scheduled-instruction", 1, {
         state: { status: "sleeping", phase: "mark", until: 1_700_090_000_000 },
@@ -732,6 +745,14 @@ const activityItems = (): unknown[] => [
     conversationId: 8,
     issue: 17,
     title: "Rate limit",
+    repo: "acme/web",
+    status: "running",
+  },
+  {
+    id: "23",
+    conversationId: 9,
+    issue: 23,
+    title: "Bump the dependencies",
     repo: "acme/web",
     status: "running",
   },
