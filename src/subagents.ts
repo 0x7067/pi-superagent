@@ -589,7 +589,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
     parameters: obj({
       task: str({ description: "Complete, self-contained instructions" }),
       label: opt(str({ description: "Short name shown in status" })),
-      model: opt(str({ description: "OpenRouter model id, e.g. z-ai/glm-5.3-flash" })),
+      model: opt(str({ description: "Model id on the worker's provider, e.g. glm-5.3-flash" })),
     }),
     // A rerun finds the subagent this call created.
     replay: "safe",
