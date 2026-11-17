@@ -26,8 +26,6 @@
   ],
   "durable_objects": {
     // Nimbus finds its own namespace by this binding, and the Linux sandbox's container its workspace by that one.
-    // Cloudflare refuses a binding to a class still expecting its transfer: scripts/deploy-sandboxes.mjs leaves them out
-    // of that one deploy.
     "bindings": [
       { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
       { "name": "NIMBUS_SESSION", "class_name": "NimbusSession" },
@@ -48,20 +46,15 @@
     "GITHUB_REPO": "0x7067/pi-superagent",
     "NIMBUS_RUNTIME_CATALOG_SHA256": "ff55c69911e82fcd3f527848bf8e0bd4a3939887ad03c500b2af4db3137b818a",
   },
-  // Taken over from the agent Worker, which ran both classes until the sandboxes had a Worker of their own: a two-phase
-  // transfer keeps every sandbox's storage. This side deploys first; the agent's `transferred` entries complete it.
+  // These namespaces moved from the agent Worker with their existing sandbox storage.
   "exports": {
     "LinuxSandbox": {
       "type": "durable-object",
-      "state": "expecting-transfer",
-      "transfer_from": "pi-superagent",
       "storage": "sqlite",
     },
     // Re-exported from @nimbus-sh/sdk/entrypoints in src/sandboxes.ts.
     "NimbusSession": {
       "type": "durable-object",
-      "state": "expecting-transfer",
-      "transfer_from": "pi-superagent",
       "storage": "sqlite",
     },
   },
@@ -112,14 +105,10 @@
       "exports": {
         "LinuxSandbox": {
           "type": "durable-object",
-          "state": "expecting-transfer",
-          "transfer_from": "pi-superagent-verify",
           "storage": "sqlite",
         },
         "NimbusSession": {
           "type": "durable-object",
-          "state": "expecting-transfer",
-          "transfer_from": "pi-superagent-verify",
           "storage": "sqlite",
         },
       },
