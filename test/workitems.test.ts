@@ -1193,11 +1193,11 @@ describe("GitHub work items", () => {
     endRun = () => {
       endRun = undefined;
       void harness
-        .commit(
-          (tx) => tx.scanTasks({ kind: TASK_KIND.workItemRun, status: "running" }, 1),
-          context,
-        )
-        .then(({ items: [run] }) => harness.abortTask(run!.id, context));
+        .commit((tx) => tx.scanTasks({ kind: TASK_KIND.workItemRun }, 10), context)
+        .then(({ items }) => {
+          const run = items.find(({ state }) => state.status !== "terminal")!;
+          return harness.abortTask(run.id, context);
+        });
     };
     expect(await dispatch(trigger())).toBe("opened");
     await drain(harness);
@@ -1212,6 +1212,31 @@ describe("GitHub work items", () => {
     expect(w.github.visible(7)).toEqual([]);
     return opened;
   }
+
+  it("holds no invocation for a work item's run while its worker works, so a restart cannot cut it off", async () => {
+    const w = world();
+    const seen: string[] = [];
+    let look: (() => void) | undefined;
+    const route: Route = (last) => {
+      if (last.role === "user" && !isReport(last.text)) look?.();
+      return fixer(last);
+    };
+    const { harness, dispatch } = await open(route, w);
+    try {
+      look = () => {
+        look = undefined;
+        void harness
+          .commit((tx) => tx.scanTasks({ kind: TASK_KIND.workItemRun }, 10), context)
+          .then(({ items }) => seen.push(...items.map(({ state }) => state.status)));
+      };
+      expect(await dispatch(trigger())).toBe("opened");
+      await settle(harness);
+      expect(seen).toEqual(["waiting"]);
+      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+    } finally {
+      await harness.close(context);
+    }
+  });
 
   it("starts the request queued behind a run that ended mid-request", async () => {
     const w = world();

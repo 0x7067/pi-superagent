@@ -14,6 +14,7 @@ import {
   LiveDoc,
   ROOT_CONVERSATION_ID,
   section,
+  type SettledSubmissionRecord,
   type SubmissionId,
   type TaskId,
   type ToolRegistration,
@@ -58,6 +59,7 @@ import {
 import { postOnce, type SlackPort } from "./slack/client.ts";
 import { type SlackNote, slackProposalKey, slackProposalTitle } from "./slack/triage.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
+import { settledOrWait } from "./settle.ts";
 
 export type { WorkStatus };
 
@@ -2551,29 +2553,35 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           item.briefed !== true &&
           item.pushedSha === undefined &&
           (item.handled.length === 0 || item.handled[0] === job.commentId);
-        const settled = await (
-          await worker.submit(
-            {
-              type: "input",
-              content: [
-                ...(resumed === undefined ? [] : [resumedLine(item, resumed)]),
-                ...(job.context === undefined || job.context.length === 0
-                  ? []
-                  : [contextBlock(job.context)]),
-                ...(item.crediting === undefined ? [] : [creditPrompt(item, item.crediting)]),
-                first
-                  ? workerPrompt(item, job)
-                  : job.auto === true
-                    ? autoPrompt(item, job)
-                    : followUpPrompt(item, job),
-              ].join("\n\n"),
-              whenBusy: "followUp",
-              // One submission per comment, however often this phase reruns.
-              requestId: `${HOST_REQUEST_PREFIX.workItem}${jobKey(job)}`,
-            },
-            context,
-          )
-        ).wait(context);
+        const submission = await worker.submit(
+          {
+            type: "input",
+            content: [
+              ...(resumed === undefined ? [] : [resumedLine(item, resumed)]),
+              ...(job.context === undefined || job.context.length === 0
+                ? []
+                : [contextBlock(job.context)]),
+              ...(item.crediting === undefined ? [] : [creditPrompt(item, item.crediting)]),
+              first
+                ? workerPrompt(item, job)
+                : job.auto === true
+                  ? autoPrompt(item, job)
+                  : followUpPrompt(item, job),
+            ].join("\n\n"),
+            whenBusy: "followUp",
+            // One submission per comment, however often this phase reruns.
+            requestId: `${HOST_REQUEST_PREFIX.workItem}${jobKey(job)}`,
+          },
+          context,
+        );
+        const settled = await settledOrWait(
+          runtime,
+          item.conversationId,
+          submission,
+          task.state.checkpoint,
+          context,
+        );
+        if (settled === undefined) return;
         // Whether the turn's credit rewrite reached GitHub, read now that the turn is over.
         let rewritten: string | undefined;
         if (item.crediting !== undefined) {
@@ -2926,21 +2934,27 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const worker =
           item === undefined ? undefined : await runtime.conversation(item.conversationId, context);
         if (item === undefined) return runtime.commit(() => done, context);
-        const settled =
-          number === undefined || worker === undefined
-            ? undefined
-            : await (
-                await worker.submit(
-                  {
-                    type: "input",
-                    content: evidencePrompt(item, number),
-                    whenBusy: "followUp",
-                    // One evidence turn per pushed commit, however often this phase reruns.
-                    requestId: `${HOST_REQUEST_PREFIX.workItemEvidence}${itemKey(item)}:${head}`,
-                  },
-                  context,
-                )
-              ).wait(context);
+        let settled: SettledSubmissionRecord | undefined;
+        if (number !== undefined && worker !== undefined) {
+          const submission = await worker.submit(
+            {
+              type: "input",
+              content: evidencePrompt(item, number),
+              whenBusy: "followUp",
+              // One evidence turn per pushed commit, however often this phase reruns.
+              requestId: `${HOST_REQUEST_PREFIX.workItemEvidence}${itemKey(item)}:${head}`,
+            },
+            context,
+          );
+          settled = await settledOrWait(
+            runtime,
+            item.conversationId,
+            submission,
+            task.state.checkpoint,
+            context,
+          );
+          if (settled === undefined) return;
+        }
         await runtime.commit(async (tx) => {
           let missing: string | undefined;
           if (settled === undefined) {
@@ -3557,20 +3571,26 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 requestId: `${HOST_REQUEST_PREFIX.triage}${input.issue}`,
               };
         const triage = await runtime.conversation(conversationId, context);
-        const settled =
-          triage === undefined
-            ? undefined
-            : await (
-                await triage.submit(
-                  {
-                    type: "input",
-                    content: asked.content,
-                    whenBusy: "followUp",
-                    requestId: asked.requestId,
-                  },
-                  context,
-                )
-              ).wait(context);
+        let settled: SettledSubmissionRecord | undefined;
+        if (triage !== undefined) {
+          const submission = await triage.submit(
+            {
+              type: "input",
+              content: asked.content,
+              whenBusy: "followUp",
+              requestId: asked.requestId,
+            },
+            context,
+          );
+          settled = await settledOrWait(
+            runtime,
+            conversationId,
+            submission,
+            task.state.checkpoint,
+            context,
+          );
+          if (settled === undefined) return;
+        }
         // An issue closed while it was assessed asks for nothing any more: its close found no work item to end.
         const gone =
           !("channel" in input) &&
