@@ -39,7 +39,14 @@ describe("the Activity tab's pieces of work", () => {
       ),
     );
     expect(activity.units).toEqual([
-      { conversationId: 5, role: "work", section: "working", doing: "Running a tool", wakeAt: 0 },
+      {
+        conversationId: 5,
+        role: "work",
+        label: "",
+        section: "working",
+        doing: "Running a tool",
+        wakeAt: 0,
+      },
     ]);
   });
 
@@ -56,6 +63,7 @@ describe("the Activity tab's pieces of work", () => {
       {
         conversationId: 5,
         role: "work",
+        label: "",
         section: "waiting",
         doing: "Waiting for checks",
         wakeAt: 1_700_000_000_000,
@@ -128,6 +136,7 @@ describe("the Activity tab's pieces of work", () => {
       graph(
         task(1, TASK_KIND.subagentRun, ROOT, {
           subject: 6,
+          label: "writer",
           state: { status: "waiting", phase: "report", on: [4], policy: "allSettled" },
         }),
         task(4, "pi.generation", 6, { state: { status: "pending", phase: "queued" } }),
@@ -139,6 +148,7 @@ describe("the Activity tab's pieces of work", () => {
       {
         conversationId: ROOT,
         role: "chat",
+        label: "",
         section: "working",
         doing: "Compacting the conversation",
         wakeAt: 0,
@@ -146,6 +156,7 @@ describe("the Activity tab's pieces of work", () => {
       {
         conversationId: 3,
         role: "triage",
+        label: "",
         section: "working",
         doing: "Reading the request",
         wakeAt: 0,
@@ -153,6 +164,7 @@ describe("the Activity tab's pieces of work", () => {
       {
         conversationId: 6,
         role: "subagent",
+        label: "writer",
         section: "waiting",
         doing: "Waiting for its steps",
         wakeAt: 0,

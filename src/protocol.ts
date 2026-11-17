@@ -32,7 +32,11 @@ export const TASK_KIND = {
  * One live task, with the conversation it works for when the server knows it: the work item's for the task that runs
  * one, the subagent's for a subagent's. The engine files those tasks under the conversation that started them.
  */
-export type ActivityTask = TaskGraphNode & { readonly subject?: number };
+export type ActivityTask = TaskGraphNode & {
+  readonly subject?: number;
+  /** The name of the work it serves when its conversation has no other: a subagent's label. */
+  readonly label?: string;
+};
 
 /** Every live task of the session, keyed by its decimal id, as the Activity tab reads them. */
 export interface ActivityGraph {
@@ -508,6 +512,9 @@ const parseActivityGraph = (value: unknown): ActivityGraph => {
     const owner = optionalId(candidate.owner, "activity.task.owner");
     const blocked = optionalBlockedReason(candidate.blocked);
     const subject = optionalId(candidate.subject, "activity.task.subject");
+    if (candidate.label !== undefined && typeof candidate.label !== "string") {
+      throw new Error("Activity task label is invalid");
+    }
     tasks[key] = {
       id: id as TaskGraphNode["id"],
       kind: candidate.kind,
@@ -524,6 +531,7 @@ const parseActivityGraph = (value: unknown): ActivityGraph => {
         requireId(conversationId, "activity.task.conversations"),
       ) as unknown as TaskGraphNode["conversations"],
       ...(subject === undefined ? {} : { subject }),
+      ...(candidate.label === undefined ? {} : { label: candidate.label }),
     };
   }
   return { tasks };

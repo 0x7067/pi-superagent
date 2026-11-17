@@ -793,7 +793,9 @@ const workOf = (
         : unit.role === "triage"
           ? "Triage"
           : unit.role === "subagent"
-            ? "Subagent"
+            ? unit.label === ""
+              ? "Subagent"
+              : `Subagent: ${unit.label}`
             : summary === undefined
               ? `Conversation ${unit.conversationId}`
               : chatTitle(summary);

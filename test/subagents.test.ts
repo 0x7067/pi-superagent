@@ -363,6 +363,7 @@ describe("background subagents", () => {
       const run = Object.values(tagged.tasks).find(({ kind }) => kind === TASK_KIND.subagentRun)!;
       expect(run.conversationId).toBe(main.id);
       expect(run.subject).toBe((await agents(harness, main)).sa1!.conversationId);
+      expect(run.label).toBe("job");
       await ask(main, "Cancel it");
       await drain(harness);
     } finally {
