@@ -2714,9 +2714,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         if (item === undefined || worker === undefined) return runtime.commit(() => done, context);
         // Items opened before `briefed` existed are briefed by the comment that opened them.
         const first =
-          item.briefed !== true &&
-          item.pushedSha === undefined &&
-          (item.handled.length === 0 || item.handled[0] === job.commentId);
+          item.briefed === false ||
+          (item.briefed === undefined &&
+            item.pushedSha === undefined &&
+            (item.handled.length === 0 || item.handled[0] === job.commentId));
         const submission = await worker.submit(
           {
             type: "input",
@@ -4215,6 +4216,7 @@ async function openItem(
     ...(placement.merge === "auto" ? { merge: "auto" as const } : {}),
     status: "queued",
     prepared: false,
+    briefed: false,
     // A reopened issue keeps the comments its closed work item took.
     handled: [...(existing?.handled ?? [])],
     // And the count of its questions, so a new question's marker never matches one an earlier item posted.
