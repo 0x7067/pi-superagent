@@ -124,7 +124,8 @@ export function createSessionTitleExtension(port: SessionTitlePort): SessionTitl
         await runtime.commit(() => done, context);
       },
     },
-    abort: (_task, runtime, context) => runtime.commit(() => done, context),
+    abort: (_task, runtime, context) =>
+      runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
   });
 
   /** Whether this session already handed its naming to the task: a second request starts no other. */
