@@ -419,6 +419,36 @@ failed, so automatic feedback waits for a person), its `holds` (each person who 
 and when its pull request is `prReady` (the worker finished and the pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions
 waiting to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
 
+### A message with an image
+
+A person can attach an image to a message in the app: the platform's picker from the composer (the photo library on
+a phone, a file dialog on the web), a small preview with the control that takes it off, and then a `prompt.submit`
+that carries it. The command keeps its `content` (the words, bounded at 100,000 characters as before) and adds
+`images`: up to four `{type, data}` parts, `data` the image's bytes in base64. An image alone is a message:
+`content` may be empty then, and the text part the model receives is the speaker's name.
+
+The protocol takes three types, PNG, JPEG and WebP — what every provider accepts inline and what the app's picker
+offers. A message may carry 256 KB per image and 512 KB in all; the app downscales a larger picture to 1280 pixels
+on its longer side and re-encodes a type no provider takes (a phone's HEIC), and a file it cannot make fit is
+refused in the composer in plain words ("An image can be at most 256 KB."). The Worker checks the same bounds at
+`parseClientCommand` and refuses with the same sentence, so another client meets the same limit. `MAX_CLIENT_FRAME_CHARACTERS`
+grows by what the images take in base64, so the frame that carries a full message is still refused past its bound.
+
+The limits exist because an image is not stored on a file host: it is a part of the conversation's own entry, in
+the Durable Object's SQLite row, and travels in one WebSocket frame. 512 KB in base64 is about 700 KB — well under
+the storage's row limit with the longest text a message may hold — and keeps one frame small enough to send and
+write in a moment. There is no R2 bucket, no new Durable Object and no `wrangler.jsonc` change: the image lives
+where `EntryRecord.model` already keeps a person's message, as pi-ai's image content part.
+
+So it survives eviction and reload like the text does: `conversation.view`, a page of `conversation.entries` and a
+gap filled after a reconnect all carry it, and the app draws it from the entry it paged in. Its own address is one
+the app makes when it draws (`data:`), not a URL the Worker serves, so nothing bypasses the sign-in: an image is
+visible to whoever can open that conversation today, and a shared link to the work item opens the app, which still
+asks Cloudflare Access or a device token for the transcript an image is drawn from.
+
+The camera is not one of the app's pickers: Exact refuses `capture` on a file input, and taking a photo is a native
+camera module of its own, which this change does not add. The photo library and the file dialog are.
+
 ## Slack
 
 Slack is a second source of requests. Mentioning the bot in a channel starts a work item, or continues the one

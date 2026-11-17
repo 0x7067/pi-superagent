@@ -65,6 +65,29 @@ shape Diagnostic
   severity: string
   message: string
 
+// An image a message carries, as its entry stored it: its type and its bytes in base64, which the platform draws as a
+// data: URL.
+shape Photo
+  type: string
+  data: string
+
+// An image attached to the message being written, as the app kept it: the app:/ file the composer previews and the
+// message reads, its type, the name the person picked it under, and its bytes.
+shape Shot
+  path: string
+  type: string
+  name: string
+  bytes: number
+
+// What the app made of a picked file: the file to preview and send, or the words of its refusal.
+shape Prepared
+  ok: bool
+  error: string
+  path: string
+  type: string
+  name: string
+  bytes: number
+
 // An input submitted during a running turn, waiting to be placed after it: the conversation's own submissions, keyed by
 // their submission id, then a work item's requests its worker has not picked up yet, keyed w1, w2 and so on.
 // author is who asked ("" when nobody did, such as a pull request's failed checks) and mine says it is this client's.
@@ -73,11 +96,12 @@ shape Queued
   author: string
   mine: bool
   paragraphs: string[]
+  photos: Photo[]
 
 // One entry of the transcript. at is when it was made, in epoch milliseconds, and timeIso as text, 0 and "" for an entry made
 // without a message; the view tells it, so the platform formats it in the viewer's zone. label is its title ("" for a tool result shown alone, which has no message of its own),
-// detail is "Tool request" for an assistant entry that only calls tools, paragraphs is text split on blank lines, and
-// tools are its tool calls with their results (a message handed to a worker is a line of relays instead). toolsLabel is
+// detail is "Tool request" for an assistant entry that only calls tools, paragraphs is text split on blank lines, photos
+// are the images the message carries, and tools are its tool calls with their results (a message handed to a worker is a line of relays instead). toolsLabel is
 // the folded line's words. author is who a person's message names ("" when it names none) and mine says it
 // is this client's. gapBefore is the `after` of the gap of missing entries right before this message, or 0 when none lies there.
 shape Message
@@ -87,6 +111,7 @@ shape Message
   detail: string
   text: string
   paragraphs: string[]
+  photos: Photo[]
   author: string
   mine: bool
   tools: Execution[]
@@ -257,6 +282,11 @@ component App
   state nameError = ""
   state message = ""
   state sending = ""
+  // The images attached to the message being written, and why the last pick was refused ("" when it was not).
+  state shots: Shot[] = []
+  state shotError = ""
+  // A prompt that carries no image, such as a proposal's start, which the agent sends for the person.
+  state noShots: Shot[] = []
   state attempt = 0
   state waited = 0
   // The session opens once the app has started, with the conversation the location named.
@@ -297,6 +327,7 @@ component App
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
   mutation submitted as shape Ack then afterSubmit
+  mutation prepared as shape Prepared then afterPrepared
   mutation typed as shape Ack queue
   mutation reported as shape Ack queue
   mutation opened as shape Ack then afterOpened
@@ -379,7 +410,8 @@ component App
   derive boxH = isGone ? 0 : (isPassed ? 52 : (wide ? 84 : 116))
   derive endKey = `${live.active} ${top(nav).id}`
   derive atEnd = endedFor == endKey or top(nav).name != "chat"
-  derive sendable = canSend and message.trim() != "" and not pending(submitted)
+  // A message is sendable with words, with images, or with both.
+  derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
 
   // The app starts once, and the location it named is the conversation to open.
   task opening mount
@@ -566,16 +598,45 @@ component App
           typingOn = true
           typingIn = live.active
   action post
-    if canSend and message.trim() != "" and not pending(submitted)
+    if canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
       if typingOn
         send typed = setTyping(openId, typingIn, false)
         typingOn = false
       sending = message
-      send submitted = submitPrompt(openId, live.active, message.trim())
+      send submitted = submitPrompt(openId, live.active, message.trim(), shots)
   action afterSubmit
     if match submitted { case some(r) => r.ok, case none => false }
       if message == sending
         message = ""
+        shots = []
+        shotError = ""
+  // The platform's picker for an image: the photo library on a phone, a file dialog on the web.
+  action attachImage
+    showPicker("attach")
+  // A picked image is prepared before it is shown: the app reads it, shrinks it to what a message may carry, and says in
+  // plain words when it cannot.
+  action picked(files: Picked[])
+    match files.at(0)
+      case some(f)
+        shotError = ""
+        send prepared = prepareShot(f.path, f.type, f.name, shots.length)
+      case none
+        shotError = ""
+  action attachCancelled
+    shotError = ""
+  action afterPrepared
+    match prepared
+      case some(r)
+        if r.ok
+          shots = shots.concat([Shot(path=r.path, type=r.type, name=r.name, bytes=r.bytes)])
+          shotError = ""
+        else
+          shotError = r.error
+      case none
+        shotError = ""
+  action removeShot(path: string)
+    shots = shots.filter(s => s.path != path)
+    shotError = ""
   action openRouted
     if canSend and routed != `${live.active}`
       if typingOn
@@ -596,12 +657,12 @@ component App
   action composerKey(k: string, e: KeyboardEvent)
     if k == "Enter" and (e.metaKey or e.ctrlKey) and not e.isComposing
       preventDefault()
-      if canSend and message.trim() != "" and not pending(submitted)
+      if canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
         if typingOn
           send typed = setTyping(openId, typingIn, false)
           typingOn = false
         sending = message
-        send submitted = submitPrompt(openId, live.active, message.trim())
+        send submitted = submitPrompt(openId, live.active, message.trim(), shots)
   action toggleNeeds
     needsOpen = not needsOpen
   // A lost connection is tried again now.
@@ -624,7 +685,7 @@ component App
       if live.active != 1
         send opened = openConversation(openId, 1)
       sending = ""
-      send submitted = submitPrompt(openId, 1, prompt)
+      send submitted = submitPrompt(openId, 1, prompt, noShots)
   action putOff(key: string)
     passed = `${passed}${key}|`
   action replyNow
@@ -811,6 +872,9 @@ component App
                                   if not m.mine
                                     text m.author font-size=13 color="text.secondary" padding-left=2 testId=`author-${m.id}`
                                   column press=reveal(m.id) role="button" aria-expanded=(revealed == m.id) gap=6 background-color=(m.mine ? "fill.ink" : "surface.chip") color=(m.mine ? "ink.on-fill" : "text.primary") border-radius=20 padding="8px 14px" max-width="84%" testId=`bubble-${m.id}`
+                                    // An image a person attached is drawn in their message, as a picture rather than a word.
+                                    for ph, k in m.photos key=k
+                                      image `data:${ph.type};base64,${ph.data}` width=260 height=200 border-radius=12 object-fit="cover" aria-label="Attached image" testId=`photo-${m.id}-${k}`
                                     for p, i in m.paragraphs key=i
                                       text p overflow-wrap="break-word" testId=`text-${m.id}-${i}`
                                   if revealed == m.id
@@ -862,6 +926,8 @@ component App
                               if not q.mine and q.author != ""
                                 text q.author font-size=13 color="text.secondary" padding-left=2 testId=`queued-author-${q.key}`
                               column gap=6 background-color=(q.mine ? "fill.ink" : "surface.chip") color=(q.mine ? "ink.on-fill" : "text.primary") border-radius=20 padding="8px 14px" max-width="84%" opacity=0.6 transition="opacity 120ms ease"
+                                for ph, k in q.photos key=k
+                                  image `data:${ph.type};base64,${ph.data}` width=260 height=200 border-radius=12 object-fit="cover" aria-label="Attached image" testId=`queued-photo-${q.key}-${k}`
                                 for p, i in q.paragraphs key=i
                                   text p overflow-wrap="break-word" testId=`queued-text-${q.key}-${i}`
                           // The reply being written has the shape of a committed one: its text alone, or a quiet line until there is text.
@@ -922,9 +988,24 @@ component App
                           column gap=4 padding="12px 12px 12px 16px" testId="composer-bar"
                             if live.typing != ""
                               text live.typing font-size=13 color="text.secondary" testId="typing"
-                            textarea value=message input=editMessage key=composerKey focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=140 maxlength=100000 placeholder="Message the agent" outline="none" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) min-width=0 border-width=0 background-color="transparent" padding="4px 0" testId="composer" id="composer"
-                              ::placeholder
-                                color="text.tertiary"
+                            // What is attached to the message being written: a small preview each, and the one control that takes it away.
+                            if shots.length > 0
+                              row gap=8 align-items="center" flex-wrap="wrap" testId="shots"
+                                for a, i in shots key=a.path
+                                  row gap=6 align-items="center" background-color="surface.well" border-radius=8 padding="4px" testId=`shot-${i}`
+                                    image a.path width=32 height=32 border-radius=6 object-fit="cover" aria-label=a.name testId=`shot-image-${i}`
+                                    button press=removeShot(a.path) disabled=pending(submitted) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(wide ? 28 : 44) min-height=(wide ? 28 : 44) border-radius=999 color="text.secondary" aria-label=`Remove ${a.name}` testId=`shot-remove-${i}`
+                                      Icon(kind="x", size=12)
+                            // A refusal in the person's words: the image they picked is not one the agent can look at.
+                            if shotError != ""
+                              text shotError role="alert" color="signal.fail" font-size=13 testId="attach-error"
+                            row gap=8 align-items="flex-end"
+                              // The platform's picker, behind a plain control of the composer's own: no second surface, and the foot line stays one line.
+                              button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Attach an image" testId="attach"
+                                Icon(kind="photo", size=18)
+                              textarea value=message input=editMessage key=composerKey focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=140 maxlength=100000 placeholder="Message the agent" outline="none" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="4px 0" testId="composer" id="composer"
+                                ::placeholder
+                                  color="text.tertiary"
                             // The foot is one line: a long model name ends in an ellipsis, the thinking level never wraps and Send keeps its place.
                             row gap=6 align-items="center" font-family="Ioskeley Mono" font-size=13 color="text.secondary"
                               row flex=1 min-width=0 gap=6 align-items="center"
@@ -933,6 +1014,8 @@ component App
                                 text live.thinking flex-shrink=0 white-space="nowrap" testId="runtime-thinking"
                               button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "transparent") border-width=1 border-style="solid" border-color=(sendable ? "fill.ink" : "line.strong") color=(sendable ? "ink.on-fill" : "text.primary") transition="background-color 120ms ease, color 120ms ease, border-color 120ms ease" aria-label="Send" testId="send"
                                 Icon(kind="up", size=18)
+                          // The platform's picker for an image, opened by the composer's attach control.
+                          input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"
                 if e.name == "activity"
                   // What cannot go on, what runs, what waits and what is scheduled: one row per piece of work, in plain words.
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="activity-screen"
@@ -1268,6 +1351,8 @@ component Icon
         path d="M3.5 6L8 10.5 12.5 6"
       if kind == "activity"
         path d="M1.5 8.5h2.6l1.8-4.8 3.4 8.8 1.8-4h3.4"
+      if kind == "photo"
+        path d="M2.5 3.5h11v9h-11zM2.5 10.5l3.2-3.2 2.4 2.4 1.6-1.6 3.8 3.8M11 6.2h.01"
       if kind == "x"
         path d="M4 4l8 8M12 4l-8 8"
       if kind == "check"
