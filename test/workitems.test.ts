@@ -124,6 +124,8 @@ class FakeGitHub implements GitHubPort {
   /** Numbers of the pull requests the agent merged itself, in order. */
   readonly agentMerged: number[] = [];
   failNextMerge = false;
+  /** What GitHub does on a merge before the agent hears of it: its webhook says the pull request closed. */
+  afterMerge: (() => Promise<unknown>) | undefined;
   merge = async (number: number) => {
     if (this.failNextMerge) {
       this.failNextMerge = false;
@@ -131,6 +133,7 @@ class FakeGitHub implements GitHubPort {
     }
     this.agentMerged.push(number);
     this.merged.add(number);
+    await this.afterMerge?.();
     return `${number}`.padEnd(40, "a");
   };
   /** What the checks say each time the pull request is read; once used up, they pass. */
@@ -930,6 +933,27 @@ describe("GitHub work items", () => {
       expect((await item(harness, 8))!.mergedSha).toBeUndefined();
       expect(w.github.visible(8)).toEqual([
         "⚠️ I could not merge the PR, so it waits for you: https://github.com/acme/widgets/pull/2\n\n405 Pull Request is not mergeable",
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("answers and closes the issue when its own merge closes the pull request first", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      w.github.afterMerge = () =>
+        closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
+      await dispatch(trigger(), config("merge: auto\n"));
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        mergedSha: "1".padEnd(40, "a"),
+      });
+      expect(w.github.pulls.get("superagent/7")!.body).toContain("\n\nCloses #7.\n\n");
+      expect(w.github.visible(7)).toEqual([
+        "✅ Merged: https://github.com/acme/widgets/pull/1\n\nFixed the typo in README.md; no tests exist.",
       ]);
     } finally {
       await harness.close(context);

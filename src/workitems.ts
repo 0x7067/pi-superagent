@@ -903,7 +903,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               draft: true,
               title: `[superagent] ${item.title}`.slice(0, 120),
               body:
-                `${AUTOMATED_NOTICE}\n\n${requestLine(item, job)}\n\n${summary}\n\n---\n` +
+                `${AUTOMATED_NOTICE}\n\n${requestLine(item, job)}\n\n${summary}\n\n` +
+                // The agent's own merge finishes the issue, so GitHub closes it with the merge.
+                (item.merge === "auto" && item.issue !== undefined
+                  ? `Closes #${item.issue}.\n\n`
+                  : "") +
+                "---\n" +
                 "_Opened by pi-superagent._",
             }));
         } catch (error) {
@@ -1143,6 +1148,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           (reply.job.grant?.allowedBy === "rule" ? jobKey(reply.job) : undefined);
         const thread = reply.job.replyOn ?? item?.issue;
         const silent = reply.job.replyOn !== undefined && reply.status === "done";
+        // The agent's own merge closes the pull request, and that close ends the item before this answer: it is
+        // still owed. Any other close means nobody waits for one.
+        const owed =
+          item !== undefined && (item.status !== "closed" || item.mergedSha !== undefined);
         const slackThread = reply.job.thread;
         if (slackThread !== undefined) {
           const key = reply.job.replyKey ?? jobKey(reply.job);
@@ -1150,7 +1159,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (
             slack !== undefined &&
             item !== undefined &&
-            item.status !== "closed" &&
+            owed &&
             reply.posted !== true &&
             item.slackReplied?.includes(key) !== true
           ) {
@@ -1195,13 +1204,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }
           }
         }
-        if (
-          item !== undefined &&
-          item.status !== "closed" &&
-          thread !== undefined &&
-          commentId !== undefined &&
-          !silent
-        ) {
+        if (owed && thread !== undefined && commentId !== undefined && !silent) {
           try {
             await commentOnce(need().github, thread, marker("result", commentId), reply.message);
           } catch (error) {

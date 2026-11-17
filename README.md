@@ -56,7 +56,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
   starts the rounds over. Feedback after the work item ended with its closed issue gets one reply naming the issue to
   mention. People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request
-  itself once its checks pass and its worker did not call the change unproven. The rule exists so a repository can be
+  itself once its checks pass and its worker did not call the change unproven. Its pull request closes the
+  issue with the merge, and the issue gets the one reply saying so. The rule exists so a repository can be
   kept by the agent alone, as this one is; a merge GitHub refuses waits for a person.
 - **A failed run after its own merge.** When a workflow fails on the base branch at a commit the agent merged (a
   deploy that rolled back, a check that only runs there), the run goes to a new work item with the run's address and
