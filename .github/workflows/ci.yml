@@ -83,12 +83,13 @@ jobs:
           bun-version: 1.4.4
       - run: pnpm install --frozen-lockfile
       # GitHub's hosted image carries these; the self-hosted runner image does not. Exact's setup needs rustup and a
-      # C toolchain.
+      # C toolchain, and the Chromium it downloads needs its system libraries.
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev curl ca-certificates xz-utils unzip
           command -v rustup || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          npx --yes playwright@1.65.1 install-deps chromium
       - id: pin
         run: echo "sha=$(tr -d '[:space:]' < app/EXACT_COMMIT)" >> "$GITHUB_OUTPUT"
       # Exact's setup installs Rust 1.97.0 (pinned by its rust-toolchain.toml), the wasm tools and Chromium into these;
