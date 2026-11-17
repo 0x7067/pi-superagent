@@ -559,7 +559,9 @@ describe("chat application", () => {
     // A refused prompt leaves the session list alone: it neither moves the session up nor names it.
     const listed = async () =>
       (
-        await (await fetchSession(sessionId, "https://example.com/api/sessions")).json<{
+        await (
+          await fetchSession(sessionId, "https://example.com/api/sessions")
+        ).json<{
           sessions: Array<{ activeAt: number; title?: string }>;
         }>()
       ).sessions[0];
