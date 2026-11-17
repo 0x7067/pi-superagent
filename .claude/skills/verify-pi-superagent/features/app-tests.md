@@ -18,5 +18,4 @@ and every test file reports `<n> passed, 0 failed`; `pnpm app:shot` builds for `
 port>"` and does not stop with `the fixture did not answer`. A checkout with the shared port instead stops with
 `test: http://127.0.0.1:4801 already answers (pid …)`.
 
-The picture itself is written only once `pnpm app:shot` settles the agent's frozen clock first (the `clock settle`
-step); before that it stops at `clock until state live.status == "live"` after the fixture answered.
+Whether the picture is written is [app-shot.md](app-shot.md)'s check.

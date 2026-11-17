@@ -99,6 +99,7 @@ unchanged. When it ends, delete the copy: `pnpm exec wrangler delete pi-superage
 - [features/device-tokens.md](features/device-tokens.md): a signed device token admits a named person to the API and the socket.
 - [features/ui.md](features/ui.md): the Exact web app loads, signs in with a device token and follows a session live.
 - [features/app-tests.md](features/app-tests.md): the app's tests and screenshot run beside another checkout's fixture.
+- [features/app-shot.md](features/app-shot.md): `pnpm app:shot` writes the screenshot a visual change needs.
 - [features/conversations.md](features/conversations.md): the session holds the main conversation and the ones tasks
   own; chats an older version made are not listed, opened, prompted or searched.
 
