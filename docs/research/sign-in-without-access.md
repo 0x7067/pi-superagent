@@ -53,14 +53,14 @@ leave the webhook routes public.
 
 ## Options
 
-| Option | Works off Cloudflare | Identity | Native apps | Webhooks | Code change | Cost |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Sign in with GitHub** (OAuth web + device flow) | Yes, any host | GitHub login | Device flow, or the existing pasted device token | Unchanged | 1–2 days | Free |
-| **Cloudflare Tunnel + Access** | Yes, `cloudflared` on the VM | Access email (unchanged) | Unchanged | An Access bypass on the two webhook paths | None | Free (Access free plan for up to 50 users), plus a domain |
-| **Tailscale Serve** | Yes, `tailscaled` on the VM | `Tailscale-User-Login` header | Tailscale app on the device | A separate public listener or Funnel for the webhook paths | Small: trust the header from the local Serve proxy only | Free (personal) |
-| **Passkeys (WebAuthn)** | Yes, any host | A name you register | Platform passkeys, or the pasted device token | Unchanged | 2–4 days | Free |
-| **Email magic link** | Yes, any host | Email | Pasted device token | Unchanged | 1–2 days | An email-sending provider |
-| **`ADMIN_TOKEN` only** | Yes, today | None ("admin token") | Paste the token | Unchanged | None | Free |
+| Option                                            | Works off Cloudflare         | Identity                      | Native apps                                      | Webhooks                                                   | Code change                                             | Cost                                                      |
+| ------------------------------------------------- | ---------------------------- | ----------------------------- | ------------------------------------------------ | ---------------------------------------------------------- | ------------------------------------------------------- | --------------------------------------------------------- |
+| **Sign in with GitHub** (OAuth web + device flow) | Yes, any host                | GitHub login                  | Device flow, or the existing pasted device token | Unchanged                                                  | 1–2 days                                                | Free                                                      |
+| **Cloudflare Tunnel + Access**                    | Yes, `cloudflared` on the VM | Access email (unchanged)      | Unchanged                                        | An Access bypass on the two webhook paths                  | None                                                    | Free (Access free plan for up to 50 users), plus a domain |
+| **Tailscale Serve**                               | Yes, `tailscaled` on the VM  | `Tailscale-User-Login` header | Tailscale app on the device                      | A separate public listener or Funnel for the webhook paths | Small: trust the header from the local Serve proxy only | Free (personal)                                           |
+| **Passkeys (WebAuthn)**                           | Yes, any host                | A name you register           | Platform passkeys, or the pasted device token    | Unchanged                                                  | 2–4 days                                                | Free                                                      |
+| **Email magic link**                              | Yes, any host                | Email                         | Pasted device token                              | Unchanged                                                  | 1–2 days                                                | An email-sending provider                                 |
+| **`ADMIN_TOKEN` only**                            | Yes, today                   | None ("admin token")          | Paste the token                                  | Unchanged                                                  | None                                                    | Free                                                      |
 
 ### Sign in with GitHub (recommended)
 
