@@ -94,6 +94,46 @@ describe("the leased push of a reviewer's credit", () => {
     expect(checkCommand(command, lease)).toEqual({ ok: false, reason: "force or delete push" });
   });
 
+  it.each([
+    `cd repo && git push --force-with-lease=superagent/7:${sha} origin superagent/7 2>&1 | tail -5`,
+    `git push --force-with-lease=superagent/7:${sha} origin superagent/7 2> /dev/null`,
+    `git push --force-with-lease=superagent/7:${sha} origin superagent/7 >push.log 2>&1 && git log -1`,
+    `git push --force-with-lease=superagent/7:${sha} origin superagent/7 |& tail -5`,
+  ])("lets the leased push through with its output redirected or piped: %s", (command) => {
+    expect(checkCommand(command, lease)).toEqual({ ok: true });
+  });
+
+  it.each([
+    ["a bare force, piped", "git push --force origin superagent/7 2>&1 | tail -5"],
+    [
+      "-f after the lease",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7; git push -f`,
+    ],
+    ["a force after a command", "cd repo && git push --force origin superagent/7"],
+    [
+      "a force in the background",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7 & git push -f`,
+    ],
+    [
+      "the lease to another branch, piped",
+      `git push --force-with-lease=main:${sha} origin main 2>&1 | tail -5`,
+    ],
+    [
+      "a redirection target posing as the branch",
+      `git push --force-with-lease=superagent/7:${sha} origin > superagent/7`,
+    ],
+    [
+      "the lease inside a substitution",
+      `echo $(git push --force-with-lease=superagent/7:${sha} origin superagent/7)`,
+    ],
+    [
+      "the lease with a quoted word",
+      `git push --force-with-lease=superagent/7:${sha} origin 'superagent/7'`,
+    ],
+  ])("blocks %s", (_what, command) => {
+    expect(checkCommand(command, lease)).toEqual({ ok: false, reason: "force or delete push" });
+  });
+
   it("blocks a lease against anything but a full sha, even one the harness names", () => {
     const named = { branch: "superagent/7", sha: "origin/superagent/7" };
     expect(

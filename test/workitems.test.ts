@@ -6512,7 +6512,7 @@ describe("credit for people who review a work item's pull request", () => {
         if (moved !== undefined) w.github.commits.set(branch, [...github, moved]);
         return ok();
       }
-      const lease = /git push --force-with-lease=\S+:(\S+) origin \S+$/.exec(call.command);
+      const lease = /git push --force-with-lease=\S+:(\S+) origin \S+/.exec(call.command);
       if (lease !== null) {
         if (github.at(-1)!.sha !== lease[1]) {
           return { exitCode: 1, stdout: "", stderr: " ! [rejected] superagent/7 (stale info)" };
@@ -6550,7 +6550,8 @@ describe("credit for people who review a work item's pull request", () => {
         const push = /3\. Run `(git push [^`]+)`/.exec(text)![1]!;
         pending.push(
           call("bash", { command: `cd repo && ${filter}` }),
-          call("bash", { command: `cd repo && ${push}` }),
+          // Piped, as a model runs it: the guard judges the push, not its redirection.
+          call("bash", { command: `cd repo && ${push} 2>&1 | tail -5` }),
         );
         return stale ? pending.shift()! : call("bash", { command: `cd repo && ${forward}` });
       }

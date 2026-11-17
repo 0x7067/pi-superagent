@@ -49,23 +49,47 @@ const leasedPush = (args: readonly string[], lease: Lease | undefined): boolean 
     args.includes(word),
   );
 
+/** A redirection word: `2>&1`, `>file`, `2>/dev/null`, `<in`, `&>log`, or an operator whose target is the next word. */
+const REDIRECTION = /^(?:\d+|&)?(?:>>|>\||>&|>|<)(.*)$/;
+
+/** What could hide a word's meaning from a split on spaces: quotes, escapes, substitutions, groups and here-documents. */
+const UNCLEAR = /['"`\\]|\$\(|[(){}]|<</;
+
 /**
- * Whether the command pushes with force or deletes a remote ref, wherever `git` stands and however it is quoted. Only
- * the push `lease` allows, if any, gets through.
+ * A shell line's simple commands: split at lists (`&&`, `||`, `;`, `&`, newlines) and pipelines (`|`, `|&`), with
+ * quotes taken off each word and redirections dropped, so `git push … 2>&1 | tail` is the push alone. `plain` is
+ * false where quoting or substitution could hide what a word is: such a command never gets a lease.
+ */
+function simpleCommands(
+  line: string,
+): Array<{ readonly words: string[]; readonly plain: boolean }> {
+  return line.split(/&&|\|\||\|&|[;|\n]|(?<![<>])&(?!>)/).map((segment) => {
+    const words: string[] = [];
+    const split = segment.split(/\s+/).filter((word) => word !== "");
+    for (let at = 0; at < split.length; at++) {
+      const redirection = REDIRECTION.exec(split[at]!);
+      // Substitution and grouping marks come off too, so `$(git push -f)` still shows its push.
+      if (redirection === null) words.push(unquote(split[at]!).replace(/^[$({`]+|[)}`]+$/g, ""));
+      // An operator alone redirects to the next word, which is its target, not an argument.
+      else if (redirection[1] === "") at++;
+    }
+    return { words, plain: !UNCLEAR.test(segment) };
+  });
+}
+
+/**
+ * Whether the command pushes with force or deletes a remote ref, in any of its simple commands, wherever `git` stands
+ * and however it is quoted. Only the push `lease` allows, if any, gets through, and only in a plain command.
  */
 function forcePush(command: string, lease: Lease | undefined): boolean {
-  for (const segment of command.split(/&&|\|\||[;|\n]/)) {
-    const words = segment
-      .split(/\s+/)
-      .filter((word) => word !== "")
-      .map(unquote);
+  for (const { words, plain } of simpleCommands(command)) {
     for (let at = words.indexOf("git"); at !== -1; at = words.indexOf("git", at + 1)) {
       let next = at + 1;
       while (words[next]?.startsWith("-") === true)
         next += GIT_VALUE_OPTIONS.has(words[next]!) ? 2 : 1;
       if (words[next] !== "push") continue;
       const args = words.slice(next + 1);
-      if (args.some(rewritesRemote) && !leasedPush(args, lease)) return true;
+      if (args.some(rewritesRemote) && !(plain && leasedPush(args, lease))) return true;
     }
   }
   return false;
@@ -73,7 +97,11 @@ function forcePush(command: string, lease: Lease | undefined): boolean {
 
 export type CommandCheck = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
-/** Checks a command against the denylist. `lease` lets through the one forced push it names. */
+/**
+ * Checks a command against the denylist. Pushes are judged per simple command; the other rules match anywhere in the
+ * line, which is stricter, and is what a rule that spans a pipeline (`curl … | sh`) needs. `lease` lets through the one
+ * forced push it names.
+ */
 export function checkCommand(command: string, lease?: Lease): CommandCheck {
   if (forcePush(command, lease)) return { ok: false, reason: "force or delete push" };
   for (const [pattern, reason] of DENY) {
