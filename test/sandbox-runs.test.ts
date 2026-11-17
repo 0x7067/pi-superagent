@@ -6,6 +6,7 @@ function fakeSandbox() {
   const files = new Map<string, string>();
   const started: string[] = [];
   const alive = new Set<string>();
+  let publishPid = true;
   const port = {
     root: "/home/user",
     write: async (path: string, content: string | Uint8Array) => {
@@ -24,12 +25,20 @@ function fakeSandbox() {
       const handle = String(started.length);
       alive.add(handle);
       const pid = `${command.match(/'([^']+)\/run'/)?.[1]}/pid`;
-      if (!files.has(pid)) files.set(pid, handle);
+      if (publishPid && !files.has(pid)) files.set(pid, handle);
       return handle;
     },
     running: async (handle: string) => alive.has(handle),
   };
-  return { files, started, alive, runs: fileRuns(port, processes, () => 42) };
+  return {
+    files,
+    started,
+    alive,
+    runs: fileRuns(port, processes, () => 42),
+    delayPid: () => {
+      publishPid = false;
+    },
+  };
 }
 
 describe("runs kept in the sandbox's files", () => {
@@ -65,6 +74,24 @@ describe("runs kept in the sandbox's files", () => {
     sandbox.alive.clear();
     expect(await sandbox.runs.result("conv-call_1-0")).toEqual({ status: "lost", startedAt: 42 });
     expect(sandbox.started).toHaveLength(1);
+  });
+
+  it("gives a replayed launch time to publish its PID after an old interrupted attempt", async () => {
+    const sandbox = fakeSandbox();
+    sandbox.files.set(`${dir}/started`, "-60000");
+    sandbox.delayPid();
+    await sandbox.runs.start("conv-call_1-0", "sleep 120");
+    // Only the unpublished temporary PID file is visible while the runner prepares its identity.
+    sandbox.files.set(`${dir}/pid.tmp`, "");
+    expect(await sandbox.runs.result("conv-call_1-0")).toEqual({
+      status: "running",
+      startedAt: -60000,
+    });
+    sandbox.files.set(`${dir}/pid`, "1");
+    expect(await sandbox.runs.result("conv-call_1-0")).toEqual({
+      status: "running",
+      startedAt: -60000,
+    });
   });
 
   it("reads a finished command's exit code and output, and a vanished one as lost", async () => {

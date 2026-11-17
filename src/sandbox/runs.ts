@@ -43,7 +43,7 @@ export function fileRuns(
         [
           `d=${quote(at)}`,
           `mkdir "$d/lock" 2>/dev/null || exit 0`,
-          `echo $$ > "$d/pid" || exit 1`,
+          `echo $$ > "$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid" || exit 1`,
           `${processes.shell ?? "sh"} "$d/cmd" > "$d/out" 2> "$d/err"`,
           `echo $? > "$d/exit.tmp" && mv "$d/exit.tmp" "$d/exit"`,
           "",
@@ -52,6 +52,7 @@ export function fileRuns(
       if ((await port.stat(`${at}/started`)) === null) {
         await port.write(`${at}/started`, String(now()));
       }
+      await port.write(`${at}/launching`, String(now()));
       await processes.start(`sh ${quote(`${at}/run`)}`, options);
       return true;
     },
@@ -73,9 +74,10 @@ export function fileRuns(
       if (started === undefined) return { status: "unknown" };
       const startedAt = Number(started);
       const handle = await read(`${at}/pid`);
-      // Being started: the process is not recorded yet.
+      const launchingAt = Number(await read(`${at}/launching`));
+      // Startup grace belongs to this attempt; the original command deadline stays unchanged.
       if (
-        (handle === undefined && now() - startedAt < 30_000) ||
+        (handle === undefined && now() - launchingAt < 30_000) ||
         (handle !== undefined && (await processes.running(handle.trim())))
       ) {
         return { status: "running", startedAt };
