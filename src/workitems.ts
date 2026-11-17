@@ -169,10 +169,11 @@ function ackTarget(item: WorkItem, job: Job): AckTarget | undefined {
 
 /**
  * Where the request that opened an item was made, as its grant records: its Slack thread, its issue, or the chat. A
- * Slack thread that joined an item opened on GitHub is not its source. An item stored before grants falls back to its
- * issue, then its Slack thread.
+ * Slack thread that joined an item opened on GitHub is not its source. An item opened for a handed-back message
+ * records where that message was written. An item stored before grants falls back to its issue, then its Slack thread.
  */
 function sourceOf(item: WorkItem): QuestionTarget {
+  if (item.source !== undefined) return item.source;
   const origin = item.grant?.source;
   const slack = item.slackThread;
   if (origin === "slack" && slack !== undefined) {
@@ -348,8 +349,18 @@ export type WorkItem = {
    * Slack thread here is also among its Slack threads.
    */
   joined?: ThreadRef[];
+  /**
+   * Its own threads the main agent unsubscribed it from with `work_item_unsubscribe`, as DeepSeek's
+   * `orchestrator_thread_unsubscribe`: nothing written there reaches it until a new positive decision subscribes it again.
+   */
+  unsubscribed?: ThreadRef[];
   /** The person's message the worker's current turn decides, which it may hand back or whose thread it may detach. */
   deciding?: Deciding;
+  /**
+   * Where the request that opened it was made, when neither its issue nor its Slack thread says: the place a handed-back
+   * message was written, for an item the main agent opened for it. Written once, when the item is created.
+   */
+  source?: QuestionTarget;
 };
 
 /**
@@ -375,9 +386,16 @@ export type Handback = {
   job: Job;
   to: QuestionTarget;
   reason: string;
+  /** The worker conversations of every item that handed this message back, this one's and earlier ones'. */
+  handedBy?: ConversationId[];
+  /** The other items the message reached on its thread, whose workers decide it themselves: it is never passed to them. */
+  reached?: string[];
+  /** When it expires undecided, as DeepSeek's undecided candidates do after the assessment timeout. */
+  expires?: number;
   decided?:
     | { readonly kind: "accepted" | "attached"; readonly item: string }
-    | { readonly kind: "ignored"; readonly reason: string };
+    | { readonly kind: "ignored"; readonly reason: string }
+    | { readonly kind: "expired" };
 };
 
 export type WorkItemsState = {
@@ -968,11 +986,12 @@ const pullsOf = (item: WorkItem): number[] => {
  * it (its issue, its Slack threads) and the thread of every pull request it opened. An ended item keeps them.
  */
 export const subscribes = (item: WorkItem, thread: ThreadRef): boolean =>
-  thread.kind === "github"
+  !(item.unsubscribed ?? []).some((dropped) => sameThread(dropped, thread)) &&
+  (thread.kind === "github"
     ? item.issue === thread.number ||
       pullsOf(item).includes(thread.number) ||
       joinedTo(item, thread)
-    : onThread(item, thread.channel, thread.threadTs);
+    : onThread(item, thread.channel, thread.threadTs));
 
 /** Whether two references name one thread. */
 const sameThread = (left: ThreadRef, right: ThreadRef): boolean =>
@@ -1006,16 +1025,18 @@ const threadOf = (item: WorkItem, job: Job): ThreadRef | undefined =>
 const joinedTo = (item: WorkItem, thread: ThreadRef): boolean =>
   (item.joined ?? []).some((joined) => sameThread(joined, thread));
 
-/** The most threads an item joins; the newest stay. */
-const MAX_JOINED = 20;
-
 /**
- * Subscribes an item to a thread that is not its own, as DeepSeek's attachment does: every later message there reaches
- * it, and that stays until its worker detaches the thread.
+ * Subscribes an item to a thread, as a positive decision does in DeepSeek: its own thread again after the main agent
+ * unsubscribed it, or a thread that is not its own, as an attachment does. Every later message there reaches it, and a
+ * joined thread stays until its worker detaches it.
  */
 function join(item: WorkItem, thread: ThreadRef): void {
+  if (item.unsubscribed !== undefined) {
+    item.unsubscribed = item.unsubscribed.filter((dropped) => !sameThread(dropped, thread));
+  }
   if (subscribes(item, thread)) return;
-  item.joined = [...(item.joined ?? []), thread].slice(-MAX_JOINED);
+  // Never cut: a joined thread stays joined, so its worker can always detach it, until it does.
+  item.joined = [...(item.joined ?? []), thread];
   if (thread.kind === "slack") attachThread(item, thread.channel, thread.threadTs);
 }
 
@@ -1029,6 +1050,16 @@ function detach(item: WorkItem, thread: ThreadRef): boolean {
     if (item.slackThread !== undefined && !other(item.slackThread)) delete item.slackThread;
     if (item.slackThreads !== undefined) item.slackThreads = item.slackThreads.filter(other);
   }
+  return true;
+}
+
+/**
+ * Drops an item's subscription to a thread, as DeepSeek's `orchestrator_thread_unsubscribe` does: a joined thread is
+ * detached, and its own thread is marked unsubscribed. `false` when it was not subscribed.
+ */
+function unsubscribe(item: WorkItem, thread: ThreadRef): boolean {
+  if (!subscribes(item, thread)) return false;
+  if (!detach(item, thread)) item.unsubscribed = [...(item.unsubscribed ?? []), thread];
   return true;
 }
 
@@ -1130,6 +1161,12 @@ export function outcomeReport(item: WorkItem): string {
 const MAX_HANDBACKS = 50;
 /** The most characters of a handed-back message the main agent reads. */
 const HANDBACK_MAX_CHARS = 1500;
+/**
+ * How long a handed-back message waits for the main agent's decision before it expires undecided, as DeepSeek's
+ * undecided candidates expire after the assessment timeout (its `eval.timeoutSeconds`, 120 by default). pi had no
+ * assessment timeout of its own.
+ */
+export const HANDBACK_TIMEOUT_MS = 120_000;
 
 /** A handed-back message as the main agent reads it: who handed it back and why, then who wrote what, where. */
 const handbackReport = (item: WorkItem, handback: Handback): string =>
@@ -1137,6 +1174,9 @@ const handbackReport = (item: WorkItem, handback: Handback): string =>
     `[work item ${itemName(item)} "${item.title}"] hands back ${handback.id}: ${handback.reason}`,
     `From ${handback.job.author} ${placeWords(handback.to)}:`,
     truncate(handback.job.request.trim(), HANDBACK_MAX_CHARS),
+    ...(handback.reached === undefined || handback.reached.length === 0
+      ? []
+      : [`It also reached ${handback.reached.join(", ")}, whose workers decide it themselves.`]),
   ].join("\n");
 
 /** How a worker leaves ordinary discussion unanswered, as DeepSeek's workers do. */
@@ -1666,6 +1706,41 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   };
 
   /**
+   * Expires a handed-back message the main agent left undecided, once its time is up, as DeepSeek's undecided
+   * candidates expire after the assessment timeout. It sleeps until then, so a restart keeps the deadline.
+   */
+  const HandbackExpiry = defineTask<{ id: string }, { phase: "wait" }, null>({
+    name: "app.work-item-handback-expiry",
+    version: 1,
+    initial: () => ({ phase: "wait" }),
+    phases: {
+      wait: async (task, runtime, context) => {
+        const handback = (await runtime.snapshot(WorkItems, context))?.handbacks?.find(
+          ({ id }) => id === task.input.id,
+        );
+        if (
+          handback?.expires !== undefined &&
+          handback.decided === undefined &&
+          runtime.now() < handback.expires
+        ) {
+          return runtime.sleepUntil(handback.expires, { phase: "wait" }, context);
+        }
+        return runtime.commit(async (tx) => {
+          const current = (await tx.doc(WorkItems)).handbacks?.find(
+            ({ id }) => id === task.input.id,
+          );
+          if (current !== undefined && current.decided === undefined) {
+            current.decided = { kind: "expired" };
+          }
+          return done;
+        }, context);
+      },
+    },
+    abort: (_task, runtime, context) =>
+      runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+  });
+
+  /**
    * DeepSeek's `orchestrator_trigger_handback`: the worker returns the person's message it is on as beyond its work
    * item, with a one-sentence reason and unacknowledged. The harness records it and hands it to the main agent, which
    * decides it as a new request; the worker's turn then posts nothing. The message that opened the item, and one the
@@ -1708,6 +1783,31 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         // A comment on the item's issue is answered there, whichever item takes it.
         const thread = threadOf(item, job);
         if (thread?.kind === "github" && job.replyOn === undefined) job.replyOn = thread.number;
+        // Every worker that handed the same message back before, so it never goes back to any of them.
+        const handedBy = [
+          ...new Set([
+            ...(state.handbacks ?? [])
+              .filter((earlier) => jobKey(earlier.job) === jobKey(job))
+              .flatMap(
+                (earlier) =>
+                  earlier.handedBy ?? [
+                    state.items[earlier.from]?.conversationId ?? item.conversationId,
+                  ],
+              ),
+            item.conversationId,
+          ]),
+        ];
+        // The other items the message reached on its thread decide it themselves, as DeepSeek's `delivered_to` says.
+        const reached = Object.entries(state.items)
+          .filter(
+            ([other, candidate]) =>
+              other !== key &&
+              !handedBy.includes(candidate.conversationId) &&
+              [...candidate.pending, ...(candidate.messages ?? [])].some(
+                (message) => ("key" in message ? message.key : jobKey(message)) === jobKey(job),
+              ),
+          )
+          .map(([, candidate]) => itemName(candidate));
         const handbacks = state.handbacks ?? [];
         const handback: Handback = {
           id: `h${Number(handbacks.at(-1)?.id.slice(1) ?? 0) + 1}`,
@@ -1715,8 +1815,17 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           job,
           to: deciding.to,
           reason,
+          handedBy,
+          ...(reached.length === 0 ? {} : { reached }),
+          expires: api.now() + HANDBACK_TIMEOUT_MS,
         };
         state.handbacks = [...handbacks, handback].slice(-MAX_HANDBACKS);
+        // Undecided, it expires after the assessment timeout.
+        await tx.createTask(
+          HandbackExpiry,
+          { id: handback.id },
+          { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
+        );
         deciding.outcome = "handed back";
         // Handed back unacknowledged: no acknowledgement is owed for it any more.
         if (item.owedAck?.key === jobKey(job) && item.owedAck.text === undefined) {
@@ -2563,8 +2672,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         }
         const slackThread =
           reply.asked === true || reply.quiet === true ? undefined : reply.job.thread;
+        // A message on a thread the item joined may reach other items too: each answers it under its own key.
+        const asked = item === undefined ? undefined : threadOf(item, reply.job);
+        const own = (key: string): string =>
+          item !== undefined && asked !== undefined && joinedTo(item, asked)
+            ? `${key}@${itemKey(item)}`
+            : key;
         if (slackThread !== undefined) {
-          const key = reply.job.replyKey ?? jobKey(reply.job);
+          const key = own(reply.job.replyKey ?? jobKey(reply.job));
           const slack = deps?.slack;
           if (
             slack !== undefined &&
@@ -2630,7 +2745,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           try {
             await postNotice(
               "result",
-              String(commentId),
+              own(String(commentId)),
               to,
               reply.message,
               item,
@@ -2948,7 +3063,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
   const extension = defineExtension({
     name: "work-items",
-    tasks: [WorkItemRun, Triage, AckDelivery, QuestionDelivery],
+    tasks: [WorkItemRun, Triage, AckDelivery, QuestionDelivery, HandbackExpiry],
     tools: [ackTool, askTool, handbackTool, unrelatedTool],
   });
   const worker: WorkerAgent = {
@@ -2990,15 +3105,26 @@ async function reopen(tx: Tx, item: WorkItem): Promise<void> {
 }
 
 /**
- * The ended item a person's message on `thread` resumes: the newest one subscribed to it that no person stopped, one
- * whose own thread it is before one that joined it.
+ * Gives a person's message to an item subscribed to the thread it was written on, as DeepSeek gives it to every ticket
+ * subscribed there: an ended item resumes for it, and its worker decides it.
  */
-const resumableOn = (state: WorkItemsState, thread: ThreadRef): WorkItem | undefined => {
-  const ended = subscribers(state, thread).filter(
-    (item) => item.status === "closed" && item.stopped !== true,
-  );
-  return ended.findLast((item) => !joinedTo(item, thread)) ?? ended.findLast(() => true);
-};
+async function deliverTo(
+  tx: Tx,
+  state: WorkItemsState,
+  promote: WorkItemExtension["promote"],
+  item: WorkItem,
+  job: Job,
+  dryRun: boolean,
+): Promise<"continued" | "resumed" | "dry-run"> {
+  if (dryRun) {
+    item.pending.push(job);
+    return "dry-run";
+  }
+  const ended = item.status === "closed";
+  if (ended) await reopen(tx, item);
+  await enqueue(tx, state, promote, item, job);
+  return ended ? "resumed" : "continued";
+}
 
 /**
  * The open work item under `key`, made now when there is none: a worker conversation with its own sandbox. An ended
@@ -3107,17 +3233,9 @@ export async function dispatchWorkItem(
   harness.resume();
   return harness.commit(async (tx) => {
     const state = await tx.doc(WorkItems);
+    const thread = { kind: "github", number: trigger.issue } as const;
     const own = state.items[trigger.issue];
     if (own?.handled.includes(trigger.commentId) === true) return "duplicate";
-    if (!mayStart && (own === undefined || own.stopped === true)) return "no work item";
-    const { item, opened, resumed } = await openItem(tx, state, deps, workItems.worker, config, {
-      key: String(trigger.issue),
-      issue: trigger.issue,
-      title: trigger.title,
-      branch: `superagent/${trigger.issue}`,
-      grant,
-    });
-    item.handled.push(trigger.commentId);
     const job: Job = {
       commentId: trigger.commentId,
       request: stripMention(trigger.body, config.mention) || trigger.title,
@@ -3125,12 +3243,74 @@ export async function dispatchWorkItem(
       ...(trigger.bot === true ? { bot: true as const } : {}),
       grant,
     };
-    if (config.dryRun) {
-      item.pending.push(job);
-      return "dry-run";
+    // A mention on a pull request whose item the main agent unsubscribed from it goes to that item again.
+    const pullOwner =
+      own === undefined && mayStart
+        ? Object.values(state.items).findLast(
+            (candidate) => candidate.stopped !== true && pullsOf(candidate).includes(trigger.issue),
+          )
+        : undefined;
+    // Every other item subscribed to the thread gets the message as well, and its worker decides it: an ended one
+    // resumes. It answers on this issue or pull request, not on its own.
+    const others = subscribers(state, thread).filter(
+      (candidate) =>
+        itemKey(candidate) !== String(trigger.issue) &&
+        (pullOwner === undefined || itemKey(candidate) !== itemKey(pullOwner)) &&
+        candidate.stopped !== true &&
+        !candidate.handled.includes(trigger.commentId),
+    );
+    // A mention may open the issue's item; a comment without one reaches only items subscribed to the thread.
+    const ownTakes =
+      pullOwner === undefined &&
+      (mayStart || (own !== undefined && own.stopped !== true && subscribes(own, thread)));
+    if (!ownTakes && pullOwner === undefined && others.length === 0) return "no work item";
+    let result: DispatchResult | undefined;
+    if (pullOwner !== undefined) {
+      pullOwner.handled.push(trigger.commentId);
+      join(pullOwner, thread);
+      result = await deliverTo(
+        tx,
+        state,
+        workItems.promote,
+        pullOwner,
+        { ...job, replyOn: trigger.issue },
+        config.dryRun,
+      );
     }
-    await enqueue(tx, state, workItems.promote, item, job);
-    return opened ? "opened" : resumed === true ? "resumed" : "continued";
+    if (ownTakes) {
+      const { item, opened, resumed } = await openItem(tx, state, deps, workItems.worker, config, {
+        key: String(trigger.issue),
+        issue: trigger.issue,
+        title: trigger.title,
+        branch: `superagent/${trigger.issue}`,
+        grant,
+      });
+      item.handled.push(trigger.commentId);
+      // A mention is a positive decision: it subscribes the item to its issue again after the main agent unsubscribed it.
+      if (mayStart) join(item, thread);
+      if (config.dryRun) item.pending.push({ ...job });
+      else await enqueue(tx, state, workItems.promote, item, { ...job });
+      result = config.dryRun
+        ? "dry-run"
+        : opened
+          ? "opened"
+          : resumed === true
+            ? "resumed"
+            : "continued";
+    }
+    for (const other of others) {
+      other.handled.push(trigger.commentId);
+      const delivered = await deliverTo(
+        tx,
+        state,
+        workItems.promote,
+        other,
+        { ...job, replyOn: trigger.issue },
+        config.dryRun,
+      );
+      result ??= delivered;
+    }
+    return result!;
   }, context);
 }
 
@@ -3280,28 +3460,18 @@ export async function dispatchFeedback(
   return harness.commit(async (tx) => {
     const state = await tx.doc(WorkItems);
     const thread = { kind: "github", number: feedback.pull } as const;
-    // A person's words reach the item on any of its threads, such as a pull request that merged before it resumed, the
-    // item whose own thread it is first; an automated reviewer's only on the pull request the item has now.
-    const running = (feedback.bot ? Object.values(state.items) : subscribers(state, thread)).find(
-      (candidate) =>
-        candidate.status !== "closed" &&
-        (!feedback.bot || pullNumberOf(candidate) === feedback.pull),
-    );
-    const ended = running === undefined && !feedback.bot ? resumableOn(state, thread) : undefined;
-    const item = running ?? ended;
-    if (item === undefined) return "no work item";
-    if (item.handledIds?.includes(feedback.id) === true) return "duplicate";
-    if (item.handledIds === undefined) item.handledIds = [];
-    item.handledIds.push(feedback.id);
-    // A worker that gave up takes no automatic input: the feedback is recorded above, and a person's words end the hold.
-    if (feedback.bot && item.held === true) return "held";
-    if (feedback.bot) {
-      const rounds = item.autoRounds ?? 0;
-      if (rounds >= MAX_AUTO_ROUNDS) return "round limit";
-      item.autoRounds = rounds + 1;
-    }
-    if (ended !== undefined) await reopen(tx, ended);
-    await enqueue(tx, state, workItems.promote, item, {
+    // A person's words reach every item subscribed to the thread, such as one whose pull request merged before it
+    // resumed, its own item first; an automated reviewer's only the open item whose pull request it is now.
+    const takers = feedback.bot
+      ? Object.values(state.items)
+          .filter(
+            (candidate) =>
+              candidate.status !== "closed" && pullNumberOf(candidate) === feedback.pull,
+          )
+          .slice(0, 1)
+      : subscribers(state, thread).filter((candidate) => candidate.stopped !== true);
+    if (takers.length === 0) return "no work item";
+    const job: Job = {
       id: feedback.id,
       request: feedback.body,
       author: feedback.author,
@@ -3312,8 +3482,25 @@ export async function dispatchFeedback(
         ? {}
         : { reviewCommentId: feedback.reviewCommentId }),
       ...(feedback.grant === undefined ? {} : { grant: feedback.grant }),
-    });
-    return ended === undefined ? "continued" : "resumed";
+    };
+    let result: FeedbackResult | undefined;
+    for (const item of takers) {
+      let taken: FeedbackResult;
+      if (item.handledIds?.includes(feedback.id) === true) taken = "duplicate";
+      else {
+        item.handledIds = [...(item.handledIds ?? []), feedback.id];
+        // A worker that gave up takes no automatic input: the feedback is recorded, and a person's words end the hold.
+        if (feedback.bot && item.held === true) taken = "held";
+        else if (feedback.bot && (item.autoRounds ?? 0) >= MAX_AUTO_ROUNDS) taken = "round limit";
+        else {
+          if (feedback.bot) item.autoRounds = (item.autoRounds ?? 0) + 1;
+          const delivered = await deliverTo(tx, state, workItems.promote, item, { ...job }, false);
+          taken = delivered === "resumed" ? "resumed" : "continued";
+        }
+      }
+      result ??= taken;
+    }
+    return result!;
   }, context);
 }
 
@@ -3492,7 +3679,8 @@ export function ownsSlackThread(
     async (tx) =>
       Object.values((await tx.doc(WorkItems)).items).some(
         (item) =>
-          (item.status !== "closed" || item.stopped !== true) && onThread(item, channel, threadTs),
+          (item.status !== "closed" || item.stopped !== true) &&
+          subscribes(item, { kind: "slack", channel, threadTs }),
       ),
     context,
   );
@@ -3535,10 +3723,9 @@ export async function dispatchSlack(
     const state = await tx.doc(WorkItems);
     if (input.keys.some((key) => state.slackSeen?.includes(key) === true)) return "duplicate";
     const thread = { kind: "slack", channel: input.channel, threadTs: input.threadTs } as const;
-    const running = subscribers(state, thread).find((candidate) => candidate.status !== "closed");
-    // A person's message in an ended item's thread resumes it.
-    const owner = running ?? resumableOn(state, thread);
-    if (owner === undefined && !input.mayStart) return "no work item";
+    // Every item subscribed to the thread gets the message, and its worker decides it: an ended one resumes.
+    const owners = subscribers(state, thread).filter((candidate) => candidate.stopped !== true);
+    if (owners.length === 0 && !input.mayStart) return "no work item";
     state.slackSeen = [...(state.slackSeen ?? []), ...input.keys].slice(-MAX_SLACK_SEEN);
     const job: Job = {
       id: `slack-${input.channel}-${input.ts}`,
@@ -3548,40 +3735,49 @@ export async function dispatchSlack(
       thread: { channel: input.channel, ts: input.threadTs },
       grant: input.grant,
     };
-    let item: WorkItem;
-    let opened = false;
-    let resumed = false;
-    if (owner !== undefined) {
-      item = owner;
-      if (owner.status === "closed") {
-        await reopen(tx, owner);
-        resumed = true;
+    if (owners.length > 0) {
+      let result: DispatchResult | undefined;
+      for (const owner of owners) {
+        const delivered = await deliverTo(
+          tx,
+          state,
+          workItems.promote,
+          owner,
+          { ...job },
+          config.dryRun,
+        );
+        result ??= delivered;
       }
-    } else {
-      let spec: Parameters<typeof openItem>[5];
-      if (input.issue !== undefined) {
-        const key = String(input.issue.number);
-        spec = {
-          key,
-          issue: input.issue.number,
-          title: input.issue.title,
-          branch: `superagent/${key}`,
-          grant: input.grant,
-        };
-      } else {
-        const number = (state.chatSequence ?? 0) + 1;
-        state.chatSequence = number;
-        spec = {
-          key: `c${number}`,
-          title: input.text.split("\n")[0]!.trim().slice(0, 80) || "Slack request",
-          branch: `superagent/chat-${number}`,
-          grant: input.grant,
-        };
-      }
-      const made = await openItem(tx, state, deps, workItems.worker, config, spec);
-      ({ item, opened } = made);
-      resumed = made.resumed === true;
+      return result!;
     }
+    let spec: Parameters<typeof openItem>[5];
+    if (input.issue !== undefined) {
+      const key = String(input.issue.number);
+      spec = {
+        key,
+        issue: input.issue.number,
+        title: input.issue.title,
+        branch: `superagent/${key}`,
+        grant: input.grant,
+      };
+    } else {
+      const number = (state.chatSequence ?? 0) + 1;
+      state.chatSequence = number;
+      spec = {
+        key: `c${number}`,
+        title: input.text.split("\n")[0]!.trim().slice(0, 80) || "Slack request",
+        branch: `superagent/chat-${number}`,
+        grant: input.grant,
+      };
+    }
+    const { item, opened, resumed } = await openItem(
+      tx,
+      state,
+      deps,
+      workItems.worker,
+      config,
+      spec,
+    );
     // A thread that names an issue an item already works joins that item, which subscribes to it until its worker
     // detaches it; a new item's thread is its own.
     if (opened) attachThread(item, input.channel, input.threadTs);
@@ -3591,7 +3787,7 @@ export async function dispatchSlack(
       return "dry-run";
     }
     await enqueue(tx, state, workItems.promote, item, job);
-    return opened ? "opened" : resumed ? "resumed" : "continued";
+    return opened ? "opened" : resumed === true ? "resumed" : "continued";
   }, context);
 }
 
@@ -3712,12 +3908,21 @@ const decidedWords = (state: WorkItemsState, handback: Handback): string => {
   const decided = handback.decided!;
   return decided.kind === "ignored"
     ? `${handback.id} was ignored already: ${decided.reason}`
-    : `${handback.id} went to ${nameOf(state, decided.item)} already.`;
+    : decided.kind === "expired"
+      ? `${handback.id} expired undecided after ${HANDBACK_TIMEOUT_MS / 1000} seconds, as an assessment does: it can no longer be routed.`
+      : `${handback.id} went to ${nameOf(state, decided.item)} already.`;
 };
 
-/** Why a handed-back message is not given back to the item that handed it back. */
-const backWords = (state: WorkItemsState, handback: Handback): string =>
-  `Refused: ${nameOf(state, handback.from)} handed ${handback.id} back as beyond its work, so it never goes back there. Start it as new work, pass it to another work item, or ignore it.`;
+/**
+ * Whether an item's worker handed this message back, now or earlier in its routing: it never takes it again. An item
+ * that replaced one a person stopped has a new worker. A record stored before `handedBy` knows only its last item.
+ */
+const handedBack = (handback: Handback, item: WorkItem): boolean =>
+  handback.handedBy?.includes(item.conversationId) ?? itemKey(item) === handback.from;
+
+/** Why a handed-back message is not given back to an item whose worker handed it back. */
+const backWords = (item: WorkItem, handback: Handback): string =>
+  `Refused: ${itemName(item)} handed this message (${handback.id}) back as beyond its work, so it never goes back there. Start it as new work, pass it to another work item, or ignore it.`;
 
 /** An undecided handed-back message as work_items lists it. */
 const describeHandback = (state: WorkItemsState, handback: Handback): string =>
@@ -3959,8 +4164,13 @@ export function createRepositoryExtension(options: {
             if (returned.decided !== undefined) return decidedWords(state, returned);
             const key = issue === undefined ? undefined : String(issue);
             // Never back to the item that handed it back, unless a person stopped that one and new work replaces it.
-            if (key === returned.from && state.items[key]?.stopped !== true) {
-              return backWords(state, returned);
+            const existing = key === undefined ? undefined : state.items[key];
+            if (
+              existing !== undefined &&
+              existing.stopped !== true &&
+              handedBack(returned, existing)
+            ) {
+              return backWords(existing, returned);
             }
             const job: Job = { ...returned.job };
             let spec: Parameters<typeof openItem>[5];
@@ -3986,6 +4196,8 @@ export function createRepositoryExtension(options: {
                 attachThread(item, thread.channel, thread.threadTs);
               } else join(item, thread);
             }
+            // A new item's request was made where the message was written: its questions go there.
+            if (opened) item.source = { ...returned.to };
             returned.decided = { kind: "accepted", item: itemKey(item) };
             if (config.dryRun) {
               item.pending.push(job);
@@ -4104,7 +4316,10 @@ export function createRepositoryExtension(options: {
             const returned = handbackOf(state, handback);
             if (returned.decided !== undefined) return decidedWords(state, returned);
             // The one rule the harness keeps itself: a message never goes back to the item that handed it back.
-            if (keyFrom(id) === returned.from) return backWords(state, returned);
+            if (handedBack(returned, item)) return backWords(item, returned);
+            if (returned.reached?.includes(itemName(item)) === true) {
+              return `Refused: ${returned.id} reached ${itemName(item)} already, whose worker decides it. Start it as new work, pass it to another work item, or ignore it.`;
+            }
             if (item.status === "closed" && item.stopped === true) {
               return `${itemName(item)} was stopped by a person and takes nothing: start ${returned.id} as new work, or ignore it.`;
             }
@@ -4166,6 +4381,37 @@ export function createRepositoryExtension(options: {
     },
   };
 
+  /** DeepSeek's `orchestrator_thread_unsubscribe`: every item's subscription to a thread is dropped. */
+  const unsubscribeTool: ToolRegistration = {
+    name: "work_item_unsubscribe",
+    description:
+      "Drop every work item's subscription to a thread, #12 for an issue or a pull request or " +
+      "slack:<channel>/<thread ts> for Slack: nothing written there reaches them any more. Starting or passing on " +
+      "work from the thread later subscribes that item again.",
+    parameters: obj({
+      thread: str({ description: "The thread, as #12 or slack:<channel>/<thread ts>" }),
+    }),
+    // Unsubscribing an unsubscribed thread changes nothing.
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const given = (args as { thread: string }).thread;
+      const thread = threadFromKey(given);
+      if (thread === undefined) {
+        throw new Error("name the thread as #12, or as slack:<channel>/<thread ts>");
+      }
+      const key = threadKey(thread);
+      return text(
+        await api.commit(async (tx) => {
+          const items = Object.values((await tx.doc(WorkItems)).items);
+          const dropped = items.filter((item) => unsubscribe(item, thread)).map(itemName);
+          return dropped.length === 0
+            ? `No work item follows ${key}.`
+            : `Unsubscribed ${dropped.join(", ")} from ${key}.`;
+        }, context),
+      );
+    },
+  };
+
   const dropTool: ToolRegistration = {
     name: "work_item_drop",
     description:
@@ -4201,6 +4447,7 @@ export function createRepositoryExtension(options: {
     startTool,
     messageTool,
     ignoreTool,
+    unsubscribeTool,
     dropTool,
   ];
   const extension = defineExtension({
@@ -4235,8 +4482,11 @@ export function createRepositoryExtension(options: {
           "with work_items first. Pass it on only when the message points at that item explicitly: it quotes or " +
           "links its pull request or issue, or refers to the change just made and exactly one item fits. A message " +
           "on a similar subject is a new request: start or ignore it, never pass it on. Passing it on subscribes the " +
-          "item to the message's whole thread, and that stays. Its worker acknowledges it where it was written, so " +
-          "say nothing in the chat about a message written on GitHub or Slack.\n" +
+          "item to the message's whole thread, and that stays. Never pass it to an item it already reached: that " +
+          "item's worker decides it. Decide it at once: left undecided, it expires after " +
+          `${HANDBACK_TIMEOUT_MS / 60_000} minutes. Its worker acknowledges it where it was written, so ` +
+          "say nothing in the chat about a message written on GitHub or Slack. work_item_unsubscribe drops every " +
+          "item's subscription to a thread; starting or passing on work from it later subscribes again.\n" +
           "- Answer questions about the work by looking at it. work_items lists the items; work_item_changes shows a " +
           "pull request with its checks and diff; repository_file reads a file at any branch; work_item_result " +
           "gives the worker's own account, and its transcript with log=true. Find the answer before saying you " +
