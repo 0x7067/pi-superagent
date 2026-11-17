@@ -2847,7 +2847,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
       },
 
       publish: async (task, runtime, context) => {
-        const { job, summary, credited } = task.state.checkpoint as Extract<
+        const { job, summary, credited, bound } = task.state.checkpoint as Extract<
           RunState,
           { phase: "publish" }
         >;
@@ -2877,6 +2877,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const cwd = `${box.root}/${REPO_DIR}`;
           /** Binds an open pull request of this repository to the item, then publishes again on its branch. */
           const rebind = async (url: string, on: string) => {
+            // Repeatable before the durable association: adopted work waits for proof just like a PR we open.
+            await github.markDraft(Number(url.split("/").at(-1)));
             await runtime.commit(async (tx) => {
               const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
               if (current !== undefined) bindPull(current, url, on);
@@ -2895,7 +2897,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           // The pull request the worker reports with its result, once GitHub shows it open on a branch of this
           // repository.
           const reported = reportedPullOf(summary);
-          if (reported !== undefined && reported !== pullNumberOf(item)) {
+          if (bound === undefined && reported !== undefined && reported !== pullNumberOf(item)) {
             const pull = await github.pullRequest(reported);
             const url = pull === null ? null : await github.findPullRequest(pull.branch);
             if (pull !== null && url !== null && url.endsWith(`/pull/${reported}`)) {
@@ -2909,22 +2911,22 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           // Commits the branch does not hold, as on a branch the worker made for other work, are not this item's: they
           // never reach its pull request or its description.
           const checkedOut = (await must(box, "git rev-parse HEAD", { cwd })).trim();
+          // Branch identity discovers a worker's PR even when both branch tips are the same commit. A validated
+          // report wins over recovery, and a durable binding is selected only once on this publishing pass.
+          if (bound === undefined && reported === undefined) {
+            const on = (await must(box, "git rev-parse --abbrev-ref HEAD", { cwd })).trim();
+            const recovered =
+              on === "HEAD" || on === branch ? null : await github.findPullRequest(on);
+            if (recovered !== null && recovered !== item.prUrl) {
+              await rebind(recovered, on);
+              return;
+            }
+          }
           if (checkedOut !== head) {
             const contained = await box.exec(`git merge-base --is-ancestor ${checkedOut} ${head}`, {
               cwd,
               timeoutMs: 120_000,
             });
-            // Unreported, the open pull request of the branch the worker is on is bound all the same, as DeepSeek's
-            // host recovers a missing association by the PR's head branch.
-            const on =
-              contained.exitCode === 1
-                ? (await must(box, "git rev-parse --abbrev-ref HEAD", { cwd })).trim()
-                : "HEAD";
-            const recovered = on === "HEAD" ? null : await github.findPullRequest(on);
-            if (recovered !== null && recovered !== item.prUrl) {
-              await rebind(recovered, on);
-              return;
-            }
             if (contained.exitCode === 1) {
               await runtime.commit(async (tx) => {
                 await owing(tx);
@@ -3292,8 +3294,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // wait as ready goes back to a draft when the turn that lifted the hold finds its proof missing.
             if (missing !== undefined) {
               if (pull.state === "open") await github.markDraft(number);
-              return runtime.commit(
-                () => ({
+              return runtime.commit(async (tx) => {
+                const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+                if (current !== undefined) restore(current);
+                return {
                   status: "running",
                   checkpoint: {
                     phase: "reply",
@@ -3302,9 +3306,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                     summary: `Not proven: ${missing}`,
                     message: `🔎 I could not prove this change, so ${prLink(item)} stays a draft. Missing: ${clipWords(missing)}`,
                   },
-                }),
-                context,
-              );
+                };
+              }, context);
             }
             // The change is proven: the review threads the worker settled are resolved, and the phase runs again.
             // Resolving is best effort and resolving a resolved thread changes nothing, so the record is cleared
@@ -3384,6 +3387,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           await runtime.commit(async (tx) => {
             const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
             if (current === undefined) return done;
+            restore(current);
             const rounds = current.autoRounds ?? 0;
             if (rounds >= MAX_AUTO_ROUNDS) {
               return {

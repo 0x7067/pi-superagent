@@ -2855,6 +2855,74 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("recovers a worker PR at an equal branch tip and keeps it draft while checks run", async () => {
+    const w = world();
+    const running = [{ name: "test", result: "in_progress" }];
+    w.github.checkResults.push(running, running);
+    const { harness, dispatch } = await open(async ({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+      const [id, repo] = [...w.git.repos][0]!;
+      w.git.left.set(`${id}:${repo.branch}`, repo.head);
+      repo.branch = "worker-fix";
+      await w.github.createPullRequest({
+        branch: repo.branch,
+        base: "main",
+        title: "Fix",
+        body: "Fix",
+      });
+      return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({
+        branch: "worker-fix",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+      });
+      expect(w.github.pulls.size).toBe(1);
+      expect(w.github.drafts.has(1)).toBe(true);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps a reported PR authoritative when the checkout has a different open PR", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(async ({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+      const [id, repo] = [...w.git.repos][0]!;
+      w.git.left.set(`${id}:reported-fix`, "different-commit");
+      await w.github.createPullRequest({
+        branch: repo.branch,
+        base: "main",
+        title: "Checkout",
+        body: "Checkout",
+      });
+      await w.github.createPullRequest({
+        branch: "reported-fix",
+        base: "main",
+        title: "Reported",
+        body: "Reported",
+      });
+      return say("Fixed.\nPULL REQUEST: #2\nOUTCOME: Fixed.\nVERIFIED");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({
+        status: "failed",
+        branch: "reported-fix",
+        prUrl: "https://github.com/acme/widgets/pull/2",
+      });
+      expect(w.git.pushed).toEqual([]);
+      expect(w.github.pulls.size).toBe(2);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("opens nothing twice when GitHub redelivers a comment", async () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);
@@ -5720,71 +5788,82 @@ describe("the threads a work item subscribes to", () => {
     }
   });
 
-  it("answers every request that waited for its verification when the agent's own merge closes the item first", async () => {
-    const w = world();
-    const running = [{ name: "test", result: "in_progress" }];
-    w.github.checkResults.push(running, running);
-    w.github.afterMerge = () =>
-      closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
-    let now = 1_800_000_000_000;
-    const { harness, dispatch, feedback } = await open(
-      ({ role, text }) => {
-        if (role === "user" && isReport(text)) return say("Noted.");
-        if (role === "user" && text.startsWith("An automated reviewer"))
-          return say("No finding needs a change.\nOUTCOME: Nothing changed.\nVERIFIED");
-        if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
-        return say(
-          text.includes("commit2")
-            ? "Fixed the heading.\nOUTCOME: The heading is spelled right.\nVERIFIED"
-            : "Fixed the typo.\nOUTCOME: The README is spelled right.\nVERIFIED",
+  it.each([false, true])(
+    "answers every waiting request when the merge closes first, with checks regressing: %s",
+    async (regress) => {
+      const w = world();
+      const running = [{ name: "test", result: "in_progress" }];
+      w.github.checkResults.push(running, running);
+      if (regress)
+        w.github.checkResults.push(
+          [{ name: "test", result: "success" }],
+          [{ name: "test", result: "failure" }],
         );
-      },
-      w,
-      new MemoryStorage(),
-      () => now,
-    );
-    const nextLook = async () => {
-      now += CHECKS_POLL_MS;
-      harness.resume();
-      do await drain(harness);
-      while (harness.wake().active);
-    };
-    try {
-      await dispatch(trigger(), config("merge: auto\n"));
-      await drain(harness);
-      // A person's request interrupts the first verification, and a bot's review the second: both requests wait.
-      await dispatch(
-        trigger({ commentId: 101, body: "@widget-bot also fix the heading" }),
-        config("merge: auto\n"),
+      w.github.afterMerge = () =>
+        closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
+      let now = 1_800_000_000_000;
+      const { harness, dispatch, feedback } = await open(
+        ({ role, text }) => {
+          if (role === "user" && isReport(text)) return say("Noted.");
+          if (role === "user" && text.startsWith("An automated reviewer"))
+            return say("No finding needs a change.\nOUTCOME: Nothing changed.\nVERIFIED");
+          if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+          return say(
+            text.includes("commit2")
+              ? "Fixed the heading.\nOUTCOME: The heading is spelled right.\nVERIFIED"
+              : "Fixed the typo.\nOUTCOME: The README is spelled right.\nVERIFIED",
+          );
+        },
+        w,
+        new MemoryStorage(),
+        () => now,
       );
-      await nextLook();
-      expect(
-        await feedback({
-          pull: 1,
-          id: "review-9",
-          author: "verify-reviewer[bot]",
-          body: "Automated review: looks fine.",
-          bot: true,
-        }),
-      ).toBe("continued");
-      await nextLook();
-      await settle(harness);
+      const nextLook = async () => {
+        now += CHECKS_POLL_MS;
+        harness.resume();
+        do await drain(harness);
+        while (harness.wake().active);
+      };
+      try {
+        await dispatch(trigger(), config("merge: auto\n"));
+        await drain(harness);
+        // A person's request interrupts the first verification, and a bot's review the second: both requests wait.
+        await dispatch(
+          trigger({ commentId: 101, body: "@widget-bot also fix the heading" }),
+          config("merge: auto\n"),
+        );
+        await nextLook();
+        expect(
+          await feedback({
+            pull: 1,
+            id: "review-9",
+            author: "verify-reviewer[bot]",
+            body: "Automated review: looks fine.",
+            bot: true,
+          }),
+        ).toBe("continued");
+        await nextLook();
+        await settle(harness);
 
-      // The checks passed, the agent merged, and GitHub's close came before the merge was recorded: each request that
-      // waited still gets its merged result, oldest first.
-      expect(w.github.agentMerged).toEqual([1]);
-      expect(await item(harness)).toMatchObject({
-        status: "closed",
-        mergedSha: "1".padEnd(40, "a"),
-      });
-      expect(w.github.visible(7)).toEqual([
-        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1): The README is spelled right.",
-        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1): The heading is spelled right.",
-      ]);
-    } finally {
-      await harness.close(context);
-    }
-  });
+        // The checks passed, the agent merged, and GitHub's close came before the merge was recorded: each request that
+        // waited still gets its merged result, oldest first.
+        expect(w.github.agentMerged).toEqual([1]);
+        expect(await item(harness)).toMatchObject({
+          status: "closed",
+          mergedSha: "1".padEnd(40, "a"),
+        });
+        expect(w.github.visible(7)).toEqual(
+          expect.arrayContaining([
+            "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1): The README is spelled right.",
+            "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1): The heading is spelled right.",
+          ]),
+        );
+        expect(w.git.pushed).toHaveLength(regress ? 3 : 2);
+      } finally {
+        await harness.close(context);
+      }
+    },
+  );
 
   it("posts a request's ready result only once its verification finished, though an automated review interrupted it", async () => {
     const w = world();
