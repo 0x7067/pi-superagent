@@ -26,6 +26,10 @@ goes in both files.
 The agent serves this repository itself (`.pi/superagent.yml`): a merge to `main` deploys to production, and the
 deploy checks itself and rolls back when its version does not answer.
 
+- After a merge, `pnpm deploy:watch [commit]` follows the commit through CI and the deploy and exits 0 only when
+  production serves it; run it in the background rather than writing a poll of your own. `pnpm logs` tails the
+  production Worker's log.
+
 - Set up with `pnpm install`. Prove any change with `pnpm lint`, `pnpm test` and `pnpm check`; run `pnpm format`
   before a commit.
 - A change to the agent, its subagents, the sandbox or the GitHub flow is proven end to end with the real model and

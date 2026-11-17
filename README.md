@@ -324,6 +324,11 @@ check uses the repository secret `ADMIN_TOKEN`, the same value as the Worker's. 
 at once (`--durable-objects-code-update-mode immediate`), so open chats reconnect on a deploy. Cloudflare refuses a
 rollback across a Durable Object class change, and a rollback leaves the sandbox image where the deploy put it.
 
+`pnpm deploy:watch [commit]` (default `origin/main`) follows a commit there: it waits for the commit's CI run and
+the deploy that run triggers, printing a line when either changes state, then reads which versions Cloudflare
+serves and exits 0 only when one is tagged with the commit. It needs `gh` and a Wrangler login. `pnpm logs` tails
+the production Worker's log.
+
 Nimbus caches npm packages and its runtimes in three R2 buckets that every instance in the account shares:
 `nimbus-npm-cache`, `nimbus-npm-packument-cache` and `nimbus-runtime-cache-public`. A new account creates them
 once (`wrangler r2 bucket create <name>`) and publishes the runtimes with
