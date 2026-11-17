@@ -326,6 +326,11 @@ export type WorkItem = {
   context?: ContextNote[];
   /** How often the item resumed after it ended; numbers the sandbox each resume gets. */
   resumed?: number;
+  /**
+   * Where the item stood before a person's message woke it: it goes back there when its worker finds nothing to do for
+   * the message, as for thanks or ordinary discussion.
+   */
+  resting?: { status: WorkStatus; held?: true };
 };
 
 export type WorkItemsState = {
@@ -685,6 +690,16 @@ export function giveUpOf(
   };
 }
 
+/** The line that ends a turn for a message that asks nothing of the work item, such as thanks or ordinary discussion. */
+const NOTHING_TO_DO = "NOTHING TO DO";
+
+/** Why the worker found nothing to do for the message, from its `NOTHING TO DO: <why>` last line. */
+export function nothingToDo(answer: string): string | undefined {
+  const last = answer.trim().split("\n").at(-1)?.trim() ?? "";
+  const match = /^\W*NOTHING TO DO\b\W*(.*)$/i.exec(last);
+  return match === null ? undefined : match[1]!.trim() || "ordinary discussion";
+}
+
 /** Text on one line, cut to `max` words: what a person reads, never a report. */
 export function clipWords(text: string, max = SENTENCE_MAX_WORDS): string {
   const words = text.split(/\s+/).filter((word) => word !== "");
@@ -721,7 +736,8 @@ export function dispositionsOf(answer: string): Disposition[] {
 }
 
 /** The lines the harness reads at the end of a worker's answer, which are not part of its technical summary. */
-const CLOSING_LINE = /^[\s*_]*(OUTCOME|FIXED|DECLINED|VERIFIED|UNVERIFIED|BLOCKED|FAILED)\b/;
+const CLOSING_LINE =
+  /^[\s*_]*(OUTCOME|FIXED|DECLINED|VERIFIED|UNVERIFIED|BLOCKED|FAILED|NOTHING TO DO)\b/;
 
 /** The worker's technical summary: its answer up to the closing lines, for the pull request's description. */
 export function technicalOf(answer: string): string {
@@ -977,6 +993,9 @@ export function outcomeReport(item: WorkItem): string {
   }
 }
 
+/** How a worker leaves ordinary discussion unanswered, as DeepSeek's workers do. */
+const NOTHING_RULE = `A person's message on this work item's threads reaches you whether or not it asks for anything. If it is ordinary discussion that asks nothing of this work item, such as thanks, a remark or a question already answered, leave it unanswered: commit nothing, do not acknowledge it, and make the last line of your answer \`${NOTHING_TO_DO}: <why>\`. The harness then posts nothing, and the work item goes back to where it stood. Never use it for a request within this work item's scope.`;
+
 export const followUpPrompt = (item: WorkItem, job: Job): string =>
   [
     `Follow-up from ${asker(job)} on ${item.issue === undefined ? `"${item.title}"` : `issue #${item.issue}`}:`,
@@ -984,7 +1003,7 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     job.request,
     "",
     ...(messagesLine(item, job) === "" ? [] : [messagesLine(item, job)]),
-    `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE}`,
+    `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${NOTHING_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE}`,
   ].join("\n");
 
 /** The most messages an item keeps as context for its worker's next prompt; the newest stay. */
@@ -1052,8 +1071,12 @@ type RunState =
       ackLooks?: number;
       /** The worker's open question is this request's answer: it is posted already, so nothing else is. */
       asked?: true;
+      /** The worker found nothing to do for the message: nothing is posted, and the item goes back to where it stood. */
+      quiet?: true;
     }
-  | { phase: "report"; commentId?: number; key?: string; report: string };
+  | { phase: "report"; commentId?: number; key?: string; report: string }
+  /** An item that went back to ended releases the sandbox its resume made. */
+  | { phase: "release"; sandboxId: string; sandbox?: SandboxKind; name: string };
 
 /** What a run task works on: `id`, or `issue` on tasks started before items had ids. */
 export type RunInput = { issue?: number; id?: string };
@@ -1176,7 +1199,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * question for the chat goes to the main conversation, which asks the person.
    */
   const postNotice = async (
-    notice: Notice,
+    notice: Notice | "result",
     key: string,
     to: QuestionTarget,
     sentence: string,
@@ -1707,6 +1730,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               },
             };
           }
+          // Ordinary discussion, left unanswered: nothing is posted or pushed, and the item goes back to where it stood.
+          // Only a person's later message can be that; the request that opened the item never is.
+          if (!first && job.auto !== true && nothingToDo(summary) !== undefined) {
+            return {
+              status: "running",
+              checkpoint: { phase: "reply", job, status: "done", message: "", quiet: true },
+            };
+          }
           // The worker's question is open: the request waits for its answer, and its work is published with the
           // turn that has it. Unfinished progress stays internal; the question was the message.
           if (current?.question !== undefined) {
@@ -1786,7 +1817,20 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           } else {
             await box.git.push({ dir: cwd, branch: item.branch });
           }
-          const existing = await github.findPullRequest(item.branch);
+          let existing = await github.findPullRequest(item.branch);
+          // The branch's pull request closed without merging, as when the item ended: it is reopened, so the work
+          // stays on it. A new one opens only when GitHub refuses, as it does once the branch was deleted.
+          const closedNumber = pullNumberOf(item);
+          if (existing === null && closedNumber !== undefined) {
+            const closed = await github.pullRequest(closedNumber);
+            if (
+              closed?.state === "closed" &&
+              closed.branch === item.branch &&
+              (await github.reopenPullRequest(closedNumber))
+            ) {
+              existing = item.prUrl!;
+            }
+          }
           const existingNumber = Number(/\/pull\/(\d+)$/.exec(existing ?? "")?.[1]);
           // New commits on an open pull request: its description gives the current account of the change.
           if (Number.isInteger(existingNumber)) {
@@ -1821,6 +1865,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
             current.pushedSha = head;
+            // Read before the new address replaces it: an item stored before `pulls` has its pull request only there.
+            current.pulls = pullsOf(current);
             current.prUrl = prUrl;
             current.pulls = pullsOf(current);
           }
@@ -2096,10 +2142,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         // The answer goes where the request was made: a request from the chat gets none on GitHub, and a
         // review's fix needs none, because the push is the answer.
         // An issue triage started has no comment that asked: its answer is known by the request itself.
+        // A person's review or line comment has no comment id to answer: it is known by its own key.
         const commentId =
           reply.job.commentId ??
           reply.job.replyTo ??
-          (reply.job.grant?.allowedBy === "rule" ? jobKey(reply.job) : undefined);
+          (reply.job.grant?.allowedBy === "rule" ||
+          (reply.job.replyOn !== undefined && reply.job.auto !== true)
+            ? jobKey(reply.job)
+            : undefined);
         const thread = reply.job.replyOn ?? item?.issue;
         // A fix pushed to a pull request asked on another one, as after a merge, is answered where it was asked.
         const silent =
@@ -2147,7 +2197,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return { status: "running", checkpoint: { ...reply, ack: "sent" } };
           }, context);
         }
-        const slackThread = reply.asked === true ? undefined : reply.job.thread;
+        const slackThread =
+          reply.asked === true || reply.quiet === true ? undefined : reply.job.thread;
         if (slackThread !== undefined) {
           const key = reply.job.replyKey ?? jobKey(reply.job);
           const slack = deps?.slack;
@@ -2204,10 +2255,24 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           thread !== undefined &&
           commentId !== undefined &&
           !silent &&
-          reply.asked !== true
+          reply.asked !== true &&
+          reply.quiet !== true
         ) {
+          // A line comment is answered in its review thread, anything else in the thread it was written in.
+          const to: AckTarget =
+            reply.job.replyOn !== undefined && reply.job.reviewCommentId !== undefined
+              ? { kind: "review", pull: reply.job.replyOn, comment: reply.job.reviewCommentId }
+              : { kind: "comment", on: thread };
           try {
-            await commentOnce(need().github, thread, marker("result", commentId), reply.message);
+            await postNotice(
+              "result",
+              String(commentId),
+              to,
+              reply.message,
+              item,
+              runtime,
+              context,
+            );
           } catch (error) {
             // The outcome is recorded either way; the thread misses this one reply.
             runtime.report(error instanceof Error ? error : new Error(String(error)));
@@ -2234,6 +2299,28 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               },
             };
           }
+          // Nothing to do for the message: the item goes back to where it stood, an ended one to ended.
+          if (reply.quiet === true) {
+            if (current.pending.length > 0) {
+              return { status: "running", checkpoint: { phase: "take" } };
+            }
+            const resting = current.resting ?? { status: "done" };
+            delete current.resting;
+            current.status = resting.status;
+            if (resting.held === true) current.held = true;
+            await promote(tx, state);
+            if (resting.status !== "closed") return done;
+            current.prepared = false;
+            return {
+              status: "running",
+              checkpoint: {
+                phase: "release",
+                sandboxId: current.sandboxId,
+                ...(current.sandbox === undefined ? {} : { sandbox: current.sandbox }),
+                name: itemName(current),
+              },
+            };
+          }
           if (reply.held === true) {
             current.held = true;
             // Automatic feedback that queued while the worker ran is recorded (its id is kept), not delivered; leaving it
@@ -2247,10 +2334,17 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (reply.status === "done" && current.prUrl !== undefined) current.announced = true;
           // A ready result settles the worker's question, as DeepSeek's ready report does.
           if (reply.status === "done") delete current.question;
-          // A request that arrived meanwhile keeps the item running; the next one starts from `take`.
-          if (current.pending.length > 0)
+          // A request that arrived meanwhile keeps the item running; the next one starts from `take`, and goes back to
+          // this outcome when its worker finds nothing to do.
+          if (current.pending.length > 0) {
+            current.resting = {
+              status: reply.status,
+              ...(reply.held === true ? { held: true as const } : {}),
+            };
             return { status: "running", checkpoint: { phase: "take" } };
+          }
           current.status = reply.status;
+          delete current.resting;
           await promote(tx, state);
           // A question for the chat reached the main conversation when it was asked.
           if (reply.asked === true && current.question?.to.kind === "chat") return done;
@@ -2263,6 +2357,19 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             },
           };
         }, context);
+      },
+
+      release: async (task, runtime, context) => {
+        const { sandboxId, sandbox, name } = task.state.checkpoint as Extract<
+          RunState,
+          { phase: "release" }
+        >;
+        try {
+          await need().sandboxes(sandboxId, sandbox).destroy(`work item ${name} ended again`);
+        } catch (error) {
+          runtime.report(error instanceof Error ? error : new Error(String(error)));
+        }
+        await runtime.commit(() => done, context);
       },
 
       // The main conversation hears of an outcome once: a person can use the result or must act.
@@ -2498,6 +2605,7 @@ async function reopen(tx: Tx, item: WorkItem): Promise<void> {
   item.sandboxId = `${item.sandboxId.replace(/\.\d+$/, "")}.${item.resumed}`;
   (await tx.doc(SandboxAssignment, item.conversationId)).id = item.sandboxId;
   item.prepared = false;
+  item.resting = { status: "closed" };
   item.status = "queued";
 }
 
@@ -2581,6 +2689,13 @@ async function enqueue(
   item.pending.push(job);
   // A running item takes the new request when its current one is answered.
   if (item.status !== "running") {
+    // Where it goes back to when its worker finds nothing to do for the request.
+    if (item.status !== "queued") {
+      item.resting = {
+        status: item.status,
+        ...(item.held === true ? { held: true as const } : {}),
+      };
+    }
     item.status = "queued";
     await promote(tx, state);
   }
@@ -2598,16 +2713,18 @@ export async function dispatchWorkItem(
   trigger: Trigger,
   grant: Grant,
   context: Context,
-): Promise<DispatchResult> {
+  /** `false` for a comment without a mention: it reaches the issue's own work item, open or ended, and opens none. */
+  mayStart = true,
+): Promise<DispatchResult | "no work item"> {
   // Work item tasks belong to the root conversation; make sure it exists.
   await harness.root(context);
   // A commit alone starts nothing: scheduling has to be on for the run task to be picked up.
   harness.resume();
   return harness.commit(async (tx) => {
     const state = await tx.doc(WorkItems);
-    if (state.items[trigger.issue]?.handled.includes(trigger.commentId) === true) {
-      return "duplicate";
-    }
+    const own = state.items[trigger.issue];
+    if (own?.handled.includes(trigger.commentId) === true) return "duplicate";
+    if (!mayStart && (own === undefined || own.stopped === true)) return "no work item";
     const { item, opened, resumed } = await openItem(tx, state, deps, workItems.worker, config, {
       key: String(trigger.issue),
       issue: trigger.issue,
@@ -2816,9 +2933,9 @@ export async function dispatchFeedback(
 }
 
 /**
- * Gives a message on a thread that asked nothing of the agent to the open items subscribed to that thread: their
- * workers read it as context in their next prompt. It carries no authority, starts no work and gets no
- * acknowledgement. An ended item takes none.
+ * Gives a message on a thread that cannot ask the agent for work (from someone who may not ask, or a bot) to the items
+ * subscribed to that thread: their workers read it as context in their next prompt, an ended item's when it resumes. It
+ * carries no authority, starts no work and gets no acknowledgement. An item a person stopped takes none.
  */
 export async function noteContext(
   harness: Harness,
@@ -2828,7 +2945,7 @@ export async function noteContext(
 ): Promise<"context" | "duplicate" | "no work item"> {
   return harness.commit(async (tx) => {
     const items = Object.values((await tx.doc(WorkItems)).items).filter(
-      (item) => item.status !== "closed" && subscribes(item, thread),
+      (item) => item.stopped !== true && subscribes(item, thread),
     );
     if (items.length === 0) return "no work item";
     let taken = false;

@@ -116,6 +116,15 @@ export async function handleGitHub(
         : undefined;
   if (feedback !== undefined) {
     if (own(feedback.author)) return "ignored: own comment";
+    const note = {
+      key: feedback.id,
+      author: feedback.author,
+      where:
+        feedback.reviewCommentId === undefined
+          ? `on #${feedback.pull}`
+          : `in a review thread of #${feedback.pull}`,
+      text: feedback.body,
+    };
     const admitted = feedback.bot ? "bot" : await admittedBy(feedback.author);
     if (admitted !== undefined) {
       const result = await dispatchFeedback(
@@ -130,6 +139,10 @@ export async function handleGitHub(
         (event.kind === "feedback" || !mentions(feedback.body, config.mention))
       ) {
         await explain(() => explainEnded(harness, github, feedback, context));
+      }
+      // An automated reviewer wakes no ended item: its review reaches it as context, for when it resumes.
+      if (result === "no work item" && feedback.bot && event.kind === "feedback") {
+        return asContext(feedback.pull, note, result);
       }
       if (result !== "no work item" || event.kind === "feedback") return result;
     } else {
@@ -149,15 +162,7 @@ export async function handleGitHub(
       if (event.kind === "feedback") {
         return asContext(
           feedback.pull,
-          {
-            key: feedback.id,
-            author: feedback.author,
-            where:
-              feedback.reviewCommentId === undefined
-                ? `on #${feedback.pull}`
-                : `in a review thread of #${feedback.pull}`,
-            text: feedback.body,
-          },
+          note,
           `ignored: author ${feedback.author} not in allow list`,
         );
       }
@@ -193,10 +198,29 @@ export async function handleGitHub(
     );
   }
   if (!decision.act) {
-    // Without a mention, or from someone who may not ask, a comment on a work item's issue or pull request is context.
-    if (decision.why !== "no mention" && decision.why !== "not allowed") {
-      return `skipped: ${decision.reason}`;
+    // An allowed person's words on a work item's own issue reach its worker without a mention, and resume it when it
+    // ended; the worker decides whether they ask for anything. They open no item.
+    if (decision.why === "no mention") {
+      const result = await dispatchWorkItem(
+        harness,
+        workItems,
+        deps,
+        config,
+        event.trigger,
+        // The decision found the author allowed before it found no mention.
+        githubGrant(
+          event.trigger.author,
+          config.allow.includes(event.trigger.author.toLowerCase()) ? "allow" : "writer",
+        ),
+        context,
+        false,
+      );
+      return result === "no work item"
+        ? `skipped: ${decision.reason}`
+        : `${result}: on its own thread`;
     }
+    // From someone who may not ask, a comment on a work item's issue or pull request is context.
+    if (decision.why !== "not allowed") return `skipped: ${decision.reason}`;
     return asContext(
       event.trigger.issue,
       {

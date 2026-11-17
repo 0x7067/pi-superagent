@@ -82,13 +82,16 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   kept by the agent alone, as this one is; a merge GitHub refuses waits for a person.
 - **Threads.** A work item subscribes to the threads of the messages that started or joined it (its issue, its Slack
   threads) and to the thread of every pull request it opens, as DeepSeek's tickets do. It keeps them after it ends,
-  when its issue or pull request closes or merges. A person's request on an ended item's issue, pull request, review
-  thread or Slack thread resumes that item: the same worker conversation, branch and pull request, in a new sandbox.
-  After its pull request merged, the work goes on a new branch from the base (`superagent/7.2`) and becomes a new pull
-  request; the answer still goes where the person asked. Bots and checks wake no ended item, and an item a person
-  stopped with `work_item_drop` stays stopped. On an open item's threads, a message that asks nothing of the agent (no
-  mention, or from someone who may not ask) reaches its worker as context: it is labelled so at the top of the
-  worker's next prompt, carries no authority, starts no work and gets no acknowledgement.
+  when its issue or pull request closes or merges. A message there from a person who may ask for work (the allow list,
+  or writers under `allowWriters`) reaches the item's worker without a mention, and resumes an ended item: the same
+  worker conversation, branch and pull request, in a new sandbox. The worker decides what the message asks. For thanks
+  or ordinary discussion it ends its turn with `NOTHING TO DO: <why>`; the harness then posts nothing, and the item goes
+  back to where it stood, an ended one to ended. A pull request closed without merging is reopened when the work goes
+  on; a new one opens only when GitHub refuses. After a merge, the work goes on a new branch from the base
+  (`superagent/7.2`) and becomes a new pull request, and the answer still goes where the person asked. Anyone else's
+  message, and a bot's, reaches the worker as context only, labelled so at the top of its next prompt (an ended item's
+  when it resumes): it carries no authority, starts no work and gets no acknowledgement. Bots and checks wake no ended
+  item, and an item a person stopped with `work_item_drop` stays stopped and takes nothing.
 - **A failed run after its own merge.** When a workflow fails on the base branch at a commit the agent merged (a
   deploy that rolled back, a check that only runs there), the run goes to a new work item with the run's address and
   the pull request it came from, and its fix is merged the same way. A fix whose own merge fails again is the next
