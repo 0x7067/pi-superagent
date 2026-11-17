@@ -98,7 +98,9 @@ for when no work can go on until a person acts.
 
 A pull request opens as a draft. The work item then waits for the checks of its head commit, asleep between looks:
 green marks it ready for review and only then tells the person; red sends the failure back to the worker. A
-repository with no checks is ready after 90 seconds without one.
+repository with no checks is ready after 90 seconds without one. A person's message or a bot's review comes before
+the checks: when it asks for nothing the verification goes on where it stopped, and otherwise the request it
+interrupted gets its result with the next result that finds the pull request ready, just before that one.
 
 A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
 missing>`. It reads the repository's `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it

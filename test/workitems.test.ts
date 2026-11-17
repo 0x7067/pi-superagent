@@ -3648,19 +3648,23 @@ describe("a worker's question while it keeps working", () => {
       w.github.failNextComment = true;
       await dispatch(trigger({ commentId: 101, body: "@widget-bot pick a color for the button" }));
       await later(CHECKS_POLL_MS);
-      // The earlier request was answered, and the follow-up's question stays open.
-      expect(w.github.visible(7)).toEqual([PR]);
+      // The earlier request's checks never finished, so its result waits; the follow-up's question stays open.
+      expect(w.github.visible(7)).toEqual([]);
       expect(await item(harness)).toMatchObject({ status: "needs-human" });
       expect((await item(harness))!.question).toMatchObject({ text: QUESTION });
       expect((await item(harness))!.question?.sent).toBeUndefined();
 
       await later(60_000);
-      expect(w.github.visible(7)).toEqual([PR, QUESTION]);
+      expect(w.github.visible(7)).toEqual([QUESTION]);
       expect((await item(harness))!.question?.sent).toBe(true);
 
       await dispatch(trigger({ commentId: 102, body: "@widget-bot blue" }));
       await settle(harness);
       expect(s.prompts.at(-1)).toContain(`Your question is still open: "${QUESTION}"`);
+      // The verification of the answered work finds the pull request ready: the earlier request's result goes first.
+      expect(w.github.visible(7)).toEqual([QUESTION, PR, PR]);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect((await item(harness))!.awaiting).toBeUndefined();
     } finally {
       await harness.close(context);
     }
@@ -4434,8 +4438,9 @@ describe("Slack as a source of requests", () => {
       );
       await settle(harness, "c1");
       expect(w.slack.posts).toHaveLength(1);
+      // The first request's result waited for this verification, so nobody was told of the pull request before.
       expect(w.slack.posts[0]!.text).toContain(
-        "✅ Updated [PR #1](https://github.com/acme/widgets/pull/1)",
+        "✅ [PR #1](https://github.com/acme/widgets/pull/1)",
       );
       expect((await item(harness, "c1"))?.slackReplied).toEqual([
         "slack-C1-100.1",
@@ -5499,6 +5504,66 @@ describe("the threads a work item subscribes to", () => {
       } finally {
         await harness.close(context);
       }
+    }
+  });
+
+  it("posts a request's ready result only once its verification finished, though an automated review interrupted it", async () => {
+    const w = world();
+    const running = [{ name: "test", result: "in_progress" }];
+    w.github.checkResults.push(running, running, running);
+    let now = 1_800_000_000_000;
+    const prompts: string[] = [];
+    const { harness, dispatch, feedback } = await open(
+      ({ role, text }) => {
+        if (role === "user" && text.startsWith("An automated reviewer")) {
+          prompts.push(text);
+          return say("No finding needs a change.\nOUTCOME: Nothing changed.\nVERIFIED");
+        }
+        return recording(prompts)({ role, text });
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    /** Moves the clock to the next look at the checks, and waits until nothing due is left to run. */
+    const nextLook = async () => {
+      now += CHECKS_POLL_MS;
+      harness.resume();
+      do await drain(harness);
+      while (harness.wake().active);
+    };
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(w.github.drafts).toEqual(new Set([1]));
+
+      // As on PR #27 of the e2e run: a bot's review arrives while the draft's checks run, and its turn changes nothing.
+      expect(
+        await feedback({
+          pull: 1,
+          id: "review-9",
+          author: "verify-reviewer[bot]",
+          body: "Automated review: looks fine, no changes needed.",
+          bot: true,
+        }),
+      ).toBe("continued");
+      await nextLook();
+      expect(prompts).toHaveLength(2);
+      // The verification goes on, so nobody hears the pull request is ready while it is still a draft.
+      expect(w.github.drafts).toEqual(new Set([1]));
+      expect(w.github.visible(7)).toEqual([]);
+      await nextLook();
+      expect(w.github.visible(7)).toEqual([]);
+      expect((await item(harness))!.awaiting).toHaveLength(1);
+
+      await nextLook();
+      await settle(harness);
+      expect(w.github.drafts.size).toBe(0);
+      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect((await item(harness))!.awaiting).toBeUndefined();
+    } finally {
+      await harness.close(context);
     }
   });
 
