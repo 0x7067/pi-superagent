@@ -6,9 +6,9 @@
 // machines can share the work; each merges its times into the file it writes. A time is the whole run of that one
 // test, its launch included.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { appDir, appTests, timesFile } from "./app-tests.mjs";
+import { appDir, appTests, linkShardFixtures, timesFile } from "./app-tests.mjs";
 
 const at = process.argv.indexOf("--part");
 const [index, count] = at === -1 ? [1, 1] : (process.argv[at + 1] ?? "").split("/").map(Number);
@@ -21,7 +21,7 @@ const times = existsSync(timesFile) ? JSON.parse(readFileSync(timesFile, "utf8")
 const tests = appTests()
   .filter((test) => !process.argv.includes("--missing") || !(test.name in times))
   .filter((_, position) => position % count === index - 1);
-mkdirSync(resolve(appDir, ".shards"), { recursive: true });
+linkShardFixtures();
 const file = ".shards/alone.test.contract";
 const runAlone = (test) => {
   writeFileSync(resolve(appDir, file), test.text);
