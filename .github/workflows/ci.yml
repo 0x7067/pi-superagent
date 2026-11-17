@@ -1,7 +1,9 @@
 name: CI
 
 # Jobs run on the owner's own machines through runner-up (https://github.com/kunchenguid/runner-up): the pool
-# `denguinho-linux` gives each job a fresh container of GitHub's runner image.
+# `denguinho-ci` gives each job a fresh container of the CI image (ci/runner/Dockerfile), which already holds Node, pnpm,
+# bun, the Exact toolchain and warm package and build caches, so a job starts on its work at once. A timer on the runner
+# machine rebuilds the image from main (ci/runner/build.sh); a job on a newer lockfile or Exact pin fetches the rest.
 
 on:
   pull_request:
@@ -12,105 +14,87 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # What this change is compared with: for a pull request, the first parent of the checkout, which is GitHub's merge of
+  # the pull request into its base as the base stands now (the event's base.sha can be older, and comparing with it
+  # counts what main gained since as the pull request's); for a push, the commit main was at before it.
+  BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+
 jobs:
-  # Whether this change can affect the web app (scripts/app-changed.mjs follows the app's imports). Most changes don't,
-  # and the app tests take about ten minutes.
+  # Whether this change can affect the web app (scripts/app-changed.mjs follows the app's imports). Most changes don't.
   changes:
-    runs-on: denguinho-linux
+    runs-on: denguinho-ci
     outputs:
       app: ${{ steps.diff.outputs.app }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --prefer-offline
       - id: diff
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then app=$(node scripts/app-changed.mjs "$BASE"); else app=true; fi
           echo "app=$app" >> "$GITHUB_OUTPUT"
 
   check:
-    runs-on: denguinho-linux
+    runs-on: denguinho-ci
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - run: pnpm lint
       - run: pnpm check
 
+  # A pull request runs the test files its changes can reach (Vitest follows the imports; vitest.config.ts names the
+  # files that rerun everything). main runs them all.
   test:
-    runs-on: denguinho-linux
+    runs-on: denguinho-ci
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
         with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm test
+          fetch-depth: 0
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - if: github.event_name == 'pull_request'
+        run: pnpm test --changed "$BASE" --passWithNoTests
+      - if: github.event_name != 'pull_request'
+        run: pnpm test
 
-  # Beside `test`: a cold Exact toolchain (Rust, wasm tools, Chromium) takes minutes and a warm cache still restores
-  # gigabytes, which would slow the required `test` job. It runs when the app may have changed, and on every push to
-  # main, where it builds the web app that the deploy workflow ships.
-  app:
+  # The web app's tests take about eight minutes in one run, so three jobs split them by their recorded times
+  # (scripts/app-tests.mjs). They run when the app may have changed.
+  app-test:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    name: app-test (${{ matrix.shard }}/3)
+    runs-on: denguinho-ci
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Use the image's Exact checkout if it is at the pinned commit
+        run: |
+          if [ "$(git -C ~/ci/.exact rev-parse HEAD 2>/dev/null)" = "$(tr -d '[:space:]' < app/EXACT_COMMIT)" ]; then
+            echo "EXACT=$HOME/ci/.exact" >> "$GITHUB_ENV"
+          fi
+      - run: pnpm app:test --shard ${{ matrix.shard }}/3
+
+  # Builds the web app when it may have changed, and on every push to main, where the deploy workflow ships this
+  # build. Built for production's address (package.json's deploy script names it).
+  app-build:
     needs: changes
     if: needs.changes.outputs.app == 'true' || github.event_name == 'push'
-    runs-on: denguinho-linux
-    timeout-minutes: 45
-    env:
-      EXACT_FEEDBACK: "0"
+    runs-on: denguinho-ci
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: pnpm
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - run: pnpm install --frozen-lockfile
-      # GitHub's hosted image carries these; the self-hosted runner image does not. Exact's setup needs rustup and a
-      # C toolchain, and the Chromium it downloads needs its system libraries.
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev curl ca-certificates xz-utils unzip
-          command -v rustup || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          npx --yes playwright@1.65.1 install-deps chromium
-      - id: pin
-        run: echo "sha=$(tr -d '[:space:]' < app/EXACT_COMMIT)" >> "$GITHUB_OUTPUT"
-      # Exact's setup installs Rust 1.97.0 (pinned by its rust-toolchain.toml), the wasm tools and Chromium into these;
-      # the web tests build their wasm modules into ~/.cache/exact. Incremental build state is large and not worth
-      # saving; cargo rebuilds only what changed without it.
-      - id: exact-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            .exact
-            !.exact/target/debug/incremental
-            ~/.cargo
-            !~/.cargo/registry/src
-            ~/.rustup
-            !~/.rustup/toolchains/stable-*
-            ~/.cache/ms-playwright
-            ~/.cache/exact
-          key: exact-${{ runner.os }}-${{ steps.pin.outputs.sha }}
-      - if: needs.changes.outputs.app == 'true'
-        run: pnpm app:test
-      # Built for production's address (package.json's deploy script names it), so main's build is the one deployed.
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Use the image's Exact checkout if it is at the pinned commit
+        run: |
+          if [ "$(git -C ~/ci/.exact rev-parse HEAD 2>/dev/null)" = "$(tr -d '[:space:]' < app/EXACT_COMMIT)" ]; then
+            echo "EXACT=$HOME/ci/.exact" >> "$GITHUB_ENV"
+          fi
       - run: pnpm app:build
         env:
           AGENT_URL: https://pi-superagent.pedroguimaraes.workers.dev
@@ -119,18 +103,3 @@ jobs:
         with:
           name: app-dist
           path: app/dist
-      # Saved only after the tests and the build pass: a cache key is written once, so a partial cache from a
-      # cancelled or failed run would keep every later run cold.
-      - if: steps.exact-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            .exact
-            !.exact/target/debug/incremental
-            ~/.cargo
-            !~/.cargo/registry/src
-            ~/.rustup
-            !~/.rustup/toolchains/stable-*
-            ~/.cache/ms-playwright
-            ~/.cache/exact
-          key: exact-${{ runner.os }}-${{ steps.pin.outputs.sha }}

@@ -54,6 +54,8 @@ export interface WorkItemDetail {
   /** "" unless the pull request is an `https://github.com/` address. */
   readonly prUrl: string;
   readonly grant: string;
+  /** Who asked to wait and what lifts it, one sentence per hold; "" when nobody did. */
+  readonly hold: string;
 }
 
 // GitHub's owner (letters, digits and hyphens) and repository name (letters, digits, hyphens, underscores and dots).
@@ -83,4 +85,15 @@ export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
   hasPr: item.prUrl !== undefined,
   prUrl: item.prUrl === undefined ? "" : githubPullRequest(item.prUrl),
   grant: item.grant === undefined ? "" : grantSentence(item.grant),
+  hold: holdSentence(item),
 });
+
+/** Who asked to wait and what lifts it: "On hold for ada until the product design is settled". */
+export const holdSentence = (item: WorkItemSummary): string =>
+  (item.holds ?? []).map(({ by, until }) => `On hold for ${by} until ${until}`).join(". ");
+
+/** Who asked to wait, for a row's phrase: "On hold for ada"; "" when nobody did. */
+export const holdersOf = (item: WorkItemSummary): string =>
+  (item.holds ?? []).length === 0
+    ? ""
+    : `On hold for ${[...new Set(item.holds!.map(({ by }) => by))].join(" and ")}`;

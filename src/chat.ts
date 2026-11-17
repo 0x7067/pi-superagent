@@ -1,7 +1,12 @@
 import { envApiKeyAuth } from "@earendil-works/pi-ai";
+import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
+import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
+import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/opencode-headers";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import {
   configure,
@@ -12,6 +17,7 @@ import {
   type HarnessOptions,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { fetchUrlTool } from "./fetch.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { DeliverScheduledInstruction } from "./schedule.ts";
@@ -36,36 +42,40 @@ import {
   type WorkItemExtension,
 } from "./workitems.ts";
 
-const OPENDESIGN_BASE_URL = "https://amr-link.open-design.ai/v1";
-
 /**
- * OpenDesign GO's OpenAI-compatible Chat Completions endpoint. It serves the same model ids as OpenCode Go
- * (`deepseek-v4.1-flash`, `glm-5.3-flash`, `kimi-k2.7-code`, ...), so their catalog entries describe its models.
+ * `opendesign`, the provider before OpenCode Go, answered by OpenCode Go with the same model ids. A task checkpoint
+ * keeps the model it started with: a compaction an earlier deployment left in `summarize` or `retry` asks for
+ * `opendesign/...`, and the session's model migration can change conversations but not checkpoints. Remove it once
+ * no unfinished task names `opendesign`.
  */
-function opendesignProvider() {
+function opendesignOnOpencodeGo() {
   return createProvider({
     id: "opendesign",
-    name: "OpenDesign GO",
-    baseUrl: OPENDESIGN_BASE_URL,
-    auth: { apiKey: envApiKeyAuth("OpenDesign API key", ["OPENDESIGN_API_KEY"]) },
-    models: Object.values(OPENCODE_GO_MODELS).flatMap((model) =>
-      model.api === "openai-completions"
-        ? [{ ...model, provider: "opendesign", baseUrl: OPENDESIGN_BASE_URL }]
-        : [],
-    ),
-    api: openAICompletionsApi(),
+    name: "OpenCode Go",
+    auth: { apiKey: envApiKeyAuth("OpenCode API key", ["OPENCODE_API_KEY"]) },
+    models: Object.values(OPENCODE_GO_MODELS).map((model) => ({
+      ...model,
+      provider: "opendesign",
+    })),
+    api: {
+      "anthropic-messages": withOpenCodeSessionHeader(anthropicMessagesApi()),
+      "google-generative-ai": withOpenCodeSessionHeader(googleGenerativeAIApi()),
+      "openai-completions": withOpenCodeSessionHeader(openAICompletionsApi()),
+      "openai-responses": withOpenCodeSessionHeader(openAIResponsesApi()),
+    },
   });
 }
 
 const models = createModels();
 models.setProvider(openrouterProvider());
-models.setProvider(opendesignProvider());
+models.setProvider(opencodeGoProvider());
+models.setProvider(opendesignOnOpencodeGo());
 
-export const DEFAULT_MODEL = "opendesign/deepseek-v4.1-flash";
+export const DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash";
 export const DEFAULT_MAX_SUBAGENTS = 3;
 
 /**
- * A model named `<provider>/<model id>`, such as `opendesign/deepseek-v4.1-flash` or
+ * A model named `<provider>/<model id>`, such as `opencode-go/deepseek-v4.1-flash` or
  * `openrouter/z-ai/glm-5.3-flash`; empty or absent names the default.
  */
 export function modelRef(name: string | undefined): ModelRef {
@@ -106,6 +116,8 @@ export type Agent = {
   readonly workItemDeps: WorkItemDeps | undefined;
   /** The model a new main conversation of this session gets. */
   readonly mainModel: ModelRef;
+  /** The model of this session's work items and subagents. */
+  readonly workerModel: ModelRef;
   /** Names of the tools a new main conversation of this session gets. */
   readonly mainTools: readonly string[];
   /** The thinking level a new main conversation of this session gets. */
@@ -150,7 +162,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const chatExtension = defineExtension({
     name: "chat",
     tasks: [DeliverScheduledInstruction],
-    tools: [scheduleTool, searchHistoryTool],
+    tools: [scheduleTool, searchHistoryTool, fetchUrlTool],
     sections: [
       section(
         "preamble",
@@ -199,6 +211,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     tools: [
       scheduleTool,
       searchHistoryTool,
+      fetchUrlTool,
       versionTool,
       ...subagents.parentTools,
       ...(withGitHub ? repository.tools : []),
@@ -240,6 +253,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     sessionTitles,
     workItemDeps,
     mainModel: defaultAgent.model,
+    workerModel,
     mainTools: defaultAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     configureMain: (tx) => configure(tx, ROOT_CONVERSATION_ID, defaultAgent),

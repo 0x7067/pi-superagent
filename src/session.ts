@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   AgentDoc,
+  configure,
   ROOT_CONVERSATION_ID,
   type Conversation,
   type ConversationId,
@@ -54,6 +55,7 @@ import {
   type ClientCommand,
   type ConversationSummary,
   type ServerEvent,
+  TASK_KIND,
 } from "./protocol.ts";
 import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import { searchConversations } from "./search.ts";
@@ -253,8 +255,15 @@ export class Session extends DurableObject<Env> {
       {
         ...agent.options,
         // `kind` says what happened, e.g. `task_faulted` or `task_interrupted`, with the task and extension.
-        onReport: ({ error, ...report }) =>
-          reportError("Harness reported a failure", error, report),
+        onReport: ({ error, ...report }) => {
+          reportError("Harness reported a failure", error, report);
+          // A faulted run leaves its work item running with nothing to run it: the item gets a new run.
+          if (report.kind === "task_faulted" && report.task?.kind === TASK_KIND.workItemRun) {
+            void this.#restartStalled(this.#harness).catch((failure: unknown) =>
+              reportError("Restarting a faulted work item run failed", failure),
+            );
+          }
+        },
         // Called after open and whenever the next wake changes. With `onWake`, the Harness keeps no timer for
         // sleeps: the alarm calls `resume()`. A failed alarm write resets the object; it arms again on restart.
         onWake: (wake) => void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed")),
@@ -262,8 +271,22 @@ export class Session extends DurableObject<Env> {
       BACKGROUND_CONTEXT,
     );
 
-    // A main conversation made before its agent had today's model, tools, role and thinking level gets them now.
+    // A conversation made before today's configuration gets it now, before `resume()` runs any of its work: the main
+    // conversation today's model, tools, role and thinking level, and any other on another provider the worker
+    // model, so a provider change reaches running work. One on the worker's provider keeps a model its spawner chose.
     await harness.commit(async (tx) => {
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
+        for (const { id } of page.items) {
+          if (id === ROOT_CONVERSATION_ID) continue;
+          const { model } = await tx.doc(AgentDoc, id);
+          if (model !== undefined && model.provider !== agent.workerModel.provider) {
+            await configure(tx, id, { model: agent.workerModel });
+          }
+        }
+        cursor = page.next;
+      } while (cursor !== undefined);
       if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
       const stored = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
       const tools = stored.tools;
@@ -275,6 +298,8 @@ export class Session extends DurableObject<Env> {
         agent.mainTools.every((name) => tools.includes(name));
       if (!current) await agent.configureMain(tx);
     }, BACKGROUND_CONTEXT);
+    // A work item whose run a lost instance's harness faulted is still running with nothing to run it.
+    await this.#restartStalled(harness);
 
     // A storage error closes the harness. Reset the object so the next event reopens it.
     void harness.closed.then((end) => {
@@ -901,6 +926,21 @@ export class Session extends DurableObject<Env> {
       ].sort((left, right) => left.localeCompare(right));
       this.#send(receiver, { type: "presence.typing", conversationId, usernames });
     }
+  }
+
+  /**
+   * Gives a work item whose run ended without finishing it a new run, and starts what waits, at the limit the file sets
+   * now: the file is read for this decision, not taken from the state an earlier one left.
+   */
+  async #restartStalled(harness: Harness): Promise<void> {
+    // Nothing is running: there is no stalled run to restart, and the file is not read for a decision with nothing in it.
+    const state = await harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
+    if (!Object.values(state?.items ?? {}).some((item) => item.status === "running")) return;
+    const config = await this.#agent.workItems.currentConfig();
+    await harness.commit(
+      (tx) => this.#agent.workItems.restartStalledRuns(tx, config),
+      BACKGROUND_CONTEXT,
+    );
   }
 
   /** The one alarm: the earliest sleep, or a recovery heartbeat while work can run, whichever comes first. */

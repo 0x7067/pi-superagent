@@ -12,7 +12,7 @@ Only a version before #64 makes them. Run 434fa7e, the last one, in a worktree o
 
 ```sh
 git worktree add --detach ../old 434fa7e && cp -a .dev.vars ../old/ && (cd ../old && pnpm install)
-(cd ../old && DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev --port 5190 --strictPort)
+(cd ../old && PORTLESS=0 DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev --port 5190 --strictPort)
 AGENT_URL=http://localhost:5190 node scripts/conversations-check.mjs seed quokkaplum walrusfig   # another terminal
 ```
 
@@ -22,7 +22,7 @@ replaces the checkout's own local session), and run the doctor:
 
 ```sh
 rm -rf .wrangler/state && mkdir -p .wrangler && cp -a ../old/.wrangler/state .wrangler/state
-DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev --port 5191 --strictPort   # AGENT_URL=http://localhost:5191
+PORTLESS=0 DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev --port 5191 --strictPort   # AGENT_URL=http://localhost:5191
 ```
 
 ## Listed, opened, prompted, made
@@ -110,12 +110,12 @@ A subagent that sleeps keeps its tasks under Running long enough to drive the ap
 
 ```sh
 node scripts/live-chat.mjs "Spawn one background subagent labelled waiter to do this: run the command sleep 150 in the sandbox, then report done. Then tell me you spawned it." &
-drive "tap tab-activity" "clock +2000 real" tree | grep -E '\[task-(conversation|kind)-'
-drive "tap tab-activity" "clock +2000 real" "tap task-conversation-<the pi.tool row>" "clock +3000 real" tree \
+drive "tap tab-activity" "clock +2000 real" tree | grep -E '\[(working-heading|work-[0-9]+|work-title-|work-doing-)'
+drive "tap tab-activity" "clock +2000 real" "tap work-<the waiter's conversation>" "clock +3000 real" tree \
   | grep -E 'conversation-heading|\[text-[0-9]+-0\]'
 ```
 
-Pass: Running lists `task-conversation-<id>` rows for `app.subagent-run`, `pi.tool` and `pi.generation`; the `pi.tool`
-row opens `[conversation-heading] "Subagent (id: <n>, owner: 1)"`, whose first message is the subagent's task. Before
-#64 the subagent's conversation opens the same way (its owner is the conversation `live-chat.mjs` created, and since #66
-the rows are `work-<conversation>`).
+Pass: `[working-heading] "Working"` lists a `work-<n>` row whose `work-title-<n>` is `Subagent: waiter` and whose
+`work-doing-<n>` says what it does now (`Running a tool` while the sleep runs); that row opens
+`[conversation-heading] "Subagent (id: <n>, owner: 1)"`, whose first message is the subagent's task. Before #64 the
+subagent's conversation opens the same way; its owner is the conversation `live-chat.mjs` created.
