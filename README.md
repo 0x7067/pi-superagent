@@ -47,8 +47,8 @@ request. Where requests come from, and the kinds without an issue, are under [St
   characters. A `blocked` report and the final result wake the main agent. `subagent_result` reads the full
   transcript on demand.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
-  ports. It runs inside the agent Worker, one `NimbusSession` Durable Object per sandbox, so the deploy that ships
-  the agent ships it. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
+  ports. It runs in the sandbox Worker, one `NimbusSession` Durable Object per sandbox, beside the Linux sandbox
+  (see Deploy). A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
   [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet
   access, Node, Python, Go, pnpm, bun and uv preinstalled, and `mise` for everything else. The repository's files
   live in the sandbox object's storage and survive the container, which stops after ten idle minutes; dependency
@@ -252,8 +252,9 @@ the `Local:` address Vite prints. `PORTLESS=0 pnpm dev --port <n>` runs the Work
 choosing.
 
 `pnpm dev` runs the agent Worker in workerd with the `verify` environment of `wrangler.jsonc`: no Cloudflare
-Access, the test repository `0x7067/pi-superagent-local`, and Nimbus in the same Worker. Nimbus reads the
-account's shared R2 caches remotely, for the runtimes it installs, which needs Cloudflare credentials (`wrangler
+Access and the test repository `0x7067/pi-superagent-local`. Beside it, on a port of its own, it runs the sandbox
+Worker (`wrangler.sandboxes.jsonc`, `pi-superagent-sandboxes-verify`), which the agent reaches through Miniflare's dev
+registry. Nimbus reads the account's shared R2 caches remotely, for the runtimes it installs, which needs Cloudflare credentials (`wrangler
 login` or `CLOUDFLARE_API_TOKEN`).
 
 ### The Linux sandbox locally
@@ -302,30 +303,41 @@ worker on this repository builds and tests the app at once.
 
 ## Deploy
 
-The Worker needs the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers).
-Deploying the agent Worker builds `sandbox/Dockerfile`, so Docker must be running. The container backend of
+The agent is two Workers. `pi-superagent` (`wrangler.jsonc`) runs the sessions and serves the web app;
+`pi-superagent-sandboxes` (`wrangler.sandboxes.jsonc`, `src/sandboxes.ts`) runs the sandboxes its workers use, the
+Nimbus sandbox (`NimbusSession`) and the Linux sandbox (`LinuxSandbox`), which the agent binds by `script_name`. They
+change at different rates and need opposite things from a deploy. A session's work waits durably and outlives a
+reset, so the agent takes new code at once (`code_update_strategy: immediate`): a fix reaches a busy session without
+waiting for it to go idle. A sandbox's build or push would not outlive a reset, so the sandbox Worker leaves a working
+object on its old code until it goes idle, for up to an hour, and deploys only when what it ships changed.
+
+Both need the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers). Deploying
+the sandbox Worker builds `sandbox/Dockerfile`, so Docker must be running. The container backend of
 `@cloudflare/computer` is experimental; its package version and the `computerd` image tag in the Dockerfile must
-match.
+match. The sandbox Worker deploys first: the agent binds its classes.
 
 ```sh
-pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars   # the Worker, its web app and Nimbus
+pnpm sandboxes:deploy && pnpm exec wrangler secret put GITHUB_TOKEN -c wrangler.sandboxes.jsonc   # the sandboxes
+pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars                                      # the agent and its web app
 ```
 
-Every push to `main` deploys the agent Worker through `.github/workflows/deploy.yml` once CI passes, with the
-repository secret `CLOUDFLARE_API_TOKEN`. It ships the web app CI built for that commit and builds the sandbox
-image only when `sandbox/` changed: `scripts/pin-sandbox-image.mjs` tags the image with the directory's git tree
-hash and points the deploy at the pushed image by digest. Only that build needs Docker, so it runs on a virtual
+`pnpm sandboxes:deploy` (`scripts/deploy-sandboxes.mjs`) builds the sandbox Worker and tags it with a digest of what
+it ships: the built code and configuration, Nimbus's assets and the image's directory. When the live version carries
+that tag it deploys nothing, so running it on every deploy of the agent leaves the sandboxes alone unless they changed.
+
+Every push to `main` deploys through `.github/workflows/deploy.yml` once CI passes, with the repository secret
+`CLOUDFLARE_API_TOKEN`: the sandbox Worker when it changed, then the agent Worker with the web app CI built for that
+commit. It builds the sandbox image only when `sandbox/` changed: `scripts/pin-sandbox-image.mjs` tags the image
+with the directory's git tree hash and points the sandbox Worker's deploy at the pushed image by digest. Only that build needs Docker, so it runs on a virtual
 machine (`denguinho-vm`) and only then; the deploy itself runs in the CI image. Secrets still go up by hand.
 
 A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version
 for the session list, which names the tag it runs (`version`), and opens the repository's session. When either
 fails, it rolls back to the version that was live before and the job fails, so the agent stays reachable. The
-check uses the repository secret `ADMIN_TOKEN`, the same value as the Worker's. A Durable Object that is working
-keeps its old code until it goes idle, for up to an hour (`code_update_strategy` in `wrangler.jsonc`), so a deploy
-does not cut off a turn, a build or a push; an idle one starts on the new code. A work item whose sandbox is reset
-anyway, past that hour or on a rollback, starts its step over by itself. A rollback takes effect at once
-(`--durable-objects-code-update-mode immediate`). Cloudflare refuses a rollback across a Durable Object class change,
-and a rollback leaves the sandbox image where the deploy put it.
+check uses the repository secret `ADMIN_TOKEN`, the same value as the Worker's. The session takes the new code at
+once, and a deploy of the agent never resets a sandbox. A work item whose sandbox is reset anyway, past the sandbox
+Worker's hour, starts its step over by itself. A rollback of the agent takes effect at once. Cloudflare refuses a
+rollback across a Durable Object class change, and a rollback leaves the sandbox Worker and its image as they were.
 
 `pnpm deploy:watch [commit]` (default `origin/main`) follows a commit there: it waits for the commit's CI run and
 the deploy that run triggers, printing a line when either changes state, then reads which versions Cloudflare
@@ -336,9 +348,9 @@ Nimbus caches npm packages and its runtimes in three R2 buckets that every insta
 `nimbus-npm-cache`, `nimbus-npm-packument-cache` and `nimbus-runtime-cache-public`. A new account creates them
 once (`wrangler r2 bucket create <name>`) and publishes the runtimes with
 `CLOUDFLARE_ACCOUNT_ID=<id> pnpm nimbus:runtimes`, which prints the catalog's digest: set it as
-`NIMBUS_RUNTIME_CATALOG_SHA256` in `wrangler.jsonc`. Do the same when a Nimbus release ships new runtimes;
-Dependabot proposes each release as a weekly pull request. Another instance, for another repository, is the same
-deploy under its own Worker name and `GITHUB_REPO`, with its own Nimbus.
+`NIMBUS_RUNTIME_CATALOG_SHA256` in `wrangler.sandboxes.jsonc`. Do the same when a Nimbus release ships new runtimes;
+Dependabot proposes each release as a weekly pull request. Another instance, for another repository, is the same two
+deploys under their own Worker names and `GITHUB_REPO`, the agent's `script_name` naming its own sandbox Worker.
 
 ### Cloudflare Access
 
@@ -442,21 +454,21 @@ through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, 
 
 ## Configuration
 
-| Name                               | Kind   | Purpose                                                                                                        |
-| ---------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
-| `OPENCODE_API_KEY`                 | secret | Model access through OpenCode Go, for models named `opencode-go/...`.                                          |
-| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                            |
-| `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                    |
-| `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                               |
-| `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. The harness's clone and push and workers receive it. |
-| `GITHUB_WEBHOOK_SECRET`            | secret | Verifies GitHub's deliveries to `/api/github/webhook`.                                                         |
-| `GITHUB_REPO`, `GITHUB_BOT_LOGIN`  | var    | The one repository this deployment serves (`owner/name`) and the bot's login.                                  |
-| `SLACK_SIGNING_SECRET`             | secret | Verifies Slack's events to `/api/slack/events`.                                                                |
-| `SLACK_BOT_TOKEN`                  | secret | The Slack bot's token; without it Slack events are ignored.                                                    |
-| `SLACK_API_URL`                    | var    | Optional base URL standing in for `https://slack.com/api`, for tests and stand-in endpoints.                   |
-| `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of workers; both think at `high`.                                |
-| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                            |
-| `NIMBUS_RUNTIME_CATALOG_SHA256`    | var    | Pins the Python, Ruby and clang runtimes Nimbus installs from the shared R2 cache (see Deploy).                |
+| Name                               | Kind   | Purpose                                                                                                         |
+| ---------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------- |
+| `OPENCODE_API_KEY`                 | secret | Model access through OpenCode Go, for models named `opencode-go/...`.                                           |
+| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                             |
+| `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                     |
+| `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                                |
+| `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. The harness's clone and push and workers receive it.  |
+| `GITHUB_WEBHOOK_SECRET`            | secret | Verifies GitHub's deliveries to `/api/github/webhook`.                                                          |
+| `GITHUB_REPO`, `GITHUB_BOT_LOGIN`  | var    | The one repository this deployment serves (`owner/name`) and the bot's login.                                   |
+| `SLACK_SIGNING_SECRET`             | secret | Verifies Slack's events to `/api/slack/events`.                                                                 |
+| `SLACK_BOT_TOKEN`                  | secret | The Slack bot's token; without it Slack events are ignored.                                                     |
+| `SLACK_API_URL`                    | var    | Optional base URL standing in for `https://slack.com/api`, for tests and stand-in endpoints.                    |
+| `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of workers; both think at `high`.                                 |
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                             |
+| `NIMBUS_RUNTIME_CATALOG_SHA256`    | var    | Sandbox Worker: pins the Python, Ruby and clang runtimes Nimbus installs from the shared R2 cache (see Deploy). |
 
 The chat API refuses every request that carries neither a valid Cloudflare Access token, a device token nor the
 admin token.
@@ -498,11 +510,12 @@ records no person.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
 - [`src/activity.ts`](src/activity.ts): tags each live task with the conversation it works for, so the Activity tab can tell one row per piece of work.
 - [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used.
+- [`src/sandboxes.ts`](src/sandboxes.ts): the sandbox Worker's entry: the Nimbus and Linux sandbox classes the agent binds by `script_name`.
 - [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
 - [`src/protocol.ts`](src/protocol.ts): the commands, summaries and limits the Worker and the app share.
 - [`src/client/`](src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.
 - [`src/identity.ts`](src/identity.ts), [`request-ids.ts`](src/request-ids.ts), [`serial.ts`](src/serial.ts): a person's name, the host's request ids and a per-key queue.
-- [`vite.config.ts`](vite.config.ts): builds the Worker with Nimbus's runtime assets and keeps Nimbus's startup.
+- [`vite.config.ts`](vite.config.ts): builds the agent Worker with the web app. [`vite.sandboxes.config.ts`](vite.sandboxes.config.ts): builds the sandbox Worker with Nimbus's runtime assets and keeps Nimbus's startup.
 
 ## Verify
 

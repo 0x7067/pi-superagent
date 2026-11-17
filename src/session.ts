@@ -41,7 +41,7 @@ import {
   workItemSummaries,
   type WorkItemsState,
 } from "./workitems.ts";
-import { linuxSandboxes } from "./sandbox/linux.ts";
+import { type LinuxSandbox, linuxSandboxes } from "./sandbox/linux.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
@@ -173,7 +173,15 @@ const conversationSummary = (conversation: ConversationRecord): ConversationSumm
     : { owner: { conversationId: conversation.owner.conversationId } }),
 });
 
-export class Session extends DurableObject<Env> {
+/**
+ * The agent's environment, with the Linux sandbox's binding typed by its class: `wrangler types` cannot see a class in
+ * the sandbox Worker (wrangler.sandboxes.jsonc), which is the one src/sandbox/linux.ts defines.
+ */
+type SessionEnv = Omit<Env, "LINUX_SANDBOX"> & {
+  readonly LINUX_SANDBOX: DurableObjectNamespace<LinuxSandbox>;
+};
+
+export class Session extends DurableObject<SessionEnv> {
   #harness!: Harness;
   #agent!: Agent;
   #sandboxes!: SandboxProvider;
@@ -187,7 +195,7 @@ export class Session extends DurableObject<Env> {
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   #alarmWrites: Promise<void> = Promise.resolve();
 
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: DurableObjectState, env: SessionEnv) {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(() => this.#initialize());
   }
@@ -210,7 +218,7 @@ export class Session extends DurableObject<Env> {
         JSON.stringify({ message: "Removed conversations the session does not hold", ...removed }),
       );
     }
-    // Nimbus runs in this Worker: its sandboxes are this Worker's NimbusSession objects.
+    // The sandboxes are the sandbox Worker's NimbusSession and LinuxSandbox objects, bound by `script_name`.
     const nimbus = nimbusSandboxes(Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG));
     const linux = linuxSandboxes(this.env.LINUX_SANDBOX);
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));

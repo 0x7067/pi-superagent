@@ -46,5 +46,8 @@ deploy checks itself and rolls back when its version does not answer.
   After and name each one's commit. After-only evidence is incomplete: when the Before cannot be taken, say so and
   leave the change unverified.
 - A change to `sandbox/Dockerfile` rebuilds the sandbox image on deploy, and a rollback leaves the new image in
-  place. A change to a Durable Object class in `wrangler.jsonc` (a migration) cannot be rolled back. Say so in the
-  pull request for either.
+  place. A change to a Durable Object class in `wrangler.jsonc` or `wrangler.sandboxes.jsonc` (a migration) cannot be
+  rolled back. Say so in the pull request for either.
+- The sandboxes are a Worker of their own (`wrangler.sandboxes.jsonc`), deployed only when what it ships changes, so
+  a deploy of the agent never resets a build or a push in a sandbox. Code the sandboxes run belongs in
+  `src/sandboxes.ts` and `src/sandbox/`; the agent reaches them only through their Durable Object bindings.
