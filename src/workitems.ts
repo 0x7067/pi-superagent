@@ -287,8 +287,9 @@ export type WorkItem = {
   /**
    * Holds people set by asking the agent to wait, as for product design or their confirmation: the work does not resume
    * until the person who set one lifts it. Unlike `held`, another person's message, a question or a new clue lifts
-   * none, and automatic feedback is recorded but not delivered while one stands. Stored on the item, so it outlasts
-   * follow-ups, restarts and the item's end.
+   * none. While one stands, a bot's review is recorded but not delivered, a failing check waits in `pending` for the
+   * lift, and the agent merges nothing (`paused`). Stored on the item, so it outlasts follow-ups, restarts and the
+   * item's end.
    */
   holds?: Hold[];
   /** The worker finished and its pull request is ready for review, not a draft; set with the answer. */
@@ -351,6 +352,12 @@ export type WorkItem = {
    * and its request is answered first when the message asks for work.
    */
   interrupted?: Extract<RunState, { phase: "checks" }>;
+  /**
+   * The verification a person's hold paused before the agent's own merge under `merge: auto`, its request answered as
+   * ready. Once the last hold lifts, a turn that pushes nothing goes on with it, so the merge needs no new commit; a push
+   * starts a new verification instead.
+   */
+  paused?: Extract<RunState, { phase: "checks" }>;
   /**
    * Threads that are not the item's own (its issue, its pull requests, the Slack thread of its request) and that it
    * subscribes to all the same: a Slack thread whose mention named its issue, or the thread of a handed-back message
@@ -2351,6 +2358,16 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             delete current.held;
           }
           const next = nextAfterTurn(current, summary);
+          // Dropped work closes without a message: the verification this message interrupted ends unanswered, and the
+          // incomplete draft is its only trace.
+          if (
+            current !== undefined &&
+            (next.phase === "incomplete" || (next.phase === "reply" && next.dropped === true))
+          ) {
+            delete current.interrupted;
+            delete current.paused;
+            return { status: "running", checkpoint: next };
+          }
           // A request whose verification this message interrupted is answered first, as it was before the turn ran.
           const interrupted = current?.interrupted;
           if (current === undefined || interrupted === undefined) {
@@ -2472,6 +2489,24 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }, context);
             return;
           }
+          // No new commit after the last hold lifted: the verification the hold paused goes on, up to the merge.
+          const paused = item.paused;
+          if (
+            head === (pushedSha ?? baseSha) &&
+            fresh === undefined &&
+            paused !== undefined &&
+            (item.holds?.length ?? 0) === 0
+          ) {
+            await runtime.commit(async (tx) => {
+              const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+              if (current !== undefined) delete current.paused;
+              return {
+                status: "running",
+                checkpoint: { ...paused, job, summary, since: runtime.now() },
+              };
+            }, context);
+            return;
+          }
           // No new commit: the worker has a question, or nothing to change.
           if (head === (pushedSha ?? baseSha)) {
             await runtime.commit(
@@ -2557,6 +2592,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               delete current.mergedSha;
             }
             current.pushedSha = head;
+            // A new commit has a verification of its own.
+            delete current.paused;
             // Read before the new address replaces it: an item stored before `pulls` has its pull request only there.
             current.pulls = pullsOf(current);
             current.prUrl = prUrl;
@@ -2647,10 +2684,19 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const missing = waiting.unverified;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
-        const answer = (status: WorkStatus, message: string, prReady?: true) =>
-          runtime.commit(
-            () => ({
-              status: "running",
+        const answer = (
+          status: WorkStatus,
+          message: string,
+          prReady?: true,
+          note?: (current: WorkItem) => void,
+        ) =>
+          runtime.commit(async (tx) => {
+            if (note !== undefined) {
+              const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+              if (current !== undefined) note(current);
+            }
+            return {
+              status: "running" as const,
               checkpoint: {
                 phase: "reply",
                 job,
@@ -2660,11 +2706,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 ...(prReady === undefined ? {} : { prReady }),
                 ...(waiting.question === undefined ? {} : { settles: waiting.question }),
               },
-            }),
-            context,
-          );
-        const ready = (prReady?: true) =>
-          answer("done", delivered(item, summary, updated ? "Updated" : undefined), prReady);
+            };
+          }, context);
+        const ready = (prReady?: true, note?: (current: WorkItem) => void) =>
+          answer("done", delivered(item, summary, updated ? "Updated" : undefined), prReady, note);
         const number = pullNumberOf(item);
         if (number === undefined) return ready();
         // A person's message comes before the checks. The verification waits with its request: it goes on where it
@@ -2759,8 +2804,15 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               }, context);
             }
             if (pull.state === "draft") await github.markReady(number);
-            // A person who asked to wait decides when the work goes on: the agent merges nothing meanwhile.
-            if (item.merge !== "auto" || (item.holds?.length ?? 0) > 0) return ready(true);
+            if (item.merge !== "auto") return ready(true);
+            // A person who asked to wait decides when the work goes on: the agent merges nothing meanwhile. The
+            // verification waits for the hold to lift, and goes on then even when nothing new is pushed.
+            if ((item.holds?.length ?? 0) > 0) {
+              return ready(true, (current) => {
+                const { merging: _merging, question: _question, ...paused } = waiting;
+                current.paused = paused;
+              });
+            }
             // The rule is green checks and the worker's verdict: a pull request no check ran on has only the verdict.
             if (pull.checks.length === 0) {
               return answer(
@@ -3033,6 +3085,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             if (interrupted !== undefined) {
               delete current.interrupted;
               return { status: "running", checkpoint: interrupted };
+            }
+            // So does one a person's hold paused, once the last hold lifted.
+            const paused = current.paused;
+            if (paused !== undefined && (current.holds?.length ?? 0) === 0) {
+              delete current.paused;
+              return { status: "running", checkpoint: { ...paused, since: runtime.now() } };
             }
             const resting = current.resting ?? { status: reply.status };
             delete current.resting;
@@ -4140,6 +4198,7 @@ async function markClosed(
   delete current.owedAck;
   delete current.question;
   delete current.interrupted;
+  delete current.paused;
   delete current.deciding;
   return { ...current };
 }

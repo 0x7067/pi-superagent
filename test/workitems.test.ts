@@ -946,6 +946,49 @@ describe("a person's request to wait", () => {
     }
   });
 
+  it("merges under merge: auto once the hold lifts, though the lifting turn pushes nothing new", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") prompts.push(text);
+      if (role === "user" && text.includes("go ahead")) return call("work_item_hold", {});
+      if (text.startsWith("Lifted")) {
+        return say("Nothing to change.\nOUTCOME: The fix goes ahead as it is.\nVERIFIED");
+      }
+      return fixer({ role, text });
+    }, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\n"));
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).items["7"]!.holds = [
+          { by: "alice", until: "the product design is settled", to: { kind: "comment", on: 7 } },
+        ];
+      }, context);
+      await settle(harness);
+      expect(w.github.agentMerged).toEqual([]);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      const pushes = w.git.pushed.length;
+
+      // Alice lifts the hold; the worker commits nothing, and the verification the hold paused goes on to the merge.
+      await dispatch(
+        trigger({ commentId: 101, body: "@widget-bot the design is ready, go ahead" }),
+        config("merge: auto\n"),
+      );
+      await settle(harness);
+      expect(prompts).toHaveLength(2);
+      expect(w.git.pushed).toHaveLength(pushes);
+      expect(w.github.agentMerged).toEqual([1]);
+      expect(await item(harness)).toMatchObject({ status: "done" });
+      expect((await item(harness))!.paused).toBeUndefined();
+      expect(w.github.visible(7).at(-1)).toBe(
+        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1): The fix goes ahead as it is.",
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("does not merge under merge: auto while a person's hold stands, and marks the proven pull request ready", async () => {
     const w = world();
     const { harness, dispatch } = await open(holder([], []), w);
@@ -5108,6 +5151,57 @@ describe("the threads a work item subscribes to", () => {
       } finally {
         await harness.close(context);
       }
+    }
+  });
+
+  it("answers nothing for the verification a message interrupted when its worker drops the work", async () => {
+    const w = world();
+    const running = [{ name: "test", result: "in_progress" }];
+    w.github.checkResults.push(running, running);
+    let now = 1_800_000_000_000;
+    const reports: string[] = [];
+    const record = recording([]);
+    const { harness, dispatch, githubEvent } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) reports.push(text);
+        if (role === "user" && text.includes("already tracked in #9")) {
+          return say("Checked #9: it covers this.\nDROPPED: already tracked in #9");
+        }
+        return record({ role, text });
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({ status: "running" });
+
+      // The message arrives while the checks run, and the next look at them yields to it.
+      expect(
+        await githubEvent(comment({ commentId: 191, body: "This is already tracked in #9." })),
+      ).toBe("continued: on its own thread");
+      now += CHECKS_POLL_MS;
+      harness.resume();
+      do await drain(harness);
+      while (harness.wake().active);
+      await settle(harness);
+
+      // Neither the interrupted request nor the message gets a result: the incomplete draft is the only trace.
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        summary: "already tracked in #9",
+      });
+      expect((await item(harness))!.interrupted).toBeUndefined();
+      expect(w.github.visible(7)).toEqual([]);
+      expect(reports).toHaveLength(0);
+      expect(w.github.drafts).toEqual(new Set([1]));
+      expect(w.github.pulls.get("superagent/7")!.body).toContain(
+        "**Incomplete: this work stopped and is not ready for review.** Remaining: already tracked in #9",
+      );
+    } finally {
+      await harness.close(context);
     }
   });
 

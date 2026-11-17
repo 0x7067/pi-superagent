@@ -187,10 +187,11 @@ backoff) without a word on GitHub.
 When the work ends with nothing for a person to do (not reproduced, not a defect, a decision already tracked
 elsewhere, no request), the worker ends with `DROPPED: <why>`, as DeepSeek's workers report `dropped`. The item closes
 without a message, to the thread or to the main conversation, and its sandbox is released; the reason stays on the
-item. An open pull request stays as an explicitly incomplete draft: it becomes a draft again, and its description
-says the work stopped, what remains (the worker's reason), the checks that ran on its head and the worker's account.
-A person's later message on its threads resumes the item, as for any ended item; bots and checks do not. An item
-triage started ends this way when its own check of the issue fails.
+item. A request whose verification the dropping message interrupted gets no result either. An open pull request stays
+as an explicitly incomplete draft: it becomes a draft again, and its description says the work stopped, what remains
+(the worker's reason), the checks that ran on its head and the worker's account. A person's later message on its
+threads resumes the item, as for any ended item; bots and checks do not. An item triage started ends this way when its
+own check of the issue fails.
 
 ### A person's hold
 
@@ -198,13 +199,14 @@ When a person asks the agent to wait, as for product design or their confirmatio
 `work_item_hold` and the release condition in their words, and its turn posts nothing. The hold is stored on the item
 with the person and where they asked, so it outlasts follow-ups, restarts and the item's end, and every later prompt
 of the worker names it. Questions and new technical clues do not lift it: only the person who set it does, by a
-message the worker reads as lifting it (`work_item_hold` without a condition); the harness refuses anyone else's
-lift. While it stands, bot reviews are recorded but not delivered, a failing check waits silently in the item's queue
-and reaches the worker once the hold lifts, after the person's message, and the agent merges nothing under
-`merge: auto`. In the chat, the main agent passes a request to wait on to the worker, and `work_items` shows each
-hold. The web app's row says who asked to wait ("On hold for ada"), and the work item's detail line adds what lifts
-it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their workers
-preserve; unlike a worker's give-up hold, another person's message does not lift it.
+message the worker reads as lifting it (`work_item_hold` without a condition); the harness refuses anyone else's lift.
+While it stands, bot reviews are recorded but not delivered, a failing check waits silently in the item's queue and
+reaches the worker once the hold lifts, after the person's message, and the agent merges nothing under `merge: auto`:
+the verification waits, and once the last hold lifts it goes on to the merge, even when the lifting turn pushes
+nothing new. In the chat, the main agent passes a request to wait on to the worker, and `work_items` shows each hold.
+The web app's row says who asked to wait ("On hold for ada"), and the work item's detail line adds what lifts it. This
+is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their workers preserve;
+unlike a worker's give-up hold, another person's message does not lift it.
 
 ## Starting work
 
