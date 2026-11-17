@@ -98,5 +98,6 @@ unchanged. When it ends, delete the copy: `pnpm exec wrangler delete pi-superage
   Access sign-in.
 - [features/device-tokens.md](features/device-tokens.md): a signed device token admits a named person to the API and the socket.
 - [features/ui.md](features/ui.md): the Exact web app loads, signs in with a device token and follows a session live.
+- [features/app-tests.md](features/app-tests.md): the app's tests and screenshot run beside another checkout's fixture.
 
 Keep the evidence: the scripts print full transcripts; save the output with the PR.
