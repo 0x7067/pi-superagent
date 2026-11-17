@@ -346,8 +346,9 @@ export async function lookAtSession({
 
   // A queued request nothing promotes, because the run that would have freed the slot never ended.
   if (items.some((item) => item.status === "queued")) {
+    const config = await workItems.currentConfig();
     await harness.commit(async (tx) => {
-      await workItems.promote(tx, await tx.doc(WorkItems));
+      await workItems.promote(tx, await tx.doc(WorkItems), config);
     }, context);
   }
 
