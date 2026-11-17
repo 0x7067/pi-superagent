@@ -4456,19 +4456,27 @@ describe("the threads a work item subscribes to", () => {
     try {
       await dispatch(trigger());
       await settle(harness);
+      // An automated round first, which a message that asks for nothing does not start over.
+      expect(await githubEvent(review({ id: "review-6", author: "lint[bot]", bot: true }))).toBe(
+        "continued",
+      );
+      await settle(harness);
+      prompts.length = 0;
+      reports.length = 0;
+      const pushes = w.git.pushed.length;
       const ready = (await item(harness))!;
-      expect(ready).toMatchObject({ status: "done", prReady: true });
+      expect(ready).toMatchObject({ status: "done", prReady: true, autoRounds: 1 });
 
       // An allowed person's words on the item's own issue reach its worker without a mention.
       expect(await githubEvent(comment({ commentId: 180, body: "Looks good, thanks!" }))).toBe(
         "continued: on its own thread",
       );
       await settle(harness);
-      expect(prompts).toHaveLength(2);
-      expect(prompts[1]).toContain("NOTHING TO DO: <why>");
-      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("NOTHING TO DO: <why>");
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true, autoRounds: 1 });
       expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
-      expect(reports).toHaveLength(1);
+      expect(reports).toHaveLength(0);
 
       // On an ended item, they resume it; with nothing to do it ends again, and its new sandbox is released.
       await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
@@ -4476,13 +4484,13 @@ describe("the threads a work item subscribes to", () => {
         "resumed: on its own thread",
       );
       await settle(harness);
-      expect(prompts).toHaveLength(3);
+      expect(prompts).toHaveLength(2);
       expect(await item(harness)).toMatchObject({ status: "closed", prepared: false, resumed: 1 });
       expect(w.sandboxes.destroyed).toEqual([ready.sandboxId, `${ready.sandboxId}.1`]);
-      expect(w.git.pushed).toHaveLength(1);
+      expect(w.git.pushed).toHaveLength(pushes);
       expect(w.github.pulls.size).toBe(1);
       expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
-      expect(reports).toHaveLength(1);
+      expect(reports).toHaveLength(0);
     } finally {
       await harness.close(context);
     }
@@ -4553,6 +4561,114 @@ describe("the threads a work item subscribes to", () => {
       expect(w.github.visible(1)).toEqual([
         "✅ Updated [PR #2](https://github.com/acme/widgets/pull/2)",
       ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  /** A worker that leaves "Thanks!" unanswered and fixes anything else, keeping every prompt it gets. */
+  const thankful =
+    (prompts: string[]): Route =>
+    ({ role, text }) => {
+      if (role === "user" && !isReport(text) && text.includes("Thanks!")) {
+        prompts.push(text);
+        return say("Only thanks.\nNOTHING TO DO: the message asks for nothing");
+      }
+      return recording(prompts)({ role, text });
+    };
+
+  it("goes on with the verification a message that asks for nothing interrupted, whether the checks then pass or fail", async () => {
+    for (const outcome of ["success", "failure"] as const) {
+      const w = world();
+      const running = [{ name: "test", result: "in_progress" }];
+      w.github.checkResults.push(running, running, [{ name: "test", result: outcome }]);
+      let now = 1_800_000_000_000;
+      const prompts: string[] = [];
+      const { harness, dispatch, githubEvent } = await open(
+        thankful(prompts),
+        w,
+        new MemoryStorage(),
+        () => now,
+      );
+      /** Moves the clock to the next look at the checks, and waits until nothing due is left to run. */
+      const nextLook = async () => {
+        now += CHECKS_POLL_MS;
+        harness.resume();
+        do await drain(harness);
+        while (harness.wake().active);
+      };
+      try {
+        await dispatch(trigger());
+        await drain(harness);
+        expect(await item(harness)).toMatchObject({ status: "running" });
+        expect(w.github.drafts).toEqual(new Set([1]));
+
+        // The thanks arrives while the checks run, and the next look at them yields to it.
+        expect(await githubEvent(comment({ commentId: 190, body: "Thanks!" }))).toBe(
+          "continued: on its own thread",
+        );
+        await nextLook();
+        expect(prompts).toHaveLength(2);
+        // Nothing to do for it: the verification goes on where it stopped, still waiting for the running check.
+        expect(await item(harness)).toMatchObject({ status: "running" });
+        expect((await item(harness))!.interrupted).toBeUndefined();
+        expect(w.github.checkResults).toHaveLength(1);
+        expect(w.github.drafts).toEqual(new Set([1]));
+        expect(w.github.visible(7)).toEqual([]);
+
+        await nextLook();
+        await settle(harness);
+        // A failure goes back to the worker, which fixes it; a success needs no other turn.
+        expect(
+          prompts
+            .slice(2)
+            .map((prompt) =>
+              prompt.includes(
+                "These checks failed on https://github.com/acme/widgets/pull/1:\n- test: failure",
+              ),
+            ),
+        ).toEqual(outcome === "failure" ? [true] : []);
+        expect(w.git.pushed).toHaveLength(outcome === "failure" ? 2 : 1);
+        expect(w.github.drafts.size).toBe(0);
+        expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+        expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+      } finally {
+        await harness.close(context);
+      }
+    }
+  });
+
+  it("leaves an item whose pull request merged on that pull request when a resumed message asks for nothing", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const { harness, dispatch, githubEvent } = await open(thankful(prompts), w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      w.github.merged.add(1);
+      await closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
+      const ended = (await item(harness))!;
+
+      expect(await githubEvent(prComment({ commentId: 210, body: "Thanks!" }))).toBe("resumed");
+      await settle(harness);
+      expect(prompts).toHaveLength(2);
+      // The resumed turn changed nothing: the branch, the pull request and its readiness are as they were.
+      const after = (await item(harness))!;
+      expect(after).toMatchObject({
+        status: "closed",
+        prepared: false,
+        branch: "superagent/7",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+        pulls: [1],
+        baseSha: ended.baseSha,
+        pushedSha: ended.pushedSha,
+      });
+      expect(after.prReady).toBe(ended.prReady);
+      expect(after.announced).toBe(ended.announced);
+      expect(after.newBranch).toBeUndefined();
+      expect(w.git.pushed).toHaveLength(1);
+      expect(w.github.pulls.size).toBe(1);
+      expect(w.github.comments.get(1)).toBeUndefined();
     } finally {
       await harness.close(context);
     }

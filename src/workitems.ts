@@ -331,6 +331,16 @@ export type WorkItem = {
    * the message, as for thanks or ordinary discussion.
    */
   resting?: { status: WorkStatus; held?: true };
+  /**
+   * The branch an item resumed after its merge works on, from `baseSha`, until its first push: only then does it become
+   * the item's branch, with a new pull request. A turn that pushes nothing leaves the item on its merged pull request.
+   */
+  newBranch?: { branch: string; baseSha: string };
+  /**
+   * The verification a person's message interrupted: it goes on where it stopped when the message asks for nothing,
+   * and its request is answered first when the message asks for work.
+   */
+  interrupted?: Extract<RunState, { phase: "checks" }>;
 };
 
 export type WorkItemsState = {
@@ -1073,6 +1083,8 @@ type RunState =
       asked?: true;
       /** The worker found nothing to do for the message: nothing is posted, and the item goes back to where it stood. */
       quiet?: true;
+      /** What the run goes on with after this answer: the message whose turn found this request's verification interrupted. */
+      then?: RunState;
     }
   | { phase: "report"; commentId?: number; key?: string; report: string }
   /** An item that went back to ended releases the sandbox its resume made. */
@@ -1516,11 +1528,6 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             await promote(tx, state);
             return done;
           }
-          // A person asked: the automatic rounds start over.
-          if (job.auto !== true) {
-            item.autoRounds = 0;
-            delete item.held;
-          }
           // The worker acknowledges a person's message itself, once, where it was written.
           // One handed over for an earlier request still goes out, before that request's result.
           if (item.owedAck?.text === undefined) {
@@ -1633,21 +1640,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
             current.prepared = true;
-            // New work after a merge: a new branch and, once pushed, a new pull request. The merged one stays among
-            // the item's pull requests, so its thread still reaches the item.
-            if (resumed?.merged !== undefined) {
-              current.pulls = pullsOf(current);
-              current.branch = branch;
-              delete current.prUrl;
-              delete current.pushedSha;
-              delete current.baseSha;
-              delete current.announced;
-              delete current.prReady;
-              delete current.unproven;
-              delete current.settledThreads;
-              delete current.mergedSha;
-            }
-            if (baseSha !== undefined) current.baseSha = baseSha;
+            // New work after a merge goes on a new branch, which becomes the item's only once the worker pushes to it:
+            // until then the item stays on its merged pull request.
+            if (resumed?.merged !== undefined && baseSha !== undefined) {
+              current.newBranch = { branch, baseSha };
+            } else if (baseSha !== undefined) current.baseSha = baseSha;
             if (comment !== undefined && root !== undefined && root !== comment) {
               const atRoot = <T extends QuestionTarget>(to: T): T =>
                 to.kind === "review" && to.comment === comment ? { ...to, comment: root } : to;
@@ -1712,55 +1709,82 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (current !== undefined) current.briefed = true;
           const answer = await tx.entry(AssistantEntry, settled.answer);
           const summary = tail(textOf(answer?.model?.[0] as AssistantMessage | undefined).trim());
-          const gaveUp = giveUpOf(summary);
-          if (gaveUp !== undefined) {
-            return {
-              status: "running",
-              checkpoint: {
-                phase: "reply",
-                job,
-                status: gaveUp.kind === "blocked" ? "needs-human" : "failed",
-                held: true,
-                summary: gaveUp.reason,
-                ...(gaveUp.kind === "failed" ? { error: gaveUp.reason } : {}),
-                message:
-                  gaveUp.kind === "blocked"
-                    ? `⏸️ I am blocked: ${gaveUp.reason}`
-                    : `⚠️ I could not finish: ${gaveUp.reason}`,
-              },
-            };
-          }
-          // Ordinary discussion, left unanswered: nothing is posted or pushed, and the item goes back to where it stood.
-          // Only a person's later message can be that; the request that opened the item never is.
+          // Ordinary discussion, left unanswered: the turn changes nothing on the item. Nothing is posted or pushed, and
+          // the item goes back to where it stood. Only a person's later message can be that, never the opening request.
           if (!first && job.auto !== true && nothingToDo(summary) !== undefined) {
             return {
               status: "running",
               checkpoint: { phase: "reply", job, status: "done", message: "", quiet: true },
             };
           }
+          // A person asked for something: the automatic rounds start over.
+          if (current !== undefined && job.auto !== true) current.autoRounds = 0;
+          const next = nextAfterTurn(current, summary);
+          // A request whose verification this message interrupted is answered first, as it was before the turn ran.
+          const interrupted = current?.interrupted;
+          if (current === undefined || interrupted === undefined) {
+            return { status: "running", checkpoint: next };
+          }
+          delete current.interrupted;
+          return {
+            status: "running",
+            checkpoint: {
+              phase: "reply",
+              job: interrupted.job,
+              status: "done",
+              message: delivered(
+                current,
+                interrupted.summary,
+                interrupted.updated ? "Updated" : undefined,
+              ),
+              summary: interrupted.summary,
+              then: next,
+            },
+          };
+        }, context);
+
+        /** Where the run goes once the worker's turn asked for something: give up, wait for its answer, or publish. */
+        function nextAfterTurn(current: WorkItem | undefined, summary: string): RunState {
+          const gaveUp = giveUpOf(summary);
+          if (gaveUp !== undefined) {
+            return {
+              phase: "reply",
+              job,
+              status: gaveUp.kind === "blocked" ? "needs-human" : "failed",
+              held: true,
+              summary: gaveUp.reason,
+              ...(gaveUp.kind === "failed" ? { error: gaveUp.reason } : {}),
+              message:
+                gaveUp.kind === "blocked"
+                  ? `⏸️ I am blocked: ${gaveUp.reason}`
+                  : `⚠️ I could not finish: ${gaveUp.reason}`,
+            };
+          }
           // The worker's question is open: the request waits for its answer, and its work is published with the
           // turn that has it. Unfinished progress stays internal; the question was the message.
           if (current?.question !== undefined) {
             return {
-              status: "running",
-              checkpoint: {
-                phase: "reply",
-                job,
-                status: "needs-human",
-                message: current.question.text,
-                summary: current.question.text,
-                asked: true,
-              },
+              phase: "reply",
+              job,
+              status: "needs-human",
+              message: current.question.text,
+              summary: current.question.text,
+              asked: true,
             };
           }
-          return { status: "running", checkpoint: { phase: "publish", job, summary } };
-        }, context);
+          return { phase: "publish", job, summary };
+        }
       },
 
       publish: async (task, runtime, context) => {
         const { job, summary } = task.state.checkpoint as Extract<RunState, { phase: "publish" }>;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
+        // After a merge the work is on the new branch, from its own base, with no pull request yet.
+        const fresh = item.newBranch;
+        const branch = fresh?.branch ?? item.branch;
+        const pushedSha = fresh === undefined ? item.pushedSha : undefined;
+        const baseSha = fresh?.baseSha ?? item.baseSha;
         let head: string;
         let prUrl: string | undefined;
         // A declined finding is answered in its thread now; settled threads are resolved once the change is proven.
@@ -1776,7 +1800,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           head = (await must(box, "git rev-parse HEAD", { cwd })).trim();
           // An automated review whose findings were all declined changes nothing: the pull request goes on as it was,
           // with the proof its commit already has. The assessment's own verdict says nothing about that commit.
-          if (head === item.pushedSha && job.review === true) {
+          if (head === pushedSha && job.review === true) {
             const missing = item.unproven?.sha === head ? item.unproven.missing : undefined;
             await runtime.commit(async (tx) => {
               noteSettled((await tx.doc(WorkItems)).items[keyOf(task.input)]);
@@ -1795,7 +1819,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return;
           }
           // No new commit: the worker has a question, or nothing to change.
-          if (head === (item.pushedSha ?? item.baseSha)) {
+          if (head === (pushedSha ?? baseSha)) {
             await runtime.commit(
               () => ({
                 status: "running",
@@ -1813,19 +1837,19 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           }
           // Pushing a pushed branch and finding an open pull request are both safe to repeat.
           if (box.git === undefined) {
-            await must(box, `git push origin ${item.branch}`, { cwd, credentials: true });
+            await must(box, `git push origin ${branch}`, { cwd, credentials: true });
           } else {
-            await box.git.push({ dir: cwd, branch: item.branch });
+            await box.git.push({ dir: cwd, branch });
           }
-          let existing = await github.findPullRequest(item.branch);
+          let existing = await github.findPullRequest(branch);
           // The branch's pull request closed without merging, as when the item ended: it is reopened, so the work
           // stays on it. A new one opens only when GitHub refuses, as it does once the branch was deleted.
-          const closedNumber = pullNumberOf(item);
+          const closedNumber = fresh === undefined ? pullNumberOf(item) : undefined;
           if (existing === null && closedNumber !== undefined) {
             const closed = await github.pullRequest(closedNumber);
             if (
               closed?.state === "closed" &&
-              closed.branch === item.branch &&
+              closed.branch === branch &&
               (await github.reopenPullRequest(closedNumber))
             ) {
               existing = item.prUrl!;
@@ -1839,7 +1863,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           prUrl =
             existing ??
             (await github.createPullRequest({
-              branch: item.branch,
+              branch,
               base: item.baseBranch,
               // A draft until its checks pass: opening a pull request is not readiness.
               draft: true,
@@ -1860,10 +1884,24 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           );
           return;
         }
-        const updated = item.announced === true;
+        const updated = fresh === undefined && item.announced === true;
         await runtime.commit(async (tx) => {
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
+            // The first push to the new branch after a merge makes it the item's, with the pull request it opens; the
+            // merged one stays among the item's pull requests, so its thread still reaches the item.
+            if (fresh !== undefined) {
+              current.pulls = pullsOf(current);
+              current.branch = fresh.branch;
+              current.baseSha = fresh.baseSha;
+              delete current.newBranch;
+              delete current.prUrl;
+              delete current.announced;
+              delete current.prReady;
+              delete current.unproven;
+              delete current.settledThreads;
+              delete current.mergedSha;
+            }
             current.pushedSha = head;
             // Read before the new address replaces it: an item stored before `pulls` has its pull request only there.
             current.pulls = pullsOf(current);
@@ -1973,8 +2011,17 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const ready = (prReady?: true) =>
           answer("done", delivered(item, summary, updated ? "Updated" : undefined), prReady);
         const number = pullNumberOf(item);
-        // A person's request comes before the checks: the next run pushes again and waits for the new ones.
-        if (number === undefined || item.pending.length > 0) return ready();
+        if (number === undefined) return ready();
+        // A person's message comes before the checks. The verification waits with its request: it goes on where it
+        // stopped when the message asks for nothing, and otherwise the request is answered and the next run pushes again
+        // and waits for the new checks.
+        if (item.pending.length > 0) {
+          return runtime.commit(async (tx) => {
+            const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+            if (current !== undefined) current.interrupted = { ...waiting };
+            return { status: "running", checkpoint: { phase: "take" } };
+          }, context);
+        }
         try {
           const { github } = need();
           const pull = await github.pullRequest(number);
@@ -2304,12 +2351,20 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             if (current.pending.length > 0) {
               return { status: "running", checkpoint: { phase: "take" } };
             }
+            // The verification this message interrupted goes on where it stopped.
+            const interrupted = current.interrupted;
+            if (interrupted !== undefined) {
+              delete current.interrupted;
+              return { status: "running", checkpoint: interrupted };
+            }
             const resting = current.resting ?? { status: "done" };
             delete current.resting;
             current.status = resting.status;
             if (resting.held === true) current.held = true;
             await promote(tx, state);
             if (resting.status !== "closed") return done;
+            // Ended again as it was: the branch its resume would have started is forgotten with the sandbox.
+            delete current.newBranch;
             current.prepared = false;
             return {
               status: "running",
@@ -2334,6 +2389,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (reply.status === "done" && current.prUrl !== undefined) current.announced = true;
           // A ready result settles the worker's question, as DeepSeek's ready report does.
           if (reply.status === "done") delete current.question;
+          // An interrupted request was answered: the message whose turn interrupted it goes on.
+          if (reply.then !== undefined) return { status: "running", checkpoint: reply.then };
           // A request that arrived meanwhile keeps the item running; the next one starts from `take`, and goes back to
           // this outcome when its worker finds nothing to do.
           if (current.pending.length > 0) {
@@ -3269,6 +3326,7 @@ async function markClosed(
   current.pending = [];
   delete current.owedAck;
   delete current.question;
+  delete current.interrupted;
   return { ...current };
 }
 
