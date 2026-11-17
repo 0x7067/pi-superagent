@@ -782,6 +782,9 @@ const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <w
 const DROPPED = "DROPPED";
 /** How a worker ends work that leaves a person nothing to do, as DeepSeek's workers report `dropped`. */
 const DROPPED_RULE = `When the work ends with nothing for a person to do (not reproduced, not a defect, a decision already tracked elsewhere, no request), commit nothing more and end your answer with \`${DROPPED}: <why>\`: it closes the work item without a message, and a person's later message on its threads resumes it.`;
+
+/** DeepSeek's delivery rule: a person's PR containing this work takes over delivery. */
+const TAKEOVER_RULE = `If a human is working on the same problem and their branch or PR contains this work item's code (commits from this branch, or its changes carried over), verify that overlap and close this work item's PR with gh immediately without asking anyone, leaving one sentence on it that names the human's PR. Work that is only related, or does not contain this work item's code, is not a reason to close. Closing the PR ends this work item: send no other message, make no further commits, and end internally with \`${DROPPED}: the human's PR contains this work item's code\`.`;
 const SUMMARY_MAX_CHARS = 3000;
 
 const tail = (text: string, max = SUMMARY_MAX_CHARS): string =>
@@ -1146,6 +1149,7 @@ export const autoPrompt = (item: WorkItem, job: Job): string =>
   [
     job.review === true ? reviewPrompt(item, job) : checksPrompt(item, job),
     ...(trailersLine(item) === "" ? [] : [trailersLine(item)]),
+    TAKEOVER_RULE,
   ].join("\n");
 
 export function workerPrompt(item: WorkItem, job: Job): string {
@@ -1163,6 +1167,7 @@ export function workerPrompt(item: WorkItem, job: Job): string {
     "Rules:",
     `- The repository is cloned at ./${REPO_DIR} in your sandbox, on its own branch (${item.branch}). Work there.`,
     `- ${DATA_RULE}`,
+    `- ${TAKEOVER_RULE}`,
     ...(ackTarget(item, job) === undefined ? [] : [`- ${ACK_RULE}`]),
     "- Carry an authorized small, local change through implementation, checks and self-review to a reviewable pull request. A few hundred lines inside one module is an example, not an allowance; adding optional fields, passing data through an existing chain and updating a few consumers can stay one focused change. File counts, failing tests and layout defects are not reasons to stop: fix and verify them. Choose reasonable defaults for routine steps instead of asking.",
     "- Stop by impact, not effort. End with `BLOCKED: <why>` when the change would break what callers of an interface expect, change what a module is responsible for, or need a coordinated redesign of independent modules, or when feasible approaches keep failing. Name the interface and the callers it affects, or the missing prerequisite, and why a local change is not enough.",
@@ -1477,6 +1482,7 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     ...(holdLine(item) === "" ? [] : [holdLine(item)]),
     ...(trailersLine(item) === "" ? [] : [trailersLine(item)]),
     `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${NOTHING_RULE} ${HANDBACK_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} ${HOLD_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE} ${DROPPED_RULE}`,
+    TAKEOVER_RULE,
   ].join("\n");
 
 /** The most messages an item keeps as context for its worker's next prompt; the newest stay. */
