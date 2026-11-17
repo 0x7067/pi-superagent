@@ -38,7 +38,23 @@ export interface GitHubPort {
   pullRequestDiff(number: number): Promise<string>;
   /** Whether `login` has write access: admin or write permission, which GitHub also reports for maintainers. */
   canWrite(login: string): Promise<boolean>;
+  /** Rewrites a pull request's description with `edit`; a description `edit` leaves unchanged is not written. */
+  editPullRequestBody(number: number, edit: (body: string) => string): Promise<void>;
+  /** The review thread that holds a review comment; `null` when no thread of the pull request holds it. */
+  reviewThread(pull: number, commentId: number): Promise<ReviewThread | null>;
+  /** Replies in the thread of a review comment. */
+  replyToReviewComment(pull: number, commentId: number, body: string): Promise<void>;
+  /** Resolves a review thread by its node id; a resolved thread stays as it is. */
+  resolveReviewThread(threadId: string): Promise<void>;
 }
+
+/** A pull request's review thread: what resolving it takes, and what is already written in it. */
+export type ReviewThread = {
+  readonly id: string;
+  readonly resolved: boolean;
+  /** The bodies of its comments, oldest first. */
+  readonly bodies: readonly string[];
+};
 
 export type IssueInfo = {
   readonly title: string;
@@ -85,7 +101,7 @@ export function githubClient(options: {
   readonly fetch?: typeof fetch;
 }): GitHubPort {
   const send = options.fetch ?? fetch;
-  const [owner] = options.repo.split("/");
+  const [owner, name] = options.repo.split("/");
   const call = async (path: string, init?: RequestInit, accept = "application/vnd.github+json") => {
     const response = await send(`https://api.github.com/repos/${options.repo}${path}`, {
       ...init,
@@ -105,6 +121,33 @@ export function githubClient(options: {
       response.status,
       `${what} failed: ${response.status} ${await response.text()}`,
     );
+  };
+  /** A GraphQL request, for what REST cannot do; GitHub reports its errors with status 200. */
+  const graphql = async (
+    query: string,
+    variables: Record<string, unknown>,
+    what: string,
+  ): Promise<unknown> => {
+    const response = await ok(
+      await send("https://api.github.com/graphql", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${options.token}`,
+          "Content-Type": "application/json",
+          "User-Agent": "pi-superagent",
+        },
+        body: JSON.stringify({ query, variables }),
+      }),
+      what,
+    );
+    const result = (await response.json()) as {
+      data?: unknown;
+      errors?: Array<{ message: string }>;
+    };
+    if (result.errors !== undefined && result.errors.length > 0) {
+      throw new GitHubError(200, `${what} failed: ${result.errors[0]!.message}`);
+    }
+    return result.data;
   };
 
   return {
@@ -174,29 +217,11 @@ export function githubClient(options: {
       const pull = (await found.json()) as { node_id: string; draft?: boolean; state: string };
       if (pull.draft !== true || pull.state !== "open") return;
       // REST cannot take a pull request out of draft; GraphQL can.
-      const response = await ok(
-        await send("https://api.github.com/graphql", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${options.token}`,
-            "Content-Type": "application/json",
-            "User-Agent": "pi-superagent",
-          },
-          body: JSON.stringify({
-            query:
-              "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }",
-            variables: { id: pull.node_id },
-          }),
-        }),
+      await graphql(
+        "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }",
+        { id: pull.node_id },
         `mark pull request #${number} ready`,
       );
-      const result = (await response.json()) as { errors?: Array<{ message: string }> };
-      if (result.errors !== undefined && result.errors.length > 0) {
-        throw new GitHubError(
-          200,
-          `mark pull request #${number} ready failed: ${result.errors[0]!.message}`,
-        );
-      }
     },
     merge: async (number, head) => {
       const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
@@ -322,6 +347,70 @@ export function githubClient(options: {
         permission?: string;
       };
       return body.permission === "admin" || body.permission === "write";
+    },
+    editPullRequestBody: async (number, edit) => {
+      const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
+      const current = ((await found.json()) as { body: string | null }).body ?? "";
+      const body = edit(current);
+      if (body === current) return;
+      await ok(
+        await call(`/pulls/${number}`, { method: "PATCH", body: JSON.stringify({ body }) }),
+        `update the description of pull request #${number}`,
+      );
+    },
+    reviewThread: async (pull, commentId) => {
+      type Page = {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: boolean; endCursor: string | null };
+              nodes: Array<{
+                id: string;
+                isResolved: boolean;
+                comments: { nodes: Array<{ databaseId: number | null; body: string }> };
+              }>;
+            };
+          } | null;
+        } | null;
+      };
+      let after: string | null = null;
+      for (;;) {
+        const page = (await graphql(
+          "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved comments(first: 100) { nodes { databaseId body } } } } } } }",
+          { owner, name, number: pull, after },
+          `read the review threads of pull request #${pull}`,
+        )) as Page;
+        const threads = page.repository?.pullRequest?.reviewThreads;
+        if (threads === undefined) return null;
+        const thread = threads.nodes.find((node) =>
+          node.comments.nodes.some((comment) => comment.databaseId === commentId),
+        );
+        if (thread !== undefined) {
+          return {
+            id: thread.id,
+            resolved: thread.isResolved,
+            bodies: thread.comments.nodes.map((comment) => comment.body),
+          };
+        }
+        if (!threads.pageInfo.hasNextPage) return null;
+        after = threads.pageInfo.endCursor;
+      }
+    },
+    replyToReviewComment: async (pull, commentId, body) => {
+      await ok(
+        await call(`/pulls/${pull}/comments/${commentId}/replies`, {
+          method: "POST",
+          body: JSON.stringify({ body }),
+        }),
+        `reply to review comment ${commentId}`,
+      );
+    },
+    resolveReviewThread: async (threadId) => {
+      await graphql(
+        "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }",
+        { id: threadId },
+        `resolve review thread ${threadId}`,
+      );
     },
     pullRequestDiff: async (number) =>
       (

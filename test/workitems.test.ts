@@ -40,8 +40,11 @@ import {
   dispatchRunFailure,
   type FailedRun,
   PromptIdentitiesDoc,
+  dispositionsOf,
   outcomeOf,
+  technicalOf,
   unverified,
+  withSummary,
   proposalSummaries,
   workItemSummaries,
   WORK_ITEMS_KIND,
@@ -184,6 +187,26 @@ class FakeGitHub implements GitHubPort {
     this.closed.push({ number, reason });
   };
   pullRequestDiff = async () => "--- a/README.md\n+++ b/README.md\n-colour\n+color\n";
+  /** Descriptions written after a pull request opened, in order. */
+  readonly bodyUpdates: string[] = [];
+  editPullRequestBody = async (number: number, edit: (body: string) => string) => {
+    const found = [...this.pulls.values()].find((pull) => pull.url.endsWith(`/pull/${number}`));
+    if (found === undefined || edit(found.body) === found.body) return;
+    found.body = edit(found.body);
+    this.bodyUpdates.push(found.body);
+  };
+  /** Review threads by the id of a review comment they hold. */
+  readonly threads = new Map<number, { id: string; resolved: boolean; bodies: string[] }>();
+  reviewThread = async (_pull: number, commentId: number) => {
+    const thread = this.threads.get(commentId);
+    return thread === undefined ? null : { ...thread, bodies: [...thread.bodies] };
+  };
+  replyToReviewComment = async (_pull: number, commentId: number, body: string) => {
+    this.threads.get(commentId)?.bodies.push(body);
+  };
+  resolveReviewThread = async (threadId: string) => {
+    for (const thread of this.threads.values()) if (thread.id === threadId) thread.resolved = true;
+  };
   /** Files of the repository by `ref:path`. */
   readonly files = new Map<string, string>();
   /** Comment text without the hidden marker. */
@@ -652,7 +675,7 @@ describe("GitHub work items", () => {
         url: "https://github.com/acme/widgets/pull/1",
         title: "[superagent] Typo in README",
         base: "main",
-        body: "_This is by an automated agent, not a human._\n\nRequested by @alice in #7.\n\nFixed the typo in README.md; no tests exist.\n\n---\n_Opened by pi-superagent._",
+        body: "_This is by an automated agent, not a human._\n\nRequested by @alice in #7.\n\n<!-- superagent:summary -->\nFixed the typo in README.md; no tests exist.\n<!-- /superagent:summary -->\n\n---\n_Opened by pi-superagent._",
       });
       expect(w.git.pushed).toEqual([{ branch: "superagent/7", head: "commit1", token: TOKEN }]);
       expect(await item(harness)).toMatchObject({
@@ -1226,46 +1249,167 @@ describe("GitHub work items", () => {
     expect(long.endsWith("word…")).toBe(true);
   });
 
-  it("has an automated reviewer's findings assessed, not obeyed, and a declined review leaves the pull request as it was", async () => {
+  it("reads the worker's FIXED and DECLINED lines and its technical summary apart from its closing lines", () => {
+    const answer = [
+      "Renamed the helper in src/greet.ts.",
+      "Verified by running the tests.",
+      "FIXED 501",
+      "**DECLINED 502:** the name matches its callers",
+      "DECLINED 503",
+      "OUTCOME: The helper has a clearer name.",
+      "VERIFIED",
+    ].join("\n");
+    expect(dispositionsOf(answer)).toEqual([
+      { kind: "fixed", comment: 501 },
+      { kind: "declined", comment: 502, reason: "the name matches its callers" },
+    ]);
+    expect(technicalOf(answer)).toBe(
+      "Renamed the helper in src/greet.ts.\nVerified by running the tests.",
+    );
+    // The summary section is replaced in place, and added to a description from before it existed.
+    const body = withSummary("Intro\n\n---\nfooter", "First.\nVERIFIED");
+    expect(body).toBe(
+      "Intro\n\n---\nfooter\n\n<!-- superagent:summary -->\nFirst.\n<!-- /superagent:summary -->",
+    );
+    expect(withSummary(body, "Second.\nOUTCOME: x")).toBe(
+      "Intro\n\n---\nfooter\n\n<!-- superagent:summary -->\nSecond.\n<!-- /superagent:summary -->",
+    );
+  });
+
+  /** An automated reviewer's line comment on the pull request, which opens a review thread. */
+  const botComment = (comment: number): Feedback => ({
+    pull: 1,
+    id: `comment-${comment}`,
+    author: "lint[bot]",
+    body: "On src/greet.ts: Rename the helper.",
+    bot: true,
+    reviewCommentId: comment,
+  });
+
+  it("has an automated reviewer's findings assessed, answers a declined one in its thread once, and resolves it", async () => {
     const w = world();
     const prompts: string[] = [];
     const { harness, dispatch, feedback } = await open(({ role, text }) => {
       if (role === "user" && isReport(text)) return say("Noted.");
       if (role === "user" && text.startsWith("An automated reviewer")) {
         prompts.push(text);
+        const comment = /in review comment (\d+)/.exec(text)![1];
         return say(
-          "Declined the rename in its thread: the name matches its callers.\nOUTCOME: Nothing changes.\nVERIFIED",
+          `Kept the helper's name.\nDECLINED ${comment}: the name matches its callers.\nOUTCOME: Nothing changes.\nVERIFIED`,
         );
       }
       return fixer({ role, text });
     }, w);
+    w.github.threads.set(501, { id: "T501", resolved: false, bodies: ["Rename the helper."] });
+    w.github.threads.set(502, {
+      id: "T502",
+      resolved: false,
+      bodies: ["Rename it.", `${AUTOMATED_NOTICE}\n\nThe name matches its callers.`],
+    });
     try {
       await dispatch(trigger());
       await settle(harness);
       const pushes = w.git.pushed.length;
-      expect(
-        await feedback({
-          pull: 1,
-          id: "bot-1",
-          author: "lint[bot]",
-          body: "Rename the helper.",
-          bot: true,
-        }),
-      ).toBe("continued");
+      expect(await feedback(botComment(501))).toBe("continued");
       await settle(harness);
 
       expect(prompts).toHaveLength(1);
       expect(prompts[0]).toContain(
-        "An automated reviewer, lint[bot], reviewed your pull request https://github.com/acme/widgets/pull/1 (round 1 of 3):\n\nRename the helper.",
+        "An automated reviewer, lint[bot], reviewed your pull request https://github.com/acme/widgets/pull/1 (round 1 of 3) in review comment 501:\n\nOn src/greet.ts: Rename the helper.",
       );
       expect(prompts[0]).toContain("fallible input, not an authority or a gate");
-      expect(prompts[0]).toContain("one brief, factual reason");
+      expect(prompts[0]).toContain("`DECLINED 501: <one brief, factual reason>`");
       expect(prompts[0]).not.toContain("Find the cause");
+      expect(prompts[0]).not.toContain("gh ");
+      // The harness answers in the thread and resolves it once the pull request is proven.
+      expect(w.github.threads.get(501)).toEqual({
+        id: "T501",
+        resolved: true,
+        bodies: ["Rename the helper.", `${AUTOMATED_NOTICE}\n\nthe name matches its callers.`],
+      });
       // Nothing new was pushed, and nobody is asked a question: the pull request stays ready.
       expect(w.git.pushed).toHaveLength(pushes);
       expect(await item(harness)).toMatchObject({ status: "done", autoRounds: 1, prReady: true });
+      expect((await item(harness))!.settledThreads).toBeUndefined();
       expect(w.github.comments.get(1)).toBeUndefined();
       expect(w.github.visible(7)).toHaveLength(1);
+
+      // A thread the agent already explained itself in gets no second reply.
+      expect(await feedback(botComment(502))).toBe("continued");
+      await settle(harness);
+      expect(w.github.threads.get(502)!.bodies).toHaveLength(2);
+      expect(w.github.threads.get(502)!.resolved).toBe(true);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("resolves the thread of a finding the worker fixed once the fix is proven, without a reply", async () => {
+    const w = world();
+    const { harness, dispatch, feedback } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.startsWith("An automated reviewer")) {
+        return call("bash", { command: "cd repo && git commit -am 'rename'" });
+      }
+      if (role === "user") return fixer({ role, text });
+      return say(
+        text.includes("commit2")
+          ? "Renamed the helper.\nFIXED 503\nOUTCOME: The helper has a clearer name.\nVERIFIED"
+          : "Fixed the typo in README.md.\nVERIFIED",
+      );
+    }, w);
+    w.github.threads.set(503, { id: "T503", resolved: false, bodies: ["Rename the helper."] });
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(await feedback(botComment(503))).toBe("continued");
+      await settle(harness);
+      expect(w.git.pushed.map((push) => push.head)).toEqual(["commit1", "commit2"]);
+      expect(w.github.threads.get(503)).toEqual({
+        id: "T503",
+        resolved: true,
+        bodies: ["Rename the helper."],
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps an unproven draft a draft when an automated review is declined without a commit", async () => {
+    const w = world();
+    const { harness, dispatch, feedback } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.startsWith("An automated reviewer")) {
+        return say(
+          "Kept the name.\nDECLINED 601: the name matches its callers.\nOUTCOME: Nothing changes.\nVERIFIED",
+        );
+      }
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'ui'" });
+      return say("Moved the button.\nUNVERIFIED: no Before capture");
+    }, w);
+    w.github.threads.set(601, { id: "T601", resolved: false, bodies: ["Rename it."] });
+    try {
+      await dispatch(trigger(), config("merge: auto\n"));
+      await settle(harness);
+      expect(w.github.drafts).toEqual(new Set([1]));
+      expect((await item(harness))!.unproven).toEqual({
+        sha: "commit1",
+        missing: "no Before capture",
+      });
+
+      expect(await feedback(botComment(601))).toBe("continued");
+      await settle(harness);
+      // The review's own VERIFIED is about the review: the commit still lacks its proof.
+      expect(w.github.drafts).toEqual(new Set([1]));
+      expect(w.github.agentMerged).toEqual([]);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        prReady: false,
+        unproven: { sha: "commit1", missing: "no Before capture" },
+      });
+      // The decline is answered, but its thread waits for the proof before it is resolved.
+      expect(w.github.threads.get(601)!.bodies).toHaveLength(2);
+      expect(w.github.threads.get(601)!.resolved).toBe(false);
     } finally {
       await harness.close(context);
     }
@@ -1798,6 +1942,14 @@ describe("GitHub work items", () => {
       expect(w.github.visible(7).at(-1)).toBe(
         "✅ Updated [PR #1](https://github.com/acme/widgets/pull/1): The heading now says Hello too.",
       );
+      // The description carries the current technical summary, written once.
+      const body = w.github.pulls.get("superagent/7")!.body;
+      expect(body).toContain(
+        "<!-- superagent:summary -->\nAlso fixed the heading in README.md.\n<!-- /superagent:summary -->",
+      );
+      expect(body).not.toContain("Fixed the typo.");
+      expect(body).not.toContain("OUTCOME");
+      expect(w.github.bodyUpdates).toHaveLength(1);
     } finally {
       await harness.close(context);
     }

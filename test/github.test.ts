@@ -232,6 +232,85 @@ describe("write access to the repository", () => {
   });
 });
 
+describe("review threads and pull request descriptions", () => {
+  const threadsPage = (nodes: unknown[], endCursor: string | null) => ({
+    data: {
+      repository: {
+        pullRequest: {
+          reviewThreads: { pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes },
+        },
+      },
+    },
+  });
+
+  it("finds the thread of a review comment across pages, replies to it and resolves it", async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    const pages = [
+      threadsPage(
+        [{ id: "T1", isResolved: true, comments: { nodes: [{ databaseId: 5, body: "a" }] } }],
+        "c1",
+      ),
+      threadsPage(
+        [
+          {
+            id: "T2",
+            isResolved: false,
+            comments: {
+              nodes: [
+                { databaseId: 6, body: "Typo." },
+                { databaseId: 7, body: "b" },
+              ],
+            },
+          },
+        ],
+        null,
+      ),
+    ];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (url, init) => {
+        const body: unknown = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+        calls.push({ url: String(url), body });
+        return new Response(
+          JSON.stringify(String(url).endsWith("/graphql") ? (pages.shift() ?? { data: {} }) : {}),
+        );
+      },
+    });
+    expect(await client.reviewThread(12, 6)).toEqual({
+      id: "T2",
+      resolved: false,
+      bodies: ["Typo.", "b"],
+    });
+    expect(calls[1]!.body).toMatchObject({
+      variables: { owner: "acme", name: "widgets", number: 12, after: "c1" },
+    });
+    await client.replyToReviewComment(12, 6, "Declined.");
+    expect(calls[2]).toEqual({
+      url: "https://api.github.com/repos/acme/widgets/pulls/12/comments/6/replies",
+      body: { body: "Declined." },
+    });
+    await client.resolveReviewThread("T2");
+    expect(calls[3]!.body).toMatchObject({ variables: { id: "T2" } });
+  });
+
+  it("writes a pull request description only when the edit changes it", async () => {
+    const methods: string[] = [];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (_url, init) => {
+        methods.push(init?.method ?? "GET");
+        return new Response(JSON.stringify({ body: "same" }));
+      },
+    });
+    await client.editPullRequestBody(12, (body) => body);
+    expect(methods).toEqual(["GET"]);
+    await client.editPullRequestBody(12, (body) => `${body}!`);
+    expect(methods).toEqual(["GET", "GET", "PATCH"]);
+  });
+});
+
 const sign = async (body: string, secret: string): Promise<string> => {
   const key = await crypto.subtle.importKey(
     "raw",
@@ -393,6 +472,7 @@ describe("GitHub deliveries", () => {
         author: "lint[bot]",
         body: "On src/greet.js: Typo here.",
         bot: true,
+        reviewCommentId: 6,
       },
     });
     // An approval asks nothing.
