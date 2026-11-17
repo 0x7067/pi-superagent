@@ -172,6 +172,10 @@ export interface WorkItemSummary {
   readonly title: string;
   readonly repo: string;
   readonly status: WorkStatus;
+  /** The question the worker asked and still waits on, as the person will read it; absent when it asks nothing. */
+  readonly question?: string;
+  /** Why the item waits for a person when the worker asks nothing, in one sentence; absent when nothing waits. */
+  readonly wait?: string;
   readonly prUrl?: string;
   /**
    * The worker gave up or failed: automatic feedback waits until a person writes again. It decides no stage: an item
@@ -640,6 +644,8 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       typeof item.title !== "string" ||
       typeof item.repo !== "string" ||
       !isWorkStatus(item.status) ||
+      (item.question !== undefined && typeof item.question !== "string") ||
+      (item.wait !== undefined && typeof item.wait !== "string") ||
       (item.prUrl !== undefined && typeof item.prUrl !== "string") ||
       (item.grant !== undefined && parseGrant(item.grant) === undefined) ||
       (item.holds !== undefined &&
@@ -660,6 +666,8 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       title: item.title,
       repo: item.repo,
       status: item.status,
+      ...(item.question === undefined ? {} : { question: item.question }),
+      ...(item.wait === undefined ? {} : { wait: item.wait }),
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.held === true ? { held: true as const } : {}),
       ...(Array.isArray(item.holds) && item.holds.length > 0

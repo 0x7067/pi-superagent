@@ -1001,14 +1001,21 @@ const needsOf = (
   })),
   ...items.filter(waits).map((item) => ({
     key: `i-${item.conversationId}`,
+    // The line names what the person does: answer the worker's question, review the pull request, or look at an
+    // item the harness left to them.
     sentence:
-      workStage(item) === "review" ? `Review ${pullRequestOf(item)}` : `Answer "${item.title}"`,
+      workStage(item) === "review"
+        ? `Review ${pullRequestOf(item)}`
+        : item.question !== undefined
+          ? `Answer "${item.title}"`
+          : `Look at "${item.title}"`,
+    // The question or the wait itself, so a person reads what they are waited on, not a guess.
     sub:
       workStage(item) === "review"
         ? item.title
-        : item.issue === undefined
-          ? "Asked in the chat"
-          : `Issue #${item.issue}`,
+        : (item.question ??
+          item.wait ??
+          (item.issue === undefined ? "Asked in the chat" : `Issue #${item.issue}`)),
     conversationId: item.conversationId,
   })),
 ];
@@ -1049,8 +1056,10 @@ const decisionsOf = (
         : {
             key: `i-${item.conversationId}`,
             kind: "answer",
-            title: `Answer "${item.title}"`,
-            sub: "The worker is waiting for your answer.",
+            title:
+              item.question !== undefined ? `Answer "${item.title}"` : `Look at "${item.title}"`,
+            // The question the worker asked, or the sentence that says what the person is waited on.
+            sub: item.question ?? item.wait ?? "The worker is waiting for your answer.",
             label: "Reply",
             prompt: "",
             url: "",

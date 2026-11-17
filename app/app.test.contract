@@ -618,9 +618,9 @@ test "the home keeps the last count of cards, so the first load holds that room 
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.needs.length == 4 within 15000
+  clock until state live.needs.length == 5 within 15000
   clock +1
-  expect state lastNeeds == 4
+  expect state lastNeeds == 5
   expect tree missing "attention-loading"
   request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
   reload
@@ -662,14 +662,13 @@ test "finished work items fold under Done with a count, until opened"
   tap "done-toggle"
   expect tree missing "conversation-7"
 
-test "what waits for a person is one sentence each, starting with a verb"
+test "what waits for a person is one sentence each, and its card says the question or the wait itself"
   at "/"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.needs.length == 4 within 15000
-  expect text "attention-heading" == "Needs you · 4"
-  expect tree missing "needs-more"
+  clock until state live.needs.length == 5 within 15000
+  expect text "attention-heading" == "Needs you · 5"
   expect text "need-text-p-17" == "Start \"Rate limit\"?"
   expect tree has "need-dot-p-17"
   expect text "need-sub-p-17" == "Main chat · proposed from issue #17"
@@ -678,7 +677,12 @@ test "what waits for a person is one sentence each, starting with a verb"
   expect text "need-text-i-4" == "Review pull request #41"
   expect text "need-sub-i-4" == "Write docs"
   expect text "need-text-i-5" == "Answer \"Billing bug\""
-  expect text "need-sub-i-5" == "Issue #15"
+  expect text "need-sub-i-5" == "Keep the old invoice total as a fallback, or replace it everywhere?"
+  // The fifth card waits behind the section's own fold.
+  expect text "needs-more" == "Show 1 more"
+  tap "needs-more"
+  expect text "need-text-i-9" == "Look at \"Log rotation\""
+  expect text "need-sub-i-9" == "⚠️ No check ran on pull request #43, so I did not merge it and it waits for you."
   tap "need-i-4"
   clock +1
   clock +1
@@ -704,7 +708,7 @@ test "a work item update moves what needed a person away, and a lost connection 
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.needs.length == 4 within 15000
+  clock until state live.needs.length == 5 within 15000
   request POST "/test/work" {"phase": "later"}
   clock until state live.needs.length == 1 within 15000
   expect text "need-text-i-4" == "Review pull request #41"
@@ -712,7 +716,7 @@ test "a work item update moves what needed a person away, and a lost connection 
   expect tree missing "decision"
   expect state live.rows.2.id == 2
   request POST "/test/work" {"phase": "first"}
-  clock until state live.needs.length == 4 within 15000
+  clock until state live.needs.length == 5 within 15000
   expect enabled "decision-go"
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
@@ -762,7 +766,7 @@ test "a proposal's row under Needs you pins that proposal, and brings it back af
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.needs.length == 4 within 15000
+  clock until state live.needs.length == 5 within 15000
   tap "need-p-s-1"
   clock +1
   clock +1
@@ -782,7 +786,7 @@ test "a proposal's row under Needs you pins that proposal, and brings it back af
   tap "decision-later"
   clock +4000
   expect text "decision-title" == "Start \"Rate limit\"?"
-  expect state live.needs.length == 4
+  expect state live.needs.length == 5
   tap "need-p-s-1"
   clock +1
   clock +1
@@ -851,7 +855,7 @@ test "a pull request waiting for review is pinned with one filled action that op
   expect state live.decisions.0.url == "https://github.com/acme/web/pull/41"
   expect state live.decisions.0.kind == "review"
 
-test "a worker that asks a question pins a Reply, which takes the person to the composer"
+test "a worker that asks a question pins a Reply with the question itself, which takes the person to the composer"
   at "/chat/5"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
@@ -859,9 +863,22 @@ test "a worker that asks a question pins a Reply, which takes the person to the 
   clock +1
   clock until state live.active == 5 within 15000
   expect text "decision-title" == "Answer \"Billing bug\""
+  expect text "decision-sub" == "Keep the old invoice total as a fallback, or replace it everywhere?"
   tap "decision-go"
   expect tree has "composer"
   expect text "item-grant" == "Proposed by triage, approved by ada on Slack"
+
+test "an item the harness left to a person without a question pins the wait and its Reply"
+  at "/chat/9"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 9 within 15000
+  expect text "decision-title" == "Look at \"Log rotation\""
+  expect text "decision-sub" == "⚠️ No check ran on pull request #43, so I did not merge it and it waits for you."
+  tap "decision-go"
+  expect tree has "composer"
 
 test "a conversation nothing waits on pins no decision"
   at "/chat/2"

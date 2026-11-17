@@ -2317,6 +2317,46 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("tells the main conversation what an item that waits without a question waits on, not the worker's own account", async () => {
+    const w = world();
+    w.github.checkResults.push([], []);
+    let now = 1_800_000_000_000;
+    const reports: string[] = [];
+    const { harness, dispatch } = await open(
+      (last) => {
+        if (last.role === "user" && isReport(last.text)) {
+          reports.push(last.text);
+          return say("Noted.");
+        }
+        return fixer(last);
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger(), config("merge: auto\n"));
+      await drain(harness);
+      // Past the time a check takes to appear, none has: the person is waited on for the missing check.
+      now += CHECKS_GRACE_MS;
+      harness.resume();
+      await settle(harness);
+      const waited = (await item(harness))!;
+      expect(waited.status).toBe("needs-human");
+      expect(waited.wait).toBe(
+        "⚠️ No check ran on [PR #1](https://github.com/acme/widgets/pull/1), so I did not merge it and it waits for you.",
+      );
+      // Not the worker's completion summary, which says nothing about what the person must act on.
+      expect(reports.at(-1)).toBe(
+        '[work item #7 "Typo in README"] waits for you: ⚠️ No check ran on [PR #1](https://github.com/acme/widgets/pull/1), so I did not merge it and it waits for you.',
+      );
+      // The list the main agent reads names the wait beside the stage, and the app's summary carries it.
+      expect((await listed(harness))!.wait).toBe(waited.wait);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("gives a reviewer's words on the pull request to the worker, and caps an automated reviewer's rounds", async () => {
     const w = world();
     const prompts: string[] = [];

@@ -337,6 +337,12 @@ export type WorkItem = {
   messages?: PersonMessage[];
   /** The worker's open question: posted once, and cleared by the worker or by a ready result. */
   question?: OpenQuestion;
+  /**
+   * Why the item waits for a person when no question is open: the sentence its request was answered with, such as a
+   * merge GitHub refused or checks that did not finish. Set with the answer that leaves the item at `needs-human`,
+   * cleared when the item goes on, so the main agent and the app say what the person is waited on, not a guess.
+   */
+  wait?: string;
   /** Questions the worker has asked on this item, which numbers the next one. */
   asked?: number;
   /** Why the request that opened this item was accepted. Written once, when the item is created. */
@@ -769,6 +775,8 @@ export const workItemSummaries = (
       title: item.title,
       repo: item.repo,
       status: item.status,
+      ...(item.question === undefined ? {} : { question: item.question.text }),
+      ...(item.wait === undefined ? {} : { wait: item.wait }),
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.held === true ? { held: true as const } : {}),
       ...((item.holds?.length ?? 0) > 0
@@ -1533,7 +1541,13 @@ export function outcomeReport(item: WorkItem): string {
         item,
       );
     case "answer":
-      return `${heading} ${STAGE_WORDS[stage]}: ${truncate(outcomeOf(item.summary ?? "") ?? item.summary ?? "", REPORT_MAX_CHARS)}`;
+      // What the item actually waits for: the worker's open question, or the sentence its request was answered
+      // with. The worker's own account says nothing about either, as a completion summary shows when the wait is
+      // missing proof.
+      return `${heading} ${item.question === undefined ? "waits for you" : STAGE_WORDS[stage]}: ${truncate(
+        item.question?.text ?? item.wait ?? outcomeOf(item.summary ?? "") ?? item.summary ?? "",
+        REPORT_MAX_CHARS,
+      )}`;
     case "failed":
       return `${heading} ${STAGE_WORDS[stage]}: ${truncate(item.error ?? "unknown error", REPORT_MAX_CHARS)}`;
     default:
@@ -3703,6 +3717,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // pending would send the item back to `take` with nothing to run.
             current.pending = current.pending.filter((pending) => pending.auto !== true);
           } else delete current.held;
+          // What the item waits for a person for, when it waits: the question, or the sentence its request was answered
+          // with. Anything else clears it, so the wait never outlives the state that set it.
+          if (reply.status === "needs-human") {
+            if (reply.asked === true) delete current.wait;
+            else current.wait = reply.message;
+          } else delete current.wait;
           current.prReady = reply.prReady === true;
           if (reply.error === undefined) delete current.error;
           else current.error = reply.error;
@@ -4915,6 +4935,7 @@ const describeItem = (item: WorkItem): string =>
     `branch ${item.branch}`,
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [queuedWords(item.pending.length)]),
+    ...(item.wait === undefined ? [] : [truncate(item.wait, 200)]),
     ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
     ...(item.holds ?? []).map((hold) => `on hold for ${hold.by} until ${hold.until}`),
   ].join(" · ");

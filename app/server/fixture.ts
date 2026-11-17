@@ -37,7 +37,7 @@
 // with nothing but their own words between them: one group of nine calls, more than a long group shows at once. s-split
 // holds a call, the assistant's own words and a second call, so each call stays an entry of its own.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
-// Work items: s-work holds a main conversation and seven work items (running, queued, done with a pull request ready, needs-human,
+// Work items: s-work holds a main conversation and eight work items (running, queued, done with a pull request ready, needs-human,
 // failed, closed, done and on a person's hold), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
 // session.work-items in which the needs-human item runs and the proposals are gone ("first" sends the first list again).
 // s-many holds twelve proposals, more than a phone's first screen shows.
@@ -586,7 +586,19 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     title: "Billing bug",
     repo: "acme/web",
     status: phase === "first" ? "needs-human" : "running",
+    // Needs an answer because its worker asked: the question is what the person answers.
+    question: "Keep the old invoice total as a fallback, or replace it everywhere?",
     grant: { source: "slack", by: "ada", strength: "inferred", allowedBy: "allow" },
+  },
+  // Needs a person without a question: the harness answered the request with what it could not do.
+  {
+    id: "19",
+    conversationId: 9,
+    issue: 19,
+    title: "Log rotation",
+    repo: "acme/web",
+    status: phase === "first" ? "needs-human" : "running",
+    wait: "⚠️ No check ran on pull request #43, so I did not merge it and it waits for you.",
   },
   // Failed: the harness gave up, and automatic feedback waits until a person writes again.
   {
