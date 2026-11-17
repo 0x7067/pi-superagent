@@ -1,7 +1,5 @@
-import { envApiKeyAuth } from "@earendil-works/pi-ai";
-import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { createModels, createProvider } from "@earendil-works/pi-ai/models";
-import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import {
   configure,
@@ -37,36 +35,15 @@ import {
   type WorkItemExtension,
 } from "./workitems.ts";
 
-const OPENDESIGN_BASE_URL = "https://amr-link.open-design.ai/v1";
-
-/**
- * OpenDesign GO's OpenAI-compatible Chat Completions endpoint. It serves the same model ids as OpenCode Go
- * (`deepseek-v4.1-flash`, `glm-5.3-flash`, `kimi-k2.7-code`, ...), so their catalog entries describe its models.
- */
-function opendesignProvider() {
-  return createProvider({
-    id: "opendesign",
-    name: "OpenDesign GO",
-    baseUrl: OPENDESIGN_BASE_URL,
-    auth: { apiKey: envApiKeyAuth("OpenDesign API key", ["OPENDESIGN_API_KEY"]) },
-    models: Object.values(OPENCODE_GO_MODELS).flatMap((model) =>
-      model.api === "openai-completions"
-        ? [{ ...model, provider: "opendesign", baseUrl: OPENDESIGN_BASE_URL }]
-        : [],
-    ),
-    api: openAICompletionsApi(),
-  });
-}
-
 const models = createModels();
 models.setProvider(openrouterProvider());
-models.setProvider(opendesignProvider());
+models.setProvider(opencodeGoProvider());
 
-export const DEFAULT_MODEL = "opendesign/deepseek-v4.1-flash";
+export const DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash";
 export const DEFAULT_MAX_SUBAGENTS = 3;
 
 /**
- * A model named `<provider>/<model id>`, such as `opendesign/deepseek-v4.1-flash` or
+ * A model named `<provider>/<model id>`, such as `opencode-go/deepseek-v4.1-flash` or
  * `openrouter/z-ai/glm-5.3-flash`; empty or absent names the default.
  */
 export function modelRef(name: string | undefined): ModelRef {
@@ -107,6 +84,8 @@ export type Agent = {
   readonly workItemDeps: WorkItemDeps | undefined;
   /** The model a new main conversation of this session gets. */
   readonly mainModel: ModelRef;
+  /** The model of this session's work items and subagents. */
+  readonly workerModel: ModelRef;
   /** Names of the tools a new main conversation of this session gets. */
   readonly mainTools: readonly string[];
   /** The thinking level a new main conversation of this session gets. */
@@ -241,6 +220,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     sessionTitles,
     workItemDeps,
     mainModel: defaultAgent.model,
+    workerModel,
     mainTools: defaultAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     configureMain: (tx) => configure(tx, ROOT_CONVERSATION_ID, defaultAgent),
