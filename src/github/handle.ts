@@ -84,16 +84,13 @@ export async function handleGitHub(
       !config.dryRun &&
       (own(event.issue.author) || (await admittedBy(event.issue.author)) !== undefined);
     if (own(event.issue.author) && !starts) return "ignored: own issue";
-    const ignored = config.rules.find(
-      (rule) => rule.action === "ignore" && event.issue.labels.includes(rule.label),
-    );
-    if (ignored !== undefined) return "ignored by rule";
     return proposeWorkItem(
       harness,
       workItems,
       event.issue,
       context,
       starts ? placementOf(config) : undefined,
+      config,
     );
   }
   if (event.kind === "run-failed") {
@@ -180,6 +177,52 @@ export async function handleGitHub(
     !config.allow.includes(event.trigger.author.toLowerCase())
       ? await hasWriteAccess(event.trigger.author)
       : false;
+  // Unaddressed messages first reach their existing subscribers; new work needs a written-rule judgment.
+  if (
+    !mentions(event.trigger.body, config.mention) &&
+    !own(event.trigger.author) &&
+    event.trigger.bot !== true &&
+    (await admittedBy(event.trigger.author)) !== undefined
+  ) {
+    const existing = await dispatchWorkItem(
+      harness,
+      workItems,
+      deps,
+      config,
+      event.trigger,
+      githubGrant(
+        event.trigger.author,
+        config.allow.includes(event.trigger.author.toLowerCase()) ? "allow" : "writer",
+      ),
+      context,
+      false,
+    );
+    if (existing !== "no work item") return `${existing}: on its own thread`;
+    if (config.triage !== "off") {
+      await harness.root(context);
+      harness.resume();
+      const offered = await harness.commit(
+        (tx) =>
+          workItems.offerAdmission(
+            tx,
+            {
+              kind: "github",
+              issue: event.trigger.issue,
+              commentId: event.trigger.commentId,
+              title: event.trigger.title,
+              author: event.trigger.author,
+              text: event.trigger.body,
+              labels: [...event.trigger.labels],
+            },
+            config,
+            config.triage !== "start" || config.dryRun,
+          ),
+        context,
+      );
+      return offered ? "assessing" : "ignored: no enabled rules or duplicate";
+    }
+    return "skipped: no mention";
+  }
   const decision = decide({ ...event.trigger, writer }, config);
   if (
     !decision.act &&

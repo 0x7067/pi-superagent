@@ -5,9 +5,13 @@ export const CONFIG_PATH = ".pi/superagent.yml";
 
 export type Rule = {
   /** Issue or PR label. */
-  readonly label: string;
+  readonly label?: string;
   /** `work`: an allowed person's comment opens a work item without a mention. `ignore`: never act. */
   readonly action: "work" | "ignore";
+  /** Stable rule id and the team's written admission instruction. Legacy label rules retain their label as id. */
+  readonly id?: string;
+  readonly instruction?: string;
+  readonly enabled?: boolean;
 };
 
 /** The team-written rules of one repository, from `.pi/superagent.yml` on its base branch. */
@@ -29,9 +33,8 @@ export type SuperagentConfig = {
   /** Where work items run: `nimbus` (default), or `linux` for any runtime and test runner. */
   readonly sandbox: SandboxKind;
   /**
-   * What the agent does with requests nobody addressed to it. `propose`: assess each and list, without acting or
-   * writing anywhere, the ones it could take. `start`: also start the issues it could take, when their author may
-   * ask for work or is the agent itself.
+   * What the main agent does with unaddressed written-rule candidates. `propose`: record judgments only.
+   * `start`: also start accepted candidates from allowed authors; dryRun always observes.
    */
   readonly triage: "off" | "propose" | "start";
   /**
@@ -80,13 +83,34 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
   const parsedRules = (Array.isArray(rules) ? rules : []).map((rule): Rule => {
     if (
       !isRecord(rule) ||
-      typeof rule.label !== "string" ||
-      (rule.action !== "work" && rule.action !== "ignore")
+      !(
+        (typeof rule.label === "string" &&
+          rule.label.trim() !== "" &&
+          (rule.action === "work" || rule.action === "ignore")) ||
+        (typeof rule.id === "string" &&
+          rule.id.trim() !== "" &&
+          typeof rule.instruction === "string" &&
+          rule.instruction.trim() !== "")
+      ) ||
+      (rule.action !== undefined && rule.action !== "work" && rule.action !== "ignore")
     ) {
-      throw new ConfigError("superagent.yml: each rule needs label + action (work|ignore)");
+      throw new ConfigError(
+        "superagent.yml: each rule needs id + instruction, or label + action (work|ignore)",
+      );
     }
-    return { label: rule.label, action: rule.action };
+    return {
+      ...(typeof rule.label === "string" ? { label: rule.label } : {}),
+      action: rule.action === "ignore" ? "ignore" : "work",
+      ...(typeof rule.id === "string" ? { id: rule.id } : {}),
+      ...(typeof rule.instruction === "string" ? { instruction: rule.instruction.trim() } : {}),
+      ...(rule.enabled === undefined
+        ? {}
+        : { enabled: rule.enabled === true || rule.enabled === "true" }),
+    };
   });
+  const ids = parsedRules.map((rule) => rule.id ?? rule.label);
+  if (new Set(ids).size !== ids.length)
+    throw new ConfigError("superagent.yml: rule ids must be unique");
   const sandbox = config.sandbox ?? "nimbus";
   if (sandbox !== "nimbus" && sandbox !== "linux") {
     throw new ConfigError("superagent.yml: `sandbox` must be nimbus or linux");

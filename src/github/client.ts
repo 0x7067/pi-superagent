@@ -1,9 +1,12 @@
+import type { AdmissionMessage } from "../admission.ts";
+import { imagesIn } from "../admission.ts";
 /** The GitHub operations the agent performs, as the bot account. */
 export interface GitHubPort {
   /** Text of a file at a ref; `null` when it does not exist. */
   readFile(path: string, ref?: string): Promise<string | null>;
   /** Bodies of an issue's comments, oldest first. */
   commentBodies(issue: number): Promise<string[]>;
+  threadMessages(issue: number): Promise<AdmissionMessage[]>;
   comment(issue: number, body: string): Promise<void>;
   /** Whether `branch` exists in the repository. */
   branchExists(branch: string): Promise<boolean>;
@@ -184,6 +187,38 @@ export function githubClient(options: {
       );
       if (response.status === 404) return null;
       return (await ok(response, `read ${path}`)).text();
+    },
+    threadMessages: async (issue) => {
+      const response = await ok(await call(`/issues/${issue}`), `read issue #${issue}`);
+      const source = (await response.json()) as {
+        title: string;
+        body: string | null;
+        user: { login: string };
+      };
+      const body = `${source.title}\n\n${source.body ?? ""}`;
+      const messages: AdmissionMessage[] = [
+        { id: `issue:${issue}`, author: source.user.login, text: body, images: imagesIn(body) },
+      ];
+      for (let page = 1; ; page++) {
+        const result = await ok(
+          await call(`/issues/${issue}/comments?per_page=100&page=${page}`),
+          `read thread #${issue}`,
+        );
+        const comments = (await result.json()) as Array<{
+          id: number;
+          body: string | null;
+          user: { login: string };
+        }>;
+        messages.push(
+          ...comments.map((comment) => ({
+            id: `comment:${comment.id}`,
+            author: comment.user.login,
+            text: comment.body ?? "",
+            images: imagesIn(comment.body ?? ""),
+          })),
+        );
+        if (comments.length < 100) return messages;
+      }
     },
     commentBodies: async (issue) => {
       const bodies: string[] = [];

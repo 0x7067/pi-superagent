@@ -96,7 +96,7 @@ describe("superagent.yml", () => {
     ],
     [
       "repo: a/b\nmention: '@bot'\nallow: [a]\nrules: [{label: x, action: nuke}]",
-      "each rule needs label + action",
+      "each rule needs id + instruction, or label + action",
     ],
     ["repo: [unclosed", "superagent.yml:"],
   ])("rejects an invalid file: %s", (text, message) => {

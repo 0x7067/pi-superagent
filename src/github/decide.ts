@@ -46,7 +46,13 @@ export function decide(trigger: Trigger, config: SuperagentConfig): Decision {
     return { act: false, why: "own comment", reason: "own comment" };
   }
   const has = (action: "work" | "ignore") =>
-    config.rules.find((rule) => rule.action === action && trigger.labels.includes(rule.label));
+    config.rules.find(
+      (rule) =>
+        rule.enabled !== false &&
+        rule.action === action &&
+        rule.label !== undefined &&
+        trigger.labels.includes(rule.label),
+    );
   if (has("ignore") !== undefined) {
     return { act: false, why: "ignored by rule", reason: "ignored by rule" };
   }
