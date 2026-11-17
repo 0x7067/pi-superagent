@@ -41,10 +41,9 @@ import {
   type WorkItemsState,
 } from "./workitems.ts";
 import { linuxSandboxes } from "./sandbox/linux.ts";
-import { nimbusSandboxes } from "./sandbox/nimbus.ts";
+import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
-import { issueNimbusToken } from "@nimbus-sh/sdk/token";
-import { NIMBUS_SUBJECT, NIMBUS_TENANT } from "./sandbox/nimbus.ts";
+import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
   InvalidClientCommand,
   inSession,
@@ -58,6 +57,7 @@ import {
 import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import { searchConversations } from "./search.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
+import { deleteConversations, unreachableConversations } from "./conversation-delete.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -197,16 +197,19 @@ export class Session extends DurableObject<Env> {
     if (current === null || current > fallback) await this.ctx.storage.setAlarm(fallback);
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
-    const nimbus = nimbusSandboxes({
-      // The service binding routes the request; the host only has to parse.
-      endpoint: "https://nimbus.internal",
-      fetch: (input, init) => this.env.NIMBUS.fetch(input, init),
-      token: () =>
-        issueNimbusToken(
-          { JWT_SECRET: this.env.NIMBUS_JWT_SECRET },
-          { tn: NIMBUS_TENANT, sub: NIMBUS_SUBJECT },
-        ),
-    });
+    // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
+    // the Harness opens.
+    const removed = deleteConversations(
+      this.ctx.storage,
+      unreachableConversations(this.ctx.storage),
+    );
+    if (removed.deleted.length > 0 || removed.kept.length > 0) {
+      console.log(
+        JSON.stringify({ message: "Removed conversations the session does not hold", ...removed }),
+      );
+    }
+    // Nimbus runs in this Worker: its sandboxes are this Worker's NimbusSession objects.
+    const nimbus = nimbusSandboxes(Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG));
     const linux = linuxSandboxes(this.env.LINUX_SANDBOX);
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
     const github = this.#github();

@@ -10,6 +10,9 @@ export { LinuxSandbox } from "./sandbox/linux.ts";
 export { SessionIndex } from "./session-index.ts";
 // The container of a Linux sandbox reaches its workspace through this entrypoint.
 export { WorkspaceProxy } from "@cloudflare/computer";
+// Nimbus, the default sandbox, runs in this Worker: its Durable Object class (NimbusSession) and the entrypoints its
+// isolates call back into.
+export * from "@nimbus-sh/sdk/entrypoints";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });

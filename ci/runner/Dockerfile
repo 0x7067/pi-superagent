@@ -34,19 +34,21 @@ COPY --chown=runner:runner app/EXACT_COMMIT app/EXACT_COMMIT
 COPY --chown=runner:runner scripts/exact-setup.mjs scripts/exact-setup.mjs
 RUN node scripts/exact-setup.mjs
 
-# The packages the lockfile names, in pnpm's store.
-WORKDIR /home/runner/warm
+# The packages the lockfile names, in pnpm's store. The warm-up below runs at the path a CI job checks out to: the
+# fixture's port and some build state follow the checkout's path, so a job finds them warm. actions/checkout replaces
+# the directory, which holds no .git.
+WORKDIR /home/runner/_work/pi-superagent/pi-superagent
 COPY --chown=runner:runner package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm fetch --frozen-lockfile
 
-# main's web app built once and one of its tests run, which fills Exact's build caches (~/ci/.exact/target,
-# ~/.cache/exact) for both, the test runner included. Incremental state is large and cargo rebuilds what changed
-# without it.
+# main's web app built as ci.yml's app-build job builds it, and one of its tests run, which fills Exact's build caches
+# (~/ci/.exact/target, ~/.cache/exact) for both, the test runner included. Incremental state is large and cargo
+# rebuilds what changed without it.
 COPY --chown=runner:runner . .
 RUN export EXACT=/home/runner/ci/.exact \
  && pnpm install --frozen-lockfile --offline \
- && AGENT_URL=http://127.0.0.1:4801 pnpm app:build \
+ && AGENT_URL=https://pi-superagent.pedroguimaraes.workers.dev pnpm app:build \
  && pnpm app:test reload.test.contract \
- && rm -rf /home/runner/ci/.exact/target/debug/incremental /home/runner/warm
+ && rm -rf /home/runner/ci/.exact/target/debug/incremental /home/runner/_work
 
 WORKDIR /home/runner
