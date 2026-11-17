@@ -75,7 +75,7 @@ shape Queued
   paragraphs: string[]
 
 // One entry of the transcript. at is when it was made, in epoch milliseconds, and timeIso as text, 0 and "" for an entry made
-// without a message; the view tells it, so the platform formats it in the viewer's zone; canFork says a fork may start from it. label is its title ("" for a tool result shown alone, which has no message of its own),
+// without a message; the view tells it, so the platform formats it in the viewer's zone. label is its title ("" for a tool result shown alone, which has no message of its own),
 // detail is "Tool request" for an assistant entry that only calls tools, paragraphs is text split on blank lines, and
 // tools are its tool calls with their results (a message handed to a worker is a line of relays instead). toolsLabel is
 // the folded line's words. author is who a person's message names ("" when it names none) and mine says it
@@ -96,7 +96,6 @@ shape Message
   prevAt: number
   url: string
   timeIso: string
-  canFork: bool
   diagnostics: Diagnostic[]
   gapBefore: number
 
@@ -269,7 +268,7 @@ component App
   // Every card of Needs you shows when this is true; four show otherwise.
   state needsOpen = false
   state searchDraft = ""
-  // The message whose exact time and Fork show (0 when none), the composer's own focus (the ring), and the floating column's height.
+  // The message whose exact time shows (0 when none), the composer's own focus (the ring), and the floating column's height.
   state revealed = 0
   state composing = false
   state floatH = 0
@@ -286,8 +285,6 @@ component App
   state endedFor = ""
   // The keys of the decisions put off with "Not now", each between bars.
   state passed = "|"
-  // A new conversation or a fork was asked for: the location follows it once the server opens it.
-  state expecting = false
   // The token just minted is shown until the landing is left. It is held here and nowhere else: the mutation's own result
   // is emptied once this has the token, so no later state path carries it. mintFailure is the reason a mint failed.
   state shownToken = ""
@@ -304,7 +301,6 @@ component App
   mutation opened as shape Ack then afterOpened
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
-  mutation forked as shape Ack then afterAsked
   // The device token is shown once, from this answer alone: it is never copied into state that is kept.
   mutation minted as shape Minted then afterMint
   mutation found as shape Found
@@ -428,14 +424,8 @@ component App
   task searching when searchOpen and canSend and searchTerm.length >= 2 key=searchTerm
     after(300, runSearch)
   // The open conversation follows the location: a row, a link or a Back changes the location, and the socket watches it.
-  task routing when live.status == "live" and routed != "" and live.active != 0 and routed != `${live.active}` and not expecting key=`${routed} ${live.active} ${live.status}`
+  task routing when live.status == "live" and routed != "" and live.active != 0 and routed != `${live.active}` key=`${routed} ${live.active} ${live.status}`
     after(1, openRouted)
-  // A conversation the server just made is the one watched; the location follows it.
-  task arriving when expecting and routed != `${live.active}` and live.active != 0 key=`${live.active}`
-    after(1, arrive)
-  // A request the server never answered must not hold the location back for long.
-  task unexpecting when expecting key=`${live.active}`
-    after(5000, stopExpecting)
   // A session address is rewritten to the conversation it names.
   task aliasing when top(nav).name == "session" key=`${top(nav).id}`
     after(1, alias)
@@ -598,20 +588,9 @@ component App
   action afterOpened
     if match opened { case some(r) => r.error == "not a conversation", case none => false } and live.active != 0
       nav = replace(nav, path("chat", `${live.active}`))
-  action arrive
-    expecting = false
-    let base = nav.tab != "chats" ? select(nav, "chats") : nav
-    nav = routed == "" ? push(base, path("chat", `${live.active}`)) : replace(base, path("chat", `${live.active}`))
-  action stopExpecting
-    expecting = false
   action clearToken
     shownToken = ""
     mintFailure = ""
-  action afterAsked
-    expecting = match forked { case some(r) => r.ok, case none => false }
-  action fork(entryId: number)
-    if canSend
-      send forked = forkConversation(openId, live.active, entryId)
   // Cmd+Enter or Ctrl+Enter sends, as the Send button does.
   action composerKey(k: string, e: KeyboardEvent)
     if k == "Enter" and (e.metaKey or e.ctrlKey) and not e.isComposing
@@ -814,7 +793,7 @@ component App
                             button press=loadEarlier buttonStyle="glass" min-height=(wide ? 28 : 44) testId="earlier"
                               text "Load earlier messages"
                           if live.loaded and live.entries.length == 0 and not live.responding
-                            text "Send a message to begin. You can branch the conversation from any user or assistant message." color="text.secondary" testId="empty"
+                            text "Send a message to begin." color="text.secondary" testId="empty"
                           for m in live.entries key=m.id
                             column gap=14
                               if m.gapBefore != 0
@@ -832,7 +811,7 @@ component App
                                     for p, i in m.paragraphs key=i
                                       text p overflow-wrap="break-word" testId=`text-${m.id}-${i}`
                                   if revealed == m.id
-                                    Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork, tall=not wide)
+                                    Meta(m=m, day=today, offset=time.utcOffset, tall=not wide)
                               if m.role == "note"
                                 // What the agent's own work reported into the conversation, as one quiet line: no person said it.
                                 // detail is how it ended: ready (a pull request waits for review), failed, or "" for any other report.
@@ -864,7 +843,7 @@ component App
                                   for d, j in m.diagnostics key=j
                                     text `${d.severity}: ${d.message}` font-size=13 color="text.secondary" testId=`diag-${m.id}-${j}`
                                   if revealed == m.id and m.at != 0
-                                    Meta(m=m, day=today, offset=time.utcOffset, canSend=canSend, fork=fork, tall=not wide)
+                                    Meta(m=m, day=today, offset=time.utcOffset, tall=not wide)
                               if m.tools.length > 0
                                 Tools(mid=m.id, tools=m.tools, label=m.toolsLabel, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                               for r, k in m.relays key=k
@@ -1008,7 +987,7 @@ component App
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="search-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="search-screen"
                     header display="flex" flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
                       text "Search" role="heading" aria-level=1 flex=1 testId="search-heading"
-                      input type="search" value=searchDraft input=editSearch submit=runSearch placeholder="Search the conversations" aria-label="Search the conversations" enterkeyhint="search" autofocus=true width="100%" testId="search-input"
+                      input type="search" value=searchDraft input=editSearch submit=runSearch placeholder="Search the main chat" aria-label="Search the main chat" enterkeyhint="search" autofocus=true width="100%" testId="search-input"
                     list id="search-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if lost
                         section
@@ -1104,22 +1083,17 @@ component ConversationRow
       if r.mark == "failed"
         text "Failed" font-size=13 color="signal.fail" flex-shrink=0 testId=`mark-${r.id}`
 
-// What a tap on a message reveals under it: the exact time it was made, and the fork from it. tall is the phone's 44pt row.
+// What a tap on a message reveals under it: the exact time it was made. tall is the phone's 44pt row.
 component Meta
   props
     m: Message
     day: string
     offset: number
-    canSend: bool
-    fork: action
     tall: bool
   view
     row gap=12 align-items="center" min-height=(tall ? 44 : 28) font-size=13 color="text.secondary" animation="fadein 120ms ease both" id=`meta-${m.id}`
       if m.at != 0
         Stamp(at=m.at, day=day, offset=offset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
-      if m.canFork
-        button press=fork(m.id) disabled=(not canSend) appearance="none" aria-label="Branch from this entry" min-height=(tall ? 44 : 28) padding="0 8px" font-size=13 font-weight=500 color="text.secondary" testId=`fork-${m.id}`
-          text "Branch from here"
 
 // The machine work of one message — a group of consecutive calls, or one call — as a folded line, a failed call named
 // in red without opening it, and, open, a timeline. A long timeline opens its first six calls and offers the rest, so a

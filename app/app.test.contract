@@ -379,7 +379,7 @@ test "choosing a conversation names it in the location, on the same socket"
   expect state routed == "2"
   request GET "/test/sockets/1"
   expect text "text-3-0" == "Answer in the second conversation"
-  expect text "conversation-heading" == "Conversation 2"
+  expect text "conversation-heading" == "Answer the second question"
   back
   clock data
   tap "conversation-1"
@@ -420,6 +420,20 @@ test "a link naming a conversation the client does not accept opens the main one
   clock settle
   clock until state live.status == "live" within 15000
   expect state live.active == 1
+  expect text "text-2-0" == "Hello agent"
+
+// A link to a chat an older version made, which the session no longer lists, is an old bookmark: it lands on the main chat.
+test "a link naming a conversation the session does not list opens the main one and shows its location"
+  at "/chat/9"
+  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  expect state live.active == 1
+  expect state routed == "1"
+  expect state live.error == ""
   expect text "text-2-0" == "Hello agent"
 
 test "a link naming conversation 0 opens the main one and shows its location"
@@ -888,15 +902,15 @@ test "the active work item's detail line links its issue and pull request and te
   expect state live.itemPrUrl == "https://github.com/acme/web/pull/40"
   expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
 
-test "a session with no work items takes no space for them"
+test "a session with no work items lists the main chat alone"
   at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
+  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
   expect state live.needs.length == 0
-  expect state live.rows.length == 2
-  expect state live.rows.1.title == "Conversation 2"
+  expect state live.rows.length == 1
+  expect state live.rows.0.title == "Main chat"
   expect tree missing "attention"
   expect tree missing "done-toggle"
   expect tree missing "work-item"
@@ -1233,6 +1247,8 @@ test "the Search tab holds the search field, a search lists the messages that co
   expect state tab == "search"
   expect text "search-heading" == "Search"
   expect tree has "search-screen"
+  // Search reads the main chat alone, and its field says so: the field is found by that label.
+  tap "Search the main chat"
   expect tree missing "hit-1-2"
   expect tree missing "search-empty"
   type "search-input" "disk"
@@ -1364,23 +1380,23 @@ test "a message sent shows queued behind a run, then a quiet Thinking line, then
   expect text "text-5-0" == "Looking into it. All good."
   request POST "/test/mode" {"reset": true}
 
-test "a tap on a message shows its time and Branch from here under it, and a second tap hides them"
+// A person talks in the main chat and nowhere beside it: a message offers nothing to branch a conversation from.
+test "a tap on a message shows its time under it, with nothing to branch from, and a second tap hides it"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.entries.1.text == "Hello, I am here." within 15000
-  expect tree missing "fork-2"
-  expect tree missing "fork-3"
+  expect tree missing "time-2"
   tap "bubble-2"
-  expect tree has "fork-2"
   expect tree has "time-2"
-  expect tree missing "fork-3"
-  tap "prose-3"
   expect tree missing "fork-2"
-  expect tree has "fork-3"
   tap "prose-3"
+  expect tree missing "time-2"
+  expect tree has "time-3"
   expect tree missing "fork-3"
+  tap "prose-3"
+  expect tree missing "time-3"
   request POST "/test/mode" {"reset": true}
 
 test "on a phone the decision shows its title, its sub line and both buttons, Not now then Undo restores it, and a run-out Not now pins the next"

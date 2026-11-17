@@ -294,20 +294,6 @@ test "an entry's time is that of its first message, and an entry with none shows
   expect tree missing "time-7"
   expect tree missing "time-8"
 
-test "only a user's and an assistant's entries can be forked from"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-kinds"}
-  reload
-  clock settle
-  clock until state live.entries.8.id == 10 within 15000
-  expect state live.entries.0.canFork == true
-  expect state live.entries.1.canFork == true
-  expect state live.entries.2.canFork == false
-  expect state live.entries.3.canFork == false
-  expect state live.entries.4.canFork == false
-  expect state live.entries.5.canFork == false
-  expect state live.entries.8.canFork == true
-
 test "a report from the agent's own work is a quiet line, and the model's time note is not shown"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-notes"}

@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import { CommandOutbox } from "../src/client/command-outbox.ts";
 import { KeyedSerialQueue } from "../src/serial.ts";
 
-const create = (requestId: string) => ({ type: "conversation.create", requestId }) as const;
-
 const prompt = (requestId: string) =>
   ({ type: "prompt.submit", requestId, conversationId: 1, content: "Hello" }) as const;
 
@@ -11,7 +9,7 @@ describe("multiplayer command recovery", () => {
   it("replays unacknowledged mutations with their original request IDs", () => {
     const outbox = new CommandOutbox();
     const promptResults: boolean[] = [];
-    outbox.enqueue(create("create-1"));
+    outbox.enqueue(prompt("prompt-0"));
     outbox.enqueue(prompt("prompt-1"), (accepted) => promptResults.push(accepted));
 
     const firstDelivery: string[] = [];
@@ -19,19 +17,19 @@ describe("multiplayer command recovery", () => {
     const retryDelivery: string[] = [];
     outbox.replay(({ requestId }) => retryDelivery.push(requestId));
 
-    expect(firstDelivery).toEqual(["create-1", "prompt-1"]);
+    expect(firstDelivery).toEqual(["prompt-0", "prompt-1"]);
     expect(retryDelivery).toEqual(firstDelivery);
     expect(promptResults).toEqual([]);
 
     expect(
       outbox.acknowledge({
         type: "command.result",
-        command: "conversation.create",
-        requestId: "create-1",
+        command: "prompt.submit",
+        requestId: "prompt-0",
         ok: true,
-        conversationId: 2,
+        conversationId: 1,
       }),
-    ).toEqual(create("create-1"));
+    ).toEqual(prompt("prompt-0"));
 
     const remaining: string[] = [];
     outbox.replay(({ requestId }) => remaining.push(requestId));

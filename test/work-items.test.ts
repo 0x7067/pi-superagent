@@ -36,9 +36,6 @@ describe("conversationLabel", () => {
     expect(conversationLabel({ id: 3, owner: { conversationId: 2 } } as never)).toBe(
       "Subagent (id: 3, owner: 2)",
     );
-    expect(conversationLabel({ id: 4, parent: { conversationId: 1, at: 7 } } as never)).toBe(
-      "Fork (id: 4, from: 7)",
-    );
     expect(conversationLabel({ id: 5 })).toBe("Conversation (id: 5)");
   });
 });
