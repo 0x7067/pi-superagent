@@ -15,6 +15,7 @@ export const HOST_REQUEST_PREFIX = {
   workItemEvidence: "work-item-evidence:",
   workItemReport: "work-item-report:",
   workItemQuestion: "work-item-question:",
+  workItemHandback: "work-item-handback:",
   triage: "triage:",
   triageSlack: "triage-slack:",
 } as const;
