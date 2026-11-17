@@ -49,5 +49,15 @@ export interface SandboxStat {
   readonly mtimeMs: number;
 }
 
+/**
+ * Whether a sandbox call failed because its Durable Object took new code in the middle of it, as on a deploy. Workerd
+ * marks that error `durableObjectReset` (and leaves `retryable` unset); the object is back on the new code at once,
+ * and the call may have run in part. Work written to run again can start over.
+ */
+export const isObjectReset = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  (error as { durableObjectReset?: unknown }).durableObjectReset === true;
+
 /** Opens the sandbox with this id, creating it on first use. `kind` defaults to `nimbus`. */
 export type SandboxProvider = (id: string, kind?: SandboxKind) => SandboxPort;

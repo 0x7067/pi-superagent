@@ -3,8 +3,13 @@
   "name": "pi-superagent",
   "main": "src/index.ts",
   "compatibility_date": "2026-09-23",
-  // @cloudflare/computer, behind the Linux sandbox, needs Node's built-ins.
-  "compatibility_flags": ["nodejs_compat"],
+  // @cloudflare/computer, behind the Linux sandbox, needs Node's built-ins. Nimbus refuses to start unless the Worker
+  // can see a client leave a response it is serving.
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  // Nimbus runs a sandbox's shell commands inside this Worker's Durable Objects; the 30 s default kills long ones.
+  "limits": { "cpu_ms": 300000, "subrequests": 10000000 },
+  // Spawns the isolates in which Nimbus runs node, npm, vite and its other tools.
+  "worker_loaders": [{ "binding": "LOADER" }],
   "containers": [
     {
       // The Linux sandbox: each LinuxSandbox object starts its own container from this image.
@@ -28,18 +33,29 @@
         "name": "SESSION_INDEX",
         "class_name": "SessionIndex",
       },
+      {
+        // The Nimbus sandbox: one object per sandbox, holding its shell, processes and disk.
+        "name": "NIMBUS_SESSION",
+        "class_name": "NimbusSession",
+      },
     ],
+    // A deploy leaves an object that is working on its old code until it goes idle, for up to an hour, so a merge
+    // does not cut off a turn, a build or a push in flight. Work a reset cuts off anyway starts over by itself.
+    "code_update_strategy": { "mode": "deferred", "max_delay": 3600 },
   },
-  "services": [
-    // The Nimbus sandbox Worker (see nimbus/), where subagent tools run.
-    { "binding": "NIMBUS", "service": "pi-superagent-nimbus" },
+  // Nimbus's caches, shared by every instance in the account: npm tarballs and packuments, and the Python, Ruby and
+  // clang runtimes that NIMBUS_RUNTIME_CATALOG_SHA256 pins (`pnpm nimbus:runtimes` refreshes them).
+  "r2_buckets": [
+    { "binding": "NPM_TARBALL_CACHE", "bucket_name": "nimbus-npm-cache" },
+    { "binding": "NPM_PACKUMENT_CACHE", "bucket_name": "nimbus-npm-packument-cache" },
+    { "binding": "NIMBUS_RUNTIME_CACHE", "bucket_name": "nimbus-runtime-cache-public" },
   ],
   // The deployed version: its tag is the commit, which the deploy workflow reads back before it trusts a deploy.
   "version_metadata": { "binding": "VERSION" },
   "vars": {
-    // <provider>/<model id>, provider opendesign (OpenDesign GO) or openrouter; opendesign/glm-5.3-flash is the cheaper alternative.
-    "MAIN_MODEL": "opendesign/deepseek-v4.1-flash",
-    "WORKER_MODEL": "opendesign/deepseek-v4.1-flash",
+    // <provider>/<model id>, provider opencode-go (OpenCode Go) or openrouter; opencode-go/glm-5.3-flash is the cheaper alternative.
+    "MAIN_MODEL": "opencode-go/deepseek-v4.1-flash",
+    "WORKER_MODEL": "opencode-go/deepseek-v4.1-flash",
     // Cloudflare Access in front of the chat: the team domain (name.cloudflareaccess.com) and the application's
     // audience tag. Empty leaves only the admin token as the way in.
     "ACCESS_TEAM_DOMAIN": "pedroguimaraes.cloudflareaccess.com",
@@ -47,6 +63,7 @@
     // The one repository this deployment serves (owner/name) and the bot account that acts on it.
     "GITHUB_REPO": "0x7067/pi-superagent",
     "GITHUB_BOT_LOGIN": "0x7067-superagent",
+    "NIMBUS_RUNTIME_CATALOG_SHA256": "ff55c69911e82fcd3f527848bf8e0bd4a3939887ad03c500b2af4db3137b818a",
   },
   "exports": {
     "Session": {
@@ -61,8 +78,15 @@
       "type": "durable-object",
       "storage": "sqlite",
     },
+    // Re-exported from @nimbus-sh/sdk/entrypoints in src/index.ts.
+    "NimbusSession": {
+      "type": "durable-object",
+      "storage": "sqlite",
+    },
   },
   "assets": {
+    // Nimbus loads its runtimes and tools from the assets under /_assets (vite.config.ts copies them in).
+    "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"],
   },
@@ -75,8 +99,7 @@
   // Local development and verification (see .claude/skills/verify-pi-superagent): `pnpm dev` runs this environment,
   // and `pnpm run deploy:verify` deploys it as the Worker pi-superagent-verify with its own Durable Objects and its own
   // container application (pi-superagent-linuxsandbox-verify). Environments inherit no bindings, so every one is
-  // repeated; the service binding only reads the production Nimbus Worker, remotely when local. No Cloudflare Access,
-  // and its own test repository, so it never answers production's.
+  // repeated. No Cloudflare Access, and its own test repository, so it never answers production's.
   "env": {
     "verify": {
       "containers": [
@@ -91,17 +114,34 @@
           { "name": "SESSIONS", "class_name": "Session" },
           { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
           { "name": "SESSION_INDEX", "class_name": "SessionIndex" },
+          { "name": "NIMBUS_SESSION", "class_name": "NimbusSession" },
         ],
       },
-      "services": [{ "binding": "NIMBUS", "service": "pi-superagent-nimbus", "remote": true }],
+      "worker_loaders": [{ "binding": "LOADER" }],
+      // The shared caches, remotely when local: Nimbus installs Python, Ruby and clang from the runtime cache, which an
+      // empty local bucket does not have.
+      "r2_buckets": [
+        { "binding": "NPM_TARBALL_CACHE", "bucket_name": "nimbus-npm-cache", "remote": true },
+        {
+          "binding": "NPM_PACKUMENT_CACHE",
+          "bucket_name": "nimbus-npm-packument-cache",
+          "remote": true,
+        },
+        {
+          "binding": "NIMBUS_RUNTIME_CACHE",
+          "bucket_name": "nimbus-runtime-cache-public",
+          "remote": true,
+        },
+      ],
       "version_metadata": { "binding": "VERSION" },
       "vars": {
-        "MAIN_MODEL": "opendesign/deepseek-v4.1-flash",
-        "WORKER_MODEL": "opendesign/deepseek-v4.1-flash",
+        "MAIN_MODEL": "opencode-go/deepseek-v4.1-flash",
+        "WORKER_MODEL": "opencode-go/deepseek-v4.1-flash",
         "ACCESS_TEAM_DOMAIN": "",
         "ACCESS_AUD": "",
         "GITHUB_REPO": "0x7067/pi-superagent-local",
         "GITHUB_BOT_LOGIN": "0x7067-superagent",
+        "NIMBUS_RUNTIME_CATALOG_SHA256": "ff55c69911e82fcd3f527848bf8e0bd4a3939887ad03c500b2af4db3137b818a",
       },
       "observability": { "enabled": true },
     },

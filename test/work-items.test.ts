@@ -95,7 +95,21 @@ describe("workItemDetail", () => {
       hasPr: true,
       prUrl: "https://github.com/acme/web/pull/40",
       grant: "Asked by kim on GitHub, allowed by write access",
+      hold: "",
     });
+  });
+
+  it("says who asked to wait and what lifts it, for each person's hold", () => {
+    const held = item({
+      id: "12",
+      holds: [
+        { by: "ada", until: "the product design is settled" },
+        { by: "kim", until: "legal approves the copy" },
+      ],
+    });
+    expect(workItemDetail(held).hold).toBe(
+      "On hold for ada until the product design is settled. On hold for kim until legal approves the copy",
+    );
   });
 
   it("leaves out what the item lacks", () => {
@@ -105,6 +119,7 @@ describe("workItemDetail", () => {
       hasPr: false,
       prUrl: "",
       grant: "",
+      hold: "",
     });
   });
 

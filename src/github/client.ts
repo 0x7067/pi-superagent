@@ -19,6 +19,8 @@ export interface GitHubPort {
   }): Promise<string>;
   /** Marks a draft pull request ready for review; one that is ready stays as it is. */
   markReady(number: number): Promise<void>;
+  /** Turns an open pull request back into a draft; a draft, or one closed or merged, stays as it is. */
+  markDraft(number: number): Promise<void>;
   /**
    * Merges an open pull request into its base as one commit and returns that commit; one already merged stays as it
    * is. `head` is the commit whose checks were read: GitHub refuses the merge when the branch has moved past it.
@@ -30,6 +32,11 @@ export interface GitHubPort {
   issue(number: number): Promise<IssueInfo | null>;
   /** Closes a pull request, leaving the reason as a comment. Closing a closed one changes nothing. */
   closePullRequest(number: number, reason: string): Promise<void>;
+  /**
+   * Reopens a closed pull request; `false` when GitHub refuses, as it does when its branch is gone or another open pull
+   * request has the same branch.
+   */
+  reopenPullRequest(number: number): Promise<boolean>;
   /** A pull request as it stands now, with the checks of its head commit; `null` when it does not exist. */
   pullRequest(number: number): Promise<PullRequest | null>;
   /** The pull request's changes as a unified diff. */
@@ -214,6 +221,17 @@ export function githubClient(options: {
         `mark pull request #${number} ready`,
       );
     },
+    markDraft: async (number) => {
+      const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
+      const pull = (await found.json()) as { node_id: string; draft?: boolean; state: string };
+      if (pull.draft === true || pull.state !== "open") return;
+      // REST cannot turn a pull request into a draft; GraphQL can.
+      await graphql(
+        "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { clientMutationId } }",
+        { id: pull.node_id },
+        `mark pull request #${number} a draft`,
+      );
+    },
     merge: async (number, head) => {
       const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
       const pull = (await found.json()) as { merged?: boolean; merge_commit_sha?: string };
@@ -275,6 +293,15 @@ export function githubClient(options: {
         }),
         `close pull request #${number}`,
       );
+    },
+    reopenPullRequest: async (number) => {
+      const response = await call(`/pulls/${number}`, {
+        method: "PATCH",
+        body: JSON.stringify({ state: "open" }),
+      });
+      if (response.status === 422) return false;
+      await ok(response, `reopen pull request #${number}`);
+      return true;
     },
     pullRequest: async (number) => {
       const found = await call(`/pulls/${number}`);

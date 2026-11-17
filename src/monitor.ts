@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
   type Conversation,
+  type Cursor,
   defineDoc,
   type Harness,
   ROOT_CONVERSATION_ID,
@@ -28,9 +29,6 @@ export const MONITOR_STALL_MS = 20 * 60_000;
 
 /** How long it may go on before a person hears of it, once. */
 export const MONITOR_REPORT_MS = 60 * 60_000;
-
-/** How many times the session starts a run that died again before it stops trying and waits for a person. */
-export const MONITOR_MAX_REVIVALS = 2;
 
 /**
  * The phases in which a run is in the worker's hands: its turn, and the steps around it that read or push what the
@@ -83,10 +81,10 @@ export type MonitorOutcome = {
   readonly alive: number;
   /** Work items whose worker this look nudged, by key. */
   readonly nudged: readonly string[];
-  /** Work items whose dead run this look started again, by key. */
-  readonly revived: readonly string[];
-  /** Work items this look stopped repairing and left to a person, by key. */
-  readonly stalled: readonly string[];
+  /** Work items whose ended run the look replaced with a new one, which has a request to work on, by key. */
+  readonly repaired: readonly string[];
+  /** Work items the look left to a person, with the request the ended run never answered, by key. */
+  readonly lost: readonly string[];
   /** What this look told the main conversation, by the request id each report is delivered once under. */
   readonly told: readonly string[];
 };
@@ -109,9 +107,6 @@ const waitWords = (elapsed: number): string => {
   return minutes < 120 ? `${minutes} minutes` : `${Math.round(minutes / 60)} hours`;
 };
 
-/** `time` or `times`, so a count of one reads as one. */
-const times = (count: number): string => (count === 1 ? "time" : "times");
-
 /** What a worker hears when its turn has shown nothing new for too long. */
 const nudgeFor = (item: WorkItem, elapsed: number): string =>
   [
@@ -119,13 +114,13 @@ const nudgeFor = (item: WorkItem, elapsed: number): string =>
     "Say in one line where the work stands, then carry on with it; if you cannot continue, end your answer with `BLOCKED: <why>` or `FAILED: <why>`.",
   ].join("\n");
 
-/** The request id of an item's one report that the session stopped repairing it. */
-const stoppedReportId = (key: string): string =>
-  `${HOST_REQUEST_PREFIX.monitorReport}${key}:stopped`;
+/** The request id of an item's one report that its run ended without answering the request it held. */
+const lostReportId = (key: string, since: number): string =>
+  `${HOST_REQUEST_PREFIX.monitorReport}${key}:lost:${since}`;
 
-/** What a person hears when an item's run died once too often: one sentence, and they can act. */
-const stuckReport = (item: WorkItem, tries: number): string =>
-  `[work item ${itemName(item)} "${item.title}"] stopped: its run died ${tries} ${times(tries)} without finishing, so it waits for you.`;
+/** What a person hears when a run ended without answering the request it held: one sentence, and they can act. */
+const lostReport = (item: WorkItem): string =>
+  `[work item ${itemName(item)} "${item.title}"] stopped before it answered the last request, so it waits for you.`;
 
 /** What a person hears when a worker has held its request for far longer than a turn takes. */
 const stalledReport = (item: WorkItem, elapsed: number): string =>
@@ -134,10 +129,6 @@ const stalledReport = (item: WorkItem, elapsed: number): string =>
 /** What a person hears when a subagent will never report: nothing runs it any more. */
 const strandedReport = (record: SubagentRecord): string =>
   `[subagent ${record.id} · ${record.label}] stopped: no task runs it and it sent no result, so it will not report again.`;
-
-/** Why an item the session gave up on waits for a person, as the item stores it. */
-const stoppedAfter = (tries: number): string =>
-  `its run died ${tries} ${times(tries)} without finishing`;
 
 const isLiveItem = (item: WorkItem): boolean =>
   item.status === "queued" || item.status === "running";
@@ -188,56 +179,92 @@ async function sayOnce(
   }, context);
 }
 
+/** The statuses of a run task that has not ended, as the work item extension counts them. */
+const LIVE_TASK_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
+
+/** What a repair found: the items whose run had ended, and what became of each. */
+type Repair = {
+  /** Every item the look found running with no run task to take its request. */
+  ended: ReadonlySet<string>;
+  /** Those it gave a new run, which has a request to work on. */
+  repaired: readonly string[];
+  /** Those left waiting for a person, with the request the ended run never answered. */
+  lost: readonly string[];
+  /** The request ids of the reports the repair sent, one per item left to a person. */
+  told: readonly string[];
+};
+
 /**
- * Starts the run of an item whose task died, with the request it held back at the front of its queue, or stops after
- * `MONITOR_MAX_REVIVALS` tries and tells a person once. Judged and acted in one commit, so a repeated look cannot
- * start the same run twice.
+ * Gives every running item whose run ended without finishing it the run the work item extension gives it — a new run
+ * when a request still waits, and otherwise the state it rested in — then tells a person once about each item left
+ * holding a request nobody will answer, whoever found it first.
+ *
+ * The repair is the work item's own, which the session also calls when it opens and when the harness faults a run; a
+ * look that finds nothing to repair changes nothing. It runs in one commit, and each report is delivered under a request
+ * id built from the request the ended run held, so no two looks can start the same run or report one stall twice.
  */
-async function restart(
+async function repairEndedRuns(
   harness: Harness,
   workItems: WorkItemExtension,
   main: Conversation | undefined,
-  item: WorkItem,
   context: Context,
-): Promise<"revived" | "stalled" | "nothing"> {
-  const key = itemKey(item);
+): Promise<Repair> {
   return harness.commit(async (tx) => {
     const state = await tx.doc(WorkItems);
-    const current = state.items[key];
-    if (current === undefined || current.status !== "running") return "nothing";
-    // Unfinished work returns to a worker: the request the dead run held waits again, ahead of the others.
-    const request = current.active?.job;
-    delete current.active;
-    if (request !== undefined) current.pending.unshift(request);
-    const tries = current.revived ?? 0;
-    if (tries >= MONITOR_MAX_REVIVALS || current.pending.length === 0) {
-      // Nothing the session can do moves it: it waits for a person, held as a worker that gave up leaves it.
-      current.status = "needs-human";
-      current.held = true;
-      current.error = stoppedAfter(tries + 1);
+    const running = Object.values(state.items).filter((item) => item.status === "running");
+    // The live tasks, read here rather than from the session's graph, which a commit just made may not have reached.
+    const live = new Set<string>();
+    for (const status of LIVE_TASK_STATUSES) {
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
+        for (const task of page.items) live.add(keyOf(task.input as RunInput));
+        cursor = page.next;
+      } while (cursor !== undefined);
+    }
+    const ended = new Set(
+      running.filter((item) => !live.has(itemKey(item))).map((item) => itemKey(item)),
+    );
+    if (ended.size > 0) await workItems.restartStalledRuns(tx);
+
+    // Every item that holds a request nothing runs will never have it taken: whether this look ended its run, or the
+    // session's own repair did when it opened or the harness faulted the run before this look.
+    const after = await tx.doc(WorkItems);
+    const repaired: string[] = [];
+    const lost: string[] = [];
+    const told: string[] = [];
+    for (const item of Object.values(after.items)) {
+      const key = itemKey(item);
+      if (item.status === "queued" || item.status === "running") {
+        // A request still waits, and the item has a run: nothing waits for a person.
+        if (ended.has(key)) repaired.push(key);
+        continue;
+      }
+      const request = item.active;
+      if (request === undefined) continue;
+      // The item waits for a person, who hears once about the request the ended run never answered.
+      delete item.active;
+      lost.push(key);
       if (main !== undefined) {
+        const requestId = lostReportId(key, request.since);
         await main.submit(tx, {
           type: "input",
-          content: stuckReport(current, tries + 1),
+          content: lostReport(item),
           whenBusy: "followUp",
-          requestId: stoppedReportId(key),
+          requestId,
         });
+        told.push(requestId);
       }
-      await workItems.promote(tx, state);
-      return "stalled";
     }
-    current.revived = tries + 1;
-    current.status = "queued";
-    await workItems.promote(tx, state);
-    return "revived";
+    return { ended, repaired, lost, told };
   }, context);
 }
 
 /**
  * One regular look at everything alive in the session, acting only as the session's rules already allow:
  *
- * - a request nobody picked up, or a run that died, has its run started again, and the item waits for a person once
- *   the session's restarts are spent;
+ * - a request nobody picked up, or a run that ended without finishing it, has its run started again where a request
+ *   still waits, and a person hears once about one left waiting for them;
  * - a worker whose turn has shown nothing new for too long is nudged, and a person hears of it once when it has gone
  *   on far longer than a turn takes;
  * - a subagent nothing runs any more is reported, since it will never report itself.
@@ -268,24 +295,23 @@ export async function lookAtSession({
   const main =
     root === undefined ? undefined : await harness.conversation(ROOT_CONVERSATION_ID, context);
 
+  // An item running with no run task will never have its request taken: its run ended without finishing it. A session
+  // whose items all rest has nothing to read there.
+  const repair = Object.values(state?.items ?? {}).some(
+    (item) => item.status === "running" || item.active !== undefined,
+  )
+    ? await repairEndedRuns(harness, workItems, main, context)
+    : { ended: new Set<string>(), repaired: [], lost: [], told: [] };
+
   const nudged: string[] = [];
-  const revived: string[] = [];
-  const stalled: string[] = [];
-  const told: string[] = [];
+  const told: string[] = [...repair.told];
 
   for (const item of items) {
     const key = itemKey(item);
     const phase = runs.get(key);
-    if (item.status === "running" && phase === undefined) {
-      // Nothing runs it, so nothing will take its request: the run died. Start it again, or leave it to a person.
-      const outcome = await restart(harness, workItems, main, item, context);
-      if (outcome === "revived") revived.push(key);
-      if (outcome === "stalled") {
-        stalled.push(key);
-        told.push(stoppedReportId(key));
-      }
-      continue;
-    }
+    // An item whose run ended is repaired above, and one waiting on a person's hold waits on purpose.
+    if (repair.ended.has(key)) continue;
+    if ((item.holds?.length ?? 0) > 0) continue;
     // A worker that holds its request: its last turn, or the step around it, has shown nothing new for too long.
     const active = item.active;
     if (active === undefined || phase === undefined || !WORKING_PHASES.has(phase)) continue;
@@ -333,8 +359,8 @@ export async function lookAtSession({
   return {
     alive: Object.keys(live.tasks).length + items.length + subagents.length,
     nudged,
-    revived,
-    stalled,
+    repaired: repair.repaired,
+    lost: repair.lost,
     told,
   };
 }

@@ -1,0 +1,14 @@
+# Nimbus runs inside the agent Worker (src/sandbox/nimbus.ts). A weekly pull request takes its new releases through
+# CI and, once merged, the normal deploy. A release that ships new runtimes also needs `pnpm nimbus:runtimes` (README).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: "@nimbus-sh/*"
+    groups:
+      nimbus:
+        patterns:
+          - "@nimbus-sh/*"

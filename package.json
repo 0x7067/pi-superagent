@@ -10,8 +10,10 @@
     "format:check": "oxfmt --check .",
     "check": "oxfmt --check . && wrangler types --env-file .dev.vars.example --include-runtime false --strict-vars false --check && tsc && tsc -p tsconfig.client.json && pnpm clean && vite build && wrangler deploy --dry-run --containers-rollout none --outdir .wrangler/dry-run",
     "deploy": "AGENT_URL=${AGENT_URL:-https://pi-superagent.pedroguimaraes.workers.dev} pnpm build && node scripts/assert-deploy-target.mjs pi-superagent && wrangler deploy",
+    "deploy:watch": "node scripts/deploy-watch.mjs",
+    "logs": "wrangler tail pi-superagent --format pretty",
     "deploy:verify": "AGENT_URL=${AGENT_URL:-https://pi-superagent-verify.pedroguimaraes.workers.dev} CLOUDFLARE_ENV=verify pnpm build && node scripts/assert-deploy-target.mjs pi-superagent-verify && wrangler deploy",
-    "dev": "CLOUDFLARE_ENV=verify vite",
+    "dev": "PORTLESS_PORT=${PORTLESS_PORT:-1355} PORTLESS_HTTPS=${PORTLESS_HTTPS:-0} portless run --name pi-superagent vite",
     "preview": "vite preview",
     "test": "vitest --run",
     "lint": "oxlint --deny-warnings",
@@ -20,7 +22,8 @@
     "app:test": "node scripts/exact-build.mjs test",
     "app:dev": "node scripts/exact-build.mjs dev",
     "app:agent": "node scripts/exact-build.mjs agent",
-    "app:shot": "node scripts/app-shot.mjs"
+    "app:shot": "node scripts/app-shot.mjs",
+    "nimbus:runtimes": "nimbus runtime sync --bucket nimbus-runtime-cache-public"
   },
   "dependencies": {
     "@cloudflare/computer": "0.11.1",
@@ -29,7 +32,9 @@
     "@earendil-works/pi-durable": "1.5.2",
     "@earendil-works/pi-schema": "1.5.2",
     "@nimbus-sh/config": "0.3.3",
+    "@nimbus-sh/core": "0.28.0",
     "@nimbus-sh/sdk": "0.22.0",
+    "@nimbus-sh/worker": "0.26.0",
     "@platformatic/vfs": "^0.5.0",
     "yaml": "^2.9.1"
   },
@@ -37,9 +42,11 @@
     "@cloudflare/vite-plugin": "^1.68.0",
     "@cloudflare/vitest-plugin": "1.6.1",
     "@cloudflare/workers-types": "5.20261109.1",
+    "@nimbus-sh/cli": "0.2.13",
     "@oxlint/plugins": "1.93.0",
     "oxfmt": "0.78.0",
     "oxlint": "1.93.0",
+    "portless": "0.17.0",
     "shx": "0.4.0",
     "typescript": "7.0.2",
     "vite": "^8.3.7",
