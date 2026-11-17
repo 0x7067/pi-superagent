@@ -1,6 +1,6 @@
 # Notes
 
-The agent recieves requests from GitHub, Slack and teh chat.
+The agent receives requests from GitHub, Slack and the chat.
 
 A work item has one worker, one sandbox and one branch.
 
