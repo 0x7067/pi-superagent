@@ -91,7 +91,24 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   (`superagent/7.2`) and becomes a new pull request, and the answer still goes where the person asked. Anyone else's
   message, and a bot's, reaches the worker as context only, labelled so at the top of its next prompt (an ended item's
   when it resumes): it carries no authority, starts no work and gets no acknowledgement. Bots and checks wake no ended
-  item, and an item a person stopped with `work_item_drop` stays stopped and takes nothing.
+  item, and an item a person stopped with `work_item_drop` stays stopped and takes nothing. A thread can also join an
+  item after it started: a Slack thread whose mention names the item's issue, or the thread of a message the main
+  agent passed to it (see Handing back). The item subscribes to that whole thread, and the subscription stays until
+  its worker, having read the thread, finds it is not about the work and detaches it with `work_item_unrelated` and a
+  one-sentence reason (DeepSeek's `orchestrator_thread_unrelated`). Later messages there no longer reach the item, and
+  the message the worker was on gets no acknowledgement and no reply. An item's own threads (its issue, its pull
+  requests, the Slack thread of its request) cannot be detached. Where an item's own thread is also joined by
+  another, a person's message there goes to its own item first.
+- **Handing back.** A worker decides every person's message on its item's threads. A request beyond the item, or for
+  other work, it hands back with `work_item_handback` and a one-sentence reason, without acknowledging it, as
+  DeepSeek's `orchestrator_trigger_handback`. A message the worker already acknowledged, and the request that opened
+  the item, stay the item's. The turn then posts nothing, and the item goes back to where it stood. The main agent
+  receives the message with its id (`h1`, `h2`, …), the reason, who wrote it and where, and decides it as DeepSeek's
+  router does. It can start it as new work (`work_item_start` with `handback`), pass it to another item, open or
+  ended (`work_item_message` with `handback`; an ended item resumes unless a person stopped it), or ignore it with
+  a reason (`work_item_ignore`). The harness refuses to give it back to the item that handed it back. Passing it on
+  subscribes the receiving item to the message's thread. Its worker acknowledges and answers it where the person
+  wrote. `work_items` lists the handed-back messages still undecided.
 - **A failed run after its own merge.** When a workflow fails on the base branch at a commit the agent merged (a
   deploy that rolled back, a check that only runs there), the run goes to a new work item with the run's address and
   the pull request it came from, and its fix is merged the same way. A fix whose own merge fails again is the next
