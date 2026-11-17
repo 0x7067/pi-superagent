@@ -664,7 +664,7 @@ component App
       send submitted = submitPrompt(openId, live.active, message.trim(), shots)
   action afterSubmit
     if match submitted { case some(r) => r.ok, case none => false }
-      if message == sending
+      if sendingAnswer == "" and message == sending
         message = ""
         shots = []
         shotError = ""
@@ -726,7 +726,7 @@ component App
           send typed = setTyping(openId, typingIn, false)
           typingOn = false
         sending = message
-      sendingAnswer = ""
+        sendingAnswer = ""
         send submitted = submitPrompt(openId, live.active, message.trim(), shots)
   action toggleNeeds
     needsOpen = not needsOpen
