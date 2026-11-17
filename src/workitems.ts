@@ -3025,11 +3025,26 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             );
             return;
           }
-          // Pushing a pushed branch and finding an open pull request are both safe to repeat.
-          if (box.git === undefined) {
-            await must(box, `git push origin ${branch}`, { cwd, credentials: true });
-          } else {
-            await box.git.push({ dir: cwd, branch });
+          // Pushing a pushed branch and finding an open pull request are both safe to repeat. A push that fails when
+          // the remote already holds the branch's head was that repeat: the worker's own push published the work, and
+          // only the pull request step remains, so the failure stops nothing.
+          try {
+            if (box.git === undefined) {
+              await must(box, `git push origin ${branch}`, { cwd, credentials: true });
+            } else {
+              await box.git.push({ dir: cwd, branch });
+            }
+          } catch (error) {
+            // A deploy reset the sandbox under the call: the outer catch retries the whole pass.
+            if (isObjectReset(error)) throw error;
+            const { git } = need();
+            const remote = await box.exec(`git ls-remote origin refs/heads/${branch}`, {
+              cwd,
+              timeoutMs: 60_000,
+              env: { GIT_USERNAME: git.username, GIT_TOKEN: git.token },
+            });
+            if (!(remote.exitCode === 0 && remote.stdout.trim().startsWith(`${head}\t`)))
+              throw error;
           }
           let existing = await github.findPullRequest(branch);
           // The branch's pull request closed without merging, as when the item ended: it is reopened, so the work

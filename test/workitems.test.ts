@@ -304,6 +304,10 @@ class FakeGit {
   rejectPushes = 0;
   /** Replaces every push with this failure. */
   pushFailure: string | undefined;
+  /** Every push past this one fails, as a remote that refuses only the redundant re-push would. */
+  failPushesAfter = Number.MAX_SAFE_INTEGER;
+  /** Push attempts so far, successful or not. */
+  pushCalls = 0;
   readonly sandboxes: MemorySandboxes;
   /** Branches on GitHub, which a push adds to, and the tip each push left. */
   readonly remote: Set<string>;
@@ -369,7 +373,15 @@ class FakeGit {
       repo.branch = branch;
       return out("");
     }
+    if (call.command.startsWith("git ls-remote ")) {
+      const branch = /refs\/heads\/(\S+)$/.exec(call.command)?.[1];
+      const tip = branch === undefined ? undefined : this.tips.get(branch);
+      return tip === undefined ? out("") : out(`${tip.head}\trefs/heads/${branch}\n`);
+    }
     if (call.command.includes("git push ")) {
+      this.pushCalls++;
+      if (this.pushCalls > this.failPushesAfter)
+        return { exitCode: 1, stdout: "", stderr: "HTTP Error: 429 Too Many Requests" };
       if (this.pushFailure !== undefined)
         return { exitCode: 1, stdout: "", stderr: this.pushFailure };
       if (this.rejectPushes > 0) {
@@ -786,6 +798,31 @@ describe("a worker that pushes for itself and gives up on its own", () => {
           pushes.length,
       ).toBe(1);
       expect(await feedback(review("bot-1"))).toBe("held");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("publishes the pull request when only the redundant re-push fails, because the worker already pushed the branch", async () => {
+    const w = world();
+    const route = script([
+      commit,
+      bash("cd repo && git push origin superagent/7"),
+      say("Fixed the typo and pushed the branch.\\nVERIFIED"),
+    ]);
+    // The worker's own push is the first call; the harness's repeat of it is refused, as a remote that answers
+    // 429 to a push the branch already carries would.
+    w.git.failPushesAfter = 1;
+    const { harness, dispatch } = await open(route, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      // The remote held the branch's head, so the publication went on to its pull request instead of failing.
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect((await item(harness))!.error).toBeUndefined();
+      expect(w.git.pushCalls).toBe(2);
+      expect(w.github.pulls.get("superagent/7")).toBeDefined();
+      expect(w.github.visible(7).some((body) => body.includes("The work stopped"))).toBe(false);
     } finally {
       await harness.close(context);
     }

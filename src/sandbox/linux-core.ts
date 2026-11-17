@@ -157,7 +157,10 @@ export class LinuxSandboxCore {
 
   async push(options: { dir: string; branch: string }): Promise<void> {
     const result = await this.#workspace.push({ dir: options.dir, ref: options.branch });
-    if (!result.ok) throw new Error(`git push failed: ${result.error ?? "rejected"}`);
+    if (!result.ok)
+      throw new Error(
+        `the harness's push of branch ${options.branch} failed: ${result.error ?? "rejected"}`,
+      );
   }
 
   /** The idle check: stops the container once nothing has used it for `IDLE_STOP_MS`. */

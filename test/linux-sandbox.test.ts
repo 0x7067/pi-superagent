@@ -202,7 +202,7 @@ describe("Linux sandbox", () => {
     await sandbox.push({ dir: "/workspace/repo", branch: "superagent/7" });
     state.pushResult = { ok: false, error: "non-fast-forward" };
     await expect(sandbox.push({ dir: "/workspace/repo", branch: "superagent/7" })).rejects.toThrow(
-      "git push failed: non-fast-forward",
+      "the harness's push of branch superagent/7 failed: non-fast-forward",
     );
   });
 
