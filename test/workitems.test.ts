@@ -989,6 +989,90 @@ describe("a person's request to wait", () => {
     }
   });
 
+  it("merges nothing when the turn that lifts the hold finds the unchanged change unproven", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.includes("go ahead")) return call("work_item_hold", {});
+      if (text.startsWith("Lifted")) {
+        return say(
+          "Rechecked the change.\nOUTCOME: The fix waits for its browser test.\nUNVERIFIED: the browser test could not run",
+        );
+      }
+      return fixer({ role, text });
+    }, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\n"));
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).items["7"]!.holds = [
+          { by: "alice", until: "the product design is settled", to: { kind: "comment", on: 7 } },
+        ];
+      }, context);
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+
+      // The lifting turn's verdict replaces the one the hold paused: green checks do not merge an unproven change.
+      await dispatch(
+        trigger({ commentId: 101, body: "@widget-bot the design is ready, go ahead" }),
+        config("merge: auto\n"),
+      );
+      await settle(harness);
+      expect(w.github.agentMerged).toEqual([]);
+      expect(w.github.drafts.has(1)).toBe(true);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        unproven: { missing: "the browser test could not run" },
+      });
+      expect(w.github.visible(7).at(-1)).toBe(
+        "🔎 I could not prove this change, so [PR #1](https://github.com/acme/widgets/pull/1) stays a draft. Missing: the browser test could not run",
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives the merge its own result when the hold lifts in a turn with nothing to do", async () => {
+    const w = world();
+    const reports: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) {
+        reports.push(text);
+        return say("Noted.");
+      }
+      if (role === "user" && text.includes("go ahead")) return call("work_item_hold", {});
+      if (text.startsWith("Lifted"))
+        return say("Lifted.\nNOTHING TO DO: no implementation changes needed");
+      return fixer({ role, text });
+    }, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\n"));
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).items["7"]!.holds = [
+          { by: "alice", until: "the product design is settled", to: { kind: "comment", on: 7 } },
+        ];
+      }, context);
+      await settle(harness);
+      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+      reports.length = 0;
+
+      await dispatch(
+        trigger({ commentId: 101, body: "@widget-bot the design is ready, go ahead" }),
+        config("merge: auto\n"),
+      );
+      await settle(harness);
+      // The request that waited as ready hears of its merge once, on its thread and in the main conversation.
+      expect(w.github.agentMerged).toEqual([1]);
+      expect(w.github.visible(7)).toEqual([
+        "✅ [PR #1](https://github.com/acme/widgets/pull/1)",
+        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1)",
+      ]);
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toContain("https://github.com/acme/widgets/pull/1");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("does not merge under merge: auto while a person's hold stands, and marks the proven pull request ready", async () => {
     const w = world();
     const { harness, dispatch } = await open(holder([], []), w);

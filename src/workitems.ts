@@ -1400,6 +1400,11 @@ type RunState =
       then?: RunState;
       /** The only question a ready answer settles, when set: the one its own request opened (`null` for none). */
       settles?: string | null;
+      /**
+       * A second answer to a request that was answered already, such as its merge after a hold let it wait as ready:
+       * posted and reported under the request's key with this added, so it is given once and never taken for the first.
+       */
+      occasion?: string;
     }
   | { phase: "report"; commentId?: number; key?: string; report: string }
   /** Work the worker dropped while its pull request was open: the pull request becomes an incomplete draft first. */
@@ -2497,12 +2502,24 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             paused !== undefined &&
             (item.holds?.length ?? 0) === 0
           ) {
+            // The lifting turn's verdict on the same commit replaces the paused one: an unproven change is not merged.
+            const { unverified: _paused, ...verification } = paused;
+            const missing = unverified(summary);
             await runtime.commit(async (tx) => {
               const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
-              if (current !== undefined) delete current.paused;
+              if (current !== undefined) {
+                delete current.paused;
+                recordProof(current, head, missing);
+              }
               return {
                 status: "running",
-                checkpoint: { ...paused, job, summary, since: runtime.now() },
+                checkpoint: {
+                  ...verification,
+                  job,
+                  summary,
+                  since: runtime.now(),
+                  ...(missing === undefined ? {} : { unverified: missing }),
+                },
               };
             }, context);
             return;
@@ -2741,6 +2758,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   status: "done",
                   message: delivered(item, summary, "Merged"),
                   summary,
+                  // Its own answer, whatever the request was answered with before, as when a hold kept it ready.
+                  occasion: `merged-${mergedSha.slice(0, 12)}`,
                   ...(waiting.question === undefined ? {} : { settles: waiting.question }),
                 },
               };
@@ -2767,8 +2786,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 `⏳ The checks did not finish in ${CHECKS_MAX_MS / 60_000} minutes, so ${prLink(item)} stays a draft.`,
               );
             }
-            // Opening a pull request is not readiness: without proof it stays a draft and a person decides.
+            // Opening a pull request is not readiness: without proof it stays a draft and a person decides. One a hold let
+            // wait as ready goes back to a draft when the turn that lifted the hold finds its proof missing.
             if (missing !== undefined) {
+              if (pull.state === "open") await github.markDraft(number);
               return runtime.commit(
                 () => ({
                   status: "running",
@@ -2896,6 +2917,9 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
       reply: async (task, runtime, context) => {
         const reply = task.state.checkpoint as Extract<RunState, { phase: "reply" }>;
+        /** What this answer is posted and reported under: its request's key, and its occasion when it has one. */
+        const answerKey = (key: string): string =>
+          reply.occasion === undefined ? key : `${key}:${reply.occasion}`;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         // The answer goes where the request was made: a request from the chat gets none on GitHub, and a
         // review's fix needs none, because the push is the answer.
@@ -2964,7 +2988,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             ? `${key}@${itemKey(item)}`
             : key;
         if (slackThread !== undefined) {
-          const key = own(reply.job.replyKey ?? jobKey(reply.job));
+          const key = own(answerKey(reply.job.replyKey ?? jobKey(reply.job)));
           const slack = deps?.slack;
           if (
             slack !== undefined &&
@@ -3030,7 +3054,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           try {
             await postNotice(
               "result",
-              own(String(commentId)),
+              own(answerKey(String(commentId))),
               to,
               reply.message,
               item,
@@ -3055,7 +3079,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               status: "running",
               checkpoint: {
                 phase: "report",
-                key: jobKey(reply.job),
+                key: answerKey(jobKey(reply.job)),
                 report: withOutcome(
                   `[work item ${itemName(current)} "${current.title}"] is merged: ${current.prUrl ?? "no pull request"}`,
                   current,
@@ -3150,7 +3174,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             status: "running",
             checkpoint: {
               phase: "report",
-              key: jobKey(reply.job),
+              key: answerKey(jobKey(reply.job)),
               report: outcomeReport(current),
             },
           };

@@ -203,10 +203,11 @@ message the worker reads as lifting it (`work_item_hold` without a condition); t
 While it stands, bot reviews are recorded but not delivered, a failing check waits silently in the item's queue and
 reaches the worker once the hold lifts, after the person's message, and the agent merges nothing under `merge: auto`:
 the verification waits, and once the last hold lifts it goes on to the merge, even when the lifting turn pushes
-nothing new. In the chat, the main agent passes a request to wait on to the worker, and `work_items` shows each hold.
-The web app's row says who asked to wait ("On hold for ada"), and the work item's detail line adds what lifts it. This
-is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their workers preserve;
-unlike a worker's give-up hold, another person's message does not lift it.
+nothing new, unless that turn finds the change unproven: then the pull request goes back to a draft. The merge is
+announced as its own result. In the chat, the main agent passes a request to wait on to the worker, and `work_items`
+shows each hold. The web app's row says who asked to wait ("On hold for ada"), and the work item's detail line adds
+what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
+workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
 
 ## Starting work
 
