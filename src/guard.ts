@@ -37,62 +37,175 @@ function rewritesRemote(word: string): boolean {
   return word.startsWith("+") || word.startsWith(":");
 }
 
-/**
- * Whether the words after `git push` are exactly the leased push of `lease`: `--force-with-lease=<branch>:<sha>`,
- * `origin` and `<branch>`, in any order, and nothing else.
- */
-const leasedPush = (args: readonly string[], lease: Lease | undefined): boolean =>
-  lease !== undefined &&
-  /^[0-9a-f]{40}$/.test(lease.sha) &&
-  args.length === 3 &&
-  [`--force-with-lease=${lease.branch}:${lease.sha}`, "origin", lease.branch].every((word) =>
-    args.includes(word),
-  );
-
-/** A redirection word: `2>&1`, `>file`, `2>/dev/null`, `<in`, `&>log`, or an operator whose target is the next word. */
-const REDIRECTION = /^(?:\d+|&)?(?:>>|>\||>&|>|<)(.*)$/;
-
-/** What could hide a word's meaning from a split on spaces: quotes, escapes, substitutions, groups and here-documents. */
-const UNCLEAR = /['"`\\]|\$\(|[(){}]|<</;
-
-/**
- * A shell line's simple commands: split at lists (`&&`, `||`, `;`, `&`, newlines) and pipelines (`|`, `|&`), with
- * quotes taken off each word and redirections dropped, so `git push … 2>&1 | tail` is the push alone. `plain` is
- * false where quoting or substitution could hide what a word is: such a command never gets a lease.
- */
-function simpleCommands(
-  line: string,
-): Array<{ readonly words: string[]; readonly plain: boolean }> {
-  return line.split(/&&|\|\||\|&|[;|\n]|(?<![<>])&(?!>)/).map((segment) => {
-    const words: string[] = [];
-    const split = segment.split(/\s+/).filter((word) => word !== "");
-    for (let at = 0; at < split.length; at++) {
-      const redirection = REDIRECTION.exec(split[at]!);
-      // Substitution and grouping marks come off too, so `$(git push -f)` still shows its push.
-      if (redirection === null) words.push(unquote(split[at]!).replace(/^[$({`]+|[)}`]+$/g, ""));
-      // An operator alone redirects to the next word, which is its target, not an argument.
-      else if (redirection[1] === "") at++;
-    }
-    return { words, plain: !UNCLEAR.test(segment) };
-  });
+/** Whether a push's words force, delete, mirror or prune, wherever `git` stands among them. */
+function pushesWithForce(words: readonly string[]): boolean {
+  for (let at = words.indexOf("git"); at !== -1; at = words.indexOf("git", at + 1)) {
+    let next = at + 1;
+    while (words[next]?.startsWith("-") === true)
+      next += GIT_VALUE_OPTIONS.has(words[next]!) ? 2 : 1;
+    if (words[next] === "push" && words.slice(next + 1).some(rewritesRemote)) return true;
+  }
+  return false;
 }
 
 /**
- * Whether the command pushes with force or deletes a remote ref, in any of its simple commands, wherever `git` stands
- * and however it is quoted. Only the push `lease` allows, if any, gets through, and only in a plain command.
+ * The first check, kept from before the shell lexer: the line split at `&&`, `||`, `;`, `|` and newlines wherever
+ * they stand, even inside quotes, and words split at spaces with quotes and substitution marks taken off. It catches a
+ * push hidden in a quoted script (`sh -c 'git push -f'`) and does not depend on the lexer being right.
  */
-function forcePush(command: string, lease: Lease | undefined): boolean {
-  for (const { words, plain } of simpleCommands(command)) {
-    for (let at = words.indexOf("git"); at !== -1; at = words.indexOf("git", at + 1)) {
-      let next = at + 1;
-      while (words[next]?.startsWith("-") === true)
-        next += GIT_VALUE_OPTIONS.has(words[next]!) ? 2 : 1;
-      if (words[next] !== "push") continue;
-      const args = words.slice(next + 1);
-      if (args.some(rewritesRemote) && !(plain && leasedPush(args, lease))) return true;
+const roughForcePush = (line: string): boolean =>
+  line.split(/&&|\|\||[;|\n]/).some((segment) =>
+    pushesWithForce(
+      segment
+        .split(/\s+/)
+        .filter((word) => word !== "")
+        .map((word) => unquote(word).replace(/^[$({`]+|[)}`]+$/g, "")),
+    ),
+  );
+
+/**
+ * A shell line lexed as the shell reads it: words with their quotes and escapes resolved, simple commands split only at
+ * operators outside quotes (`&&`, `||`, `;`, `&`, newlines, `|`, `|&`), and redirections (`2>&1`, `>file`,
+ * `2> /dev/null`, `&>log`) dropped. `unclear` marks what the lexer does not follow: command substitution, backticks,
+ * groups, subshells, here-documents and unterminated quotes.
+ */
+type Lexed = { commands: string[][]; operators: string[]; unclear: boolean };
+
+function lex(line: string): Lexed {
+  const commands: string[][] = [[]];
+  const operators: string[] = [];
+  let unclear = false;
+  let word: string | undefined;
+  const end = () => {
+    if (word !== undefined) commands.at(-1)!.push(word);
+    word = undefined;
+  };
+  const separate = (operator: string) => {
+    end();
+    operators.push(operator);
+    commands.push([]);
+  };
+  /** Skips a redirection's target: the rest of its word, or the next word. */
+  const target = (at: number): number => {
+    while (line[at] === " " || line[at] === "\t") at++;
+    while (at < line.length && !/[\s;&|<>]/.test(line[at]!)) at++;
+    return at;
+  };
+  let at = 0;
+  while (at < line.length) {
+    const char = line[at]!;
+    const two = line.slice(at, at + 2);
+    if (char === "'") {
+      const close = line.indexOf("'", at + 1);
+      if (close === -1) return { commands, operators, unclear: true };
+      word = (word ?? "") + line.slice(at + 1, close);
+      at = close + 1;
+    } else if (char === '"') {
+      let text = "";
+      at++;
+      while (at < line.length && line[at] !== '"') {
+        if (line[at] === "\\" && at + 1 < line.length) at++;
+        else if (line[at] === "`" || line.slice(at, at + 2) === "$(") unclear = true;
+        text += line[at];
+        at++;
+      }
+      if (at >= line.length) return { commands, operators, unclear: true };
+      word = (word ?? "") + text;
+      at++;
+    } else if (char === "\\") {
+      word = (word ?? "") + (line[at + 1] ?? "");
+      at += 2;
+    } else if (char === " " || char === "\t") {
+      end();
+      at++;
+    } else if (two === "&&" || two === "||" || two === "|&") {
+      separate(two);
+      at += 2;
+    } else if (char === "\n" || char === ";" || char === "|") {
+      separate(char);
+      at++;
+    } else if (two === "&>") {
+      end();
+      at = target(at + (line[at + 2] === ">" ? 3 : 2));
+    } else if (char === "&") {
+      separate(char);
+      at++;
+    } else if (char === ">" || char === "<") {
+      if (two === "<<") unclear = true;
+      // A file descriptor written before the operator belongs to it, not to the command.
+      if (word !== undefined && /^\d+$/.test(word)) word = undefined;
+      end();
+      at++;
+      if (line[at] === ">" || line[at] === "|" || line[at] === "&") at++;
+      at = target(at);
+    } else {
+      if (
+        char === "`" ||
+        char === "(" ||
+        char === ")" ||
+        char === "{" ||
+        char === "}" ||
+        two === "$("
+      ) {
+        unclear = true;
+      }
+      word = (word ?? "") + char;
+      at++;
     }
   }
-  return false;
+  end();
+  return { commands, operators, unclear };
+}
+
+/** Commands that only read what is piped into them, with plain options such as `-5` or `-n 20`. */
+const READERS = new Set(["tail", "head", "cat"]);
+
+/**
+ * Whether the line is exactly the leased push of `lease` and nothing that could do more: no quotes, escapes,
+ * substitutions or input redirection anywhere; any number of `cd <dir> &&` before it; then
+ * `git push --force-with-lease=<branch>:<sha> origin <branch>` (its three arguments in any order), its output
+ * redirected or not; then nothing, or pipes into `tail`, `head` or `cat`.
+ */
+function leasedLine(line: string, lease: Lease): boolean {
+  if (!/^[0-9a-f]{40}$/.test(lease.sha) || /['"`\\$(){}<]/.test(line)) return false;
+  const { commands, operators, unclear } = lex(line.trim());
+  if (unclear || commands.some((words) => words.length === 0)) return false;
+  let at = 0;
+  while (commands[at]?.[0] === "cd" && commands[at]!.length === 2 && operators[at] === "&&") at++;
+  const push = commands[at] ?? [];
+  const args = push.slice(2);
+  const allowed = [`--force-with-lease=${lease.branch}:${lease.sha}`, "origin", lease.branch];
+  if (
+    push[0] !== "git" ||
+    push[1] !== "push" ||
+    args.length !== 3 ||
+    !allowed.every((word) => args.includes(word))
+  ) {
+    return false;
+  }
+  return commands
+    .slice(at + 1)
+    .every(
+      (reader, index) =>
+        (operators[at + index] === "|" || operators[at + index] === "|&") &&
+        READERS.has(reader[0]!) &&
+        reader.slice(1).every((word) => /^-?[\w.]+$/.test(word)),
+    );
+}
+
+/**
+ * Whether the command pushes with force or deletes a remote ref. Two checks must both find nothing: the rough split
+ * of the line, and the lexed simple commands; a line the lexer does not follow is blocked when it names `git`, `push`
+ * and a forcing word anywhere. Only a line that is exactly `lease`'s push gets through.
+ */
+function forcePush(command: string, lease: Lease | undefined): boolean {
+  if (lease !== undefined && leasedLine(command, lease)) return false;
+  if (roughForcePush(command)) return true;
+  const { commands, unclear } = lex(command);
+  if (commands.some(pushesWithForce)) return true;
+  if (!unclear) return false;
+  const words = command.split(/[\s;&|<>()`$"'{}\\]+/).filter((word) => word !== "");
+  return words.includes("git") && words.includes("push") && words.some(rewritesRemote);
 }
 
 export type CommandCheck = { readonly ok: true } | { readonly ok: false; readonly reason: string };

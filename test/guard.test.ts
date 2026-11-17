@@ -97,7 +97,7 @@ describe("the leased push of a reviewer's credit", () => {
   it.each([
     `cd repo && git push --force-with-lease=superagent/7:${sha} origin superagent/7 2>&1 | tail -5`,
     `git push --force-with-lease=superagent/7:${sha} origin superagent/7 2> /dev/null`,
-    `git push --force-with-lease=superagent/7:${sha} origin superagent/7 >push.log 2>&1 && git log -1`,
+    `git push --force-with-lease=superagent/7:${sha} origin superagent/7 >push.log 2>&1`,
     `git push --force-with-lease=superagent/7:${sha} origin superagent/7 |& tail -5`,
   ])("lets the leased push through with its output redirected or piped: %s", (command) => {
     expect(checkCommand(command, lease)).toEqual({ ok: true });
@@ -129,6 +129,26 @@ describe("the leased push of a reviewer's credit", () => {
     [
       "the lease with a quoted word",
       `git push --force-with-lease=superagent/7:${sha} origin 'superagent/7'`,
+    ],
+    [
+      "a command after the lease",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7 && git log -1`,
+    ],
+    [
+      "a pipe into a shell",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7 | sh`,
+    ],
+    ["a quoted & between git and push", "git -c user.name='A&B' push --force origin main"],
+    ["a double-quoted & between git and push", 'git -c user.name="A&B" push --force origin main'],
+    ["an escaped & between git and push", "git -c user.name=A\\&B push --force origin main"],
+    ["a quoted ; between git and push", "git -c user.name='A;B' push --force origin main"],
+    ["a quoted | between git and push", "git -c user.name='A|B' push -f origin main"],
+    ["a push in a substitution", "git -c x=y $(echo push --force) origin main"],
+    ["a push in backticks", "git `echo push` --force origin main"],
+    ["a push in a quoted script", "sh -c 'git push --force origin main'"],
+    [
+      "a force on the next line",
+      `git push --force-with-lease=superagent/7:${sha} origin superagent/7\ngit push -f origin main`,
     ],
   ])("blocks %s", (_what, command) => {
     expect(checkCommand(command, lease)).toEqual({ ok: false, reason: "force or delete push" });
