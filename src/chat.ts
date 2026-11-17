@@ -186,6 +186,15 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         () => `Current time: ${new Date().toISOString().slice(0, 16)}Z.`,
         { tag: false },
       ),
+      section(
+        "scheduled",
+        () =>
+          "An input beginning \"Scheduled instruction due now:\" is this session's own reminder, not a person's " +
+          "message: carry it out exactly as written, including when it says to stay silent. When it names a condition " +
+          'to speak on and that condition does not hold, answer "Nothing to report." and nothing else: no findings, ' +
+          "no reassurance, no account of what you checked.",
+        { tag: false },
+      ),
     ],
   });
   const registry = createRegistry();
