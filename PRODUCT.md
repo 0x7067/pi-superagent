@@ -66,13 +66,18 @@ One chat per repository, and what waits for a person comes first. Everything els
   for work asked for in the chat, at the app's address. It opens that item's conversation for anyone the app lets in,
   and says Copied for 2 seconds. An address no work item of the session answers opens the main chat, as a link to a
   conversation the app does not have. The address the app keeps for a conversation, `/chat/<id>`, still opens it.
-- "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
-  pull request #35"). It is the first section of the Chats list and absent when nothing waits. The section header
+- "Needs you" leads: one row per waiting thing, which says what waits in the words of whoever asked it. A worker's
+  question and a proposal's plan lead as they were written, quoted and cut to two lines ("Should the retry apply to the
+  deploy step only?"), with the item's name under them ("Billing bug · Issue #15", "Rate limit · proposed from issue
+  #17"); a waiting review starts with a verb ("Review pull request #35"). A person answers without opening anything. It
+  is the first section of the Chats list and absent when nothing waits. The section header
   carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its
   conversation is not listed again under Conversations (the main chat always is). The only orange on the screen is the dot
-  that leads each waiting sentence.
+  that leads each waiting row.
 - Conversations follow, ordered by who needs the person, then what failed (paused until a person writes again), then
-  what is running or queued. Finished ones fold into "Done" with a count. A row whose work item has requests its worker
+  what is running or queued. Finished ones fold into "Done" with a count. A failed row says what it failed on, in the
+  worker's own words, in place of its state ("The sandbox ran out of disk before the branch was pushed."), beside the
+  red Failed. A row whose work item has requests its worker
   has not picked up yet says how many after its state, in place of the issue number so the count stays readable in the
   narrow column ("Running · 3 requests queued"): quiet, and only when there is at least one, so a healthy item takes no
   space.
@@ -84,6 +89,14 @@ One chat per repository, and what waits for a person comes first. Everything els
   with Undo (a text button with a 44pt target); a thin bar along the line's foot runs out over the 4 seconds Undo
   lasts, then the line collapses to nothing in 160ms (the decision stays under Needs you). "Start" collapses the box
   the same way at once. The transcript's end follows the box's height frame by frame, so nothing jumps.
+- A proposal's decision leads with its plan and names the proposal under it ("Add a limiter to the API." over "Rate
+  limit · proposed from issue #17. Nothing runs until you start it.").
+- A worker's question is answered where it is asked, on the same phone and wide window layout: its decision's title is
+  the question in the worker's own words, the item's name under it, then one line to answer in, with Send and Not now
+  beside the field. Nothing is sent until the person writes, Send fills when they have, and Not now sits with the field
+  rather than reading as an answer. Send puts the person's own words in that item's conversation, for that item's
+  worker and no one else, where they show as their message, and the decision collapses as Start does; the main agent
+  relays nothing. The box is taller for it: 168pt, the question over three lines, the item's name, and the 44pt field.
 - Search finds the messages of the main chat that contain a term; a found message opens its conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
   the snippet. A result is three lines: the conversation's title, the snippet, then who wrote it and when (12pt, tertiary). Search is the third tab: its field is the platform's
   search field in the tab's header and the results are a list. A found message opens its conversation in the Chats tab.

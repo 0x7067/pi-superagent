@@ -489,6 +489,28 @@ async function open(
       },
       context,
     );
+  /**
+   * A GitHub delivery as the session takes one: `.pi/superagent.yml` is read at this decision, so the delivery follows
+   * the file as it is now, and one that cannot be read or parsed is taken by nobody.
+   */
+  const deliver = async (event: Parameters<typeof handleGitHub>[0]["event"]) => {
+    const text = await world.github.readFile(CONFIG_PATH);
+    if (text === null) return `ignored: no ${CONFIG_PATH}`;
+    return githubEvent(event, parseConfig(text));
+  };
+  /** What the session does as it opens: starts the work waiting now, at the limit the file sets today. */
+  const promoteWaiting = () => promoteNow(harness, agent.workItems, context);
+  /** Ends a work item as a person closing its issue or pull request does. */
+  const close = (closed: Parameters<typeof closeWorkItem>[2]) =>
+    closeWorkItem(harness, world.sandboxes.provider, closed, context, agent.workItems);
+  /**
+   * What the session does when it opens and when the harness faults a work item's run: the file is read for this
+   * decision, so the work a restarted item releases starts at the limit it sets now.
+   */
+  const restartStalledRuns = async () => {
+    const rules = await agent.workItems.currentConfig();
+    await harness.commit((tx) => agent.workItems.restartStalledRuns(tx, rules), context);
+  };
   /** A fork of a message of a work item's conversation, as `work_item_fork` makes it. */
   const fork = (
     parentConversationId: number,
@@ -524,28 +546,6 @@ async function open(
       },
       context,
     );
-  /**
-   * A GitHub delivery as the session takes one: `.pi/superagent.yml` is read at this decision, so the delivery follows
-   * the file as it is now, and one that cannot be read or parsed is taken by nobody.
-   */
-  const deliver = async (event: Parameters<typeof handleGitHub>[0]["event"]) => {
-    const text = await world.github.readFile(CONFIG_PATH);
-    if (text === null) return `ignored: no ${CONFIG_PATH}`;
-    return githubEvent(event, parseConfig(text));
-  };
-  /** What the session does as it opens: starts the work waiting now, at the limit the file sets today. */
-  const promoteWaiting = () => promoteNow(harness, agent.workItems, context);
-  /** Ends a work item as a person closing its issue or pull request does. */
-  const close = (closed: Parameters<typeof closeWorkItem>[2]) =>
-    closeWorkItem(harness, world.sandboxes.provider, closed, context, agent.workItems);
-  /**
-   * What the session does when it opens and when the harness faults a work item's run: the file is read for this
-   * decision, so the work a restarted item releases starts at the limit it sets now.
-   */
-  const restartStalledRuns = async () => {
-    const rules = await agent.workItems.currentConfig();
-    await harness.commit((tx) => agent.workItems.restartStalledRuns(tx, rules), context);
-  };
   return {
     harness,
     dispatch,
@@ -676,6 +676,33 @@ describe("a worker that pushes for itself and gives up on its own", () => {
     author: "lint[bot]",
     body: "Rename the helper.",
     bot: true,
+  });
+
+  it("gives repeated unstructured blockers a distinct answer identity for each request", async () => {
+    const w = world();
+    const { harness, dispatch, chatPrompt } = await open(
+      (last) =>
+        last.role === "user" && !isReport(last.text)
+          ? say("BLOCKED: Which account owns this repository?")
+          : say("Noted."),
+      w,
+    );
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const first = (await listed(harness))!;
+      expect(first.status).toBe("needs-human");
+      expect(first.questionKey).toBeDefined();
+      await chatPrompt(first.conversationId, "Team A", "blocker-answer-one");
+      await settle(harness);
+      const second = (await listed(harness))!;
+      expect(second.status).toBe("needs-human");
+      expect(second.summary).toBe(first.summary);
+      expect(second.questionKey).toBeDefined();
+      expect(second.questionKey).not.toBe(first.questionKey);
+    } finally {
+      await harness.close(context);
+    }
   });
 
   it("holds after BLOCKED: one short message, automatic feedback recorded but not delivered, a person ends the hold", async () => {
@@ -1599,7 +1626,7 @@ describe("GitHub work items", () => {
           "- test: failure",
           "  1 test failed: greet says Helo",
           "",
-          "Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short technical summary, then one line `OUTCOME: <one sentence>` saying what the person who asked can now see, use or decide, then your verdict line (`VERIFIED` or `UNVERIFIED: <what is missing>`). If you cannot continue, end your answer with `BLOCKED: <why>` when only a person's decision or access can unblock you and no other work can go on meanwhile, or `FAILED: <why>` when you cannot do it. Commit nothing more; nothing else is posted for you.",
+          "Find the cause, fix it on the same branch, commit and push: the check runs again on the new head. The suites are the pull request's checks, not a sandbox run: locally, run only the cheap checks that catch a mistake before it costs a CI round — the formatter, the linter, the type-checker, and the tests covering the files you touched where those are quick — plus what CI cannot do, such as a screenshot of what a person sees. End with a short technical summary, then one line `OUTCOME: <one sentence>` saying what the person who asked can now see, use or decide, then your verdict line (`VERIFIED` or `UNVERIFIED: <what is missing>`). If you cannot continue, end your answer with `BLOCKED: <why>` when only a person's decision or access can unblock you and no other work can go on meanwhile, or `FAILED: <why>` when you cannot do it. Commit nothing more; nothing else is posted for you.",
         ].join("\n"),
       );
       expect(w.git.pushed).toHaveLength(2);
@@ -1613,6 +1640,65 @@ describe("GitHub work items", () => {
       expect(reports).toEqual([
         '[work item #7 "Typo in README"] ready for review: https://github.com/acme/widgets/pull/1',
       ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("tells a worker to push early and read the pull request's checks instead of running the suites itself", async () => {
+    const w = world();
+    // The transport outside the sandbox creates the checkout and records the push.
+    w.sandboxes.onGit = (operation, sandboxId) => {
+      if (operation === "clone")
+        w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
+      const repo = w.git.repos.get(sandboxId)!;
+      if (operation === "push")
+        w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
+    };
+    // Its first push draws a failing check, which comes back to the worker as it did before.
+    w.github.checkResults.push([
+      { name: "test", result: "failure", detail: "1 test failed: greet says Helo" },
+    ]);
+    const prompts: string[] = [];
+    const { harness, dispatch } = await open((last) => {
+      if (last.role === "user") prompts.push(last.text);
+      return fixer(last);
+    }, w);
+    try {
+      await dispatch(trigger(), config("sandbox: linux"));
+      await settle(harness);
+
+      const brief = prompts[0]!;
+      // The suites are the pull request's checks: a draft from the first push is expected, not a failure.
+      expect(brief).toContain("Push early");
+      expect(brief).toContain("a draft from the first push is expected, not a failure");
+      expect(brief).toContain("gh pr checks");
+      expect(brief).toContain("finish your first turn after pushing");
+      expect(brief).toContain(
+        "when CI is absent or filters out a required suite, run that suite locally and record the result",
+      );
+      // The three automatic rounds still bound the loop, so a worker cannot spin.
+      expect(brief).toContain("three automatic rounds bound that loop");
+      // Locally only the cheap checks, and what CI cannot do: an app change keeps its test and its pair.
+      expect(brief).toContain(
+        "the formatter, the linter, the type-checker, and the tests covering the files you touched",
+      );
+      expect(brief).toContain("CI cannot look at a screen");
+      expect(brief).toContain("its interface test and a Before and After pair of real screenshots");
+      // Nothing becomes less proven: readiness is the head commit's green checks, and no unseen run counts.
+      expect(brief).toContain("ready for review only when the checks of its head commit are green");
+      expect(brief).toContain(
+        "Never mark your change proven on the strength of a run you did not see",
+      );
+      expect(brief).not.toContain("Run the tests and typecheck");
+      // The turn that puts the proof on the pull request gathers it instead of running the suites again.
+      expect(prompts[1]).toContain("Put the proof of your change on it now");
+      expect(prompts[1]).toContain("Do not run the suites again here");
+      // A red check comes back as before, to be fixed and pushed, so the check runs again on the new head.
+      expect(prompts[2]).toContain("Automatic feedback on your pull request (round 1 of 3):");
+      expect(prompts[2]).toContain("the check runs again on the new head");
+      expect(prompts[2]).not.toContain("Run the failing check's command yourself");
+      expect(await listed(harness)).toMatchObject({ status: "done", prReady: true });
     } finally {
       await harness.close(context);
     }
@@ -7726,6 +7812,168 @@ describe("forking a work item's message", () => {
   /** The newest entry of a conversation, as a fork is taken from it. */
   const latest = async (harness: Awaited<ReturnType<typeof open>>["harness"], id: number) =>
     (await harness.commit((tx) => tx.latestEntryId(id as never), context))!;
+
+  it.each([false, true])(
+    "the fork tool stops a superseded try before correction, sleeping=%s",
+    async (sleeping) => {
+      const w = world();
+      let now = 1_800_000_000_000;
+      const entered = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      if (sleeping) w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
+      const { harness, dispatch } = await open(
+        async (last) => {
+          if (last.role === "user" && last.text === "Correct without a direction")
+            return call("work_item_fork", { id: "7", kind: "correct", requestedBy: "kim" });
+          if (!sleeping && last.role === "user" && last.text.startsWith("You are pi-superagent")) {
+            entered.resolve();
+            await gate.promise;
+          }
+          return fixer(last);
+        },
+        w,
+        new MemoryStorage(),
+        () => now,
+      );
+      let watch:
+        | import("@earendil-works/pi-durable").DocumentWatch<
+            import("../src/workitems.ts").WorkItemsState
+          >
+        | undefined;
+      try {
+        await dispatch(trigger());
+        if (sleeping) await drain(harness);
+        else await entered.promise;
+        const before = (await item(harness))!;
+        const stopped = Promise.withResolvers<void>();
+        watch = await harness.watchDoc(WorkItems, context);
+        watch!.start(async (call) => {
+          if (call.kind === "value" && call.value.items[7]?.correctedFrom?.stopping !== undefined)
+            stopped.resolve();
+        });
+        const submission = await (
+          await harness.root(context)
+        ).submit(
+          {
+            type: "input",
+            content: "Correct without a direction",
+            requestId: `tool-correction-${sleeping}`,
+          },
+          context,
+        );
+        await stopped.promise;
+        gate.resolve();
+        now += CHECKS_POLL_MS;
+        harness.resume();
+        await submission.wait(context);
+        await drain(harness);
+        const after = (await item(harness))!;
+        expect(after.conversationId).not.toBe(before.conversationId);
+        expect(after.pending).toEqual([]);
+        expect(after.correctedFrom?.stopping).toBeUndefined();
+        expect(after.status).toBe("queued");
+        expect(after.prReady).toBeUndefined();
+        expect(w.github.merged.size).toBe(0);
+      } finally {
+        gate.resolve();
+        await watch?.stop();
+        await harness.close(context);
+      }
+    },
+  );
+
+  it("retries correction cleanup after GitHub recovers without another request", async () => {
+    const w = world();
+    let now = 1700000000000;
+    const { harness, dispatch, fork } = await open(fixer, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const before = (await item(harness))!;
+      const entry = await latest(harness, before.conversationId);
+      const original = w.github.markDraft.bind(w.github);
+      let calls = 0;
+      const failed = Promise.withResolvers<void>();
+      w.github.markDraft = async (number) => {
+        if (++calls === 1) {
+          failed.resolve();
+          throw new Error("GitHub unavailable");
+        }
+        return original(number);
+      };
+      const correction = fork(before.conversationId, entry, undefined, "kim", "correct");
+      await failed.promise;
+      await drain(harness);
+      expect((await item(harness))!.correctedFrom?.stopping).toBeDefined();
+      now += 60000;
+      harness.resume();
+      await correction;
+      expect(calls).toBe(2);
+      expect((await item(harness))!.correctedFrom?.stopping).toBeUndefined();
+      expect((await item(harness))!.status).toBe("queued");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("preserves a later close while correction cleanup waits on GitHub", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const before = (await item(harness))!;
+      const entry = await latest(harness, before.conversationId);
+      const original = w.github.markDraft.bind(w.github);
+      w.github.markDraft = async (number) => {
+        entered.resolve();
+        await release.promise;
+        return original(number);
+      };
+      const correction = fork(before.conversationId, entry, undefined, "kim", "correct");
+      await entered.promise;
+      await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
+      release.resolve();
+      await correction;
+      expect((await item(harness))!.status).toBe("closed");
+      expect((await item(harness))!.pending).toEqual([]);
+      expect((await item(harness))!.correctedFrom?.stopping).toBeUndefined();
+      await dispatch(trigger({ commentId: 101, body: "Fix the typo again." }));
+      await settle(harness);
+      expect((await item(harness))!.status).toBe("done");
+      expect((await item(harness))!.prepared).toBe(true);
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("reopens a closed correction with a fresh prepared sandbox and deduplicates later chat retries", async () => {
+    const w = world();
+    const { harness, dispatch, fork, chatPrompt } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const before = (await item(harness))!;
+      const entry = await latest(harness, before.conversationId);
+      await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
+      const changed = await fork(before.conversationId, entry, undefined, "kim", "correct");
+      const waiting = (await item(harness))!;
+      expect(waiting.prepared).toBe(false);
+      expect(waiting.sandboxId).not.toBe(before.sandboxId);
+      await chatPrompt(changed.conversationId, "Fix the typo a different way.", "retry-safe");
+      await settle(harness);
+      const pushes = w.git.pushed.length;
+      await chatPrompt(changed.conversationId, "Fix the typo a different way.", "retry-safe");
+      await drain(harness);
+      expect(w.git.pushed).toHaveLength(pushes);
+      expect((await item(harness))!.prepared).toBe(true);
+    } finally {
+      await harness.close(context);
+    }
+  });
 
   it("corrects the item from a message: its conversation moves to the fork, the branch and pull request stay, and no second item appears", async () => {
     const w = world();

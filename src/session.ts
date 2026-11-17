@@ -722,6 +722,7 @@ export class Session extends DurableObject<SessionEnv> {
         const connection = connectionState(socket);
         // A person's message in a work item's conversation is a request to its worker, as one passed on from the chat
         // is: the harness prepares the sandbox, opens the pull request and answers. Any other conversation takes it.
+        await this.#arm({ ...this.#harness.wake(), active: true });
         const routed = await dispatchChatPrompt(
           this.#harness,
           this.#agent.workItems,
