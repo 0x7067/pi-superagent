@@ -312,7 +312,20 @@ class FakeGit {
       await this.sandboxes.provider(call.sandboxId).write("/home/user/repo/.git/HEAD", "ref");
       return out("cloned\n");
     }
+    if (call.command === "rm -rf repo") {
+      const files = this.sandboxes.files.get(call.sandboxId);
+      for (const path of files?.keys() ?? []) if (path.includes("/repo/")) files!.delete(path);
+      this.repos.delete(call.sandboxId);
+      return out("");
+    }
     if (repo === undefined) return { exitCode: 128, stdout: "", stderr: "not a git repository" };
+    // A git a reset killed leaves its lock behind, and the next checkout refuses to start.
+    const locked = [...(this.sandboxes.files.get(call.sandboxId)?.keys() ?? [])].some((path) =>
+      path.endsWith("/repo/.git/index.lock"),
+    );
+    if (locked && call.command.startsWith("git checkout")) {
+      return { exitCode: 128, stdout: "", stderr: "fatal: Unable to create '.git/index.lock'" };
+    }
     if (call.command === "git rev-parse --abbrev-ref HEAD") return out(`${repo.branch}\n`);
     if (call.command === "git rev-parse HEAD") return out(`${repo.head}\n`);
     const continued = /^git checkout -B (\S+) FETCH_HEAD$/.exec(call.command)?.[1];
@@ -2579,6 +2592,64 @@ describe("GitHub work items", () => {
       expect(error).not.toContain(TOKEN);
     } finally {
       await harness.close(context);
+    }
+  });
+
+  it("goes on by itself when a deploy resets the sandbox in the middle of a clone, a checkout or a push", async () => {
+    // As workerd throws it to the caller when the object it calls takes new code.
+    const reset = () =>
+      Object.assign(new Error("Durable Object reset because its code was updated."), {
+        durableObjectReset: true,
+      });
+    for (const rules of [config(), config("sandbox: linux")]) {
+      const w = world();
+      // Each is reset once: in a Nimbus sandbox as a command, in a Linux sandbox through its git transport. The clone
+      // is cut off after it began writing, so it leaves a `.git` with no HEAD; the checkout after HEAD was set, so it
+      // leaves its index lock.
+      const resets = new Set<"clone" | "checkout" | "push">(["clone", "checkout", "push"]);
+      const cut = (operation: "clone" | "checkout" | "push") => {
+        if (!resets.delete(operation)) return;
+        throw reset();
+      };
+      w.sandboxes.run = async (entry) => {
+        if (entry.command.startsWith("git clone") && resets.has("clone")) {
+          await w.sandboxes.provider(entry.sandboxId).write("/home/user/repo/.git/HEAD", "ref");
+          cut("clone");
+        }
+        if (entry.command.startsWith("git checkout -b") && resets.has("checkout")) {
+          const lock = `${entry.cwd}/.git/index.lock`;
+          w.sandboxes.files.get(entry.sandboxId)!.set(lock, new Uint8Array());
+          cut("checkout");
+        }
+        if (entry.command.startsWith("git push origin")) cut("push");
+        return w.git.run(entry);
+      };
+      w.sandboxes.onGit = (operation, sandboxId) => {
+        cut(operation);
+        if (operation === "clone")
+          w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
+      };
+      let now = 1_800_000_000_000;
+      const { harness, dispatch } = await open(fixer, w, new MemoryStorage(), () => now);
+      try {
+        await dispatch(trigger(), rules);
+        // The reset clone and the reset push each wait a moment, and their phase starts again.
+        for (let wait = 0; wait < 5; wait++) {
+          await drain(harness);
+          const at = harness.wake().at;
+          if (at === undefined) break;
+          now = Math.max(now, at);
+          harness.resume();
+        }
+        await settle(harness);
+
+        expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+        expect(await item(harness)).toMatchObject({ status: "done" });
+        expect((await item(harness))!.error).toBeUndefined();
+        expect(resets.size).toBe(0);
+      } finally {
+        await harness.close(context);
+      }
     }
   });
 

@@ -39,6 +39,9 @@
         "class_name": "NimbusSession",
       },
     ],
+    // A deploy leaves an object that is working on its old code until it goes idle, for up to an hour, so a merge
+    // does not cut off a turn, a build or a push in flight. Work a reset cuts off anyway starts over by itself.
+    "code_update_strategy": { "mode": "deferred", "max_delay": 3600 },
   },
   // Nimbus's caches, shared by every instance in the account: npm tarballs and packuments, and the Python, Ruby and
   // clang runtimes that NIMBUS_RUNTIME_CATALOG_SHA256 pins (`pnpm nimbus:runtimes` refreshes them).

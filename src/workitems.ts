@@ -35,7 +35,12 @@ import { stripMention, type Trigger } from "./github/decide.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import type { Grant } from "./grant.ts";
 import { guardHook } from "./guard.ts";
-import type { SandboxKind, SandboxPort, SandboxProvider } from "./sandbox/port.ts";
+import {
+  isObjectReset,
+  type SandboxKind,
+  type SandboxPort,
+  type SandboxProvider,
+} from "./sandbox/port.ts";
 import {
   Anchor,
   BACKGROUND,
@@ -756,7 +761,11 @@ const ACK_RETRY_MS = 5_000;
 const ACK_RETRY_MAX_MS = 60_000;
 /** How long the reply phase waits for an acknowledgement post in flight before it looks again. */
 const ACK_WAIT_MS = 1_000;
+/** Wait before a phase a sandbox reset cut off starts again. */
+const RESET_RERUN_MS = 5_000;
 const REPO_DIR = "repo";
+/** Written in the clone's `.git` once the harness has prepared it: cloned, on its branch, configured. */
+const READY_MARK = "superagent-ready";
 /** The worker's way out when it cannot go on: one line the harness turns into the single message people read. */
 const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you and no other work can go on meanwhile, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
 /** The line that closes a work item quietly when its work ends with nothing for a person to do. */
@@ -2413,8 +2422,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             const cwd = `${box.root}/${REPO_DIR}`;
             // A branch left by earlier work (a resumed item) is continued, so a push stays a fast-forward.
             const continued = await need().github.branchExists(branch);
-            // A rerun finds the clone and the branch it already made.
-            if ((await box.stat(`${cwd}/.git`)) === null) {
+            // The clone is ready once all of this preparation has run, and the mark it writes last says so. A rerun finds
+            // it ready. Short of the mark, as a reset can leave a clone or a checkout half done, with its index lock,
+            // the directory goes and the preparation starts over: no work has been done in it yet.
+            const ready = `${cwd}/.git/${READY_MARK}`;
+            if ((await box.stat(ready)) === null) {
+              await must(box, `rm -rf ${REPO_DIR}`);
               if (box.git === undefined) {
                 await must(box, `git clone https://github.com/${item.repo}.git ${REPO_DIR}`, {
                   credentials: true,
@@ -2427,26 +2440,38 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   dir: cwd,
                 });
               }
-            }
-            const current = (await must(box, "git rev-parse --abbrev-ref HEAD", { cwd })).trim();
-            if (current !== branch && continued) {
-              await must(box, `git fetch origin ${branch}`, { cwd, credentials: true });
-              await must(box, `git checkout -B ${branch} FETCH_HEAD`, { cwd });
-            } else if (current !== branch) {
-              if (current !== item.baseBranch) {
-                await must(box, `git fetch origin ${item.baseBranch}`, { cwd, credentials: true });
-                await must(box, `git checkout ${item.baseBranch}`, { cwd });
+              const current = (await must(box, "git rev-parse --abbrev-ref HEAD", { cwd })).trim();
+              if (current !== branch && continued) {
+                await must(box, `git fetch origin ${branch}`, { cwd, credentials: true });
+                await must(box, `git checkout -B ${branch} FETCH_HEAD`, { cwd });
+              } else if (current !== branch) {
+                if (current !== item.baseBranch) {
+                  await must(box, `git fetch origin ${item.baseBranch}`, {
+                    cwd,
+                    credentials: true,
+                  });
+                  await must(box, `git checkout ${item.baseBranch}`, { cwd });
+                }
+                await must(box, `git checkout -b ${branch}`, { cwd });
               }
-              await must(box, `git checkout -b ${branch}`, { cwd });
+              await must(box, `git config user.name "${need().git.username}"`, { cwd });
+              await must(
+                box,
+                `git config user.email "${need().git.username}@users.noreply.github.com"`,
+                { cwd },
+              );
+              await box.write(ready, "");
             }
-            await must(box, `git config user.name "${need().git.username}"`, { cwd });
-            await must(
-              box,
-              `git config user.email "${need().git.username}@users.noreply.github.com"`,
-              { cwd },
-            );
             baseSha ??= (await must(box, "git rev-parse HEAD", { cwd })).trim();
           } catch (error) {
+            // A deploy reset the sandbox under the call: the phase starts again, as after the session's own restart.
+            if (isObjectReset(error)) {
+              return runtime.sleepUntil(
+                runtime.now() + RESET_RERUN_MS,
+                task.state.checkpoint,
+                context,
+              );
+            }
             await runtime.commit(
               () => failed(job, "I could not set up the repository in my sandbox", error),
               context,
@@ -2821,6 +2846,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 "_Opened by pi-superagent._",
             }));
         } catch (error) {
+          // A deploy reset the sandbox under the call: pushing and finding the pull request are safe to repeat.
+          if (isObjectReset(error)) {
+            return runtime.sleepUntil(
+              runtime.now() + RESET_RERUN_MS,
+              task.state.checkpoint,
+              context,
+            );
+          }
           await runtime.commit(
             () => failed(job, "I could not push the branch or open its pull request", error),
             context,
