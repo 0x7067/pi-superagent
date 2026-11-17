@@ -34,8 +34,6 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
       - run: pnpm install --frozen-lockfile --prefer-offline
-      # Deploy changed sandboxes before the agent binds their classes.
-      - run: node scripts/deploy-sandboxes.mjs --pin
       # Assigned first, so a failed check fails this job instead of reading as a missing image.
       - id: check
         run: |
