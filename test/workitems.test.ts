@@ -2364,6 +2364,49 @@ describe("GitHub work items", () => {
     }
   });
 
+  it.each(["close", "drop", "resume", "noop"] as const)(
+    "keeps a wait only while the request still needs a person: %s",
+    async (action) => {
+      const w = world();
+      const { harness, dispatch } = await open((last) => {
+        if (
+          last.role === "user" &&
+          last.text.includes("Follow-up from") &&
+          last.text.includes("Waiting-state follow-up")
+        ) {
+          if (action === "drop") return say("DROPPED: the request ended");
+          if (action === "noop") return say("NOTHING TO DO: ordinary discussion");
+        }
+        return fixer(last);
+      }, w);
+      try {
+        await dispatch(trigger());
+        await settle(harness);
+        await harness.commit(async (tx) => {
+          const current = (await tx.doc(WorkItems)).items[7]!;
+          current.status = "needs-human";
+          current.wait = "Needs repository access.";
+        }, context);
+        if (action === "close")
+          await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
+        else {
+          await dispatch(trigger({ commentId: 101, body: "Waiting-state follow-up" }));
+          await settle(harness);
+        }
+        const current = (await item(harness))!;
+        if (action === "noop") {
+          expect(current.status).toBe("needs-human");
+          expect(current.wait).toBe("Needs repository access.");
+        } else {
+          expect(current.wait).toBeUndefined();
+          expect((await listed(harness))!.wait).toBeUndefined();
+        }
+      } finally {
+        await harness.close(context);
+      }
+    },
+  );
+
   it("tells the main conversation what an item that waits without a question waits on, not the worker's own account", async () => {
     const w = world();
     w.github.checkResults.push(

@@ -384,7 +384,7 @@ export type WorkItem = {
    * Where the item stood before a person's message woke it: it goes back there when its worker finds nothing to do for
    * the message, as for thanks or ordinary discussion.
    */
-  resting?: { status: WorkStatus; held?: true };
+  resting?: { status: WorkStatus; held?: true; wait?: string };
   /**
    * The branch an item resumed after its merge works on, from `baseSha`, until its first push: only then does it become
    * the item's branch, with a new pull request. A turn that pushes nothing leaves the item on its merged pull request.
@@ -805,7 +805,7 @@ export const workItemSummaries = (
       repo: item.repo,
       status: item.status,
       ...(item.question === undefined ? {} : { question: item.question.text }),
-      ...(item.wait === undefined ? {} : { wait: item.wait }),
+      ...(item.status !== "needs-human" || item.wait === undefined ? {} : { wait: item.wait }),
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.held === true ? { held: true as const } : {}),
       ...((item.holds?.length ?? 0) > 0
@@ -3741,6 +3741,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (reply.quiet === true || reply.answered === true) {
             if (reply.dropped === true) {
               current.resting = { status: "closed" };
+              delete current.wait;
               if (reply.summary !== undefined) current.summary = reply.summary;
               delete current.error;
               delete current.held;
@@ -3771,6 +3772,9 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // The item comes to rest with nothing in hand: the monitor watches only work a run holds.
             delete current.active;
             current.status = resting.status;
+            if (resting.status === "needs-human" && resting.wait !== undefined)
+              current.wait = resting.wait;
+            else delete current.wait;
             if (resting.held === true) current.held = true;
             if (reply.job.delivery !== true)
               await scheduleDelivery(tx, state, current, `quiet-${jobKey(reply.job)}`, config);
@@ -3821,8 +3825,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (current.pending.length > 0) {
             current.resting = {
               status: reply.status,
+              ...(reply.status === "needs-human" && current.wait !== undefined
+                ? { wait: current.wait }
+                : {}),
               ...(reply.held === true ? { held: true as const } : {}),
             };
+            delete current.wait;
             return { status: "running", checkpoint: { phase: "take" } };
           }
           current.status = reply.status;
@@ -4305,6 +4313,9 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         continue;
       }
       item.status = item.resting?.status ?? "needs-human";
+      if (item.status === "needs-human" && item.resting?.wait !== undefined)
+        item.wait = item.resting.wait;
+      else delete item.wait;
       if (item.resting?.held === true) item.held = true;
       delete item.resting;
     }
@@ -4458,10 +4469,12 @@ async function enqueue(
     if (item.status !== "queued") {
       item.resting = {
         status: item.status,
+        ...(item.status === "needs-human" && item.wait !== undefined ? { wait: item.wait } : {}),
         ...(item.held === true ? { held: true as const } : {}),
       };
     }
     item.status = "queued";
+    delete item.wait;
   }
   await promote(tx, state, config);
 }
@@ -5157,6 +5170,7 @@ async function markClosed(
   )
     current.mergedSha = closed.merged.sha;
   current.status = "closed";
+  delete current.wait;
   if (stopped === true) current.stopped = true;
   current.pending = [];
   delete current.active;
@@ -5210,7 +5224,7 @@ const describeItem = (item: WorkItem): string =>
     `merge ${item.merge ?? "person"}`,
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [queuedWords(item.pending.length)]),
-    ...(item.wait === undefined ? [] : [truncate(item.wait, 200)]),
+    ...(item.status !== "needs-human" || item.wait === undefined ? [] : [truncate(item.wait, 200)]),
     ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
     ...(item.holds ?? []).map((hold) => `on hold for ${hold.by} until ${hold.until}`),
   ].join(" · ");
