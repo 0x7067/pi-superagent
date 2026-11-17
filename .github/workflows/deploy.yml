@@ -34,6 +34,8 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
       - run: pnpm install --frozen-lockfile --prefer-offline
+      # Deploy changed sandboxes before the agent binds their classes.
+      - run: node scripts/deploy-sandboxes.mjs --pin
       # Assigned first, so a failed check fails this job instead of reading as a missing image.
       - id: check
         run: |
@@ -84,6 +86,8 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
       - run: pnpm install --frozen-lockfile --prefer-offline
+      # Deploy changed sandboxes before the agent binds their classes.
+      - run: node scripts/deploy-sandboxes.mjs --pin
       # The web app, built for this Worker's address by CI's `app-build` job on the same commit.
       - uses: actions/download-artifact@v4
         with:
@@ -92,25 +96,20 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
       - run: pnpm clean && pnpm exec vite build
-      # Pins the deploy config to the sandbox image for this sandbox/, which is in the registry by now.
-      - run: node scripts/pin-sandbox-image.mjs
       # The version to return to, read before anything changes.
       - id: previous
         run: |
           # wrangler itself: `pnpm exec` writes its own lines to the same output.
           version=$(node_modules/.bin/wrangler deployments status --json --name pi-superagent | jq -er '.versions | max_by(.percentage) | .version_id')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # Tagged with its commit, which the Worker reports back. Durable Objects follow wrangler.jsonc's
-      # code_update_strategy: an object that is working keeps its old code until it goes idle, for up to an hour, so a
-      # deploy does not cut off work in flight.
+      # The session takes the new code immediately; its sandboxes run in their own Worker.
       - id: tag
         run: echo "tag=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
       - run: >
           node scripts/assert-deploy-target.mjs pi-superagent &&
           pnpm exec wrangler deploy --tag "${{ steps.tag.outputs.tag }}" --message "$(git log -1 --format=%s)"
       # The new version must answer as itself: the session list names this commit, and the repository's session
-      # opens and sends its snapshot. A session that is working may still answer on its old code; an idle one starts
-      # on the new. Lives here, not in scripts/, so that only a person can change it.
+      # opens and sends its snapshot. Lives here, not in scripts/, so that only a person can change it.
       - id: check
         env:
           AGENT_URL: https://pi-superagent.pedroguimaraes.workers.dev
@@ -159,6 +158,8 @@ jobs:
           console.error(`Deploy check failed: ${failure.message}`);
           process.exit(1);
           JS
+      # Restore the bindings and container setup after the agent transfers the classes.
+      - run: node scripts/deploy-sandboxes.mjs --pin
       # A version that fails the check is taken out again, so the agent stays reachable to fix what broke it. The job
       # still fails. Cloudflare refuses a rollback across a Durable Object class change, and a rollback leaves the
       # sandbox image where the deploy put it; both leave the job failed for a person or the agent to act on.
