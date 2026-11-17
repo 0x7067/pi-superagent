@@ -180,6 +180,7 @@ export function linuxSandboxes(
         push: async (options) => stub.push(options),
       },
       runs: fileRuns(files, {
+        shell: "bash",
         start: async (command, options) => stub.startDetached(command, options),
         running: async (handle) => stub.running(handle),
       }),

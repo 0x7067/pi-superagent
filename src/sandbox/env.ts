@@ -269,7 +269,10 @@ export class SandboxExecutionEnv implements ExecutionEnv {
       const result =
         this.#callKey === undefined || runs === undefined
           ? await Promise.race([this.#port.exec(line, execOptions), aborted.promise])
-          : await this.#run(runs, `${this.#callKey}-${this.#execs++}`, line, execOptions, signal);
+          : await Promise.race([
+              this.#run(runs, `${this.#callKey}-${this.#execs++}`, line, execOptions, signal),
+              aborted.promise,
+            ]);
       if (result === "aborted") return err(new ExecutionError("aborted", "Aborted"));
       // The sandbox returns whole output, so it reaches the tool once per stream instead of as it is written.
       const mask = (output: string): string =>

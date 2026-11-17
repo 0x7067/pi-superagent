@@ -63,14 +63,10 @@ export function nimbusSandboxes(nimbus: Nimbus): SandboxProvider {
       runs: fileRuns(port, {
         start: async (command, options) =>
           String((await open().startProcess(command, execOptions(options))).pid),
-        running: async (handle) => {
-          try {
-            return (await open().processes.logs(Number(handle), { bytes: 1 })).exit === null;
-          } catch {
-            // A process the sandbox no longer knows, as after its reset, does not run.
-            return false;
-          }
-        },
+        running: async (handle) =>
+          (await open().processes.list()).some(
+            (process) => process.pid === Number(handle) && process.endTime === null,
+          ),
       }),
     };
   };

@@ -209,6 +209,31 @@ describe("sandbox execution environment", () => {
       });
     });
 
+    it.each(["start", "result"] as const)(
+      "returns on cancellation while detached %s is pending",
+      async (phase) => {
+        const sandboxes = new MemorySandboxes();
+        const pending = Promise.withResolvers<never>();
+        const entered = Promise.withResolvers<void>();
+        const port = sandboxes.provider("box");
+        const runs = port.runs!;
+        port.runs = {
+          ...runs,
+          [phase]: async () => {
+            entered.resolve();
+            return pending.promise;
+          },
+        };
+        const abort = new AbortController();
+        const result = new SandboxExecutionEnv(port)
+          .forCall("cancel")
+          .exec("sleep 120", undefined, { ...context, abortSignal: abort.signal });
+        await entered.promise;
+        abort.abort();
+        expect(await result).toMatchObject({ ok: false, error: { code: "aborted" } });
+      },
+    );
+
     it("runs commands attached, as before, when the call has no key", async () => {
       const sandboxes = new MemorySandboxes();
       await new SandboxExecutionEnv(sandboxes.provider("box")).exec("ls", undefined, context);

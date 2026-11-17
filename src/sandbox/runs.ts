@@ -5,6 +5,8 @@ export interface DetachedProcesses {
   /** Starts `command` and returns at once, with a handle naming the process for `running`. */
   start(command: string, options: SandboxExecOptions): Promise<string>;
   running(handle: string): Promise<boolean>;
+  /** Interpreter for command files (Linux uses Bash; Nimbus provides sh). */
+  shell?: string;
 }
 
 /** Where the runs live in the sandbox, out of the way of the work under its root. */
@@ -34,16 +36,15 @@ export function fileRuns(
     async start(key, command, options = {}) {
       const at = dir(key);
       // Recorded once its process started; until then a start may not have reached the sandbox, and runs again.
-      if ((await port.stat(`${at}/owner`)) !== null) return false;
-      const attempt = crypto.randomUUID();
+      if ((await port.stat(`${at}/pid`)) !== null) return false;
       await port.write(`${at}/cmd`, command);
       await port.write(
         `${at}/run`,
         [
           `d=${quote(at)}`,
           `mkdir "$d/lock" 2>/dev/null || exit 0`,
-          `echo "$1" > "$d/owner"`,
-          `sh "$d/cmd" > "$d/out" 2> "$d/err"`,
+          `echo $$ > "$d/pid" || exit 1`,
+          `${processes.shell ?? "sh"} "$d/cmd" > "$d/out" 2> "$d/err"`,
           `echo $? > "$d/exit.tmp" && mv "$d/exit.tmp" "$d/exit"`,
           "",
         ].join("\n"),
@@ -51,8 +52,7 @@ export function fileRuns(
       if ((await port.stat(`${at}/started`)) === null) {
         await port.write(`${at}/started`, String(now()));
       }
-      const handle = await processes.start(`sh ${quote(`${at}/run`)} ${quote(attempt)}`, options);
-      await port.write(`${at}/handles/${attempt}`, handle);
+      await processes.start(`sh ${quote(`${at}/run`)}`, options);
       return true;
     },
 
@@ -72,10 +72,12 @@ export function fileRuns(
       const started = await read(`${at}/started`);
       if (started === undefined) return { status: "unknown" };
       const startedAt = Number(started);
-      const owner = await read(`${at}/owner`);
-      const handle = owner === undefined ? undefined : await read(`${at}/handles/${owner.trim()}`);
+      const handle = await read(`${at}/pid`);
       // Being started: the process is not recorded yet.
-      if (handle === undefined || (await processes.running(handle))) {
+      if (
+        (handle === undefined && now() - startedAt < 30_000) ||
+        (handle !== undefined && (await processes.running(handle.trim())))
+      ) {
         return { status: "running", startedAt };
       }
       // It may have finished between the two reads.
