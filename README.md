@@ -97,8 +97,11 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   its worker, having read the thread, finds it is not about the work and detaches it with `work_item_unrelated` and a
   one-sentence reason (DeepSeek's `orchestrator_thread_unrelated`). Later messages there no longer reach the item, and
   the message the worker was on gets no acknowledgement and no reply. An item's own threads (its issue, its pull
-  requests, the Slack thread of its request) cannot be detached. Where an item's own thread is also joined by
-  another, a person's message there goes to its own item first.
+  requests, the Slack thread of its request) cannot be detached. A message on a thread several items follow reaches
+  every one of them, as in DeepSeek: each worker decides it, an ended item resumes for it, and each answers it under
+  its own key. The main agent can drop every item's subscription to a thread with `work_item_unsubscribe` (DeepSeek's
+  `orchestrator_thread_unsubscribe`); a later mention there, or starting or passing on work from it, subscribes the
+  item again.
 - **Handing back.** A worker decides every person's message on its item's threads. A request beyond the item, or for
   other work, it hands back with `work_item_handback` and a one-sentence reason, without acknowledging it, as
   DeepSeek's `orchestrator_trigger_handback`. A message the worker already acknowledged, and the request that opened
@@ -106,9 +109,13 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   receives the message with its id (`h1`, `h2`, …), the reason, who wrote it and where, and decides it as DeepSeek's
   router does. It can start it as new work (`work_item_start` with `handback`), pass it to another item, open or
   ended (`work_item_message` with `handback`; an ended item resumes unless a person stopped it), or ignore it with
-  a reason (`work_item_ignore`). The harness refuses to give it back to the item that handed it back. Passing it on
-  subscribes the receiving item to the message's thread. Its worker acknowledges and answers it where the person
-  wrote. `work_items` lists the handed-back messages still undecided.
+  a reason (`work_item_ignore`). The harness refuses to give it back to any item that handed it back along the way,
+  and to an item the message already reached on its thread, whose worker decides it itself. Passing it on subscribes
+  the receiving item to the message's thread; a new item records where the message was written as where its request
+  was made, so its questions go there. Its worker acknowledges and answers it where the person wrote. `work_items`
+  lists the handed-back messages still undecided. One left undecided for 120 seconds expires and can no longer be
+  routed, as DeepSeek's undecided candidates expire after its assessment timeout (`eval.timeoutSeconds`, 120 by
+  default).
 - **A failed run after its own merge.** When a workflow fails on the base branch at a commit the agent merged (a
   deploy that rolled back, a check that only runs there), the run goes to a new work item with the run's address and
   the pull request it came from, and its fix is merged the same way. A fix whose own merge fails again is the next

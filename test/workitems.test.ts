@@ -28,6 +28,7 @@ import {
   CHECKS_POLL_MS,
   closeWorkItem,
   dispatchFeedback,
+  HANDBACK_TIMEOUT_MS,
   dispatchWorkItem,
   explainEnded,
   explainNotAllowed,
@@ -4789,7 +4790,9 @@ describe("a message a worker hands back, and a thread it detaches", () => {
       if (role !== "user" && ANSWERS.test(text)) answers.push(text);
       if (
         role === "user" &&
-        /Follow-up from @alice[^\n]* on issue #7:\n\nalso add a dark mode/.test(text)
+        /Follow-up from @alice[^\n]* on (issue #7|"fix the typo in the README"):\n\nalso add a dark mode/.test(
+          text,
+        )
       )
         return call("work_item_handback", { reason: REASON });
       if (text === HANDED) return call("work_item_ack", { text: "On it: adding a dark mode." });
@@ -4849,6 +4852,8 @@ describe("a message a worker hands back, and a thread it detaches", () => {
           from: "7",
           reason: REASON,
           to: { kind: "comment", on: 7 },
+          handedBy: [expect.anything()],
+          expires: expect.any(Number),
           job: {
             commentId: 101,
             request: "also add a dark mode to the settings page",
@@ -4925,7 +4930,7 @@ describe("a message a worker hands back, and a thread it detaches", () => {
     try {
       await settle(harness, 8);
       const refused =
-        "Refused: #7 handed h1 back as beyond its work, so it never goes back there. Start it as new work, pass it to another work item, or ignore it.";
+        "Refused: #7 handed this message (h1) back as beyond its work, so it never goes back there. Start it as new work, pass it to another work item, or ignore it.";
       expect(answers.filter((answer) => /^(Refused|Resumed)/.test(answer))).toEqual([
         refused,
         refused,
@@ -5016,16 +5021,29 @@ describe("a message a worker hands back, and a thread it detaches", () => {
     }
   });
 
-  it("subscribes the item a message passes to its whole thread, and leaves the thread's own item first", async () => {
+  it("gives a person's message to every item subscribed to its thread, and each worker decides it", async () => {
     const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+    );
+    w.github.issues.set(8, "Crash on start");
     const prompts: string[] = [];
     const answers: string[] = [];
-    const main = (text: string) =>
-      text.startsWith("[work item")
-        ? call("work_item_message", { id: "8", handback: "h1" })
-        : say("Noted.");
+    let startTried = false;
+    const main = (text: string) => {
+      if (text.startsWith("Refused: h2 reached #8") && !startTried) {
+        startTried = true;
+        return call("work_item_start", { handback: "h2", issue: 8 });
+      }
+      const id = /hands back (h\d+)/.exec(text)?.[1];
+      return id === undefined
+        ? say("Noted.")
+        : call("work_item_message", { id: "8", handback: id });
+    };
+    const reports: string[] = [];
     const { harness, dispatch, feedback, githubEvent } = await open(
-      workers(prompts, main, answers, []),
+      workers(prompts, main, answers, reports),
       w,
     );
     try {
@@ -5057,7 +5075,46 @@ describe("a message a worker hands back, and a thread it detaches", () => {
       expect(answers).toContain("Passed on to the worker of #8 with h1.");
       expect(await item(harness, 8)).toMatchObject({ joined: [{ kind: "github", number: 1 }] });
 
-      // Both end. What anyone writes on pull request #1 now reaches both items, as context.
+      // Pull request #1 is now the thread of both: a person's request there reaches both workers, and each answers it.
+      prompts.length = 0;
+      expect(await feedback(comment(301, "fix the footer too"))).toBe("continued");
+      await settle(harness);
+      await settle(harness, 8);
+      expect(prompts.filter((prompt) => prompt.includes("fix the footer too"))).toHaveLength(2);
+      expect(prompts.find((prompt) => prompt.includes("on issue #8"))).toContain(
+        "This message was written on #1, a thread that joined this work item after it started",
+      );
+      // #7's own push answers it on its own pull request; #8 answers on #1 as it did the message it took first.
+      expect(w.github.visible(1)).toEqual([
+        "✅ Updated [PR #2](https://github.com/acme/widgets/pull/2)",
+        "✅ Updated [PR #2](https://github.com/acme/widgets/pull/2)",
+      ]);
+
+      // A message both took and #7 hands back is never passed to #8: its worker decides it already.
+      expect(await feedback(comment(303, "also add a dark mode to the footer"))).toBe("continued");
+      await settle(harness);
+      await settle(harness, 8);
+      expect(reports.at(-1)).toContain("It also reached #8, whose workers decide it themselves.");
+      // Neither passing it on nor starting it on #8's issue gives it to #8 again.
+      expect(
+        answers.filter((answer) =>
+          answer.startsWith("Refused: h2 reached #8 already, whose worker decides it."),
+        ),
+      ).toHaveLength(2);
+      expect(prompts.filter((prompt) => prompt.includes("dark mode to the footer"))).toHaveLength(
+        2,
+      );
+
+      // #7 ends while #8 goes on: a person's request there reaches both, and #7 resumes for it.
+      await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
+      prompts.length = 0;
+      expect(await feedback(comment(304, "and the sidebar"))).toBe("resumed");
+      await settle(harness);
+      await settle(harness, 8);
+      expect(prompts.filter((prompt) => prompt.includes("and the sidebar"))).toHaveLength(2);
+      expect(await item(harness)).toMatchObject({ status: "done", resumed: 1 });
+
+      // Both end. What anyone writes there reaches both as context, and a person's request resumes both.
       await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
       await closeWorkItem(harness, w.sandboxes.provider, { issue: 8 }, context);
       expect(
@@ -5069,11 +5126,136 @@ describe("a message a worker hands back, and a thread it detaches", () => {
       ).toBe("context");
       expect((await item(harness))!.context).toHaveLength(1);
       expect((await item(harness, 8))!.context).toHaveLength(1);
-      // A person's request there resumes the item whose pull request it is, not the one that joined its thread.
-      expect(await feedback(comment(301, "fix the footer too"))).toBe("resumed");
+      expect(await feedback(comment(302, "and the header"))).toBe("resumed");
       await settle(harness);
-      expect(await item(harness)).toMatchObject({ status: "done", resumed: 1 });
-      expect(await item(harness, 8)).toMatchObject({ status: "closed" });
+      await settle(harness, 8);
+      expect(await item(harness)).toMatchObject({ status: "done", resumed: 2 });
+      expect(await item(harness, 8)).toMatchObject({ status: "done", resumed: 1 });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("drops every item's subscription to a thread when the main agent unsubscribes it, until a mention subscribes it again", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const ask = (words: string) => `[Pedro]\n${words}`;
+    const { harness, dispatch, githubEvent } = await open(({ role, text }) => {
+      if (role === "user" && text === ask("Stop following #7."))
+        return call("work_item_unsubscribe", { thread: "#7" });
+      if (role !== "user" && /^(Unsubscribed|No work item follows)/.test(text)) {
+        answers.push(text);
+        return say("Done.");
+      }
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") prompts.push(text);
+      return fixer({ role, text });
+    }, w);
+    const comment = (overrides: Partial<Trigger>) => ({
+      kind: "comment" as const,
+      repo: "acme/widgets",
+      trigger: trigger(overrides),
+    });
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: ask("Stop following #7."), requestId: "unsubscribe" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      expect(answers).toEqual(["Unsubscribed #7 from #7."]);
+      expect(await item(harness)).toMatchObject({ unsubscribed: [{ kind: "github", number: 7 }] });
+
+      // Nothing written on #7 reaches the item any more: neither an allowed person's words nor context.
+      expect(await githubEvent(comment({ commentId: 150, body: "Looks better now." }))).toBe(
+        "skipped: no mention",
+      );
+      expect(
+        await githubEvent(comment({ commentId: 151, author: "mallory", body: "Still broken." })),
+      ).toBe("skipped: author mallory not in allow list");
+      await drain(harness);
+      expect(prompts).toHaveLength(1);
+      expect((await item(harness))!.context).toBeUndefined();
+
+      // A mention is a new positive decision: it reaches the item and subscribes it to #7 again.
+      expect(
+        await githubEvent(comment({ commentId: 152, body: "@widget-bot fix the footer too" })),
+      ).toBe("continued: mentioned by allowed user");
+      await settle(harness);
+      expect(prompts).toHaveLength(2);
+      expect((await item(harness))!.unsubscribed).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("expires a handed-back message the main agent leaves undecided after the assessment timeout", async () => {
+    let now = 1_800_000_000_000;
+    const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+    );
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const reports: string[] = [];
+    const late: string[] = [];
+    const route = workers(prompts, () => say("Thinking it over."), answers, reports);
+    const { harness, dispatch } = await open(
+      ({ role, text }) => {
+        if (role === "user" && text === "[Pedro]\nStart h1.")
+          return call("work_item_start", { handback: "h1", title: "Dark mode" });
+        if (text.startsWith("h1 expired")) {
+          late.push(text);
+          return say("It expired.");
+        }
+        return route({ role, text });
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await dispatch(trigger({ commentId: 101, body: DARK }));
+      await drain(harness);
+      expect(reports).toHaveLength(1);
+      const handbacks = async () => (await harness.snapshot(WorkItems, context))!.handbacks!;
+      expect((await handbacks())[0]).toMatchObject({ expires: now + HANDBACK_TIMEOUT_MS });
+      expect((await handbacks())[0]!.decided).toBeUndefined();
+
+      // The expiry sleeps until the deadline, and a rerun before it changes nothing.
+      const expiry = (
+        await harness.commit((tx) => tx.scanTasks({}, 200, undefined), context)
+      ).items.find((task) => task.kind === "app.work-item-handback-expiry")!.id;
+      now += HANDBACK_TIMEOUT_MS - 1;
+      harness.resume();
+      await drain(harness);
+      expect((await handbacks())[0]!.decided).toBeUndefined();
+      now += 1;
+      harness.resume();
+      await harness.waitForTask(expiry, context);
+      expect((await handbacks())[0]!.decided).toEqual({ kind: "expired" });
+
+      // Too late to route it.
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: "[Pedro]\nStart h1.", requestId: "late" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      expect(late).toEqual([
+        "h1 expired undecided after 120 seconds, as an assessment does: it can no longer be routed.",
+      ]);
+      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["7"]);
     } finally {
       await harness.close(context);
     }
@@ -5144,6 +5326,458 @@ describe("a message a worker hands back, and a thread it detaches", () => {
         ),
       ).toBe("continued");
       await settle(harness, 12);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives a message on a Slack thread to every item subscribed to it, resuming an ended one whose thread it is", async () => {
+    const w = world();
+    w.github.issues.set(12, "Crash on start");
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const main = (text: string) =>
+      /hands back h1/.test(text)
+        ? call("work_item_message", { id: "12", handback: "h1" })
+        : say("Noted.");
+    const { harness, dispatch, slackEvent } = await open(workers(prompts, main, answers, []), w);
+    try {
+      expect(await slackEvent(mention())).toBe("opened");
+      await settle(harness, "c1");
+      await dispatch(
+        trigger({ issue: 12, commentId: 200, title: "Crash on start", body: "@widget-bot fix it" }),
+      );
+      await settle(harness, 12);
+      // c1's worker hands back a message in its thread, and it goes to #12, which joins the thread.
+      expect(
+        await slackEvent(twin({ eventId: "Ev3", ts: "100.3", text: "also add a dark mode" })),
+      ).toBe("continued");
+      await settle(harness, "c1");
+      await settle(harness, 12);
+      expect(answers).toContain("Passed on to the worker of #12 with h1.");
+      expect(await item(harness, 12)).toMatchObject({
+        joined: [{ kind: "slack", channel: "C1", threadTs: "100.1" }],
+      });
+
+      // c1 ends while #12 goes on: a person's message in the thread reaches both, and c1 resumes for it.
+      await closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/chat-1" }, context);
+      prompts.length = 0;
+      expect(await slackEvent(twin({ eventId: "Ev4", ts: "100.4", text: "and the footer" }))).toBe(
+        "resumed",
+      );
+      await settle(harness, "c1");
+      await settle(harness, 12);
+      expect(prompts.filter((prompt) => prompt.includes("and the footer"))).toHaveLength(2);
+      expect(await item(harness, "c1")).toMatchObject({ status: "done", resumed: 1 });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("still gives an issue's thread to the item that joined it after a person stopped the issue's own item", async () => {
+    for (const decide of ["attach", "accept"] as const) {
+      const w = world();
+      w.github.files.set(
+        "main:.pi/superagent.yml",
+        'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+      );
+      const prompts: string[] = [];
+      const answers: string[] = [];
+      const route = workers(
+        prompts,
+        (text) =>
+          !/hands back h1/.test(text)
+            ? say("Noted.")
+            : decide === "attach"
+              ? call("work_item_message", { id: "8", handback: "h1" })
+              : call("work_item_start", { handback: "h1", title: "Dark mode" }),
+        answers,
+        [],
+      );
+      const { harness, dispatch, githubEvent } = await open(({ role, text }) => {
+        if (role === "user" && text === "[Pedro]\nStop #7.")
+          return call("work_item_drop", { id: "7", reason: "Not needed." });
+        if (text.startsWith("Dropped #7")) return say("Stopped.");
+        return route({ role, text });
+      }, w);
+      const taker = decide === "attach" ? 8 : "c1";
+      try {
+        await dispatch(trigger());
+        await settle(harness);
+        if (decide === "attach") {
+          await dispatch(
+            trigger({
+              issue: 8,
+              commentId: 200,
+              title: "Crash on start",
+              body: "@widget-bot fix it",
+            }),
+          );
+          await settle(harness, 8);
+        }
+        await dispatch(trigger({ commentId: 101, body: DARK }));
+        await drain(harness);
+        await settle(harness, taker);
+        expect(await item(harness, taker)).toMatchObject({
+          joined: [{ kind: "github", number: 7 }],
+        });
+        const main = await harness.root(context);
+        await (
+          await main.submit(
+            { type: "input", content: "[Pedro]\nStop #7.", requestId: "stop" },
+            context,
+          )
+        ).wait(context);
+        await drain(harness);
+        expect(await item(harness)).toMatchObject({ status: "closed", stopped: true });
+
+        // An allowed person's words on #7, without a mention, reach the item that joined #7.
+        prompts.length = 0;
+        expect(
+          await githubEvent({
+            kind: "comment",
+            repo: "acme/widgets",
+            trigger: trigger({ commentId: 102, body: "Also cover the empty input." }),
+          }),
+        ).toBe("continued: on its own thread");
+        await settle(harness, taker);
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toContain("Also cover the empty input.");
+        expect(prompts[0]).toContain("This message was written on #7");
+      } finally {
+        await harness.close(context);
+      }
+    }
+  });
+
+  it("asks a question a bot raised on an item opened for a handed-back message where that message was written", async () => {
+    const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+    );
+    const QUESTION = "Should the dark mode follow the system theme?";
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const route = workers(
+      prompts,
+      (text) =>
+        /hands back h1/.test(text)
+          ? call("work_item_start", { handback: "h1", title: "Dark mode" })
+          : say("Noted."),
+      answers,
+      [],
+    );
+    const { harness, dispatch, feedback } = await open(({ role, text }) => {
+      if (role === "user" && text.startsWith("An automated reviewer"))
+        return call("work_item_ask", { question: QUESTION });
+      if (text.startsWith("Accepted for delivery: the harness posts your question"))
+        return say("Asked.");
+      return route({ role, text });
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await dispatch(trigger({ commentId: 101, body: DARK }));
+      await drain(harness);
+      await settle(harness, "c1");
+      expect(await item(harness, "c1")).toMatchObject({
+        source: { kind: "comment", on: 7 },
+        prUrl: "https://github.com/acme/widgets/pull/2",
+      });
+      expect(
+        await feedback({
+          pull: 2,
+          id: "review-9",
+          author: "lint[bot]",
+          body: "Consider the system theme.",
+          bot: true,
+        }),
+      ).toBe("continued");
+      await settle(harness, "c1");
+      expect(w.github.visible(7).at(-1)).toBe(QUESTION);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("never passes a message back to any item that handed it back along the way", async () => {
+    const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+    );
+    w.github.issues.set(7, "Typo in README");
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const steps = [
+      call("work_item_message", { id: "7", handback: "h2" }),
+      call("work_item_start", { handback: "h2", issue: 7 }),
+      call("work_item_ignore", { handback: "h2", reason: "Nobody here takes it." }),
+    ];
+    const route = workers(
+      prompts,
+      (text) =>
+        /hands back h1/.test(text)
+          ? call("work_item_message", { id: "8", handback: "h1" })
+          : /hands back h2|^Refused/.test(text)
+            ? steps.shift()!
+            : say("Noted."),
+      answers,
+      [],
+    );
+    const { harness, dispatch } = await open(({ role, text }) => {
+      // #8's worker hands the message back as well.
+      if (role === "user" && /on issue #8:\n\nalso add a dark mode/.test(text)) {
+        prompts.push(text);
+        return call("work_item_handback", { reason: "Not about the crash either." });
+      }
+      return route({ role, text });
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await dispatch(
+        trigger({ issue: 8, commentId: 200, title: "Crash on start", body: "@widget-bot fix it" }),
+      );
+      await settle(harness, 8);
+      await dispatch(trigger({ commentId: 101, body: DARK }));
+      await drain(harness);
+      const refused =
+        "Refused: #7 handed this message (h2) back as beyond its work, so it never goes back there. Start it as new work, pass it to another work item, or ignore it.";
+      expect(answers.filter((answer) => /^(Passed|Refused|Ignored)/.test(answer))).toEqual([
+        "Passed on to the worker of #8 with h1.",
+        refused,
+        refused,
+        "Ignored h2.",
+      ]);
+      const handbacks = (await harness.snapshot(WorkItems, context))!.handbacks!;
+      expect(handbacks.map(({ from, handedBy }) => [from, handedBy?.length])).toEqual([
+        ["7", 1],
+        ["8", 2],
+      ]);
+      expect(prompts.filter((prompt) => prompt.includes("on issue #7:"))).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps every Slack thread that joined an item subscribed and detachable, however many joined", async () => {
+    const w = world();
+    w.github.issues.set(12, "Crash on start");
+    const answers: string[] = [];
+    const { harness, dispatch, slackEvent } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.includes("This message was written on slack:C1/1.0,"))
+        return call("work_item_unrelated", { thread: "slack:C1/1.0", reason: "Another topic." });
+      if (text.startsWith("Detached") || text.endsWith("it stays.")) {
+        answers.push(text);
+        return say("Done.\nNOTHING TO DO: not about this work");
+      }
+      return say("Nothing for me.\nNOTHING TO DO: not about this work");
+    }, w);
+    try {
+      // Recorded only, so no worker runs while 22 Slack threads join #12.
+      await dispatch(
+        trigger({ issue: 12, commentId: 200, title: "Crash on start", body: "@widget-bot fix it" }),
+        config("dryRun: true\n"),
+      );
+      for (let thread = 1; thread <= 22; thread++) {
+        const ts = `${thread}.0`;
+        expect(
+          await slackEvent(
+            mention({ eventId: `Ev${thread}`, ts, threadTs: ts, text: "<@UBOT> is #12 related?" }),
+            slackConfig("dryRun: true\n"),
+          ),
+        ).toBe("dry-run");
+      }
+      expect((await item(harness, 12))!.joined).toHaveLength(22);
+      // The work starts, and the worker detaches the first thread that joined.
+      expect(
+        await slackEvent(twin({ eventId: "Ev99", ts: "1.5", threadTs: "1.0", text: "any news?" })),
+      ).toBe("continued");
+      await settle(harness, 12);
+      expect(answers[0]).toMatch(/^Detached slack:C1\/1\.0/);
+      expect(
+        await slackEvent(twin({ eventId: "Ev100", ts: "1.9", threadTs: "1.0", text: "hello?" })),
+      ).toBe("ignored: thread has no work item");
+      // Every other thread that joined still reaches the item, the second oldest too.
+      expect(
+        await slackEvent(twin({ eventId: "Ev101", ts: "2.9", threadTs: "2.0", text: "hello?" })),
+      ).toBe("continued");
+      await settle(harness, 12);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives a mention on a Slack thread the main agent unsubscribed to the item whose thread it is, subscribing it again", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const { harness, slackEvent } = await open(({ role, text }) => {
+      if (role === "user" && text === "[Pedro]\nStop following c1's thread.")
+        return call("work_item_unsubscribe", { thread: "slack:C1/100.1" });
+      if (text.startsWith("Unsubscribed")) {
+        answers.push(text);
+        return say("Done.");
+      }
+      if (role === "user" && isReport(text)) return say("Noted.");
+      return fixer({ role, text });
+    }, w);
+    try {
+      expect(await slackEvent(mention())).toBe("opened");
+      await settle(harness, "c1");
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: "[Pedro]\nStop following c1's thread.", requestId: "unsub" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      expect(answers).toEqual(["Unsubscribed c1 from slack:C1/100.1."]);
+      expect(await slackEvent(twin({ eventId: "Ev5", ts: "100.5", text: "and the footer" }))).toBe(
+        "ignored: thread has no work item",
+      );
+      // A mention there reaches c1 again instead of opening a second item.
+      expect(
+        await slackEvent(mention({ eventId: "Ev6", ts: "100.6", text: "<@UBOT> and the footer" })),
+      ).toBe("continued");
+      await settle(harness, "c1");
+      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["c1"]);
+      expect((await item(harness, "c1"))!.unsubscribed).toEqual([]);
+      expect(await slackEvent(twin({ eventId: "Ev7", ts: "100.7", text: "and the header" }))).toBe(
+        "continued",
+      );
+      await settle(harness, "c1");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("refuses a handed-back message past its deadline in the routing call itself, whether or not its expiry task ran", async () => {
+    let now = 1_800_000_000_000;
+    const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+    );
+    const late: string[] = [];
+    const route = workers([], () => say("Thinking it over."), [], []);
+    const { harness, dispatch } = await open(
+      ({ role, text }) => {
+        if (role === "user" && text === "[Pedro]\nStart h1.")
+          return call("work_item_start", { handback: "h1", title: "Dark mode" });
+        if (text.startsWith("h1 expired") || text.startsWith("Started")) {
+          late.push(text);
+          return say("Done.");
+        }
+        return route({ role, text });
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await dispatch(trigger({ commentId: 101, body: DARK }));
+      await drain(harness);
+      // The expiry task never gets to run (here: it is aborted), and the deadline passes.
+      const expiry = (
+        await harness.commit((tx) => tx.scanTasks({}, 200, undefined), context)
+      ).items.find((task) => task.kind === "app.work-item-handback-expiry")!.id;
+      await harness.abortTask(expiry, context);
+      expect((await harness.snapshot(WorkItems, context))!.handbacks![0]!.decided).toBeUndefined();
+      now += HANDBACK_TIMEOUT_MS;
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: "[Pedro]\nStart h1.", requestId: "late" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      expect(late).toEqual([
+        "h1 expired undecided after 120 seconds, as an assessment does: it can no longer be routed.",
+      ]);
+      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["7"]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("passes a handed-back message to an item that replaced one it reached, whose new worker never got it", async () => {
+    const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+    );
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const reports: string[] = [];
+    const route = workers(
+      prompts,
+      (text) =>
+        /hands back h1/.test(text)
+          ? call("work_item_message", { id: "8", handback: "h1" })
+          : say("Noted."),
+      answers,
+      reports,
+    );
+    const { harness, dispatch, feedback } = await open(({ role, text }) => {
+      if (role === "user" && text === "[Pedro]\nStop #8.")
+        return call("work_item_drop", { id: "8", reason: "Not needed." });
+      if (role === "user" && text === "[Pedro]\nPass h2 to #8.")
+        return call("work_item_message", { id: "8", handback: "h2" });
+      if (text.startsWith("Dropped #8")) return say("Stopped.");
+      return route({ role, text });
+    }, w);
+    const tell = async (requestId: string, content: string) => {
+      const main = await harness.root(context);
+      await (await main.submit({ type: "input", content, requestId }, context)).wait(context);
+      await drain(harness);
+    };
+    const comment = (id: number, body: string) => ({
+      pull: 1,
+      id: `comment-${id}`,
+      commentId: id,
+      author: "alice",
+      body,
+      bot: false,
+      grant: GRANT,
+    });
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await dispatch(
+        trigger({ issue: 8, commentId: 200, title: "Crash on start", body: "@widget-bot fix it" }),
+      );
+      await settle(harness, 8);
+      // #8 joins pull request #1, and the next message there reaches both; #7 hands it back as h2.
+      await feedback(comment(300, "also add a dark mode to the settings page"));
+      await settle(harness, 8);
+      await feedback(comment(303, "also add a dark mode to the footer"));
+      await settle(harness);
+      await settle(harness, 8);
+      expect(reports.at(-1)).toContain("hands back h2");
+      expect(reports.at(-1)).toContain("It also reached #8");
+
+      // A person stops #8, and a mention on its issue starts a new item there, with a new worker.
+      const before = (await item(harness, 8))!.conversationId;
+      await tell("stop", "[Pedro]\nStop #8.");
+      await dispatch(trigger({ issue: 8, commentId: 201, body: "@widget-bot start again" }));
+      await settle(harness, 8);
+      expect((await item(harness, 8))!.conversationId).not.toBe(before);
+
+      // The new worker never got h2, so it may take it.
+      prompts.length = 0;
+      await tell("pass", "[Pedro]\nPass h2 to #8.");
+      await settle(harness, 8);
+      expect(answers).toContain("Passed on to the worker of #8 with h2.");
+      expect(prompts.filter((prompt) => prompt.includes("dark mode to the footer"))).toHaveLength(
+        1,
+      );
     } finally {
       await harness.close(context);
     }
