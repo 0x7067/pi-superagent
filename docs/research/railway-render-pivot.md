@@ -57,7 +57,8 @@ whether the better first step is a hybrid where the Worker stays on Cloudflare a
 
 What the current config uses (`wrangler.jsonc`):
 
-- SQLite Durable Objects declared through `exports`: `Session`, `LinuxSandbox`, `SessionIndex`;
+- The agent exports `Session` and `SessionIndex`; `LinuxSandbox` and Nimbus live in the separate sandbox Worker
+  (`src/sandboxes.ts`, `wrangler.sandboxes.jsonc`).
 - `containers` for `LinuxSandbox`, a service binding `NIMBUS`, `assets` (SPA, `run_worker_first: ["/api/*"]`);
 - `version_metadata`, `observability`, `vars`, and `env.verify`.
 
@@ -133,8 +134,11 @@ Rates are for 2 vCPU / 4 GB, one hour, as computed in PR #62 unless cited here.
 
 Decision: **keep Nimbus on Cloudflare.**
 
-- During the hybrid it keeps its service binding. After cutover the Worker calls it over HTTPS:
-  `nimbusSandboxes()` takes `endpoint` and `token` and treats `fetch` as optional (`src/sandbox/nimbus.ts:5-11`).
+- During the hybrid it keeps the current sandbox Worker and its Durable Object bindings. A later HTTPS cutover
+  needs a new authenticated HTTP adapter in that Worker and a remote `SandboxPort` client. The current
+  `nimbusSandboxes(nimbus)` takes a `Nimbus` instance, and `src/sandboxes.ts` returns 404 for HTTP. The adapter must
+  preserve exec, files, lifecycle and keyed durable runs, with authentication and recovery verified before cutover;
+  this integration is **UNVERIFIED**, rather than an endpoint/token switch on the existing factory.
 - Dropping it for a small linux sandbox (1 vCPU / 1–2 GB) is the later step if Cloudflare should go entirely. It costs
   one create per subagent, and that create time is UNVERIFIED.
 - celld does support `worker_loaders` with `getDurableObjectClass()` and facets
@@ -318,7 +322,8 @@ Production stays on Cloudflare until step 8. Steps 1–3 are the hybrid; each is
   - `sandbox/Dockerfile`: drop the `computerd` stage, FUSE packages, `ENTRYPOINT` and `COMPUTER_VAR_*`; keep it as
     the reference for the template;
   - `test/sandbox-image.test.ts`: point the `EXACT_COMMIT` check at the template.
-- `LinuxSandbox` stays a Durable Object (no class migration).
+- `LinuxSandbox` stays in the separate sandbox Worker (no class migration); provider changes deploy through that
+  Worker and `wrangler.sandboxes.jsonc`, independently from the agent.
 - A person removes `scripts/pin-sandbox-image.mjs` from `deploy.yml`.
 - Verify: `pnpm check` (the dry-run deploy) and a work item on verify.
 
@@ -326,9 +331,13 @@ Production stays on Cloudflare until step 8. Steps 1–3 are the hybrid; each is
 
 - Files:
   - `src/index.ts:101` and `src/session.ts:266`: version from `env.VERSION?.tag ?? env.VERSION_TAG`;
-  - `src/session.ts:239-248`: Nimbus through `NIMBUS_URL` when set, otherwise the binding;
+  - sandbox integration: implement the authenticated remote adapter/client described above before an off-Cloudflare
+    agent can use Nimbus; retain local `Nimbus.fromEnv` and bindings on Cloudflare;
   - new `scripts/celld-config.mjs`: generates `wrangler.celld.json` from `wrangler.jsonc`, with these changes:
-    - `migrations` instead of `exports`;
+    - migrations for the agent's `Session` and `SessionIndex` instead of their `exports`;
+    - a separate sandbox strategy: keep the Cloudflare sandbox Worker behind the authenticated adapter above, or
+      deploy a replacement provider independently. Do not generate a `LinuxSandbox` migration in the agent: that
+      class belongs to `wrangler.sandboxes.jsonc`, not the agent's entrypoint;
     - `assets.directory`;
     - no `services`, `version_metadata`, `observability` or `env`;
     - `vars` plus secrets and `VERSION_TAG` read from the environment.
