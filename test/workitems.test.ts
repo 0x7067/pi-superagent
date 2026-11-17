@@ -5023,9 +5023,19 @@ describe("a message a worker hands back, and a thread it detaches", () => {
 
   it("gives a person's message to every item subscribed to its thread, and each worker decides it", async () => {
     const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+    );
+    w.github.issues.set(8, "Crash on start");
     const prompts: string[] = [];
     const answers: string[] = [];
+    let startTried = false;
     const main = (text: string) => {
+      if (text.startsWith("Refused: h2 reached #8") && !startTried) {
+        startTried = true;
+        return call("work_item_start", { handback: "h2", issue: 8 });
+      }
       const id = /hands back (h\d+)/.exec(text)?.[1];
       return id === undefined
         ? say("Noted.")
@@ -5085,8 +5095,14 @@ describe("a message a worker hands back, and a thread it detaches", () => {
       await settle(harness);
       await settle(harness, 8);
       expect(reports.at(-1)).toContain("It also reached #8, whose workers decide it themselves.");
-      expect(answers).toContain(
-        "Refused: h2 reached #8 already, whose worker decides it. Start it as new work, pass it to another work item, or ignore it.",
+      // Neither passing it on nor starting it on #8's issue gives it to #8 again.
+      expect(
+        answers.filter((answer) =>
+          answer.startsWith("Refused: h2 reached #8 already, whose worker decides it."),
+        ),
+      ).toHaveLength(2);
+      expect(prompts.filter((prompt) => prompt.includes("dark mode to the footer"))).toHaveLength(
+        2,
       );
 
       // #7 ends while #8 goes on: a person's request there reaches both, and #7 resumes for it.
@@ -5546,7 +5562,7 @@ describe("a message a worker hands back, and a thread it detaches", () => {
     }
   });
 
-  it("keeps every Slack thread that joined an item detachable, however many joined", async () => {
+  it("keeps every Slack thread that joined an item subscribed and detachable, however many joined", async () => {
     const w = world();
     w.github.issues.set(12, "Crash on start");
     const answers: string[] = [];
@@ -5561,12 +5577,12 @@ describe("a message a worker hands back, and a thread it detaches", () => {
       return say("Nothing for me.\nNOTHING TO DO: not about this work");
     }, w);
     try {
-      // Recorded only, so no worker runs while 21 Slack threads join #12.
+      // Recorded only, so no worker runs while 22 Slack threads join #12.
       await dispatch(
         trigger({ issue: 12, commentId: 200, title: "Crash on start", body: "@widget-bot fix it" }),
         config("dryRun: true\n"),
       );
-      for (let thread = 1; thread <= 21; thread++) {
+      for (let thread = 1; thread <= 22; thread++) {
         const ts = `${thread}.0`;
         expect(
           await slackEvent(
@@ -5575,7 +5591,7 @@ describe("a message a worker hands back, and a thread it detaches", () => {
           ),
         ).toBe("dry-run");
       }
-      expect((await item(harness, 12))!.joined).toHaveLength(21);
+      expect((await item(harness, 12))!.joined).toHaveLength(22);
       // The work starts, and the worker detaches the first thread that joined.
       expect(
         await slackEvent(twin({ eventId: "Ev99", ts: "1.5", threadTs: "1.0", text: "any news?" })),
@@ -5585,6 +5601,107 @@ describe("a message a worker hands back, and a thread it detaches", () => {
       expect(
         await slackEvent(twin({ eventId: "Ev100", ts: "1.9", threadTs: "1.0", text: "hello?" })),
       ).toBe("ignored: thread has no work item");
+      // Every other thread that joined still reaches the item, the second oldest too.
+      expect(
+        await slackEvent(twin({ eventId: "Ev101", ts: "2.9", threadTs: "2.0", text: "hello?" })),
+      ).toBe("continued");
+      await settle(harness, 12);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives a mention on a Slack thread the main agent unsubscribed to the item whose thread it is, subscribing it again", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const { harness, slackEvent } = await open(({ role, text }) => {
+      if (role === "user" && text === "[Pedro]\nStop following c1's thread.")
+        return call("work_item_unsubscribe", { thread: "slack:C1/100.1" });
+      if (text.startsWith("Unsubscribed")) {
+        answers.push(text);
+        return say("Done.");
+      }
+      if (role === "user" && isReport(text)) return say("Noted.");
+      return fixer({ role, text });
+    }, w);
+    try {
+      expect(await slackEvent(mention())).toBe("opened");
+      await settle(harness, "c1");
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: "[Pedro]\nStop following c1's thread.", requestId: "unsub" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      expect(answers).toEqual(["Unsubscribed c1 from slack:C1/100.1."]);
+      expect(await slackEvent(twin({ eventId: "Ev5", ts: "100.5", text: "and the footer" }))).toBe(
+        "ignored: thread has no work item",
+      );
+      // A mention there reaches c1 again instead of opening a second item.
+      expect(
+        await slackEvent(mention({ eventId: "Ev6", ts: "100.6", text: "<@UBOT> and the footer" })),
+      ).toBe("continued");
+      await settle(harness, "c1");
+      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["c1"]);
+      expect((await item(harness, "c1"))!.unsubscribed).toEqual([]);
+      expect(await slackEvent(twin({ eventId: "Ev7", ts: "100.7", text: "and the header" }))).toBe(
+        "continued",
+      );
+      await settle(harness, "c1");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("refuses a handed-back message past its deadline in the routing call itself, whether or not its expiry task ran", async () => {
+    let now = 1_800_000_000_000;
+    const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+    );
+    const late: string[] = [];
+    const route = workers([], () => say("Thinking it over."), [], []);
+    const { harness, dispatch } = await open(
+      ({ role, text }) => {
+        if (role === "user" && text === "[Pedro]\nStart h1.")
+          return call("work_item_start", { handback: "h1", title: "Dark mode" });
+        if (text.startsWith("h1 expired") || text.startsWith("Started")) {
+          late.push(text);
+          return say("Done.");
+        }
+        return route({ role, text });
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await dispatch(trigger({ commentId: 101, body: DARK }));
+      await drain(harness);
+      // The expiry task never gets to run (here: it is aborted), and the deadline passes.
+      const expiry = (
+        await harness.commit((tx) => tx.scanTasks({}, 200, undefined), context)
+      ).items.find((task) => task.kind === "app.work-item-handback-expiry")!.id;
+      await harness.abortTask(expiry, context);
+      expect((await harness.snapshot(WorkItems, context))!.handbacks![0]!.decided).toBeUndefined();
+      now += HANDBACK_TIMEOUT_MS;
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: "[Pedro]\nStart h1.", requestId: "late" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      expect(late).toEqual([
+        "h1 expired undecided after 120 seconds, as an assessment does: it can no longer be routed.",
+      ]);
+      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["7"]);
     } finally {
       await harness.close(context);
     }

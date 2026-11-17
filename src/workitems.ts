@@ -388,7 +388,10 @@ export type Handback = {
   reason: string;
   /** The worker conversations of every item that handed this message back, this one's and earlier ones'. */
   handedBy?: ConversationId[];
-  /** The other items the message reached on its thread, whose workers decide it themselves: it is never passed to them. */
+  /**
+   * The keys of the other items the message reached on its thread, whose workers decide it themselves: it is never
+   * passed to them.
+   */
   reached?: string[];
   /** When it expires undecided, as DeepSeek's undecided candidates do after the assessment timeout. */
   expires?: number;
@@ -1168,6 +1171,9 @@ const HANDBACK_MAX_CHARS = 1500;
  */
 export const HANDBACK_TIMEOUT_MS = 120_000;
 
+/** An item's name from its key alone: `#7` for an issue's item, `c2` for any other. */
+const keyName = (key: string): string => (/^\d+$/.test(key) ? `#${key}` : key);
+
 /** A handed-back message as the main agent reads it: who handed it back and why, then who wrote what, where. */
 const handbackReport = (item: WorkItem, handback: Handback): string =>
   [
@@ -1176,7 +1182,9 @@ const handbackReport = (item: WorkItem, handback: Handback): string =>
     truncate(handback.job.request.trim(), HANDBACK_MAX_CHARS),
     ...(handback.reached === undefined || handback.reached.length === 0
       ? []
-      : [`It also reached ${handback.reached.join(", ")}, whose workers decide it themselves.`]),
+      : [
+          `It also reached ${handback.reached.map(keyName).join(", ")}, whose workers decide it themselves.`,
+        ]),
   ].join("\n");
 
 /** How a worker leaves ordinary discussion unanswered, as DeepSeek's workers do. */
@@ -1807,7 +1815,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 (message) => ("key" in message ? message.key : jobKey(message)) === jobKey(job),
               ),
           )
-          .map(([, candidate]) => itemName(candidate));
+          .map(([other]) => other);
         const handbacks = state.handbacks ?? [];
         const handback: Handback = {
           id: `h${Number(handbacks.at(-1)?.id.slice(1) ?? 0) + 1}`,
@@ -3657,13 +3665,9 @@ const onThread = (item: WorkItem, channel: string, threadTs: string): boolean =>
 function attachThread(item: WorkItem, channel: string, threadTs: string): void {
   if (onThread(item, channel, threadTs)) return;
   if (item.slackThread === undefined) item.slackThread = { channel, threadTs };
-  else
-    item.slackThreads = [...(item.slackThreads ?? []), { channel, threadTs }].slice(
-      -MAX_SLACK_THREADS,
-    );
+  // Never cut: these are the item's Slack subscriptions, and only its worker or the main agent drops one.
+  else item.slackThreads = [...(item.slackThreads ?? []), { channel, threadTs }];
 }
-
-const MAX_SLACK_THREADS = 20;
 
 /**
  * Whether a work item owns this Slack thread, so a plain message in it is a request: an open item, or an ended one it
@@ -3723,6 +3727,13 @@ export async function dispatchSlack(
     const state = await tx.doc(WorkItems);
     if (input.keys.some((key) => state.slackSeen?.includes(key) === true)) return "duplicate";
     const thread = { kind: "slack", channel: input.channel, threadTs: input.threadTs } as const;
+    // A mention is a positive decision: an item the main agent unsubscribed from its own thread follows it again.
+    if (input.mayStart) {
+      for (const candidate of Object.values(state.items)) {
+        const dropped = (candidate.unsubscribed ?? []).some((gone) => sameThread(gone, thread));
+        if (dropped && candidate.stopped !== true) join(candidate, thread);
+      }
+    }
     // Every item subscribed to the thread gets the message, and its worker decides it: an ended one resumes.
     const owners = subscribers(state, thread).filter((candidate) => candidate.stopped !== true);
     if (owners.length === 0 && !input.mayStart) return "no work item";
@@ -3891,9 +3902,16 @@ const ITEM_ID = str({
 });
 
 /** A handed-back message by its id, as the main agent names it. */
-const handbackOf = (state: WorkItemsState, id: string): Handback => {
+/**
+ * A handed-back message by its id, as the main agent names it. One undecided past its deadline expires here, in the
+ * same transaction that would route it, whether or not its expiry task has run yet.
+ */
+const handbackOf = (state: WorkItemsState, id: string, now: number): Handback => {
   const found = state.handbacks?.find((handback) => handback.id === id.trim());
   if (found === undefined) throw new Error(`no handed-back message ${id}`);
+  if (found.decided === undefined && found.expires !== undefined && now >= found.expires) {
+    found.decided = { kind: "expired" };
+  }
   return found;
 };
 
@@ -3920,9 +3938,16 @@ const decidedWords = (state: WorkItemsState, handback: Handback): string => {
 const handedBack = (handback: Handback, item: WorkItem): boolean =>
   handback.handedBy?.includes(item.conversationId) ?? itemKey(item) === handback.from;
 
-/** Why a handed-back message is not given back to an item whose worker handed it back. */
-const backWords = (item: WorkItem, handback: Handback): string =>
-  `Refused: ${itemName(item)} handed this message (${handback.id}) back as beyond its work, so it never goes back there. Start it as new work, pass it to another work item, or ignore it.`;
+/**
+ * Why a handed-back message cannot go to an existing item, for both routing tools: its worker handed the message back
+ * along the way, or the message reached it already and its worker decides it. `undefined` when it may go there.
+ */
+const refusal = (handback: Handback, item: WorkItem): string | undefined =>
+  handedBack(handback, item)
+    ? `Refused: ${itemName(item)} handed this message (${handback.id}) back as beyond its work, so it never goes back there. Start it as new work, pass it to another work item, or ignore it.`
+    : handback.reached?.includes(itemKey(item)) === true
+      ? `Refused: ${handback.id} reached ${itemName(item)} already, whose worker decides it. Start it as new work, pass it to another work item, or ignore it.`
+      : undefined;
 
 /** An undecided handed-back message as work_items lists it. */
 const describeHandback = (state: WorkItemsState, handback: Handback): string =>
@@ -4160,18 +4185,17 @@ export function createRepositoryExtension(options: {
         await api.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           if (handback !== undefined) {
-            const returned = handbackOf(state, handback);
+            const returned = handbackOf(state, handback, api.now());
             if (returned.decided !== undefined) return decidedWords(state, returned);
             const key = issue === undefined ? undefined : String(issue);
-            // Never back to the item that handed it back, unless a person stopped that one and new work replaces it.
+            // Never to an item that handed it back or that it reached already, unless a person stopped that one and new
+            // work replaces it.
             const existing = key === undefined ? undefined : state.items[key];
-            if (
-              existing !== undefined &&
-              existing.stopped !== true &&
-              handedBack(returned, existing)
-            ) {
-              return backWords(existing, returned);
-            }
+            const refused =
+              existing === undefined || existing.stopped === true
+                ? undefined
+                : refusal(returned, existing);
+            if (refused !== undefined) return refused;
             const job: Job = { ...returned.job };
             let spec: Parameters<typeof openItem>[5];
             if (key === undefined) {
@@ -4313,13 +4337,11 @@ export function createRepositoryExtension(options: {
           const item = state.items[keyFrom(id)];
           if (item === undefined) throw new Error(`no work item ${id}`);
           if (handback !== undefined) {
-            const returned = handbackOf(state, handback);
+            const returned = handbackOf(state, handback, api.now());
             if (returned.decided !== undefined) return decidedWords(state, returned);
             // The one rule the harness keeps itself: a message never goes back to the item that handed it back.
-            if (handedBack(returned, item)) return backWords(item, returned);
-            if (returned.reached?.includes(itemName(item)) === true) {
-              return `Refused: ${returned.id} reached ${itemName(item)} already, whose worker decides it. Start it as new work, pass it to another work item, or ignore it.`;
-            }
+            const refused = refusal(returned, item);
+            if (refused !== undefined) return refused;
             if (item.status === "closed" && item.stopped === true) {
               return `${itemName(item)} was stopped by a person and takes nothing: start ${returned.id} as new work, or ignore it.`;
             }
@@ -4371,7 +4393,7 @@ export function createRepositoryExtension(options: {
       return text(
         await api.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
-          const returned = handbackOf(state, handback);
+          const returned = handbackOf(state, handback, api.now());
           if (returned.decided?.kind === "ignored") return `Ignored ${returned.id}.`;
           if (returned.decided !== undefined) return decidedWords(state, returned);
           returned.decided = { kind: "ignored", reason: clipWords(reason) };
