@@ -375,6 +375,7 @@ export type WorkItem = {
     conversationId: ConversationId;
     byTask?: string;
     stopping?: TaskId[];
+    cleanup?: TaskId;
   };
   /**
    * Every pull request this item opened. With its issue and its Slack threads they are the threads it subscribes to,
@@ -4247,8 +4248,27 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   async function promote(tx: Tx, state: WorkItemState, config?: Promotion): Promise<void> {
     // A document an earlier version kept the limit in loses that copy: nothing reads it, and the file decides.
     if (state.maxConcurrent !== undefined) delete state.maxConcurrent;
-    if (config === undefined || config.dryRun) return;
     const items = Object.values(state.items);
+    // Cleanup is durable and precedes new work even when the repository configuration is temporarily unavailable.
+    for (const item of items) {
+      if (
+        item.status === "closed" ||
+        item.correctedFrom?.stopping === undefined ||
+        item.correctedFrom.cleanup !== undefined
+      )
+        continue;
+      item.correctedFrom.cleanup = await tx.createTask(
+        Correction,
+        {
+          conversationId: item.conversationId,
+          kind: "correct",
+          item: { key: itemKey(item), title: item.title },
+          replaced: item.correctedFrom.conversationId,
+        },
+        { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
+      );
+    }
+    if (config === undefined || config.dryRun) return;
     // New input revokes an existing GitHub auto-merge request before a running delivery may proceed.
     for (const item of items)
       if (item.pending.some((job) => job.delivery !== true)) await withdraw(item);
@@ -4271,9 +4291,51 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     }
   }
 
+  const Correction = defineTask<ForkResult, { phase: "finish"; attempts: number }, null>({
+    name: "app.work-item-correction",
+    version: 1,
+    initial: () => ({ phase: "finish", attempts: 0 }),
+    abort: (_task, runtime, context) =>
+      runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+    phases: {
+      finish: async (task, runtime, context) => {
+        try {
+          await finishCorrection(
+            {
+              commit: async <T>(change: (tx: Tx) => T | Promise<T>, ctx: Context): Promise<T> => {
+                let value!: T;
+                await runtime.commit(async (tx) => {
+                  value = await change(tx);
+                }, ctx);
+                return value;
+              },
+              conversation: runtime.conversation.bind(runtime),
+              waitForTask: runtime.waitForTask.bind(runtime),
+            },
+            promote,
+            currentConfig,
+            task.input,
+            need().github,
+            context,
+          );
+          return runtime.commit(() => done, context);
+        } catch (error) {
+          if (runtime.signal.aborted) throw error;
+          runtime.report(error instanceof Error ? error : new Error(String(error)));
+          const attempts = task.state.checkpoint.attempts + 1;
+          return runtime.sleepUntil(
+            runtime.now() + Math.min(ACK_RETRY_MS * attempts, ACK_RETRY_MAX_MS),
+            { phase: "finish", attempts },
+            context,
+          );
+        }
+      },
+    },
+  });
+
   const extension = defineExtension({
     name: "work-items",
-    tasks: [WorkItemRun, Triage, AckDelivery, QuestionDelivery, HandbackExpiry],
+    tasks: [WorkItemRun, Triage, AckDelivery, QuestionDelivery, HandbackExpiry, Correction],
     tools: [ackTool, askTool, handbackTool, unrelatedTool, holdTool],
     // The worker's guard: the denylist subagents have, and, only in a turn that credits a reviewer, that credit's one
     // push to the item's own branch, leased against the exact remote head the turn was given.
@@ -4584,6 +4646,7 @@ export type ForkResult = {
   readonly item?: { readonly key: string; readonly title: string };
   /** The conversation a correction replaced, whose tail stays readable by its id. */
   readonly replaced?: ConversationId;
+  readonly cleanup?: TaskId;
 };
 
 /**
@@ -4665,11 +4728,13 @@ export async function forkWorkItemInTx(
         ...(input.grant === undefined ? {} : { grant: input.grant }),
       });
     }
+    await promote(tx, state, config);
     return {
       conversationId: fork.id,
       kind,
       item: { key: itemKey(parent), title: parent.title },
       replaced,
+      cleanup: parent.correctedFrom.cleanup,
     };
   }
   const number = (state.chatSequence ?? 0) + 1;
@@ -4740,6 +4805,15 @@ async function finishCorrection(
 ): Promise<void> {
   if (result.replaced === undefined || result.item === undefined) return;
   const key = result.item.key;
+  const eligible = await api.commit(async (tx) => {
+    const item = (await tx.doc(WorkItems)).items[key];
+    return (
+      item?.conversationId === result.conversationId &&
+      item.status !== "closed" &&
+      item.correctedFrom?.stopping !== undefined
+    );
+  }, context);
+  if (!eligible) return;
   const prior = await api.commit(async (tx) => {
     const item = (await tx.doc(WorkItems)).items[key];
     return item === undefined ? undefined : pullNumberOf(item);
@@ -4758,6 +4832,7 @@ async function finishCorrection(
     const item = state.items[key];
     if (
       item?.conversationId !== result.conversationId ||
+      item.status === "closed" ||
       item.correctedFrom?.stopping === undefined
     )
       return;
@@ -4788,14 +4863,7 @@ export async function forkWorkItem(
     const state = await tx.doc(WorkItems);
     return forkWorkItemInTx(tx, state, deps, workItems.promote, input, config);
   }, context);
-  await finishCorrection(
-    harness,
-    workItems.promote,
-    workItems.currentConfig,
-    result,
-    deps.github,
-    context,
-  );
+  if (result.cleanup !== undefined) await harness.waitForTask(result.cleanup, context);
   return result;
 }
 
@@ -6336,7 +6404,10 @@ export function createRepositoryExtension(options: {
             kind: known.correctedFrom?.byTask === byTask ? "correct" : "new",
             item: { key: itemKey(known), title: known.title },
             ...(known.correctedFrom?.byTask === byTask
-              ? { replaced: known.correctedFrom.conversationId }
+              ? {
+                  replaced: known.correctedFrom.conversationId,
+                  cleanup: known.correctedFrom.cleanup,
+                }
               : {}),
           };
         const entryId = entry ?? (await tx.latestEntryId(parent.conversationId));
@@ -6361,14 +6432,7 @@ export function createRepositoryExtension(options: {
         );
       }, context);
       if (typeof result === "string") return text(result);
-      await finishCorrection(
-        api,
-        options.promote,
-        options.currentConfig,
-        result,
-        deps.github,
-        context,
-      );
+      if (result.cleanup !== undefined) await api.waitForTask(result.cleanup, context);
       return text(
         result.kind === "new"
           ? `Started ${result.item?.key} "${result.item?.title}" from ${id}.`

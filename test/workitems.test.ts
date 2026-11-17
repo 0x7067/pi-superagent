@@ -7796,6 +7796,69 @@ describe("forking a work item's message", () => {
     },
   );
 
+  it("retries correction cleanup after GitHub recovers without another request", async () => {
+    const w = world();
+    let now = 1700000000000;
+    const { harness, dispatch, fork } = await open(fixer, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const before = (await item(harness))!;
+      const entry = await latest(harness, before.conversationId);
+      const original = w.github.markDraft.bind(w.github);
+      let calls = 0;
+      const failed = Promise.withResolvers<void>();
+      w.github.markDraft = async (number) => {
+        if (++calls === 1) {
+          failed.resolve();
+          throw new Error("GitHub unavailable");
+        }
+        return original(number);
+      };
+      const correction = fork(before.conversationId, entry, undefined, "kim", "correct");
+      await failed.promise;
+      await drain(harness);
+      expect((await item(harness))!.correctedFrom?.stopping).toBeDefined();
+      now += 60000;
+      harness.resume();
+      await correction;
+      expect(calls).toBe(2);
+      expect((await item(harness))!.correctedFrom?.stopping).toBeUndefined();
+      expect((await item(harness))!.status).toBe("queued");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("preserves a later close while correction cleanup waits on GitHub", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const before = (await item(harness))!;
+      const entry = await latest(harness, before.conversationId);
+      const original = w.github.markDraft.bind(w.github);
+      w.github.markDraft = async (number) => {
+        entered.resolve();
+        await release.promise;
+        return original(number);
+      };
+      const correction = fork(before.conversationId, entry, undefined, "kim", "correct");
+      await entered.promise;
+      await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
+      release.resolve();
+      await correction;
+      expect((await item(harness))!.status).toBe("closed");
+      expect((await item(harness))!.pending).toEqual([]);
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
   it("reopens a closed correction with a fresh prepared sandbox and deduplicates later chat retries", async () => {
     const w = world();
     const { harness, dispatch, fork, chatPrompt } = await open(fixer, w);
