@@ -217,15 +217,18 @@ describe("sandbox execution environment", () => {
         const entered = Promise.withResolvers<void>();
         const port = sandboxes.provider("box");
         const runs = port.runs!;
-        port.runs = {
-          ...runs,
-          [phase]: async () => {
-            entered.resolve();
-            return pending.promise;
+        const keyedPort = {
+          ...port,
+          runs: {
+            ...runs,
+            [phase]: async () => {
+              entered.resolve();
+              return pending.promise;
+            },
           },
         };
         const abort = new AbortController();
-        const result = new SandboxExecutionEnv(port)
+        const result = new SandboxExecutionEnv(keyedPort)
           .forCall("cancel")
           .exec("sleep 120", undefined, { ...context, abortSignal: abort.signal });
         await entered.promise;
