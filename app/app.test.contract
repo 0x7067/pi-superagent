@@ -1015,10 +1015,12 @@ test "an item the harness left to a person without a question pins the wait and 
   clock +1
   clock +1
   clock until state live.active == 9 within 15000
-  expect text "decision-title" == "Look at \"Log rotation\""
-  expect text "decision-sub" == "⚠️ No check ran on pull request #43, so I did not merge it and it waits for you."
-  tap "decision-go"
-  expect tree has "composer"
+  expect text "decision-title" == "\"⚠️ No check ran on pull request #43, so I did not merge it and it waits for you.\""
+  expect text "decision-sub" == "Log rotation · Issue #19"
+  expect tree has "decision-answer"
+  expect disabled "decision-go"
+  type "decision-answer" "Access is available now."
+  expect enabled "decision-go"
 
 test "a conversation nothing waits on pins no decision"
   at "/chat/2"
