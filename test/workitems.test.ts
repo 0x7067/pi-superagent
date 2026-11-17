@@ -524,7 +524,7 @@ async function open(
     const rules = await agent.workItems.currentConfig();
     await harness.commit((tx) => agent.workItems.restartStalledRuns(tx, rules), context);
   };
-  /** A fork of a message of a work item's conversation, as the session's `work_item.fork` command makes it. */
+  /** A fork of a message of a work item's conversation, as `work_item_fork` makes it. */
   const fork = (
     parentConversationId: number,
     entryId: number,
