@@ -1607,6 +1607,10 @@ describe("GitHub work items", () => {
       expect(brief).toContain("Push early");
       expect(brief).toContain("a draft from the first push is expected, not a failure");
       expect(brief).toContain("gh pr checks");
+      expect(brief).toContain("finish your first turn after pushing");
+      expect(brief).toContain(
+        "when CI is absent or filters out a required suite, run that suite locally and record the result",
+      );
       // The three automatic rounds still bound the loop, so a worker cannot spin.
       expect(brief).toContain("three automatic rounds bound that loop");
       // Locally only the cheap checks, and what CI cannot do: an app change keeps its test and its pair.

@@ -40,6 +40,9 @@ deploy checks itself and rolls back when its version does not answer.
   again rather than re-running the suites here. A work item marks its pull request ready for review only when the
   checks of its head commit are green: a worker's long local run proves nothing the pull request does not show
   on its own.
+- On the first turn, finish after pushing so the harness can open the pull request; inspect its checks in later turns.
+  Skip a local suite only when the repository's CI definition covers it for this change. If CI is absent or filters
+  out a required suite, run it locally and record the result; missing checks prove nothing.
 - Locally, run only the cheap checks that catch a mistake before it costs a CI round: `pnpm format:check`, `pnpm lint`,
   the type check (`pnpm exec tsc -p tsconfig.json && pnpm exec tsc -p tsconfig.client.json`) and
   `pnpm test --changed <base>` for the Vitest files your change reaches. Leave `pnpm test` over the whole suite, and

@@ -18,6 +18,9 @@ itself and rolls back when its version does not answer.
   Read the result in the pull request's checks with `gh pr checks`, and fix a red check, or a rebase that resolved a
   conflict, by pushing again rather than redoing the suites here. The work item marks the pull request ready for
   review only when the checks of its head commit are green.
+- On the first turn, finish after pushing so the harness can open the pull request; inspect its checks in later turns.
+  Skip a local suite only when the repository's CI definition covers it for this change. If CI is absent or filters
+  out a required suite, run it locally and record the result; missing checks prove nothing.
 - Locally, run only the cheap checks that catch a mistake before it costs a CI round: `pnpm format:check`, `pnpm lint`,
   the type check (`pnpm exec tsc -p tsconfig.json && pnpm exec tsc -p tsconfig.client.json`) and
   `pnpm test --changed <base>` for the Vitest files your change reaches. Leave `pnpm test` over the whole suite, and

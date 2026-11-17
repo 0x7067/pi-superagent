@@ -116,7 +116,10 @@ first push is expected, not a failure, and the checks of its head commit are the
 runs only the cheap checks that catch a mistake before it costs a CI round — the formatter, the linter, the
 type-checker and the tests covering the files it touched where those are quick — and what CI cannot do. A red check
 returns to it as feedback, and it fixes and pushes again; the three automatic rounds bound that loop, so a worker
-cannot spin.
+cannot spin. The worker finishes its first turn after pushing so the harness can open the pull request; it reads
+those checks in later turns. It skips a local suite only after confirming the repository's CI definition covers it
+for this change. When CI is absent or filters out a required suite, the worker runs it locally and records its result;
+missing checks prove nothing.
 
 Nothing is proven by a run nobody saw: an item becomes ready for review only when the checks of its head commit are
 green, and a worker that says `VERIFIED` of a suite it did not run has proven nothing. It reads the repository's
