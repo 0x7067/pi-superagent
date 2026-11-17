@@ -685,6 +685,7 @@ const messagesOf = (
   const rows = transcriptRows(active?.entries ?? [], active?.tools ?? [], active?.live != null, {
     now: 0,
     formatTimes: false,
+    gaps,
   });
   const messages: Result<"follow">["entries"] = [];
   let next = 0;
