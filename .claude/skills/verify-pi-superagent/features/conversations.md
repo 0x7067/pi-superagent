@@ -12,7 +12,7 @@ Only a version before #64 makes them. Run 434fa7e, the last one, in a worktree o
 
 ```sh
 git worktree add --detach ../old 434fa7e && cp -a .dev.vars ../old/ && (cd ../old && pnpm install)
-(cd ../old && DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev --port 5190 --strictPort)
+(cd ../old && PORTLESS=0 DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev --port 5190 --strictPort)
 AGENT_URL=http://localhost:5190 node scripts/conversations-check.mjs seed quokkaplum walrusfig   # another terminal
 ```
 
@@ -22,7 +22,7 @@ replaces the checkout's own local session), and run the doctor:
 
 ```sh
 rm -rf .wrangler/state && mkdir -p .wrangler && cp -a ../old/.wrangler/state .wrangler/state
-DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev --port 5191 --strictPort   # AGENT_URL=http://localhost:5191
+PORTLESS=0 DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev --port 5191 --strictPort   # AGENT_URL=http://localhost:5191
 ```
 
 ## Listed, opened, prompted, made
