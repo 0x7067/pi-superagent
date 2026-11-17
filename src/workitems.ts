@@ -4808,9 +4808,7 @@ async function finishCorrection(
   const eligible = await api.commit(async (tx) => {
     const item = (await tx.doc(WorkItems)).items[key];
     return (
-      item?.conversationId === result.conversationId &&
-      item.status !== "closed" &&
-      item.correctedFrom?.stopping !== undefined
+      item?.conversationId === result.conversationId && item.correctedFrom?.stopping !== undefined
     );
   }, context);
   if (!eligible) return;
@@ -4832,11 +4830,12 @@ async function finishCorrection(
     const item = state.items[key];
     if (
       item?.conversationId !== result.conversationId ||
-      item.status === "closed" ||
       item.correctedFrom?.stopping === undefined
     )
       return;
     delete item.correctedFrom.stopping;
+    delete item.correctedFrom.cleanup;
+    if (item.status === "closed") return;
     delete item.prReady;
     delete item.active;
     delete item.interrupted;

@@ -7853,6 +7853,11 @@ describe("forking a work item's message", () => {
       await correction;
       expect((await item(harness))!.status).toBe("closed");
       expect((await item(harness))!.pending).toEqual([]);
+      expect((await item(harness))!.correctedFrom?.stopping).toBeUndefined();
+      await dispatch(trigger({ commentId: 101, body: "Fix the typo again." }));
+      await settle(harness);
+      expect((await item(harness))!.status).toBe("done");
+      expect((await item(harness))!.prepared).toBe(true);
     } finally {
       release.resolve();
       await harness.close(context);
