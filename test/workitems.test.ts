@@ -196,13 +196,21 @@ class FakeGitHub implements GitHubPort {
     this.bodyUpdates.push(found.body);
   };
   /** Review threads by the id of a review comment they hold. */
-  readonly threads = new Map<number, { id: string; resolved: boolean; bodies: string[] }>();
+  readonly threads = new Map<
+    number,
+    { id: string; root: number; resolved: boolean; bodies: string[] }
+  >();
   reviewThread = async (_pull: number, commentId: number) => {
     const thread = this.threads.get(commentId);
     return thread === undefined ? null : { ...thread, bodies: [...thread.bodies] };
   };
   replyToReviewComment = async (_pull: number, commentId: number, body: string) => {
-    this.threads.get(commentId)?.bodies.push(body);
+    const thread = this.threads.get(commentId);
+    // As GitHub does: a reply goes to the thread's first comment, never to a reply.
+    if (thread === undefined || thread.root !== commentId) {
+      throw new Error("422 replies to replies are not supported");
+    }
+    thread.bodies.push(body);
   };
   resolveReviewThread = async (threadId: string) => {
     for (const thread of this.threads.values()) if (thread.id === threadId) thread.resolved = true;
@@ -1300,9 +1308,15 @@ describe("GitHub work items", () => {
       }
       return fixer({ role, text });
     }, w);
-    w.github.threads.set(501, { id: "T501", resolved: false, bodies: ["Rename the helper."] });
+    w.github.threads.set(501, {
+      id: "T501",
+      root: 501,
+      resolved: false,
+      bodies: ["Rename the helper."],
+    });
     w.github.threads.set(502, {
       id: "T502",
+      root: 502,
       resolved: false,
       bodies: ["Rename it.", `${AUTOMATED_NOTICE}\n\nThe name matches its callers.`],
     });
@@ -1324,6 +1338,7 @@ describe("GitHub work items", () => {
       // The harness answers in the thread and resolves it once the pull request is proven.
       expect(w.github.threads.get(501)).toEqual({
         id: "T501",
+        root: 501,
         resolved: true,
         bodies: ["Rename the helper.", `${AUTOMATED_NOTICE}\n\nthe name matches its callers.`],
       });
@@ -1333,6 +1348,19 @@ describe("GitHub work items", () => {
       expect((await item(harness))!.settledThreads).toBeUndefined();
       expect(w.github.comments.get(1)).toBeUndefined();
       expect(w.github.visible(7)).toHaveLength(1);
+
+      // A bot's reply inside a person's thread is answered through the thread's first comment.
+      const shared = { id: "T700", root: 700, resolved: false, bodies: ["Why?", "Rename it."] };
+      w.github.threads.set(700, shared);
+      w.github.threads.set(701, shared);
+      expect(await feedback(botComment(701))).toBe("continued");
+      await settle(harness);
+      expect(shared).toEqual({
+        id: "T700",
+        root: 700,
+        resolved: true,
+        bodies: ["Why?", "Rename it.", `${AUTOMATED_NOTICE}\n\nthe name matches its callers.`],
+      });
 
       // A thread the agent already explained itself in gets no second reply.
       expect(await feedback(botComment(502))).toBe("continued");
@@ -1358,7 +1386,12 @@ describe("GitHub work items", () => {
           : "Fixed the typo in README.md.\nVERIFIED",
       );
     }, w);
-    w.github.threads.set(503, { id: "T503", resolved: false, bodies: ["Rename the helper."] });
+    w.github.threads.set(503, {
+      id: "T503",
+      root: 503,
+      resolved: false,
+      bodies: ["Rename the helper."],
+    });
     try {
       await dispatch(trigger());
       await settle(harness);
@@ -1367,6 +1400,7 @@ describe("GitHub work items", () => {
       expect(w.git.pushed.map((push) => push.head)).toEqual(["commit1", "commit2"]);
       expect(w.github.threads.get(503)).toEqual({
         id: "T503",
+        root: 503,
         resolved: true,
         bodies: ["Rename the helper."],
       });
@@ -1387,7 +1421,7 @@ describe("GitHub work items", () => {
       if (role === "user") return call("bash", { command: "cd repo && git commit -am 'ui'" });
       return say("Moved the button.\nUNVERIFIED: no Before capture");
     }, w);
-    w.github.threads.set(601, { id: "T601", resolved: false, bodies: ["Rename it."] });
+    w.github.threads.set(601, { id: "T601", root: 601, resolved: false, bodies: ["Rename it."] });
     try {
       await dispatch(trigger(), config("merge: auto\n"));
       await settle(harness);

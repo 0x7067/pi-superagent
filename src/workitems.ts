@@ -878,9 +878,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const thread = await need().github.reviewThread(job.replyOn, id);
         if (thread === null) return [];
         if (!thread.bodies.some((body) => body.startsWith(AUTOMATED_NOTICE))) {
+          // The bot's comment may itself be a reply, and GitHub takes replies only to the thread's first comment.
           await need().github.replyToReviewComment(
             job.replyOn,
-            id,
+            thread.root,
             `${AUTOMATED_NOTICE}\n\n${disposition.reason}`,
           );
         }

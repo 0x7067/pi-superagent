@@ -42,8 +42,8 @@ export interface GitHubPort {
   editPullRequestBody(number: number, edit: (body: string) => string): Promise<void>;
   /** The review thread that holds a review comment; `null` when no thread of the pull request holds it. */
   reviewThread(pull: number, commentId: number): Promise<ReviewThread | null>;
-  /** Replies in the thread of a review comment. */
-  replyToReviewComment(pull: number, commentId: number, body: string): Promise<void>;
+  /** Replies in a review thread through its root comment; GitHub refuses a reply to a reply. */
+  replyToReviewComment(pull: number, rootCommentId: number, body: string): Promise<void>;
   /** Resolves a review thread by its node id; a resolved thread stays as it is. */
   resolveReviewThread(threadId: string): Promise<void>;
 }
@@ -51,6 +51,8 @@ export interface GitHubPort {
 /** A pull request's review thread: what resolving it takes, and what is already written in it. */
 export type ReviewThread = {
   readonly id: string;
+  /** The id of its first comment: GitHub takes replies only to that one, not to a reply. */
+  readonly root: number;
   readonly resolved: boolean;
   /** The bodies of its comments, oldest first. */
   readonly bodies: readonly string[];
@@ -388,6 +390,7 @@ export function githubClient(options: {
         if (thread !== undefined) {
           return {
             id: thread.id,
+            root: thread.comments.nodes[0]?.databaseId ?? commentId,
             resolved: thread.isResolved,
             bodies: thread.comments.nodes.map((comment) => comment.body),
           };

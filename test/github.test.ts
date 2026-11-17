@@ -277,8 +277,9 @@ describe("review threads and pull request descriptions", () => {
         );
       },
     });
-    expect(await client.reviewThread(12, 6)).toEqual({
+    expect(await client.reviewThread(12, 7)).toEqual({
       id: "T2",
+      root: 6,
       resolved: false,
       bodies: ["Typo.", "b"],
     });
