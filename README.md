@@ -142,8 +142,11 @@ thread of a message the main agent passed to it (see Handing back). The item sub
 the subscription stays until its worker, having read the thread, finds it is not about the work and detaches it
 with `work_item_unrelated` and a one-sentence reason (DeepSeek's `orchestrator_thread_unrelated`). Later messages
 there no longer reach the item, and the message the worker was on gets no acknowledgement and no reply. An item's
-own threads (its issue, its pull requests, the Slack thread of its request) cannot be detached. Where an item's own
-thread is also joined by another, a person's message there goes to its own item first.
+own threads (its issue, its pull requests, the Slack thread of its request) cannot be detached. A message on a
+thread several items follow reaches every one of them, as in DeepSeek: each worker decides it, an ended item
+resumes for it, and each answers it under its own key. The main agent can drop every item's subscription to a
+thread with `work_item_unsubscribe` (DeepSeek's `orchestrator_thread_unsubscribe`); a later mention there, or
+starting or passing on work from it, subscribes the item again.
 
 ### Handing back
 
@@ -155,9 +158,13 @@ stay the item's. The turn then posts nothing, and the item goes back to where it
 The main agent receives the message with its id (`h1`, `h2`, …), the reason, who wrote it and where, and decides
 it as DeepSeek's router does. It can start it as new work (`work_item_start` with `handback`), pass it to another
 item, open or ended (`work_item_message` with `handback`; an ended item resumes unless a person stopped it), or
-ignore it with a reason (`work_item_ignore`). The harness refuses to give it back to the item that handed it back.
-Passing it on subscribes the receiving item to the message's thread. Its worker acknowledges and answers it where
-the person wrote. `work_items` lists the handed-back messages still undecided.
+ignore it with a reason (`work_item_ignore`). The harness refuses to give it back to any item that handed it back
+along the way, and to an item the message already reached on its thread, whose worker decides it itself. Passing
+it on subscribes the receiving item to the message's thread; a new item records where the message was written as
+where its request was made, so its questions go there. Its worker acknowledges and answers it where the person
+wrote. `work_items` lists the handed-back messages still undecided. One left undecided for 120 seconds expires and
+can no longer be routed, as DeepSeek's undecided candidates expire after its assessment timeout
+(`eval.timeoutSeconds`, 120 by default).
 
 ### A failed run after its own merge
 
@@ -198,14 +205,23 @@ Transient model failures are retried by the harness (three times, growing backof
 
 ## Run it locally
 
-You need Node.js 22.19 or newer, pnpm 11 and Bun 1.4.
+You need Node.js 24 or newer (portless needs it), pnpm 11 and Bun 1.4.
 
 ```sh
 pnpm install
-cp .dev.vars.example .dev.vars                    # fill in the secrets
-AGENT_URL=http://localhost:5173 pnpm app:build    # the web app, built for the address the Worker answers on
-pnpm dev
+cp .dev.vars.example .dev.vars                                     # fill in the secrets
+pnpm dev                                                           # prints the Worker's address
+AGENT_URL=$(pnpm exec portless get pi-superagent) pnpm app:build   # the web app, built for that address
 ```
+
+`pnpm dev` runs through [portless](https://portless.sh), so the Worker keeps one address across restarts:
+`http://pi-superagent.localhost:1355`, or `http://<branch>.pi-superagent.localhost:1355` in a linked git worktree,
+so each worktree has its own. The first run starts portless's proxy on port 1355, with no sudo; `PORTLESS_PORT`
+and `PORTLESS_HTTPS` choose another (`PORTLESS_PORT=443 PORTLESS_HTTPS=1` serves `https://…localhost` and asks for
+sudo once). Browsers and curl resolve `*.localhost` names; Node on Linux does not, so before running the scripts
+against that address, run `pnpm exec portless hosts sync` once (it writes `/etc/hosts`, with sudo), or give them
+the `Local:` address Vite prints. `PORTLESS=0 pnpm dev --port <n>` runs the Worker directly on a port of your
+choosing.
 
 `pnpm dev` runs the agent Worker in workerd with the `verify` environment of `wrangler.jsonc`: no Cloudflare
 Access, the test repository `0x7067/pi-superagent-local`, and Nimbus in the same Worker. Nimbus reads the
@@ -339,8 +355,8 @@ stored and are not listed. The session holds the main conversation and one conve
 its transcript, and an Activity tab; subagents, triage and history search run in conversations their tasks own,
 reached from Activity. Nothing makes another conversation a person talks in. Chats an earlier version let a person
 start or fork are deleted, with what they own, when the session starts
-([`src/conversation-delete.ts`](src/conversation-delete.ts)); one with unfinished work, or that a conversation the
-session holds was forked from, stays and is not listed, opened, prompted or searched.
+([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks included; one that a conversation
+the session holds was forked from stays and is not listed, opened, prompted or searched.
 
 The first prompt in its chat titles it: a task of its own asks the session's model for at most six words about the
 work (`app.name-session`), and the title is kept in the session index and listed by `/api/sessions`; the answer to
