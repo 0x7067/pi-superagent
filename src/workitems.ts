@@ -2677,7 +2677,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    */
   async function promote(tx: Tx, state: WorkItemState, config?: Promotion): Promise<void> {
     // A document an earlier version kept the limit in loses that copy: nothing reads it, and the file decides.
-    delete state.maxConcurrent;
+    if (state.maxConcurrent !== undefined) delete state.maxConcurrent;
     if (config === undefined || config.dryRun) return;
     const items = Object.values(state.items);
     let running = items.filter((item) => item.status === "running").length;
