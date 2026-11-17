@@ -1086,6 +1086,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }
             if (pull.state === "draft") await github.markReady(number);
             if (item.merge !== "auto") return ready(true);
+            // The rule is green checks and the worker's verdict: a pull request no check ran on has only the verdict.
+            if (pull.checks.length === 0) {
+              return answer(
+                "needs-human",
+                `⚠️ No check ran on the PR, so I did not merge it and it waits for you: ${item.prUrl}`,
+                true,
+              );
+            }
             // The team's rule lets the agent merge what it proved: green checks and the worker's own verdict.
             let mergedSha: string;
             try {
