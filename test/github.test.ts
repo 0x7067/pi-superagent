@@ -295,6 +295,31 @@ describe("review threads and pull request descriptions", () => {
     expect(calls[3]!.body).toMatchObject({ variables: { id: "T2" } });
   });
 
+  it("withdraws enabled auto-merge and leaves a repeated withdrawal unchanged", async () => {
+    let enabled = true;
+    const methods: string[] = [];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (_url, init) => {
+        const method = init?.method ?? "GET";
+        methods.push(method);
+        if (method === "POST") {
+          enabled = false;
+          return Response.json({ data: {} });
+        }
+        return Response.json({
+          node_id: "PR12",
+          auto_merge: enabled ? { enabled_by: "widget-bot" } : null,
+        });
+      },
+    });
+    await client.disableAutoMerge(12);
+    await client.disableAutoMerge(12);
+    expect(enabled).toBe(false);
+    expect(methods).toEqual(["GET", "POST", "GET"]);
+  });
+
   it("writes a pull request description only when the edit changes it", async () => {
     const methods: string[] = [];
     const client = githubClient({

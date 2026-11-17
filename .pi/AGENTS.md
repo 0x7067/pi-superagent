@@ -10,6 +10,8 @@ itself and rolls back when its version does not answer.
   the root [AGENTS.md](../AGENTS.md). The agent's prompts and behavior match DeepSeek's dsh-superagent-prototype. A
   change that departs from them needs the owner's approval and its reason in the pull request; when the request
   does not give that approval, ask for it.
+- Auto-merge may use the agent's existing GitHub account, an owner-approved departure from DeepSeek; no separate
+  merge token is required. Production stays on `merge: person` until the owner asks to change it.
 - Set up with `pnpm install`. Prove any change with `pnpm lint`, `pnpm test` and `pnpm check`; run `pnpm format`
   before a commit.
 - A change to the web app (`app/`, `src/client/`) is proven by `pnpm app:test`, which builds the app and runs its

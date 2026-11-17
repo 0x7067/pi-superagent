@@ -22,6 +22,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/client.ts";
+import { mergePolicy } from "./github/merge-policy.ts";
 import {
   queuedWords,
   TASK_KIND,
@@ -76,6 +77,8 @@ export type Job = {
   login?: string;
   /** Feedback nobody typed for the agent: a failing check or an automated reviewer. Counted in rounds. */
   auto?: boolean;
+  /** Apply delivery policy after the verified ready result has reached the person. */
+  delivery?: true;
   /** Written by a GitHub App or another automated account, though admitted like a person (an allow-listed bot). */
   bot?: true;
   /** Set with `auto` on an automated reviewer's feedback, which is assessed; a failing check is fixed. */
@@ -259,8 +262,10 @@ export type WorkItem = {
   sandboxId: string;
   /** Absent on items opened before sandboxes had kinds: those run on Nimbus. */
   sandbox?: SandboxKind;
-  /** The agent merges this item's proven pull request itself; written once, when the item opens. */
+  /** The worker may enable head-matched auto-merge under the delivery conditions. */
   merge?: "auto";
+  /** The account allowed to merge this item's work automatically. */
+  mergeAccount?: string;
   /** The commit on the base branch the agent's own merge of this item made. A workflow that fails on it comes back. */
   mergedSha?: string;
   /** On an item opened by a failed run: how many fixes in a row this is. Past `MAX_AUTO_ROUNDS` a person takes over. */
@@ -528,6 +533,10 @@ const holding = (item: WorkItem): boolean => item.held === true || (item.holds?.
  * before the worker gave up is recorded, not delivered.
  */
 function nextJob(item: WorkItem): Job | undefined {
+  if (item.pending[0]?.delivery === true) {
+    const person = item.pending.findIndex((pending) => pending.auto !== true);
+    if (person !== -1) return item.pending.splice(person, 1)[0];
+  }
   if ((item.holds?.length ?? 0) > 0) {
     const index = item.pending.findIndex((pending) => pending.auto !== true);
     return index === -1 ? undefined : item.pending.splice(index, 1)[0];
@@ -962,6 +971,7 @@ const creditPrompt = (item: WorkItem, crediting: Crediting): string => {
   const people = crediting.credits.map((credit) => credit.login).join(", ");
   return [
     `Credit ${people} for reviewing pull request #${pull}, before anything else: rewrite the branch so each of its commits carries one Co-authored-by trailer per person credited so far. In ./${REPO_DIR}:`,
+    mergePolicy(item.merge === "auto" && item.sandbox === "linux"),
     `1. Run \`git fetch origin +refs/heads/${item.baseBranch}:refs/remotes/origin/${item.baseBranch} +refs/heads/${branch}:refs/remotes/origin/${branch}\`, adding \`--unshallow\` after \`fetch\` when \`git rev-parse --is-shallow-repository\` prints true. \`git rev-parse origin/${branch}\` must print ${old}; if it does not, stop and end with \`BLOCKED: the branch moved before the credit rewrite\`. Your checkout may be behind it, as when a person pushed to the branch: with \`git status --porcelain\` printing nothing, run \`git merge --ff-only ${old}\`, and go on only when \`git rev-parse HEAD\` prints ${old}. When the worktree has changes, or HEAD has commits ${old} lacks, rewrite nothing: stop and end with \`BLOCKED: <why>\`. Then run \`base=$(git merge-base HEAD origin/${item.baseBranch})\`.`,
     `2. Run \`FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f --msg-filter 'git interpret-trailers --if-exists addIfDifferent ${trailerOptions(trailers)}' $base..HEAD\`, which changes only commit messages.`,
     `3. Run \`git push --force-with-lease=${branch}:${old} origin ${branch}\`, exactly so: it is the one forced push the guard lets through, and only in this turn. If the push is rejected, stop and end with \`BLOCKED: <the rejection>\`.`,
@@ -1225,6 +1235,7 @@ export const autoPrompt = (item: WorkItem, job: Job): string =>
     job.review === true ? reviewPrompt(item, job) : checksPrompt(item, job),
     ...(trailersLine(item) === "" ? [] : [trailersLine(item)]),
     TAKEOVER_RULE,
+    mergePolicy(item.merge === "auto" && item.sandbox === "linux"),
   ].join("\n");
 
 export function workerPrompt(item: WorkItem, job: Job): string {
@@ -1242,6 +1253,7 @@ export function workerPrompt(item: WorkItem, job: Job): string {
     "Rules:",
     `- The repository is cloned at ./${REPO_DIR} in your sandbox, on its own branch (${item.branch}). Work there.`,
     `- ${DATA_RULE}`,
+    `- ${mergePolicy(item.merge === "auto" && item.sandbox === "linux")}`,
     `- ${TAKEOVER_RULE}`,
     ...(ackTarget(item, job) === undefined ? [] : [`- ${ACK_RULE}`]),
     "- Carry an authorized small, local change through implementation, checks and self-review to a reviewable pull request. A few hundred lines inside one module is an example, not an allowance; adding optional fields, passing data through an existing chain and updating a few consumers can stay one focused change. File counts, failing tests and layout defects are not reasons to stop: fix and verify them. Choose reasonable defaults for routine steps instead of asking.",
@@ -1583,6 +1595,7 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     ...(trailersLine(item) === "" ? [] : [trailersLine(item)]),
     `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${NOTHING_RULE} ${HANDBACK_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} ${HOLD_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${PULL_REQUEST_RULE} ${CLOSING_RULE} ${GIVE_UP_RULE} ${DROPPED_RULE}`,
     TAKEOVER_RULE,
+    mergePolicy(item.merge === "auto" && item.sandbox === "linux"),
   ].join("\n");
 
 /** The most messages an item keeps as context for its worker's next prompt; the newest stay. */
@@ -1719,6 +1732,9 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   const need = (): WorkItemDeps => {
     if (deps === undefined) throw new Error("GitHub is not configured for this session");
     return deps;
+  };
+  const withdraw = async (item: WorkItem, number = pullNumberOf(item)): Promise<void> => {
+    if (item.merge === "auto" && number !== undefined) await need().github.disableAutoMerge(number);
   };
   const redact = (text: string): string =>
     deps === undefined || deps.git.token === "" ? text : text.replaceAll(deps.git.token, "***");
@@ -2538,6 +2554,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const { job } = task.state.checkpoint as Extract<RunState, { phase: "prepare" }>;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
+        try {
+          await withdraw(item);
+        } catch (error) {
+          return runtime.commit(
+            () => failed(job, "I could not withdraw auto-merge", error),
+            context,
+          );
+        }
         let baseSha = item.baseSha;
         let branch = item.branch;
         // A worker that already had turns is unprepared only when its item ended and resumes: its sandbox is new.
@@ -2640,6 +2664,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
             current.prepared = true;
+            if (current.merge === "auto") current.mergeAccount = need().git.username;
             // Setting the repository up took time that was not the worker's: its own turn starts now.
             if (current.active !== undefined) current.active.since = runtime.now();
             delete current.crediting;
@@ -2695,11 +2720,13 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 ? []
                 : [contextBlock(job.context)]),
               ...(item.crediting === undefined ? [] : [creditPrompt(item, item.crediting)]),
-              first
-                ? workerPrompt(item, job)
-                : job.auto === true
-                  ? autoPrompt(item, job)
-                  : followUpPrompt(item, job),
+              job.delivery === true
+                ? `Delivery turn: the verified ready result for ${item.prUrl} has reached the person. Change no code, acknowledge nothing and post no other message. Read the current head, checks, required reviews and repository instructions, then apply this delivery policy. End with a short internal account saying whether auto-merge was enabled or a person merges.\n${mergePolicy(true)}`
+                : first
+                  ? workerPrompt(item, job)
+                  : job.auto === true
+                    ? autoPrompt(item, job)
+                    : followUpPrompt(item, job),
             ].join("\n\n"),
             whenBusy: "followUp",
             // One submission per comment, however often this phase reruns.
@@ -2715,6 +2742,17 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           context,
         );
         if (settled === undefined) return;
+        if (job.delivery === true) {
+          return runtime.commit(async (tx) => {
+            const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+            if (current !== undefined && current.prReady === true && !holding(current))
+              current.resting = { status: "done" };
+            return {
+              status: "running",
+              checkpoint: { phase: "reply", job, status: "done", message: "", quiet: true },
+            };
+          }, context);
+        }
         // Whether the turn's credit rewrite reached GitHub, read now that the turn is over.
         let rewritten: string | undefined;
         if (item.crediting !== undefined) {
@@ -2884,6 +2922,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const cwd = `${box.root}/${REPO_DIR}`;
           /** Binds an open pull request of this repository to the item, then publishes again on its branch. */
           const rebind = async (url: string, on: string) => {
+            await withdraw(item, Number(url.split("/").at(-1)));
             // Repeatable before the durable association: adopted work waits for proof just like a PR we open.
             await github.markDraft(Number(url.split("/").at(-1)));
             await runtime.commit(async (tx) => {
@@ -3026,6 +3065,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return;
           }
           // Pushing a pushed branch and finding an open pull request are both safe to repeat.
+          await withdraw(item);
           if (box.git === undefined) {
             await must(box, `git push origin ${branch}`, { cwd, credentials: true });
           } else {
@@ -3280,7 +3320,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // repeated, so its commit is still recorded and its answer still given.
             // A merge with no attempt recorded is a person's: its commit is not the agent's to repair.
             if (waiting.merging === undefined || item.mergedSha !== undefined) return ready();
-            return mergedByAgent(await github.merge(number, pull.head));
+            return pull.mergedSha === undefined ? ready() : mergedByAgent(pull.mergedSha);
           }
           const now = runtime.now();
           const failing = pull.checks.filter((check) => FAILED_CHECKS.has(check.result));
@@ -3337,9 +3377,6 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               }, context);
             }
             if (pull.state === "draft") await github.markReady(number);
-            if (item.merge !== "auto") return ready(true);
-            // A person who asked to wait decides when the work goes on: the agent merges nothing meanwhile. The
-            // verification waits for the hold to lift, and goes on then even when nothing new is pushed.
             if ((item.holds?.length ?? 0) > 0) {
               return ready(true, (current) => {
                 const {
@@ -3351,44 +3388,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 current.paused = paused;
               });
             }
-            // The rule is green checks and the worker's verdict: a pull request no check ran on has only the verdict.
-            if (pull.checks.length === 0) {
-              return answer(
-                "needs-human",
-                `⚠️ No check ran on ${prLink(item)}, so I did not merge it and it waits for you.`,
-                true,
-              );
-            }
-            // The team's rule lets the agent merge what it proved: green checks and the worker's own verdict.
-            // The attempt is recorded first and the phase runs again, so a stop right after GitHub merges still
-            // finds the merge to be the agent's.
-            // So are the requests that wait for this result, which its close would otherwise drop.
-            if (waiting.merging !== pull.head) {
-              return runtime.commit(async (tx) => {
-                const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
-                const awaiting = [...(waiting.awaiting ?? []), ...(current?.awaiting ?? [])];
-                if (current !== undefined) delete current.awaiting;
-                return {
-                  status: "running",
-                  checkpoint: {
-                    ...waiting,
-                    merging: pull.head,
-                    ...(awaiting.length === 0 ? {} : { awaiting }),
-                  },
-                };
-              }, context);
-            }
-            let mergedSha: string;
-            try {
-              mergedSha = await github.merge(number, pull.head);
-            } catch (error) {
-              return answer(
-                "needs-human",
-                `⚠️ I could not merge ${prLink(item)}, so it waits for you: ${clipWords(redact(error instanceof Error ? error.message : String(error)), 20)}`,
-                true,
-              );
-            }
-            return mergedByAgent(mergedSha);
+            return ready(true);
           }
           const names = failing.map((check) => check.name).join(", ");
           await runtime.commit(async (tx) => {
@@ -3796,7 +3796,26 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           `${HOST_REQUEST_PREFIX.workItemReport}${key ?? commentId}`,
           context,
         );
-        await runtime.commit(() => done, context);
+        await runtime.commit(async (tx) => {
+          const state = await tx.doc(WorkItems);
+          const current = state.items[keyOf(task.input)];
+          if (
+            current?.status === "done" &&
+            current.prReady === true &&
+            current.merge === "auto" &&
+            current.sandbox === "linux" &&
+            current.pending.length === 0
+          ) {
+            await enqueue(tx, state, promote, current, {
+              id: `delivery-${key ?? commentId}`,
+              author: need().git.username,
+              request: "Apply the ready pull request's delivery policy.",
+              auto: true,
+              delivery: true,
+            });
+          }
+          return done;
+        }, context);
       },
     },
     abort: (_task, runtime, context) =>
@@ -3990,31 +4009,40 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     // The worker's guard: the denylist subagents have, and, only in a turn that credits a reviewer, that credit's one
     // push to the item's own branch, leased against the exact remote head the turn was given.
     hooks: [
-      guardHook(async (api, context) => {
-        const items = (await api.snapshot(WorkItems, context))?.items ?? {};
-        const item = Object.values(items).find(
-          (candidate) => candidate.conversationId === api.conversationId,
-        );
-        const crediting = item?.crediting;
-        if (item === undefined || crediting === undefined) return undefined;
-        return {
-          branch: item.branch,
-          sha: crediting.old,
-          // A safeguard on top of DeepSeek's steps: the push must be the leased head with only its messages rewritten,
-          // never a stale checkout's history, which would drop what a person pushed on top of it.
-          check: async () => {
-            const box = need().sandboxes(item.sandboxId, item.sandbox);
-            const cwd = `${box.root}/${REPO_DIR}`;
-            const read = async (command: string) =>
-              (await box.exec(command, { cwd })).stdout.trim();
-            const tree = await read("git rev-parse HEAD^{tree}");
-            const count = await read(`git rev-list --count HEAD ^origin/${item.baseBranch}`);
-            return tree === crediting.tree && count === String(crediting.count)
-              ? undefined
-              : `the credit push must be ${crediting.old} with only its commit messages rewritten, and HEAD is not: bring HEAD to ${crediting.old} first`;
-          },
-        };
-      }),
+      guardHook(
+        async (api, context) => {
+          const items = (await api.snapshot(WorkItems, context))?.items ?? {};
+          const item = Object.values(items).find(
+            (candidate) => candidate.conversationId === api.conversationId,
+          );
+          const crediting = item?.crediting;
+          if (item === undefined || crediting === undefined) return undefined;
+          return {
+            branch: item.branch,
+            sha: crediting.old,
+            // A safeguard on top of DeepSeek's steps: the push must be the leased head with only its messages rewritten,
+            // never a stale checkout's history, which would drop what a person pushed on top of it.
+            check: async () => {
+              const box = need().sandboxes(item.sandboxId, item.sandbox);
+              const cwd = `${box.root}/${REPO_DIR}`;
+              const read = async (command: string) =>
+                (await box.exec(command, { cwd })).stdout.trim();
+              const tree = await read("git rev-parse HEAD^{tree}");
+              const count = await read(`git rev-list --count HEAD ^origin/${item.baseBranch}`);
+              return tree === crediting.tree && count === String(crediting.count)
+                ? undefined
+                : `the credit push must be ${crediting.old} with only its commit messages rewritten, and HEAD is not: bring HEAD to ${crediting.old} first`;
+            },
+          };
+        },
+        async (api, context) => {
+          const items = (await api.snapshot(WorkItems, context))?.items ?? {};
+          const item = Object.values(items).find(
+            (candidate) => candidate.conversationId === api.conversationId,
+          );
+          if (item !== undefined) await withdraw(item);
+        },
+      ),
     ],
   });
   const worker: WorkerAgent = {
@@ -4181,6 +4209,9 @@ async function enqueue(
   item: WorkItem,
   job: Job,
 ): Promise<void> {
+  // New input invalidates a queued delivery decision. Its own verification schedules delivery for the current head.
+  if (job.delivery !== true)
+    item.pending = item.pending.filter((pending) => pending.delivery !== true);
   item.pending.push(job);
   // A running item takes the new request when its current one is answered.
   if (item.status !== "running") {
@@ -4834,7 +4865,9 @@ export async function explainEnded(
 }
 
 /** Which work item a GitHub close ends: the one of an issue, or the one whose pull request came from a branch. */
-export type Closed = { readonly issue: number } | { readonly branch: string };
+export type Closed =
+  | { readonly issue: number }
+  | { readonly branch: string; readonly merged?: { readonly sha: string; readonly by: string } };
 
 /**
  * Marks a work item closed and empties its queue; the caller then stops its worker and releases its sandbox. An item a
@@ -4856,9 +4889,18 @@ async function markClosed(
       : "issue" in closed
         ? items[closed.issue]
         : Object.values(items).find(
-            (candidate) => candidate.branch === closed.branch && candidate.status !== "closed",
+            (candidate) =>
+              candidate.branch === closed.branch &&
+              (candidate.status !== "closed" ||
+                (closed.merged !== undefined && closed.merged.by === candidate.mergeAccount)),
           );
   if (current === undefined) return undefined;
+  if (
+    "branch" in closed &&
+    closed.merged !== undefined &&
+    closed.merged.by === current.mergeAccount
+  )
+    current.mergedSha = closed.merged.sha;
   current.status = "closed";
   if (stopped === true) current.stopped = true;
   current.pending = [];

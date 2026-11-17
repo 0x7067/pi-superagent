@@ -48,6 +48,27 @@ function pushesWithForce(words: readonly string[]): boolean {
   return false;
 }
 
+/** Identifies pushes before they execute, including git's global options and quoted shell commands. */
+export function hasGitPush(command: string): boolean {
+  const candidates = [
+    ...lex(command).commands,
+    ...command
+      .split(/&&|\|\||[;|\n]/)
+      .map((segment) =>
+        segment.split(/\s+/).map((word) => unquote(word).replace(/^[$({`]+|[)}`]+$/g, "")),
+      ),
+  ];
+  return candidates.some((words) => {
+    for (let at = words.indexOf("git"); at !== -1; at = words.indexOf("git", at + 1)) {
+      let next = at + 1;
+      while (words[next]?.startsWith("-") === true)
+        next += GIT_VALUE_OPTIONS.has(words[next]!) ? 2 : 1;
+      if (words[next] === "push") return true;
+    }
+    return false;
+  });
+}
+
 /**
  * The first check, kept from before the shell lexer: the line split at `&&`, `||`, `;`, `|` and newlines wherever
  * they stand, even inside quotes, and words split at spaces with quotes and substitution marks taken off. It catches a
@@ -231,7 +252,10 @@ export function checkCommand(command: string, lease?: Lease): CommandCheck {
  * A hook that blocks denied `bash` calls before they run; the model sees the reason as the call's result. `lease`
  * finds, for the calling conversation, the one forced push it may make now, if any.
  */
-export const guardHook = (lease?: (api: HookApi, context: Context) => Promise<Lease | undefined>) =>
+export const guardHook = (
+  lease?: (api: HookApi, context: Context) => Promise<Lease | undefined>,
+  beforePush?: (api: HookApi, context: Context) => Promise<void>,
+) =>
   hook(ToolTask, {
     beforeTool: async (call, api, context) => {
       if (call.name !== "bash") return undefined;
@@ -246,6 +270,7 @@ export const guardHook = (lease?: (api: HookApi, context: Context) => Promise<Le
         const refused = await given.check();
         if (refused !== undefined) return { block: `superagent guard: ${refused}` };
       }
+      if (beforePush !== undefined && hasGitPush(command)) await beforePush(api, context);
       return undefined;
     },
   });
