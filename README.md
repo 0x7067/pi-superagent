@@ -212,14 +212,22 @@ through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, 
 
 ## Run it locally
 
-You need Node.js 22.19 or newer, pnpm 11 and Bun 1.4.
+You need Node.js 24 or newer (portless needs it), pnpm 11 and Bun 1.4.
 
 ```sh
 pnpm install
-cp .dev.vars.example .dev.vars                    # fill in the secrets
-AGENT_URL=http://localhost:5173 pnpm app:build    # the web app, built for the address the Worker answers on
-pnpm dev
+cp .dev.vars.example .dev.vars                                     # fill in the secrets
+pnpm dev                                                           # prints the Worker's address
+AGENT_URL=$(pnpm exec portless get pi-superagent) pnpm app:build   # the web app, built for that address
 ```
+
+`pnpm dev` runs through [portless](https://portless.sh), so the Worker keeps one address across restarts:
+`http://pi-superagent.localhost:1355`, or `http://<branch>.pi-superagent.localhost:1355` in a linked git worktree, so
+each worktree has its own. The first run starts portless's proxy on port 1355, with no sudo; `PORTLESS_PORT` and
+`PORTLESS_HTTPS` choose another (`PORTLESS_PORT=443 PORTLESS_HTTPS=1` serves `https://…localhost` and asks for sudo
+once). Browsers and curl resolve `*.localhost` names; Node on Linux does not, so before running the scripts against
+that address, run `pnpm exec portless hosts sync` once (it writes `/etc/hosts`, with sudo), or give them the `Local:`
+address Vite prints. `PORTLESS=0 pnpm dev --port <n>` runs the Worker directly on a port of your choosing.
 
 `pnpm dev` runs the agent Worker in workerd with the `verify` environment of `wrangler.jsonc`: no Cloudflare Access,
 the test repository `0x7067/pi-superagent-local`, and Nimbus in the same Worker. Nimbus reads the account's shared R2

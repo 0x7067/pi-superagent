@@ -24,8 +24,11 @@ same Worker, so subagent tools run locally. Its R2 caches are the account's shar
 2. Docker must give containers FUSE (see the README's "Run it locally"). On Linux that is rootless Docker:
    `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev` (the rootless daemon's socket; a terminal such as
    Rex can point `XDG_RUNTIME_DIR` elsewhere). The first start builds `sandbox/Dockerfile` (about four minutes);
-   later starts take about 15 seconds. Export `AGENT_URL` as the `Local:` address it prints
-   (`http://localhost:5173` unless that port is taken), and build the web app for it:
+   later starts take about 15 seconds. It runs through portless and prints its address,
+   `http://<branch>.pi-superagent.localhost:1355` in a worktree (README, "Run it locally"). The scripts here run in
+   Node, which resolves that name only after `pnpm exec portless hosts sync`; without it, export `AGENT_URL` as the
+   `Local:` address Vite prints. A recipe that runs two Workers side by side starts each with
+   `PORTLESS=0 pnpm dev --port <n> --strictPort`. Build the web app for the address the browser uses:
    `AGENT_URL=$AGENT_URL pnpm app:build` ([features/ui.md](features/ui.md)).
 3. For the GitHub features, forward the test repository's webhooks to the local Worker, as yourself rather than the
    bot (a shell that sourced `.dev.vars` has the bot's `GITHUB_TOKEN`; unset it first). The forwarder prints nothing;

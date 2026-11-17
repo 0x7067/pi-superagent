@@ -75,9 +75,13 @@ function nimbus(): Plugin {
 }
 
 // The Worker serves the Exact app's web build (app/dist, from `pnpm app:build`) as its static assets, and Nimbus's.
-export default defineConfig({
-  publicDir: "app/dist",
-  plugins: [nimbus(), cloudflare()],
-  // Nimbus's isolates call the dev server under this name.
-  server: { allowedHosts: ["nimbus-internal.invalid"] },
+export default defineConfig(({ command }) => {
+  // The dev server is the local Worker of `env.verify` (README, "Run it locally"); a build names its target itself.
+  if (command === "serve") process.env.CLOUDFLARE_ENV ??= "verify";
+  return {
+    publicDir: "app/dist",
+    plugins: [nimbus(), cloudflare()],
+    // Nimbus's isolates call the dev server under this name.
+    server: { allowedHosts: ["nimbus-internal.invalid"] },
+  };
 });
