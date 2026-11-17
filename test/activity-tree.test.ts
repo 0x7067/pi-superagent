@@ -1,121 +1,167 @@
-import type { TaskGraph } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import { buildActivity, taskStatus } from "../src/client/activity-tree.ts";
+import { buildActivity } from "../src/client/activity-tree.ts";
+import { type ActivityGraph, ROOT_CONVERSATION_ID, TASK_KIND } from "../src/protocol.ts";
 
-const graph = {
-  tasks: {
-    "9": node(9, 1, { state: { status: "running", phase: "tick" } }),
-    "1": node(1, 1, { conversations: [2], state: { status: "running", phase: "turn" } }),
-    "2": node(2, 2, { owner: 1, background: true, state: { status: "pending", phase: "queued" } }),
-    "3": node(3, 3, {
-      owner: 1,
-      conversations: [4],
-      state: { status: "sleeping", phase: "backoff", until: 1_700_003_600_000 },
-    }),
-    "4": node(4, 4, {
-      state: { status: "waiting", phase: "wait", on: [5, 6], policy: "failFast" },
-    }),
-    "5": node(5, 5, {
-      owner: 4,
-      abortRequested: true,
-      blocked: "missing_task",
-      state: { status: "completing", outcome: "failed" },
-    }),
-    "6": node(6, 6, {
-      owner: 4,
-      state: { status: "waiting", phase: "wait", on: [7], policy: "allSettled" },
-    }),
-    "7": node(7, 7, {
-      owner: 6,
-      blocked: "task_too_old",
-      state: { status: "pending", phase: "s" },
-    }),
-    "8": node(8, 8, {
-      owner: 6,
-      blocked: "migration_failed",
-      state: { status: "running", phase: "s" },
-    }),
-  },
-} as unknown as TaskGraph;
+const task = (id: number, kind: string, conversationId: number, fields: object = {}) => ({
+  id,
+  kind,
+  conversationId,
+  background: true,
+  abortRequested: false,
+  conversations: [],
+  state: { status: "running", phase: "go" },
+  ...fields,
+});
 
-function node(id: number, conversationId: number, fields: object) {
-  return {
-    id,
-    kind: `kind-${id}`,
-    conversationId,
-    background: false,
-    abortRequested: false,
-    conversations: [],
-    ...fields,
-  };
-}
+const graph = (...tasks: ReturnType<typeof task>[]): ActivityGraph =>
+  ({
+    tasks: Object.fromEntries(tasks.map((each) => [String(each.id), each])),
+  }) as unknown as ActivityGraph;
 
-const options = { locale: "en-US", timeZone: "UTC" };
+const ROOT = ROOT_CONVERSATION_ID;
 
-describe("buildActivity", () => {
-  it("is not loaded until the session sent a graph, and empty without tasks", () => {
-    expect(buildActivity(undefined)).toMatchObject({ loaded: false, count: 0, rows: [] });
-    expect(buildActivity({ tasks: {} })).toMatchObject({
-      loaded: true,
-      countLabel: "0 active tasks",
-      rows: [],
-    });
+describe("the Activity tab's pieces of work", () => {
+  it("is not loaded until the session sends its tasks, and is empty with none", () => {
+    expect(buildActivity(undefined)).toEqual({ loaded: false, units: [] });
+    expect(buildActivity(graph())).toEqual({ loaded: true, units: [] });
   });
 
-  it("nests a task under its owner, else under the task that owns its conversation, by id", () => {
-    const activity = buildActivity(graph, options);
-    expect(activity.countLabel).toBe("9 active tasks");
-    expect(activity.rows.map(({ id, depth }) => [id, depth])).toEqual([
-      [1, 0],
-      [2, 1],
-      [3, 1],
-      [4, 2],
-      [5, 3],
-      [6, 3],
-      [7, 4],
-      [8, 4],
-      [9, 0],
+  it("groups a work item's run under its own conversation, told by the step that runs now", () => {
+    const activity = buildActivity(
+      graph(
+        task(1, TASK_KIND.anchor, ROOT, { conversations: [5] }),
+        task(2, TASK_KIND.workItemRun, ROOT, {
+          subject: 5,
+          state: { status: "running", phase: "run" },
+        }),
+        task(3, "pi.generation", 5),
+        task(4, "pi.tool", 5, { owner: 3 }),
+      ),
+    );
+    expect(activity.units).toEqual([
+      { conversationId: 5, role: "work", section: "working", doing: "Running a tool", wakeAt: 0 },
     ]);
   });
 
-  it("carries owners, flags, owned conversations and blocked reasons", () => {
-    const rows = buildActivity(graph, options).rows;
-    expect(rows[1]).toMatchObject({ owner: 1, background: true, aborting: false, blocked: "" });
-    expect(rows[0]?.owns).toEqual([2]);
-    expect(rows[4]).toMatchObject({
-      aborting: true,
-      blocked: "Blocked · no installed task definition",
-    });
-    expect(rows[6]?.blocked).toBe("Blocked · task definition too old");
-    expect(rows[7]?.blocked).toBe("Blocked · task migration failed");
-  });
-
-  it("counts one task in the singular and keeps a self-owning task as a root", () => {
-    const own = {
-      tasks: { "1": node(1, 1, { conversations: [1], state: { status: "running", phase: "x" } }) },
-    };
-    const activity = buildActivity(own as unknown as TaskGraph);
-    expect(activity.countLabel).toBe("1 active task");
-    expect(activity.rows.map(({ depth }) => depth)).toEqual([0]);
-  });
-});
-
-describe("taskStatus", () => {
-  it("tells a wake-up time in the offset a runtime gives", () => {
-    const sleeping = (graph.tasks as unknown as Record<string, never>)["3"]!;
-    expect(taskStatus(sleeping, { locale: "en-US", utcOffset: -180 })).toBe(
-      "Sleeping until 11/14/2023, 8:13:20 PM · backoff",
+  it("tells a work item asleep between looks at its checks, with when it looks next", () => {
+    const activity = buildActivity(
+      graph(
+        task(2, TASK_KIND.workItemRun, ROOT, {
+          subject: 5,
+          state: { status: "sleeping", phase: "checks", until: 1_700_000_000_000 },
+        }),
+      ),
     );
+    expect(activity.units).toEqual([
+      {
+        conversationId: 5,
+        role: "work",
+        section: "waiting",
+        doing: "Waiting for checks",
+        wakeAt: 1_700_000_000_000,
+      },
+    ]);
   });
 
-  it("tells every state", () => {
-    const status = (id: string) =>
-      taskStatus((graph.tasks as unknown as Record<string, never>)[id]!, options);
-    expect(status("9")).toBe("Running · tick");
-    expect(status("2")).toBe("Pending · queued");
-    expect(status("3")).toBe("Sleeping until 11/14/2023, 11:13:20 PM · backoff");
-    expect(status("4")).toBe("Waiting for #5, #6 · fail fast");
-    expect(status("6")).toBe("Waiting for #7 · all settled");
-    expect(status("5")).toBe("Finishing · failed");
+  it("names each phase of a work item's run in words", () => {
+    const doing = (phase: string, status = "running") =>
+      buildActivity(
+        graph(
+          task(2, TASK_KIND.workItemRun, ROOT, {
+            subject: 5,
+            state: status === "sleeping" ? { status, phase, until: 1 } : { status, phase },
+          }),
+        ),
+      ).units[0]!.doing;
+    expect(
+      ["ack", "prepare", "publish", "evidence", "checks", "reply", "report"].map((p) => doing(p)),
+    ).toEqual([
+      "Starting",
+      "Preparing the sandbox",
+      "Opening the pull request",
+      "Attaching the evidence",
+      "Waiting for checks",
+      "Replying",
+      "Reporting back",
+    ]);
+    expect(doing("reply", "sleeping")).toBe("Retrying the reply");
+    expect(doing("go", "pending")).toBe("Queued");
+  });
+
+  it("puts what cannot go on first, saying why, though other work runs", () => {
+    const activity = buildActivity(
+      graph(
+        task(1, "pi.generation", ROOT),
+        task(2, TASK_KIND.workItemRun, ROOT, { subject: 5, blocked: "task_too_old" }),
+        task(3, TASK_KIND.scheduledDelivery, ROOT, {
+          blocked: "missing_task",
+          state: { status: "sleeping", phase: "wait", until: 9 },
+        }),
+      ),
+    );
+    expect(
+      activity.units.map(({ conversationId, section, doing }) => [conversationId, section, doing]),
+    ).toEqual([
+      [ROOT, "stuck", "Stopped: the running version no longer has this kind of task"],
+      [5, "stuck", "Stopped: started by a newer version than the one running"],
+    ]);
+  });
+
+  it("leaves out plumbing: anchors, held progress and scheduled instructions asleep until due", () => {
+    const activity = buildActivity(
+      graph(
+        task(1, TASK_KIND.anchor, ROOT, { conversations: [6] }),
+        task(2, TASK_KIND.subagentFlush, ROOT, {
+          subject: 6,
+          state: { status: "sleeping", phase: "take", until: 9 },
+        }),
+        task(3, TASK_KIND.scheduledDelivery, ROOT, {
+          state: { status: "sleeping", phase: "mark", until: 9 },
+        }),
+      ),
+    );
+    expect(activity.units).toEqual([]);
+  });
+
+  it("tells a subagent, the triage and the main chat apart, working before waiting", () => {
+    const activity = buildActivity(
+      graph(
+        task(1, TASK_KIND.subagentRun, ROOT, {
+          subject: 6,
+          state: { status: "waiting", phase: "report", on: [4], policy: "allSettled" },
+        }),
+        task(4, "pi.generation", 6, { state: { status: "pending", phase: "queued" } }),
+        task(2, TASK_KIND.triage, ROOT, { subject: 3, state: { status: "running", phase: "ask" } }),
+        task(5, "pi.compaction", ROOT),
+      ),
+    );
+    expect(activity.units).toEqual([
+      {
+        conversationId: ROOT,
+        role: "chat",
+        section: "working",
+        doing: "Compacting the conversation",
+        wakeAt: 0,
+      },
+      {
+        conversationId: 3,
+        role: "triage",
+        section: "working",
+        doing: "Reading the request",
+        wakeAt: 0,
+      },
+      {
+        conversationId: 6,
+        role: "subagent",
+        section: "waiting",
+        doing: "Waiting for its steps",
+        wakeAt: 0,
+      },
+    ]);
+  });
+
+  it("says a task that was asked to stop is stopping", () => {
+    const activity = buildActivity(graph(task(3, "pi.generation", ROOT, { abortRequested: true })));
+    expect(activity.units[0]!.doing).toBe("Stopping");
   });
 });

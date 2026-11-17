@@ -22,6 +22,7 @@ import {
 import { guardExtension } from "./guard.ts";
 import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
+import { TASK_KIND } from "./protocol.ts";
 
 export const REPORT_TOOL_NAME = "report_to_parent";
 
@@ -198,11 +199,6 @@ const describe = (record: SubagentRecord): string => {
 /** How hard the main agent and every worker think before they answer. */
 export const THINKING_LEVEL = "high" as const;
 
-/** The task that runs one subagent, filed under the conversation that spawned it. */
-export const SUBAGENT_RUN_KIND = "app.subagent-run";
-/** The task that delivers a subagent's held progress, filed under the conversation that spawned it. */
-export const SUBAGENT_FLUSH_KIND = "app.subagent-progress-flush";
-
 export const BACKGROUND = { ownership: { kind: "conversation" }, background: true } as const;
 
 /** The tools an unattended worker runs in its sandbox. */
@@ -219,7 +215,7 @@ export const codingExtension = defineExtension({ name: "coding", tools: [...codi
  * idle waits stop there, so the subagent outlives the turn that spawned it.
  */
 export const Anchor = defineTask<null, { phase: "done" }, null>({
-  name: "app.subagent-anchor",
+  name: TASK_KIND.anchor,
   version: 1,
   initial: () => ({ phase: "done" }),
   phases: {
@@ -237,7 +233,7 @@ type FlushState = { phase: "wait" } | { phase: "take" } | { phase: "send"; repor
 
 /** Delivers the newest held progress report once the throttle window has passed. */
 const ProgressFlush = defineTask<{ id: string; at: number }, FlushState, null>({
-  name: SUBAGENT_FLUSH_KIND,
+  name: TASK_KIND.subagentFlush,
   version: 1,
   initial: () => ({ phase: "wait" }),
   phases: {
@@ -404,7 +400,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
    * result once.
    */
   const SubagentRun = defineTask<RunInput, RunState, null>({
-    name: SUBAGENT_RUN_KIND,
+    name: TASK_KIND.subagentRun,
     version: 1,
     initial: () => ({ phase: "deliver" }),
     phases: {

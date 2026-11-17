@@ -20,6 +20,7 @@ import {
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { AUTOMATED_NOTICE, type GitHubPort } from "./github/client.ts";
 import {
+  TASK_KIND,
   workStage,
   type ProposalSummary,
   type WorkItemSummary,
@@ -640,11 +641,6 @@ export type RunInput = { issue?: number; id?: string };
 /** The key of the work item a run task works on. */
 export const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
 
-/** The task that runs one work item, filed under the main conversation. */
-export const WORK_ITEM_RUN_KIND = "app.work-item-run";
-/** The task that assesses one request in the triage conversation, filed under the main conversation. */
-export const TRIAGE_KIND = "app.triage";
-
 type WorkItemState = { maxConcurrent: number; items: Record<string, WorkItem> };
 
 export type WorkItemExtension = {
@@ -712,7 +708,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * before it is made, so a rerun after a restart converges on one comment, one branch and one pull request.
    */
   const WorkItemRun = defineTask<RunInput, RunState, null>({
-    name: WORK_ITEM_RUN_KIND,
+    name: TASK_KIND.workItemRun,
     version: 1,
     initial: () => ({ phase: "take" }),
     phases: {
@@ -1323,7 +1319,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     { phase: "ask" },
     null
   >({
-    name: TRIAGE_KIND,
+    name: TASK_KIND.triage,
     version: 1,
     initial: () => ({ phase: "ask" }),
     phases: {

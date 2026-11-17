@@ -6,9 +6,9 @@ import type {
   TaskGraphNode,
   TaskId,
 } from "@earendil-works/pi-durable";
-import type { ActivityGraph, ActivityTask } from "./protocol.ts";
-import { SUBAGENT_FLUSH_KIND, SUBAGENT_RUN_KIND, Subagents } from "./subagents.ts";
-import { keyOf, type RunInput, TRIAGE_KIND, WORK_ITEM_RUN_KIND, WorkItems } from "./workitems.ts";
+import { type ActivityGraph, type ActivityTask, TASK_KIND } from "./protocol.ts";
+import { Subagents } from "./subagents.ts";
+import { keyOf, type RunInput, WorkItems } from "./workitems.ts";
 
 /** What the tagger reads of the session: a task's input, and the documents that say which conversation it serves. */
 export interface ActivityReader {
@@ -34,20 +34,20 @@ const subjectOf = async (
   context: Context,
 ): Promise<number | undefined> => {
   switch (node.kind) {
-    case WORK_ITEM_RUN_KIND: {
+    case TASK_KIND.workItemRun: {
       const input = await read.input(node.id, context);
       return isRecord(input)
         ? read.workItemConversation(keyOf(input as RunInput), context)
         : undefined;
     }
-    case TRIAGE_KIND: {
+    case TASK_KIND.triage: {
       const input = await read.input(node.id, context);
       return isRecord(input) && typeof input.conversationId === "number"
         ? input.conversationId
         : undefined;
     }
-    case SUBAGENT_RUN_KIND:
-    case SUBAGENT_FLUSH_KIND: {
+    case TASK_KIND.subagentRun:
+    case TASK_KIND.subagentFlush: {
       const input = await read.input(node.id, context);
       return isRecord(input) && typeof input.id === "string"
         ? read.subagentConversation(node.conversationId, input.id, context)

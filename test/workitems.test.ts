@@ -43,11 +43,11 @@ import {
   unverified,
   proposalSummaries,
   workItemSummaries,
-  WORK_ITEM_RUN_KIND,
   WORK_ITEMS_KIND,
   WorkItems,
 } from "../src/workitems.ts";
 import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
+import { TASK_KIND } from "../src/protocol.ts";
 import type { Grant } from "../src/grant.ts";
 import type { SlackPort } from "../src/slack/client.ts";
 import type { SlackEvent } from "../src/slack/events.ts";
@@ -644,11 +644,13 @@ describe("GitHub work items", () => {
       const graph = watch.value;
       await watch.stop();
       const tagged = await new ActivityTagger(harnessActivityReader(harness), context).tag(graph);
-      const run = Object.values(tagged.tasks).find(({ kind }) => kind === WORK_ITEM_RUN_KIND)!;
+      const run = Object.values(tagged.tasks).find(({ kind }) => kind === TASK_KIND.workItemRun)!;
       expect(run.conversationId).toBe(ROOT_CONVERSATION_ID);
       expect(run.subject).toBe((await item(harness))!.conversationId);
       // A task the tagger knows nothing of keeps no subject.
-      const others = Object.values(tagged.tasks).filter(({ kind }) => kind !== WORK_ITEM_RUN_KIND);
+      const others = Object.values(tagged.tasks).filter(
+        ({ kind }) => kind !== TASK_KIND.workItemRun,
+      );
       expect(others.every((task) => task.subject === undefined)).toBe(true);
       await settle(harness);
     } finally {

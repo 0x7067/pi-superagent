@@ -21,8 +21,9 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createChatHarnessOptions } from "../src/chat.ts";
-import { PROGRESS_THROTTLE_MS, SUBAGENT_RUN_KIND, Subagents } from "../src/subagents.ts";
+import { PROGRESS_THROTTLE_MS, Subagents } from "../src/subagents.ts";
 import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
+import { TASK_KIND } from "../src/protocol.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 import { uniqueName } from "./names.ts";
@@ -359,7 +360,7 @@ describe("background subagents", () => {
       const graph = watch.value;
       await watch.stop();
       const tagged = await new ActivityTagger(harnessActivityReader(harness), context).tag(graph);
-      const run = Object.values(tagged.tasks).find(({ kind }) => kind === SUBAGENT_RUN_KIND)!;
+      const run = Object.values(tagged.tasks).find(({ kind }) => kind === TASK_KIND.subagentRun)!;
       expect(run.conversationId).toBe(main.id);
       expect(run.subject).toBe((await agents(harness, main)).sa1!.conversationId);
       await ask(main, "Cancel it");
