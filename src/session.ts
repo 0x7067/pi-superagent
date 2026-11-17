@@ -796,10 +796,11 @@ export class Session extends DurableObject<Env> {
       }
       case "prompt.submit": {
         this.#setTyping(socket, false);
-        await this.#listPrompt(command.content);
+        // Refused before the session list hears of it: a prompt to a chat the session does not hold names nothing.
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
+        await this.#listPrompt(command.content);
         // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
         // still woken. An early alarm is harmless; a missing one strands the turn.
         await this.#arm({ ...this.#harness.wake(), active: true });

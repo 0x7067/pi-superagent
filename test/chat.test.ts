@@ -556,6 +556,14 @@ describe("chat application", () => {
         conversationId: leftover,
       }),
     ).toMatchObject({ ok: false });
+    // A refused prompt leaves the session list alone: it neither moves the session up nor names it.
+    const listed = async () =>
+      (
+        await (await fetchSession(sessionId, "https://example.com/api/sessions")).json<{
+          sessions: Array<{ activeAt: number; title?: string }>;
+        }>()
+      ).sessions[0];
+    const before = await listed();
     expect(
       await refused({
         type: "prompt.submit",
@@ -564,6 +572,7 @@ describe("chat application", () => {
         content: "Anyone here?",
       }),
     ).toMatchObject({ ok: false });
+    expect(await listed()).toEqual(before);
 
     // Nothing makes another one: the commands that did are not part of the protocol.
     socket.send(JSON.stringify({ type: "conversation.create", requestId: "create" }));
