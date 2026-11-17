@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   AgentDoc,
+  configure,
   ROOT_CONVERSATION_ID,
   type Conversation,
   type ConversationId,
@@ -261,8 +262,22 @@ export class Session extends DurableObject<Env> {
       BACKGROUND_CONTEXT,
     );
 
-    // A main conversation made before its agent had today's model, tools, role and thinking level gets them now.
+    // A conversation made before today's configuration gets it now, before `resume()` runs any of its work: the main
+    // conversation today's model, tools, role and thinking level, and any other on another provider the worker
+    // model, so a provider change reaches running work. One on the worker's provider keeps a model its spawner chose.
     await harness.commit(async (tx) => {
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
+        for (const { id } of page.items) {
+          if (id === ROOT_CONVERSATION_ID) continue;
+          const { model } = await tx.doc(AgentDoc, id);
+          if (model !== undefined && model.provider !== agent.workerModel.provider) {
+            await configure(tx, id, { model: agent.workerModel });
+          }
+        }
+        cursor = page.next;
+      } while (cursor !== undefined);
       if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
       const stored = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
       const tools = stored.tools;

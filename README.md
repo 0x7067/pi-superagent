@@ -408,7 +408,7 @@ through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, 
 
 | Name                               | Kind   | Purpose                                                                                                        |
 | ---------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
-| `OPENDESIGN_API_KEY`               | secret | Model access through OpenDesign GO, for models named `opendesign/...`.                                         |
+| `OPENCODE_API_KEY`                 | secret | Model access through OpenCode Go, for models named `opencode-go/...`.                                          |
 | `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                            |
 | `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                    |
 | `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                               |

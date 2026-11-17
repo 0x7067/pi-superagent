@@ -31,7 +31,7 @@ export default defineConfig({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
         bindings: {
-          OPENDESIGN_API_KEY: "test-opendesign-key",
+          OPENCODE_API_KEY: "test-opencode-key",
           OPENROUTER_API_KEY: "test-openrouter-key",
           GITHUB_WEBHOOK_SECRET: "test-webhook-secret",
           // The session suites exercise the chat protocol; test/auth.test.ts covers who gets in.

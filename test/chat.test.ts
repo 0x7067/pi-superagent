@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { applyImmutable, type Op } from "@earendil-works/chord/delta";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
 import {
+  AgentDoc,
   configure,
   type Conversation,
   type ConversationId,
@@ -782,7 +783,7 @@ describe("chat application", () => {
         entries: [],
         docs: {
           "pi.agent": {
-            model: { provider: "opendesign", modelId: "deepseek-v4.1-flash" },
+            model: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
             thinkingLevel: "high",
             tools: [
               "schedule",
@@ -835,22 +836,86 @@ describe("chat application", () => {
       messages.nextMatching<{ type: string }>((event) => event.type === "conversation.view"),
     ).resolves.toMatchObject({
       view: {
-        docs: { "pi.agent": { model: { provider: "opendesign", modelId: "deepseek-v4.1-flash" } } },
+        docs: {
+          "pi.agent": { model: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" } },
+        },
       },
     });
     socket.close(1000, "test complete");
   });
 
+  it("moves other conversations on another provider to the worker model when the session opens", async () => {
+    const sessionId = uniqueName("provider-change");
+    const options = createChatHarnessOptions();
+    const [moved, kept] = await seedSession(sessionId, options, async (harness) => {
+      const root = await harness.root(BACKGROUND_CONTEXT);
+      const created: ConversationId[] = [];
+      for (const model of [
+        // A provider an earlier deployment configured.
+        { provider: "opendesign", modelId: "deepseek-v4.1-flash" },
+        // The worker's provider, with a model its spawner chose.
+        { provider: "opencode-go", modelId: "glm-5.3-flash" },
+      ]) {
+        // Owned by a waiting task of the main conversation, as a worker is, so the session keeps it.
+        created.push(
+          await root.commit(async (tx) => {
+            const task = await tx.createTask(
+              DeliverScheduledInstruction,
+              {
+                id: `schedule:${model.provider}`,
+                conversationId: root.id,
+                instruction: "Later",
+                runAt: Date.parse("2100-01-01T00:00:00.000Z"),
+              },
+              { ownership: { kind: "conversation" }, background: true },
+            );
+            const worker = await tx.createConversation({
+              ownership: { kind: "task", taskId: task },
+            });
+            await configure(tx, worker.id, { model });
+            return worker.id;
+          }, BACKGROUND_CONTEXT),
+        );
+      }
+      return created;
+    });
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "provider-change-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.nextMatching<{ type: string }>((event) => event.type === "conversation.view");
+    socket.close(1000, "test complete");
+
+    const models = await seedSession(sessionId, options, (harness) =>
+      harness.commit(async (tx) => {
+        const models = [];
+        for (const id of [moved!, kept!]) {
+          const { model } = await tx.doc(AgentDoc, id);
+          models.push({ provider: model?.provider, modelId: model?.modelId });
+        }
+        return models;
+      }, BACKGROUND_CONTEXT),
+    );
+    expect(models).toEqual([
+      { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
+      { provider: "opencode-go", modelId: "glm-5.3-flash" },
+    ]);
+  });
+
   it("reads a model as <provider>/<model id>, splitting at the first slash", () => {
-    expect(modelRef("opendesign/glm-5.3-flash")).toEqual({
-      provider: "opendesign",
+    expect(modelRef("opencode-go/glm-5.3-flash")).toEqual({
+      provider: "opencode-go",
       modelId: "glm-5.3-flash",
     });
     expect(modelRef("openrouter/z-ai/glm-5.3-flash")).toEqual({
       provider: "openrouter",
       modelId: "z-ai/glm-5.3-flash",
     });
-    expect(modelRef("")).toEqual({ provider: "opendesign", modelId: "deepseek-v4.1-flash" });
+    expect(modelRef("")).toEqual({ provider: "opencode-go", modelId: "deepseek-v4.1-flash" });
     expect(() => modelRef("deepseek-v4.1-flash")).toThrow("must be <provider>/<model id>");
   });
 
