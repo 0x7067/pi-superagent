@@ -5,6 +5,7 @@ import { applyImmutable, type Op } from "@earendil-works/chord/delta";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
 import {
   configure,
+  type Conversation,
   type ConversationId,
   type ConversationView,
   createRegistry,
@@ -1041,6 +1042,175 @@ describe("chat application", () => {
     ).resolves.toMatchObject({ ok: true });
     expect(await alice.closed).toBe(1012);
     bob.socket.close(1000, "test complete");
+  });
+
+  describe("chats an older version made", () => {
+    const agent = { model: { provider: "faux", modelId: "faux-1" }, tools: [] };
+    const farAway = Date.parse("2100-01-01T00:00:00.000Z");
+    const seedOptions = (answers: readonly string[]): HarnessOptions => {
+      const models = createModels();
+      const faux = fauxProvider();
+      faux.setResponses(answers.map((answer) => fauxAssistantMessage([fauxText(answer)])));
+      models.setProvider(faux.provider);
+      return { ...createChatHarnessOptions(), models };
+    };
+    const ask = async (conversation: Conversation, content: string) => {
+      const submission = await conversation.submit({ type: "input", content }, BACKGROUND_CONTEXT);
+      const settled = await submission.wait(BACKGROUND_CONTEXT);
+      if (settled.status !== "done" || settled.type !== "input" || settled.answer === undefined) {
+        throw new Error(`Seed question did not finish: ${settled.status}`);
+      }
+      return settled.answer;
+    };
+    /** A sleeping delivery in `conversation`, and a conversation that delivery owns. */
+    const sleepingTaskWithChild = (conversation: Conversation, background = true) =>
+      conversation.commit(async (tx) => {
+        const task = await tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            id: `schedule:${conversation.id}`,
+            conversationId: conversation.id,
+            instruction: "Later",
+            runAt: farAway,
+          },
+          { ownership: { kind: "conversation" }, background },
+        );
+        const child = await tx.createConversation({ ownership: { kind: "task", taskId: task } });
+        return { task, child: child.id };
+      }, BACKGROUND_CONTEXT);
+    /** The conversations each table still holds rows for, once the session has started. */
+    const stored = (sessionId: string) =>
+      runInDurableObject(env.SESSIONS.getByName(sessionName(sessionId)), (_instance, state) => {
+        const ids = (query: string) =>
+          state.storage.sql
+            .exec<{ id: number }>(query)
+            .toArray()
+            .map(({ id }) => id);
+        return {
+          conversations: ids("SELECT id FROM conversations ORDER BY id"),
+          entries: ids("SELECT DISTINCT conversation_id AS id FROM entries ORDER BY id"),
+          submissions: ids("SELECT DISTINCT conversation_id AS id FROM submissions ORDER BY id"),
+          tasks: ids("SELECT DISTINCT conversation_id AS id FROM tasks ORDER BY id"),
+          documents: ids(
+            "SELECT DISTINCT owner_id AS id FROM documents WHERE scope_kind = 'conversation' ORDER BY id",
+          ),
+          orphanRevisions: ids(
+            "SELECT document_id AS id FROM document_revisions WHERE document_id NOT IN (SELECT id FROM documents)",
+          ),
+          recorded: ids("SELECT id FROM record_ids WHERE record_type = 'conversation' ORDER BY id"),
+          mainEntries: state.storage.sql
+            .exec<{ record: string }>("SELECT record FROM entries WHERE conversation_id = 1")
+            .toArray()
+            .map(({ record }) => record)
+            .join("\n"),
+        };
+      });
+
+    it("deletes them with everything they own when the session starts, and keeps the main conversation", async () => {
+      const sessionId = uniqueName("delete-leftover-chats");
+      const seeded = await seedSession(
+        sessionId,
+        seedOptions(["Main answer", "Branch answer", "Chat answer"]),
+        async (harness) => {
+          const root = await harness.root(BACKGROUND_CONTEXT, { agent });
+          const answer = await ask(root, "Main question");
+          // "Branch from here" on the main chat.
+          const branch = await root.fork(
+            answer,
+            { ownership: { kind: "ownerless" } },
+            BACKGROUND_CONTEXT,
+          );
+          await ask(branch, "Branch question");
+          // A chat from the + button, whose finished task owns a conversation of its own.
+          const chat = await harness.createConversation(
+            { ownership: { kind: "ownerless" }, agent },
+            BACKGROUND_CONTEXT,
+          );
+          await ask(chat, "Chat question");
+          const { child } = await sleepingTaskWithChild(chat, false);
+          // Waits until the chat is idle: its task has finished.
+          await chat.abort(BACKGROUND_CONTEXT);
+          return { branch: branch.id, chat: chat.id, child };
+        },
+      );
+
+      const after = await stored(sessionId);
+      expect(after).toMatchObject({
+        conversations: [1],
+        entries: [1],
+        submissions: [1],
+        tasks: [1],
+        documents: [1],
+        orphanRevisions: [],
+        // The ids stay taken, so no new record reuses one.
+        recorded: [1, seeded.branch, seeded.chat, seeded.child].sort((a, b) => a - b),
+      });
+      expect(after.mainEntries).toContain("Main question");
+      expect(after.mainEntries).toContain("Main answer");
+
+      // The session opened its Harness on what is left, and lists the main conversation alone.
+      const response = await fetchSession(
+        sessionId,
+        sessionSocketUrl(sessionId, "Alice", "after-delete"),
+        { headers: { Upgrade: "websocket" } },
+      );
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const snapshot = await messages.nextMatching<{
+        type: string;
+        session: { conversations: Array<{ id: number }> };
+      }>(({ type }) => type === "session.snapshot");
+      expect(snapshot.session.conversations).toEqual([{ id: 1 }]);
+      socket.close(1000, "test complete");
+    });
+
+    it("keeps one with unfinished work, and one a conversation the session holds was forked from", async () => {
+      const sessionId = uniqueName("keep-leftover-chats");
+      const seeded = await seedSession(
+        sessionId,
+        seedOptions(["Waiting answer", "Forked answer"]),
+        async (harness) => {
+          const root = await harness.root(BACKGROUND_CONTEXT, { agent });
+          const waiting = await harness.createConversation(
+            { ownership: { kind: "ownerless" }, agent },
+            BACKGROUND_CONTEXT,
+          );
+          await ask(waiting, "Waiting question");
+          const sleeping = await sleepingTaskWithChild(waiting);
+          const forked = await harness.createConversation(
+            { ownership: { kind: "ownerless" }, agent },
+            BACKGROUND_CONTEXT,
+          );
+          const answer = await ask(forked, "Forked question");
+          // A conversation the main conversation's task owns, forked from the old chat: it reads that chat's entries.
+          const { task } = await sleepingTaskWithChild(root);
+          const fork = await forked.fork(
+            answer,
+            { ownership: { kind: "task", taskId: task } },
+            BACKGROUND_CONTEXT,
+          );
+          return {
+            waiting: waiting.id,
+            waitingChild: sleeping.child,
+            forked: forked.id,
+            fork: fork.id,
+          };
+        },
+      );
+
+      const after = await stored(sessionId);
+      expect(after.conversations).toEqual(
+        expect.arrayContaining([
+          1,
+          seeded.waiting,
+          seeded.waitingChild,
+          seeded.forked,
+          seeded.fork,
+        ]),
+      );
+      expect(after.entries).toEqual(expect.arrayContaining([seeded.waiting, seeded.forked]));
+    });
   });
 
   it("closes the WebSocket after a malformed command frame", async () => {

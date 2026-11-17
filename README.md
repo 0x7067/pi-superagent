@@ -75,11 +75,23 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - **Feedback.** What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
-  starts the rounds over. Feedback after the work item ended with its closed issue gets one reply naming the issue to
-  mention. People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request
+  starts the rounds over. Feedback on the pull request of a work item a person stopped gets one reply naming the issue
+  to mention. People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request
   itself once its checks pass and its worker did not call the change unproven. Its pull request closes the
   issue with the merge, and the issue gets the one reply saying so. The rule exists so a repository can be
   kept by the agent alone, as this one is; a merge GitHub refuses waits for a person.
+- **Threads.** A work item subscribes to the threads of the messages that started or joined it (its issue, its Slack
+  threads) and to the thread of every pull request it opens, as DeepSeek's tickets do. It keeps them after it ends,
+  when its issue or pull request closes or merges. A message there from a person who may ask for work (the allow list,
+  or writers under `allowWriters`) reaches the item's worker without a mention, and resumes an ended item: the same
+  worker conversation, branch and pull request, in a new sandbox. The worker decides what the message asks. For thanks
+  or ordinary discussion it ends its turn with `NOTHING TO DO: <why>`; the harness then posts nothing, and the item goes
+  back to where it stood, an ended one to ended. A pull request closed without merging is reopened when the work goes
+  on; a new one opens only when GitHub refuses. After a merge, the work goes on a new branch from the base
+  (`superagent/7.2`) and becomes a new pull request, and the answer still goes where the person asked. Anyone else's
+  message, and a bot's, reaches the worker as context only, labelled so at the top of its next prompt (an ended item's
+  when it resumes): it carries no authority, starts no work and gets no acknowledgement. Bots and checks wake no ended
+  item, and an item a person stopped with `work_item_drop` stays stopped and takes nothing.
 - **A failed run after its own merge.** When a workflow fails on the base branch at a commit the agent merged (a
   deploy that rolled back, a check that only runs there), the run goes to a new work item with the run's address and
   the pull request it came from, and its fix is merged the same way. A fix whose own merge fails again is the next
@@ -91,7 +103,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   writes again. Transient model failures are retried by the harness (three times, growing backoff) without a word
   on GitHub.
 - **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default: cheap, instant, and limited to the runtimes it
-  ports. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
+  ports. It runs inside the agent Worker, one `NimbusSession` Durable Object per sandbox, so the deploy that ships the
+  agent ships it. A repository that sets `sandbox: linux` gets a Linux container per work item instead, through
   [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet
   access, Node, Python, Go, pnpm, bun and uv preinstalled, and `mise` for everything else. The repository's files live
   in the sandbox object's storage and survive the container, which stops after ten idle minutes; dependency folders
@@ -128,7 +141,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - [`src/client/`](src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.
 - [`src/identity.ts`](src/identity.ts), [`request-ids.ts`](src/request-ids.ts), [`serial.ts`](src/serial.ts): a
   person's name, the host's request ids and a per-key queue.
-- [`nimbus/`](nimbus): the Nimbus sandbox Worker, deployed separately and reached through a service binding.
+- [`vite.config.ts`](vite.config.ts): builds the Worker with Nimbus's runtime assets and keeps Nimbus's startup.
 
 ## Configuration
 
@@ -136,7 +149,6 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 | ---------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
 | `OPENDESIGN_API_KEY`               | secret | Model access through OpenDesign GO, for models named `opendesign/...`.                                         |
 | `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                            |
-| `NIMBUS_JWT_SECRET`                | secret | Signs sandbox tokens; the same value is the Nimbus Worker's `JWT_SECRET`.                                      |
 | `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                    |
 | `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                               |
 | `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope. The harness's clone and push and workers receive it. |
@@ -147,6 +159,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 | `SLACK_API_URL`                    | var    | Optional base URL standing in for `https://slack.com/api`, for tests and stand-in endpoints.                   |
 | `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of workers; both think at `high`.                                |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                            |
+| `NIMBUS_RUNTIME_CATALOG_SHA256`    | var    | Pins the Python, Ruby and clang runtimes Nimbus installs from the shared R2 cache (see Deploy).                |
 
 The chat API refuses every request that carries neither a valid Cloudflare Access token, a device token nor the admin token.
 
@@ -183,7 +196,9 @@ slack:
 ```
 
 A mention from someone unmapped or not allowed gets one explanation in its thread. Only mentions, and replies in a
-thread a work item owns, count; other channel messages and direct messages are ignored.
+thread a work item owns, count; other channel messages and direct messages are ignored. A reply in a work item's thread
+from someone who may not ask reaches its worker as context only, and a reply from an allowed person in an ended item's
+thread resumes it.
 
 With `triage: true` in `.pi/superagent.yml`, a top-level channel message from an allowed, mapped person that mentions
 nobody and sits in no working thread is assessed like a new issue: a yes appears under Needs you in the web UI, with
@@ -207,8 +222,9 @@ pnpm dev
 ```
 
 `pnpm dev` runs the agent Worker in workerd with the `verify` environment of `wrangler.jsonc`: no Cloudflare Access,
-the test repository `0x7067/pi-superagent-local`, and the deployed `pi-superagent-nimbus` Worker through a remote
-binding, which needs Cloudflare credentials (`wrangler login` or `CLOUDFLARE_API_TOKEN`).
+the test repository `0x7067/pi-superagent-local`, and Nimbus in the same Worker. Nimbus reads the account's shared R2
+caches remotely, for the runtimes it installs, which needs Cloudflare credentials (`wrangler login` or
+`CLOUDFLARE_API_TOKEN`).
 
 The Linux sandbox runs `sandbox/Dockerfile` in local Docker, and its container needs FUSE. Miniflare grants it when
 Docker runs in a VM (Docker Desktop, Colima, WSL) or, on Linux, when Docker is rootless and `/dev/fuse` exists
@@ -236,7 +252,8 @@ several minutes once. The sandbox image carries that checkout already set up (`E
 this repository builds and tests the app at once.
 
 - `pnpm app:test` runs the app's web tests in headless Chromium against a fixed backend (`app/server/fixture.ts`),
-  which holds every state a real session only reaches now and then.
+  which holds every state a real session only reaches now and then. The backend answers on a port of the checkout's
+  own (`scripts/fixture-port.mjs`, Exact's rule), so checkouts on one machine test at once; `pnpm app:shot` uses it too.
 - `AGENT_URL=<origin> pnpm app:build` writes the web build to `app/dist`, which the Worker serves. An Exact app
   calls absolute addresses only, so each deployment has its own build; `pnpm run deploy` sets the address itself.
 - `AGENT_URL=<origin> pnpm app:dev` runs the web app and rebuilds it on save.
@@ -249,19 +266,18 @@ this repository builds and tests the app at once.
 
 ## Deploy
 
-Both Workers need the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers).
+The Worker needs the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers).
 Deploying the agent Worker builds `sandbox/Dockerfile`, so Docker must be running. The container backend of
 `@cloudflare/computer` is experimental; its package version and the `computerd` image tag in the Dockerfile must match.
 
 ```sh
-CLOUDFLARE_ACCOUNT_ID=<id> NIMBUS_JWT_SECRET=<hex> nimbus/deploy.sh   # sandbox Worker
-pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars           # agent Worker and its web app
+pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars   # the Worker, its web app and Nimbus
 ```
 
 Every push to `main` deploys the agent Worker through `.github/workflows/deploy.yml` once CI passes, with the
 repository secret `CLOUDFLARE_API_TOKEN`. It ships the web app CI built for that commit and builds the sandbox image
 only when `sandbox/` changed: `scripts/pin-sandbox-image.mjs` tags the image with the directory's git tree hash and
-points the deploy at the pushed image by digest. Secrets and the Nimbus Worker still go up by hand.
+points the deploy at the pushed image by digest. Secrets still go up by hand.
 
 A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version for
 the session list, which names the tag it runs (`version`), and opens the repository's session. When either fails, it
@@ -270,8 +286,12 @@ repository secret `ADMIN_TOKEN`, the same value as the Worker's. Durable Objects
 (`--durable-objects-code-update-mode immediate`), so open chats reconnect on a deploy. Cloudflare refuses a rollback
 across a Durable Object class change, and a rollback leaves the sandbox image where the deploy put it.
 
-`nimbus/deploy.sh` prints `NIMBUS_RUNTIME_CATALOG_SHA256`; set it in `nimbus/wrangler.jsonc` and deploy that Worker
-again.
+Nimbus caches npm packages and its runtimes in three R2 buckets that every instance in the account shares:
+`nimbus-npm-cache`, `nimbus-npm-packument-cache` and `nimbus-runtime-cache-public`. A new account creates them once
+(`wrangler r2 bucket create <name>`) and publishes the runtimes with `CLOUDFLARE_ACCOUNT_ID=<id> pnpm nimbus:runtimes`,
+which prints the catalog's digest: set it as `NIMBUS_RUNTIME_CATALOG_SHA256` in `wrangler.jsonc`. Do the same when a
+Nimbus release ships new runtimes; Dependabot proposes each release as a weekly pull request. Another instance, for
+another repository, is the same deploy under its own Worker name and `GITHUB_REPO`, with its own Nimbus.
 
 Then put Cloudflare Access in front of the agent Worker:
 
@@ -319,8 +339,9 @@ The Worker serves one session: the repository's, published as `/chat/1` (the app
 that creates a session. Rows the session index kept of earlier chats stay stored and are not listed. The session holds
 the main conversation and one conversation per work item, each with its transcript, and an Activity tab; subagents,
 triage and history search run in conversations their tasks own, reached from Activity. Nothing makes another
-conversation a person talks in. Chats an earlier version let a person start or fork stay stored and are not listed,
-opened, prompted or searched. Search finds messages of the main conversation. The first prompt in its chat titles
+conversation a person talks in. Chats an earlier version let a person start or fork are deleted, with what they own, when the
+session starts ([`src/conversation-delete.ts`](src/conversation-delete.ts)); one with unfinished work, or that a
+conversation the session holds was forked from, stays and is not listed, opened, prompted or searched. Search finds messages of the main conversation. The first prompt in its chat titles
 it: a task of its own asks the session's model for at most six words about the work (`app.name-session`), and the
 title is kept in the session index and listed by `/api/sessions`; the answer to the prompt never waits for it. Until
 the session has a title of its own, the list shows the repository's name, which `repo` carries whatever the title
