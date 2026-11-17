@@ -4,6 +4,7 @@
 import type {
   ToolProgress,
   TranscriptEntry,
+  TranscriptImage,
   TranscriptToolCall,
   TranscriptToolResult,
 } from "./session-state.ts";
@@ -74,6 +75,8 @@ export interface TranscriptRow {
   readonly text: string;
   /** The text split on blank lines; empty for a tool request or a lone result. */
   readonly paragraphs: readonly string[];
+  /** The images the message carries, drawn after its words; empty for an entry without any. */
+  readonly images: readonly TranscriptImage[];
   readonly diagnostics: readonly DiagnosticRow[];
   readonly executions: readonly ExecutionRow[];
 }
@@ -276,6 +279,7 @@ export function transcriptRows(
         detail: request ? "Tool request" : "",
         text: entry.text,
         paragraphs: request ? [] : splitParagraphs(entry.text),
+        images: entry.images ?? [],
         diagnostics: request ? [] : diagnosticRows(entry.diagnostics),
         executions: entry.toolCalls.map((call) =>
           executionRow(
@@ -302,6 +306,7 @@ export function transcriptRows(
         at: 0,
         text: "",
         paragraphs: [],
+        images: [],
         diagnostics: [],
         executions: [
           executionRow(
@@ -323,6 +328,7 @@ export function transcriptRows(
       detail: "",
       text: entry.text,
       paragraphs: splitParagraphs(entry.text),
+      images: entry.images ?? [],
       diagnostics: diagnosticRows(entry.diagnostics),
       executions: [],
     });
@@ -348,6 +354,7 @@ const joined = (group: TranscriptRow, row: TranscriptRow): TranscriptRow => {
     detail: text === "" ? "Tool request" : "",
     text,
     paragraphs: [...group.paragraphs, ...row.paragraphs],
+    images: [...group.images, ...row.images],
     diagnostics: [...group.diagnostics, ...row.diagnostics],
     executions: [...group.executions, ...row.executions],
   };

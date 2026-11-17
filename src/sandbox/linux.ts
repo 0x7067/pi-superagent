@@ -4,6 +4,7 @@ import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/b
 import { createGitClient } from "@cloudflare/computer/git";
 import { LINUX_ROOT, LinuxSandboxCore, type LinuxWorkspace } from "./linux-core.ts";
 import type { SandboxExecOptions, SandboxExecResult, SandboxPort, SandboxStat } from "./port.ts";
+import { fileRuns } from "./runs.ts";
 
 /** Dependency folders stay on the container's own disk: full-speed installs, redone after the container stops. */
 const UNSYNCED = ["**/node_modules", "**/.venv", "**/target", "**/.pnpm-store"];
@@ -106,6 +107,34 @@ export class LinuxSandbox extends LinuxSandboxBase {
   exec(command: string, options?: SandboxExecOptions): Promise<SandboxExecResult> {
     return this.#core.exec(command, options);
   }
+  /**
+   * Starts `command` in its own session, so it outlives this call, and returns its process id. Its deadline is
+   * `timeout`'s, as the command keeps running when the call that started it ends.
+   */
+  async startDetached(command: string, options: SandboxExecOptions = {}): Promise<string> {
+    const { timeoutMs, ...rest } = options;
+    const bounded =
+      timeoutMs === undefined ? command : `timeout ${Math.ceil(timeoutMs / 1000)}s ${command}`;
+    const started = await this.#core.exec(
+      `setsid ${bounded} </dev/null >/dev/null 2>&1 & echo $!`,
+      {
+        ...rest,
+        timeoutMs: DETACH_TIMEOUT_MS,
+      },
+    );
+    const pid = started.stdout.trim();
+    if (started.exitCode !== 0 || !/^\d+$/.test(pid)) {
+      throw new Error(`Could not start a detached command: ${started.stderr || started.stdout}`);
+    }
+    return pid;
+  }
+  async running(handle: string): Promise<boolean> {
+    if (!/^\d+$/.test(handle)) return false;
+    const probe = await this.#core.exec(`kill -0 ${handle} 2>/dev/null`, {
+      timeoutMs: DETACH_TIMEOUT_MS,
+    });
+    return probe.exitCode === 0;
+  }
   readBytes(path: string): Promise<Uint8Array | null> {
     return this.#core.readBytes(path);
   }
@@ -126,24 +155,35 @@ export class LinuxSandbox extends LinuxSandboxBase {
   }
 }
 
+/** How long starting a detached command, or asking whether it runs, may take. */
+const DETACH_TIMEOUT_MS = 30_000;
+
 /** Linux sandboxes, one Durable Object per id. */
 export function linuxSandboxes(
   namespace: DurableObjectNamespace<LinuxSandbox>,
 ): (id: string) => SandboxPort {
   return (id) => {
     const stub = namespace.getByName(id);
+    const files = {
+      root: LINUX_ROOT,
+      readBytes: async (path: string) => stub.readBytes(path),
+      write: async (path: string, content: string | Uint8Array) => stub.write(path, content),
+      stat: async (path: string) => stub.stat(path),
+    };
     return {
       id: `linux:${id}`,
-      root: LINUX_ROOT,
+      ...files,
       exec: async (command, options) => stub.exec(command, options),
-      readBytes: async (path) => stub.readBytes(path),
-      write: async (path, content) => stub.write(path, content),
-      stat: async (path) => stub.stat(path),
       destroy: async (reason) => stub.destroy(reason),
       git: {
         clone: async (options) => stub.clone(options),
         push: async (options) => stub.push(options),
       },
+      runs: fileRuns(files, {
+        shell: "bash",
+        start: async (command, options) => stub.startDetached(command, options),
+        running: async (handle) => stub.running(handle),
+      }),
     };
   };
 }

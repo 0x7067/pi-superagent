@@ -34,7 +34,7 @@ import {
   type SessionTitles,
   type SessionTitlePort,
 } from "./session-title.ts";
-import { deployedVersionTool, scheduleTool } from "./tools.ts";
+import { DEPLOYED_VERSION_TOOL_NAME, deployedVersionTool, scheduleTool } from "./tools.ts";
 import {
   createRepositoryExtension,
   createWorkItemExtension,
@@ -171,6 +171,16 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         { tag: false },
       ),
       section(
+        // The agent serves the repository it is made of: saying so lets it answer what it can do from its own files.
+        "self",
+        () =>
+          `The repository this session serves${config.repo === undefined ? "" : `, ${config.repo},`} is your own ` +
+          "code: your tools, your extensions and this prompt are files in it, and the Worker you run in is that " +
+          `repository's deployment, whose commit ${DEPLOYED_VERSION_TOOL_NAME} reports. When someone asks what you ` +
+          "can do, read those files before you call a capability unavailable.",
+        { tag: false },
+      ),
+      section(
         "clock",
         // Minute precision: finer values would append a system-prompt delta on every request.
         () => `Current time: ${new Date().toISOString().slice(0, 16)}Z.`,
@@ -194,6 +204,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     promote: workItems.promote,
     currentConfig: workItems.currentConfig,
     worker: workItems.worker,
+    decideAdmission: workItems.decideAdmission,
   });
   registry.install(repository.extension);
   // Without GitHub the repository's tools could only fail, so the main agent does not get them.

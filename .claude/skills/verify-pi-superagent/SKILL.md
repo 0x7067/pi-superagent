@@ -13,10 +13,11 @@ in `features/` is one behavior with the command that drives it and what a pass l
 ## Local (default)
 
 `pnpm dev` runs `wrangler.jsonc`'s `env.verify`: no Cloudflare Access, the test repository
-`0x7067/pi-superagent-local` (production serves this repository itself, `0x7067/pi-superagent`), and Nimbus in the
-same Worker, so subagent tools run locally. Its R2 caches are the account's shared buckets, reached remotely.
+`0x7067/pi-superagent-local` (production serves this repository itself, `0x7067/pi-superagent`), and the sandbox
+Worker beside it (`wrangler.sandboxes.jsonc`'s `env.verify`), so subagent tools run locally. Its R2 caches are the account's shared buckets, reached remotely.
 
-1. `.dev.vars` (from `.dev.vars.example`) holds the model key (`OPENDESIGN_API_KEY`, or `OPENROUTER_API_KEY` with
+1. `.dev.vars` (from `.dev.vars.example`; a worktree copies the main checkout's through `.worktreeinclude`) holds
+   the model key (`OPENCODE_API_KEY`, or `OPENROUTER_API_KEY` with
    `MAIN_MODEL` and `WORKER_MODEL` set to `openrouter/<model id>` there), an
    `ADMIN_TOKEN` (any value; without Access the Worker refuses every call that lacks it), a `PERSON_TOKEN_SECRET`
    (any value; device tokens and the web app need it), the bot's `GITHUB_TOKEN` and a `GITHUB_WEBHOOK_SECRET`.
@@ -66,7 +67,8 @@ Only Cloudflare proves the deploy itself and the container platform's own behavi
 either: [features/auth.md](features/auth.md) checks Access on production after merge, with requests that change
 nothing. For the rest, deploy the copy `pi-superagent-verify` from the same `env.verify`, never
 production (`pi-superagent`). It gets its own Durable Objects and container application
-(`pi-superagent-linuxsandbox-verify`). Every secret command carries the verify target; leave it off and you hit
+(`pi-superagent-sandboxes-linuxsandbox-verify`), in its sandbox Worker `pi-superagent-sandboxes-verify`, which
+`pnpm sandboxes:deploy:verify` deploys first. Every secret command carries the verify target; leave it off and you hit
 production.
 
 1. Keep the copy's secrets in a mode 600 file outside the repo, fresh per copy, with a new `ADMIN_TOKEN` and
@@ -84,13 +86,16 @@ production.
    For the GitHub features, point a repository webhook at the copy instead of running a forwarder.
 
 Before and after a campaign, `pnpm exec wrangler deployments list --name pi-superagent` and
-`pnpm exec wrangler containers list` should show production's latest deployment and `pi-superagent-linuxsandbox`
-unchanged. When it ends, delete the copy: `pnpm exec wrangler delete pi-superagent-verify`, then
-`pnpm exec wrangler containers delete <ID>` for `pi-superagent-linuxsandbox-verify` only.
+`pnpm exec wrangler containers list` should show production's latest deployment and
+`pi-superagent-sandboxes-linuxsandbox` unchanged. When it ends, delete the copy: `pnpm exec wrangler delete
+pi-superagent-verify` and `pnpm exec wrangler delete pi-superagent-sandboxes-verify`, then
+`pnpm exec wrangler containers delete <ID>` for `pi-superagent-sandboxes-linuxsandbox-verify` only.
 
 ## Features
 
-- [features/sandbox.md](features/sandbox.md): the Nimbus sandbox, in the agent Worker, runs node, git, Python, files and
+- [features/admission.md](features/admission.md): main-conversation written-rule judgments, observe mode and active admission.
+
+- [features/sandbox.md](features/sandbox.md): the Nimbus sandbox, in the sandbox Worker, runs node, git, Python, files and
   commits.
 - [features/subagents.md](features/subagents.md): the main agent spawns a background subagent and wakes on its result.
 - [features/github-flow.md](features/github-flow.md): an allowed mention on an issue becomes a pull request.

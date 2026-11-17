@@ -65,6 +65,29 @@ shape Diagnostic
   severity: string
   message: string
 
+// An image a message carries, as its entry stored it: its type and its bytes in base64, which the platform draws as a
+// data: URL.
+shape Photo
+  type: string
+  data: string
+
+// An image attached to the message being written, as the app kept it: the app:/ file the composer previews and the
+// message reads, its type, the name the person picked it under, and its bytes.
+shape Shot
+  path: string
+  type: string
+  name: string
+  bytes: number
+
+// What the app made of a picked file: the file to preview and send, or the words of its refusal.
+shape Prepared
+  ok: bool
+  error: string
+  path: string
+  type: string
+  name: string
+  bytes: number
+
 // An input submitted during a running turn, waiting to be placed after it: the conversation's own submissions, keyed by
 // their submission id, then a work item's requests its worker has not picked up yet, keyed w1, w2 and so on.
 // author is who asked ("" when nobody did, such as a pull request's failed checks) and mine says it is this client's.
@@ -73,11 +96,12 @@ shape Queued
   author: string
   mine: bool
   paragraphs: string[]
+  photos: Photo[]
 
 // One entry of the transcript. at is when it was made, in epoch milliseconds, and timeIso as text, 0 and "" for an entry made
 // without a message; the view tells it, so the platform formats it in the viewer's zone. label is its title ("" for a tool result shown alone, which has no message of its own),
-// detail is "Tool request" for an assistant entry that only calls tools, paragraphs is text split on blank lines, and
-// tools are its tool calls with their results (a message handed to a worker is a line of relays instead). toolsLabel is
+// detail is "Tool request" for an assistant entry that only calls tools, paragraphs is text split on blank lines, photos
+// are the images the message carries, and tools are its tool calls with their results (a message handed to a worker is a line of relays instead). toolsLabel is
 // the folded line's words. author is who a person's message names ("" when it names none) and mine says it
 // is this client's. gapBefore is the `after` of the gap of missing entries right before this message, or 0 when none lies there.
 shape Message
@@ -87,6 +111,7 @@ shape Message
   detail: string
   text: string
   paragraphs: string[]
+  photos: Photo[]
   author: string
   mine: bool
   tools: Execution[]
@@ -222,6 +247,13 @@ shape Live
   itemPr: bool
   itemPrUrl: string
   itemGrant: string
+  // The work item the open conversation works, when it works one: its key (16, c2), its own address (/w/16), and that
+  // address at the app's origin, which is the link its Copy link offers. itemConversation is the conversation of the item a
+  // work address names, or 0 when the session has no such item.
+  itemKey: string
+  itemHref: string
+  itemLink: string
+  itemConversation: number
   itemHold: string
   activityLoaded: bool
   work: Work[]
@@ -239,6 +271,9 @@ keyframes drain
 routes nav
   tab chats "/"
     chat "/chat/:id"
+    // A work item's own address, the one its Copy link offers: /w/42 for an issue and /w/c2 for work asked for in the chat.
+    // It opens the item's conversation and keeps its own address; one that names no item of the session opens the main chat.
+    work "/w/:item"
     // The address the Worker used to publish for the session: /sessions/repo, with ?conversation=<id> for a conversation. It lands on
     // the matching /chat/:id, the main chat when none is named.
     session "/sessions/:session"
@@ -257,15 +292,25 @@ component App
   state nameError = ""
   state message = ""
   state sending = ""
+  // The images attached to the message being written, and why the last pick was refused ("" when it was not).
+  state shots: Shot[] = []
+  state shotError = ""
+  // A prompt that carries no image, such as a proposal's start, which the agent sends for the person.
+  state noShots: Shot[] = []
   state attempt = 0
   state waited = 0
   // The session opens once the app has started, with the conversation the location named.
   state started = false
   state linked = ""
+  // The work item the launch address named, taken once with the location: a later address is no new launch.
+  state launchWork = ""
   state landed = false
   state typingOn = false
   state typingIn = 0
   state doneOpen = false
+  // The wide window's sidebar folded to its tab symbols, kept across launches as the device token is: a person who wants
+  // the room wants it on the next visit too.
+  state folded = false persist
   // Every card of Needs you shows when this is true; four show otherwise.
   state needsOpen = false
   state searchDraft = ""
@@ -273,6 +318,8 @@ component App
   state revealed = 0
   state composing = false
   state floatH = 0
+  // The work item whose link was just copied, so its chip says Copied for a moment.
+  state copiedKey = ""
   // The folds open (by message id, between bars), and the one just toggled: opening one at the end of the transcript brings it into view.
   state foldsOpen = "|"
   state foldLast = 0
@@ -297,6 +344,7 @@ component App
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
   mutation submitted as shape Ack then afterSubmit
+  mutation prepared as shape Prepared then afterPrepared
   mutation typed as shape Ack queue
   mutation reported as shape Ack queue
   mutation opened as shape Ack then afterOpened
@@ -311,7 +359,11 @@ component App
   // The Chats tab's stack names the open conversation, whichever tab shows.
   derive tab = nav.tab
   derive chatsStack = match nav.tabs.filter(t => t.name == "chats").at(0) { case some(t) => t.stack, case none => [] }
-  derive routed = match chatsStack.filter(e => e.name == "chat" or e.name == "session").at(-1) { case some(e) => e.name == "chat" ? e.params.id : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation")), case none => "" }
+  // The work item key a work address names, or "" for any other location.
+  derive wantedWork = match chatsStack.filter(e => e.name == "work").at(-1) { case some(e) => e.params.item, case none => "" }
+  // The conversation the location names: a chat's own, the one a work address's item has (0 when the session has none, which
+  // the app answers as a link to a conversation it does not have), and the main one for the address the Worker used to publish.
+  derive routed = match chatsStack.filter(e => e.name == "chat" or e.name == "session" or e.name == "work").at(-1) { case some(e) => e.name == "chat" ? e.params.id : (e.name == "work" ? `${live.itemConversation}` : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation"))), case none => "" }
   derive needsToken = not pending(list) and list.state == "token"
   derive hits = match found { case some(r) => r.results, case none => [] }
   derive searched = match found { case some(r) => r.term, case none => "" }
@@ -341,7 +393,7 @@ component App
   derive today = formatDate(time.epochAtZero + clock, time.utcOffset, "iso")
   // The conversation the location names is taken once, when the session opens: choosing another conversation changes the
   // location afterwards, and that must not open a new socket.
-  resource live = follow(openId, token, who, attempt, linked) when started and who != "" and not pending(list) and list.state == "ok" as shape Live else empty()
+  resource live = follow(openId, token, who, attempt, linked, launchWork) when started and who != "" and not pending(list) and list.state == "ok" as shape Live else empty()
   derive waiting = live.status == "" or live.status == "connecting"
   // Offline, or an attempt given up that nothing has answered since.
   derive down = started and (live.status == "offline" or (stalled and waiting))
@@ -359,8 +411,13 @@ component App
   // A phone's large title has room for the repository's name, not for its owner too.
   derive repoShort = match repoName.split("/").at(-1) { case some(n) => n, case none => repoName }
   derive body = wide or viewport.width >= 600 ? 15 : 17
+  // A wide web window: where the platform lays the tabs out as a sidebar 240 points wide. A phone has no sidebar, and on
+  // the Mac and the iPad the platform owns the sidebar (its View menu and its own sidebar button fold it away).
+  derive wideWeb = wide and onWeb
+  // The sidebar folded to its tab symbols alone, so the list and the conversation take the room.
+  derive rails = wideWeb and folded
   // A conversation is on top of the Chats tab: a phone shows it over the tab bar.
-  derive deep = top(nav).name == "chat" or top(nav).name == "session"
+  derive deep = top(nav).name == "chat" or top(nav).name == "session" or top(nav).name == "work"
   derive searchOpen = nav.tab == "search"
   derive stuckWork = live.work.filter(w => w.section == "stuck")
   derive workingWork = live.work.filter(w => w.section == "working")
@@ -371,15 +428,16 @@ component App
   // The conversation's decision pinned in the composer's surface, or, put off, a quiet section of the same size: the one
   // a Needs you row asked for, else the first. Once a put-off line runs out, the next decision not put off is pinned.
   derive pinned = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not gone.includes(`|${d.key}|`)).slice(0, 1)
-  derive chipsOn = live.itemIssue != "" or live.itemPr or live.itemGrant != "" or live.itemHold != ""
+  derive chipsOn = live.itemKey != "" or live.itemHold != ""
   derive pinKey = match pinned.at(0) { case some(d) => d.key, case none => "" }
   derive isPassed = pinKey != "" and passed.includes(`|${pinKey}|`)
   derive isGone = pinKey != "" and (gone.includes(`|${pinKey}|`) or starting == pinKey)
   // The decision's box is a decision tall, one line tall once put off, and nothing once started or run out: it collapses over 160 ms.
   derive boxH = isGone ? 0 : (isPassed ? 52 : (wide ? 84 : 116))
   derive endKey = `${live.active} ${top(nav).id}`
-  derive atEnd = endedFor == endKey or top(nav).name != "chat"
-  derive sendable = canSend and message.trim() != "" and not pending(submitted)
+  derive atEnd = endedFor == endKey or (top(nav).name != "chat" and top(nav).name != "work")
+  // A message is sendable with words, with images, or with both.
+  derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
 
   // The app starts once, and the location it named is the conversation to open.
   task opening mount
@@ -406,6 +464,9 @@ component App
     after(1, showRevealed)
   task folding when foldLast != 0 key=`${foldSeq}`
     after(1, showFold)
+  // Copied says so for 2 s, then the chip offers the link again.
+  task uncopying when copiedKey != "" key=copiedKey
+    after(2000, clearCopied)
   // A put-off line stays 4 s, which its bar shows, then gives way to the next decision; it stays under Needs you.
   task dismissing when isPassed and not isGone key=`${pinKey} ${passed}`
     after(4000, dismissPassed)
@@ -414,7 +475,7 @@ component App
     after(1, recall)
   // A loaded conversation whose transcript is still hidden after three seconds is a failure nobody would hear of:
   // the Worker's log is told, with the conversation and what the reveal was waiting for.
-  task hidden when top(nav).name == "chat" and live.loaded and live.error == "" and not atEnd key=endKey
+  task hidden when (top(nav).name == "chat" or top(nav).name == "work") and live.loaded and live.error == "" and not atEnd key=endKey
     after(3000, tellHidden)
   // A start that did not take shows the decision again.
   task unstarting when starting != "" key=starting
@@ -450,6 +511,7 @@ component App
 
   action start
     linked = routed
+    launchWork = wantedWork
     started = true
   action landOnMain
     landed = true
@@ -461,6 +523,14 @@ component App
     // At once: an animated scroll would show the transcript travelling to its end while the screen slides in.
     scrollIntoView("transcript-end", block="end", behavior="instant")
     endedFor = endKey
+  // The work item's own address goes on the clipboard, at the app's origin so it opens anywhere: a native app has no address
+  // bar to copy one from. The chip says Copied until the task above takes it back.
+  action copyLink
+    if live.itemLink != ""
+      copyText(live.itemLink)
+      copiedKey = live.itemKey
+  action clearCopied
+    copiedKey = ""
   action reveal(id: number)
     revealed = revealed == id ? 0 : id
   action showRevealed
@@ -566,16 +636,45 @@ component App
           typingOn = true
           typingIn = live.active
   action post
-    if canSend and message.trim() != "" and not pending(submitted)
+    if canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
       if typingOn
         send typed = setTyping(openId, typingIn, false)
         typingOn = false
       sending = message
-      send submitted = submitPrompt(openId, live.active, message.trim())
+      send submitted = submitPrompt(openId, live.active, message.trim(), shots)
   action afterSubmit
     if match submitted { case some(r) => r.ok, case none => false }
       if message == sending
         message = ""
+        shots = []
+        shotError = ""
+  // The platform's picker for an image: the photo library on a phone, a file dialog on the web.
+  action attachImage
+    showPicker("attach")
+  // A picked image is prepared before it is shown: the app reads it, shrinks it to what a message may carry, and says in
+  // plain words when it cannot.
+  action picked(files: Picked[])
+    match files.at(0)
+      case some(f)
+        shotError = ""
+        send prepared = prepareShot(f.path, f.type, f.name, shots.length)
+      case none
+        shotError = ""
+  action attachCancelled
+    shotError = ""
+  action afterPrepared
+    match prepared
+      case some(r)
+        if r.ok
+          shots = shots.concat([Shot(path=r.path, type=r.type, name=r.name, bytes=r.bytes)])
+          shotError = ""
+        else
+          shotError = r.error
+      case none
+        shotError = ""
+  action removeShot(path: string)
+    shots = shots.filter(s => s.path != path)
+    shotError = ""
   action openRouted
     if canSend and routed != `${live.active}`
       if typingOn
@@ -596,14 +695,16 @@ component App
   action composerKey(k: string, e: KeyboardEvent)
     if k == "Enter" and (e.metaKey or e.ctrlKey) and not e.isComposing
       preventDefault()
-      if canSend and message.trim() != "" and not pending(submitted)
+      if canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
         if typingOn
           send typed = setTyping(openId, typingIn, false)
           typingOn = false
         sending = message
-        send submitted = submitPrompt(openId, live.active, message.trim())
+        send submitted = submitPrompt(openId, live.active, message.trim(), shots)
   action toggleNeeds
     needsOpen = not needsOpen
+  action toggleSidebar
+    folded = not folded
   // A lost connection is tried again now.
   action retryNow
     attempt = attempt + 1
@@ -624,7 +725,7 @@ component App
       if live.active != 1
         send opened = openConversation(openId, 1)
       sending = ""
-      send submitted = submitPrompt(openId, 1, prompt)
+      send submitted = submitPrompt(openId, 1, prompt, noShots)
   action putOff(key: string)
     passed = `${passed}${key}|`
   action replyNow
@@ -688,17 +789,20 @@ component App
           button press=saveName appearance="none" min-height=44 padding="0 20px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="name-save"
             text "Join"
       else
-        column flex=1 min-height=0 position="relative"
+        column flex=1 min-height=0 position="relative" -exact-layout-transition="160ms ease"
           for t in nav.tabs key=t.name
             column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0
               for e in t.stack key=e.id
                 if e.name == "chats"
                   // The repository's conversations: one system list. A wide window shows it beside the open conversation.
                   column navigationKey=`${e.id}` navigationSplit="320" navigationScroll="home-list" position="absolute" inset=0 display="flex" flex-direction="column"
-                    header display="flex" flex-direction="column" align-items="flex-start" gap=2 padding="8px 16px"
-                      text (wide ? repoName : repoShort) role="heading" aria-level=1 testId="repo-name"
-                      if sessionTitle != ""
-                        text sessionTitle font-size=13 color="text.secondary" line-clamp=1 max-width="100%" testId="session-title"
+                    header display="flex" flex-direction=(wideWeb ? "row" : "column") align-items=(wideWeb ? "center" : "flex-start") gap=(wideWeb ? 4 : 2) padding="8px 16px"
+                      if wideWeb
+                        SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
+                      column display="flex" flex-direction="column" align-items="flex-start" gap=2 flex=(wideWeb ? 1 : none) min-width=0
+                        text (wide ? repoName : repoShort) role="heading" aria-level=1 testId="repo-name"
+                        if sessionTitle != ""
+                          text sessionTitle font-size=13 color="text.secondary" line-clamp=1 max-width="100%" testId="session-title"
                     list id="home-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if lost
                         section testId="connection-section"
@@ -757,7 +861,7 @@ component App
                             input value=shownToken readonly=true aria-label="Device token" flex=1 min-width=0 font-family="Ioskeley Mono" font-size=13 testId="device-token"
                         footer
                           text (shownToken != "" ? "Paste this into the app. It expires in 90 days." : "Creates a token to paste into the app") testId="device-caption"
-                if e.name == "chat" or e.name == "session"
+                if e.name == "chat" or e.name == "session" or e.name == "work"
                   column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" background-color=(mac ? "-exact-background" : "surface.page")
                     header display="flex" align-items="center" padding="8px 16px"
                       text live.activeTitle role="heading" aria-level=2 flex=1 min-width=0 testId="conversation-heading"
@@ -782,6 +886,9 @@ component App
                                     text "Pull request"
                                 else
                                   text "Pull request" testId="item-pr"
+                              // The item's own address, for a teammate the app already admits: the chip says Copied once it is taken.
+                              button press=copyLink appearance="none" display="flex" align-items="center" gap=6 min-height=(wide ? 36 : 44) padding="0 12px" border-radius=8 background-color="surface.well" font-size=15 color="text.secondary" testId="item-copy"
+                                text (copiedKey == live.itemKey ? "Copied" : "Copy link") testId="item-copy-label"
                               if live.itemGrant != ""
                                 text live.itemGrant color="text.tertiary" testId="item-grant"
                               if live.itemHold != ""
@@ -811,6 +918,9 @@ component App
                                   if not m.mine
                                     text m.author font-size=13 color="text.secondary" padding-left=2 testId=`author-${m.id}`
                                   column press=reveal(m.id) role="button" aria-expanded=(revealed == m.id) gap=6 background-color=(m.mine ? "fill.ink" : "surface.chip") color=(m.mine ? "ink.on-fill" : "text.primary") border-radius=20 padding="8px 14px" max-width="84%" testId=`bubble-${m.id}`
+                                    // An image a person attached is drawn in their message, as a picture rather than a word.
+                                    for ph, k in m.photos key=k
+                                      image `data:${ph.type};base64,${ph.data}` width=260 height=200 border-radius=12 object-fit="cover" aria-label="Attached image" testId=`photo-${m.id}-${k}`
                                     for p, i in m.paragraphs key=i
                                       text p overflow-wrap="break-word" testId=`text-${m.id}-${i}`
                                   if revealed == m.id
@@ -862,6 +972,8 @@ component App
                               if not q.mine and q.author != ""
                                 text q.author font-size=13 color="text.secondary" padding-left=2 testId=`queued-author-${q.key}`
                               column gap=6 background-color=(q.mine ? "fill.ink" : "surface.chip") color=(q.mine ? "ink.on-fill" : "text.primary") border-radius=20 padding="8px 14px" max-width="84%" opacity=0.6 transition="opacity 120ms ease"
+                                for ph, k in q.photos key=k
+                                  image `data:${ph.type};base64,${ph.data}` width=260 height=200 border-radius=12 object-fit="cover" aria-label="Attached image" testId=`queued-photo-${q.key}-${k}`
                                 for p, i in q.paragraphs key=i
                                   text p overflow-wrap="break-word" testId=`queued-text-${q.key}-${i}`
                           // The reply being written has the shape of a committed one: its text alone, or a quiet line until there is text.
@@ -922,9 +1034,24 @@ component App
                           column gap=4 padding="12px 12px 12px 16px" testId="composer-bar"
                             if live.typing != ""
                               text live.typing font-size=13 color="text.secondary" testId="typing"
-                            textarea value=message input=editMessage key=composerKey focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=140 maxlength=100000 placeholder="Message the agent" outline="none" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) min-width=0 border-width=0 background-color="transparent" padding="4px 0" testId="composer" id="composer"
-                              ::placeholder
-                                color="text.tertiary"
+                            // What is attached to the message being written: a small preview each, and the one control that takes it away.
+                            if shots.length > 0
+                              row gap=8 align-items="center" flex-wrap="wrap" testId="shots"
+                                for a, i in shots key=a.path
+                                  row gap=6 align-items="center" background-color="surface.well" border-radius=8 padding="4px" testId=`shot-${i}`
+                                    image a.path width=32 height=32 border-radius=6 object-fit="cover" aria-label=a.name testId=`shot-image-${i}`
+                                    button press=removeShot(a.path) disabled=pending(submitted) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(wide ? 28 : 44) min-height=(wide ? 28 : 44) border-radius=999 color="text.secondary" aria-label=`Remove ${a.name}` testId=`shot-remove-${i}`
+                                      Icon(kind="x", size=12)
+                            // A refusal in the person's words: the image they picked is not one the agent can look at.
+                            if shotError != ""
+                              text shotError role="alert" color="signal.fail" font-size=13 testId="attach-error"
+                            row gap=8 align-items="flex-end"
+                              // The platform's picker, behind a plain control of the composer's own: no second surface, and the foot line stays one line.
+                              button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Attach an image" testId="attach"
+                                Icon(kind="photo", size=18)
+                              textarea value=message input=editMessage key=composerKey focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=140 maxlength=100000 placeholder="Message the agent" outline="none" aria-label="Message" aria-keyshortcuts="Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="4px 0" testId="composer" id="composer"
+                                ::placeholder
+                                  color="text.tertiary"
                             // The foot is one line: a long model name ends in an ellipsis, the thinking level never wraps and Send keeps its place.
                             row gap=6 align-items="center" font-family="Ioskeley Mono" font-size=13 color="text.secondary"
                               row flex=1 min-width=0 gap=6 align-items="center"
@@ -933,10 +1060,14 @@ component App
                                 text live.thinking flex-shrink=0 white-space="nowrap" testId="runtime-thinking"
                               button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=44 height=44 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.ink" : "transparent") border-width=1 border-style="solid" border-color=(sendable ? "fill.ink" : "line.strong") color=(sendable ? "ink.on-fill" : "text.primary") transition="background-color 120ms ease, color 120ms ease, border-color 120ms ease" aria-label="Send" testId="send"
                                 Icon(kind="up", size=18)
+                          // The platform's picker for an image, opened by the composer's attach control.
+                          input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"
                 if e.name == "activity"
                   // What cannot go on, what runs, what waits and what is scheduled: one row per piece of work, in plain words.
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="activity-screen"
-                    header display="flex" align-items="center" padding="8px 16px"
+                    header display="flex" align-items="center" gap=4 padding="8px 16px"
+                      if wideWeb
+                        SidebarToggle(folded=folded, press=toggleSidebar, ident="activity")
                       text "Activity" role="heading" aria-level=1 flex=1 testId="activity-title"
                     list id="activity-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       if lost
@@ -989,6 +1120,8 @@ component App
                   // The messages of the repository's conversations that contain a term; a found message opens its conversation.
                   column navigationKey=`${e.id}` navigationSplit="none" navigationScroll="search-list" position="absolute" inset=0 display="flex" flex-direction="column" testId="search-screen"
                     header display="flex" flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
+                      if wideWeb
+                        SidebarToggle(folded=folded, press=toggleSidebar, ident="search")
                       text "Search" role="heading" aria-level=1 flex=1 testId="search-heading"
                       input type="search" value=searchDraft input=editSearch submit=runSearch placeholder="Search the main chat" aria-label="Search the main chat" enterkeyhint="search" autofocus=true width="100%" testId="search-input"
                     list id="search-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
@@ -1027,16 +1160,19 @@ component App
                             footer
                               text (searchMore ? "More messages match. Add a word to narrow it." : "") testId="search-more"
         // The platform's tab bar on a phone, its sidebar on a wide window. A conversation pushed on a phone covers it, as Messages does.
-        row role="tablist" display=(deep and not wide ? "none" : "flex") testId="tabs"
-          button role="tab" aria-controls="panel-chats" aria-selected=(nav.tab == "chats") press=pick("chats") testId="tab-chats" flex=1
+        // Folded, it is a strip a row tall (52) wide: the tab symbols alone, each tab still named for assistive technology, and
+        // its width glides to and from the sidebar's 240 so the list and the conversation take the room without a jump.
+        row role="tablist" display=(deep and not wide ? "none" : "flex") testId="tabs" max-width=(rails ? 52 : none) min-width=(rails ? "0px" : "auto") -exact-layout-transition="160ms ease"
+          // The platform draws a tab's face — its symbol, its selection's ground and ink — so the strip only empties the label.
+          button role="tab" aria-controls="panel-chats" aria-selected=(nav.tab == "chats") aria-label="Chats" press=pick("chats") testId="tab-chats" flex=1
             image "symbol:messages"
-            text "Chats"
-          button role="tab" aria-controls="panel-activity" aria-selected=(nav.tab == "activity") press=pick("activity") testId="tab-activity" flex=1
+            text (rails ? "" : "Chats")
+          button role="tab" aria-controls="panel-activity" aria-selected=(nav.tab == "activity") aria-label="Activity" press=pick("activity") testId="tab-activity" flex=1
             image "symbol:activity"
-            text "Activity"
-          button role="tab" rel="search" aria-controls="panel-search" aria-selected=(nav.tab == "search") press=pick("search") testId="tab-search" flex=1
+            text (rails ? "" : "Activity")
+          button role="tab" rel="search" aria-controls="panel-search" aria-selected=(nav.tab == "search") aria-label="Search" press=pick("search") testId="tab-search" flex=1
             image "symbol:search"
-            text "Search"
+            text (rails ? "" : "Search")
 
 // A screen before the repository's: the sign-in, the display name, a failure, no repository. Standard controls inside the safe area.
 component Gate
@@ -1059,6 +1195,17 @@ component Lost
       text label flex=1 min-width=0 color="text.secondary" testId=`connection${ident}`
       button press=retry testId=`connection-retry${ident}`
         text "Retry"
+
+// The sidebar's fold, at the leading edge of the screen beside it: one plain control, its symbol saying which way the
+// sidebar goes, and its words for assistive technology. A person who folds the sidebar keeps it folded on the next visit.
+component SidebarToggle
+  props
+    folded: bool
+    press: action
+    ident: string
+  view
+    button press=press appearance="none" min-width=44 min-height=44 padding=0 border-radius=8 display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label=(folded ? "Show the sidebar" : "Hide the sidebar") testId=`sidebar-toggle-${ident}`
+      Icon(kind=(folded ? "sidebar-unfold" : "sidebar-fold"), size=18)
 
 // A row in the place of a real one while the list loads.
 component Skeleton
@@ -1268,6 +1415,8 @@ component Icon
         path d="M3.5 6L8 10.5 12.5 6"
       if kind == "activity"
         path d="M1.5 8.5h2.6l1.8-4.8 3.4 8.8 1.8-4h3.4"
+      if kind == "photo"
+        path d="M2.5 3.5h11v9h-11zM2.5 10.5l3.2-3.2 2.4 2.4 1.6-1.6 3.8 3.8M11 6.2h.01"
       if kind == "x"
         path d="M4 4l8 8M12 4l-8 8"
       if kind == "check"
@@ -1285,3 +1434,11 @@ component Icon
         path d="M13 8H3M6.5 4.5L3 8l3.5 3.5"
       if kind == "up"
         path d="M8 13V3.5M4 7.2l4-4 4 4"
+      // A sidebar: its frame, the line its tabs stand beside, and the arrow of the way it goes.
+      if kind == "sidebar-fold" or kind == "sidebar-unfold"
+        path d="M2.2 3.8a1.6 1.6 0 0 1 1.6-1.6h8.4a1.6 1.6 0 0 1 1.6 1.6v8.4a1.6 1.6 0 0 1-1.6 1.6H3.8a1.6 1.6 0 0 1-1.6-1.6z"
+        path d="M6.4 2.2v11.6"
+      if kind == "sidebar-fold"
+        path d="M11 6.2L9.2 8l1.8 1.8"
+      if kind == "sidebar-unfold"
+        path d="M9.2 6.2L11 8l-1.8 1.8"

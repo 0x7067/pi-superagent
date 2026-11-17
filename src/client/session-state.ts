@@ -36,6 +36,12 @@ const isToolResultEntry = (
   entry: EntryRecord,
 ): entry is TypedEntry<{ diagnostics: ToolDiagnostic[] }> => entry.kind === "pi.tool-result";
 
+/** An image a message carries, as its entry stored it: its type, and its bytes in base64. */
+export interface TranscriptImage {
+  readonly type: string;
+  readonly data: string;
+}
+
 export interface TranscriptToolCall {
   readonly callId: string;
   readonly name: string;
@@ -64,6 +70,8 @@ export interface TranscriptEntry {
     | "reset"
     | "event";
   readonly text: string;
+  /** The images the message carries, drawn after its words; absent when it has none. */
+  readonly images?: readonly TranscriptImage[];
   readonly timestamp?: number;
   readonly diagnostics?: readonly ToolDiagnostic[];
   readonly toolCalls?: readonly TranscriptToolCall[];
@@ -325,10 +333,12 @@ function liveConversation(
 
 function transcriptEntry(entry: EntryRecord): TranscriptEntry {
   const first = entry.model?.[0];
+  const images = messageImages(entry.model);
   const base = {
     id: entry.id,
     conversationId: entry.conversationId,
     kind: entry.kind,
+    ...(images.length === 0 ? {} : { images }),
     ...(first === undefined ? {} : { timestamp: first.timestamp }),
   };
   if (isCompactionEntry(entry)) {
@@ -446,11 +456,33 @@ function contentText(content: string | readonly unknown[]): string {
     .map((part) => {
       if (!isRecord(part)) return "";
       if (part.type === "text" && typeof part.text === "string") return part.text;
-      if (part.type === "image") return "[Image]";
+      // An image with its bytes is drawn from them; one without is only named.
+      if (part.type === "image") return transcriptImage(part) === undefined ? "[Image]" : "";
       return "";
     })
     .filter(Boolean)
     .join("\n");
+}
+
+/** An image part, when it carries bytes and a type a host can draw. */
+function transcriptImage(part: Record<string, unknown>): TranscriptImage | undefined {
+  return part.type === "image" && typeof part.data === "string" && typeof part.mimeType === "string"
+    ? { type: part.mimeType, data: part.data }
+    : undefined;
+}
+
+/** Every image the entry's messages carry, in order. */
+function messageImages(messages: readonly Message[] | undefined): TranscriptImage[] {
+  return (messages ?? []).flatMap((message) =>
+    typeof message.content === "string"
+      ? []
+      : message.content.flatMap((part) => {
+          // Only a person's or a tool's content holds images; an assistant's never does.
+          if (!isRecord(part)) return [];
+          const image = transcriptImage(part);
+          return image === undefined ? [] : [image];
+        }),
+  );
 }
 
 function assistantText(content: readonly unknown[]): string {
