@@ -23,8 +23,7 @@ import { slackClient, type SlackPort } from "./slack/client.ts";
 import { handleSlack } from "./slack/handle.ts";
 import type { SlackEvent } from "./slack/events.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
-import { githubGrant } from "./grant.ts";
-import { decide, mentions } from "./github/decide.ts";
+import { handleGitHub } from "./github/handle.ts";
 import {
   REPO_SESSION_ID,
   REPO_SESSION_PREFIX,
@@ -35,14 +34,6 @@ import { sessionIndex } from "./session-index.ts";
 import {
   admitPrompt,
   closeWorkItem,
-  dispatchRunFailure,
-  placementOf,
-  dispatchFeedback,
-  dispatchWorkItem,
-  explainEnded,
-  explainNotAllowed,
-  type Feedback,
-  proposeWorkItem,
   WORK_ITEMS_KIND,
   WorkItems,
   proposalSummaries,
@@ -471,159 +462,18 @@ export class Session extends DurableObject<Env> {
     if (config.repo.toLowerCase() !== event.repo.toLowerCase()) {
       return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
     }
-    // A delivery concerns one author, so GitHub is asked for that author's write access at most once.
-    let writeAccess: Promise<boolean> | undefined;
-    const hasWriteAccess = (author: string): Promise<boolean> =>
-      (writeAccess ??= github.canWrite(author));
-    const admittedBy = async (author: string): Promise<"allow" | "writer" | undefined> => {
-      if (config.allow.includes(author.toLowerCase())) return "allow";
-      return config.allowWriters && (await hasWriteAccess(author)) ? "writer" : undefined;
-    };
-    // An explanation is a courtesy: a failure is logged and never changes what the delivery answers.
-    const explain = async (send: () => Promise<void>): Promise<void> => {
-      try {
-        await send();
-      } catch (error) {
-        reportError("GitHub explanation failed", error);
-      }
-    };
-    const own = (author: string): boolean =>
-      author.toLowerCase() === config.mention.slice(1).toLowerCase();
-    if (event.kind === "opened") {
-      // Work nobody asked for needs a rule the team wrote, and here it only records what the agent would do.
-      if (config.triage === "off") return { result: "ignored: triage is off" };
-      // Under `triage: start` the team lets the agent begin what it could take, for an author who may ask for work
-      // and for issues the agent filed itself. Anyone else's issue is only proposed.
-      const starts =
-        config.triage === "start" &&
-        !config.dryRun &&
-        (own(event.issue.author) || (await admittedBy(event.issue.author)) !== undefined);
-      if (own(event.issue.author) && !starts) return { result: "ignored: own issue" };
-      const ignored = config.rules.find(
-        (rule) => rule.action === "ignore" && event.issue.labels.includes(rule.label),
-      );
-      if (ignored !== undefined) return { result: "ignored by rule" };
-      return {
-        result: await proposeWorkItem(
-          this.#harness,
-          this.#agent.workItems,
-          event.issue,
-          BACKGROUND_CONTEXT,
-          starts ? placementOf(config) : undefined,
-        ),
-      };
-    }
-    if (event.kind === "run-failed") {
-      if (event.run.branch !== config.baseBranch) {
-        return { result: `ignored: run on ${event.run.branch}` };
-      }
-      return {
-        result: await dispatchRunFailure(
-          this.#harness,
-          this.#agent.workItems,
-          deps,
-          config,
-          event.run,
-          BACKGROUND_CONTEXT,
-        ),
-      };
-    }
-    // What an allowed person or an automated reviewer writes on a work item's pull request goes to its worker,
-    // mention or not: the thread is the work item's own.
-    const feedback: Feedback | undefined =
-      event.kind === "feedback"
-        ? event.feedback
-        : event.trigger.pullRequest === true
-          ? {
-              pull: event.trigger.issue,
-              id: `comment-${event.trigger.commentId}`,
-              commentId: event.trigger.commentId,
-              author: event.trigger.author,
-              body: event.trigger.body,
-              bot: event.trigger.bot === true,
-            }
-          : undefined;
-    if (feedback !== undefined) {
-      if (own(feedback.author)) return { result: "ignored: own comment" };
-      const admitted = feedback.bot ? "bot" : await admittedBy(feedback.author);
-      if (admitted !== undefined) {
-        const result = await dispatchFeedback(
-          this.#harness,
-          this.#agent.workItems,
-          {
-            ...feedback,
-            grant: githubGrant(feedback.author, admitted),
-          },
-          BACKGROUND_CONTEXT,
-        );
-        if (
-          result === "no work item" &&
-          !feedback.bot &&
-          (event.kind === "feedback" || !mentions(feedback.body, config.mention))
-        ) {
-          await explain(() => explainEnded(this.#harness, github, feedback, BACKGROUND_CONTEXT));
-        }
-        if (result !== "no work item" || event.kind === "feedback") return { result };
-      } else {
-        await explain(() =>
-          explainNotAllowed(
-            this.#harness,
-            github,
-            {
-              thread: feedback.pull,
-              author: feedback.author,
-              pull: feedback.pull,
-              writer: () => hasWriteAccess(feedback.author),
-            },
-            BACKGROUND_CONTEXT,
-          ),
-        );
-        if (event.kind === "feedback") {
-          return { result: `ignored: author ${feedback.author} not in allow list` };
-        }
-      }
-    }
-    if (event.kind === "feedback") return { result: "ignored: no work item" };
-    // Write access counts only for a person not already on the list; a bot never gets it.
-    const writer =
-      config.allowWriters &&
-      event.trigger.bot !== true &&
-      !own(event.trigger.author) &&
-      !config.allow.includes(event.trigger.author.toLowerCase())
-        ? await hasWriteAccess(event.trigger.author)
-        : false;
-    const decision = decide({ ...event.trigger, writer }, config);
-    if (
-      !decision.act &&
-      decision.why === "not allowed" &&
-      mentions(event.trigger.body, config.mention)
-    ) {
-      await explain(() =>
-        explainNotAllowed(
-          this.#harness,
-          github,
-          {
-            thread: event.trigger.issue,
-            author: event.trigger.author,
-            bot: event.trigger.bot === true,
-            writer: () => hasWriteAccess(event.trigger.author),
-          },
-          BACKGROUND_CONTEXT,
-        ),
-      );
-    }
-    if (!decision.act) return { result: `skipped: ${decision.reason}` };
-    const grant = githubGrant(event.trigger.author, decision.allowedBy, decision.label);
-    const result = await dispatchWorkItem(
-      this.#harness,
-      this.#agent.workItems,
-      deps,
-      config,
-      event.trigger,
-      grant,
+    const result = await handleGitHub(
+      {
+        harness: this.#harness,
+        workItems: this.#agent.workItems,
+        deps,
+        config,
+        github,
+        event,
+      },
       BACKGROUND_CONTEXT,
     );
-    return { result: `${result}: ${decision.reason}` };
+    return { result };
   }
 
   override async alarm(): Promise<void> {

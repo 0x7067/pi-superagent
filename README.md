@@ -75,11 +75,23 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - **Feedback.** What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request
-  starts the rounds over. Feedback after the work item ended with its closed issue gets one reply naming the issue to
-  mention. People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request
+  starts the rounds over. Feedback on the pull request of a work item a person stopped gets one reply naming the issue
+  to mention. People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request
   itself once its checks pass and its worker did not call the change unproven. Its pull request closes the
   issue with the merge, and the issue gets the one reply saying so. The rule exists so a repository can be
   kept by the agent alone, as this one is; a merge GitHub refuses waits for a person.
+- **Threads.** A work item subscribes to the threads of the messages that started or joined it (its issue, its Slack
+  threads) and to the thread of every pull request it opens, as DeepSeek's tickets do. It keeps them after it ends,
+  when its issue or pull request closes or merges. A message there from a person who may ask for work (the allow list,
+  or writers under `allowWriters`) reaches the item's worker without a mention, and resumes an ended item: the same
+  worker conversation, branch and pull request, in a new sandbox. The worker decides what the message asks. For thanks
+  or ordinary discussion it ends its turn with `NOTHING TO DO: <why>`; the harness then posts nothing, and the item goes
+  back to where it stood, an ended one to ended. A pull request closed without merging is reopened when the work goes
+  on; a new one opens only when GitHub refuses. After a merge, the work goes on a new branch from the base
+  (`superagent/7.2`) and becomes a new pull request, and the answer still goes where the person asked. Anyone else's
+  message, and a bot's, reaches the worker as context only, labelled so at the top of its next prompt (an ended item's
+  when it resumes): it carries no authority, starts no work and gets no acknowledgement. Bots and checks wake no ended
+  item, and an item a person stopped with `work_item_drop` stays stopped and takes nothing.
 - **A failed run after its own merge.** When a workflow fails on the base branch at a commit the agent merged (a
   deploy that rolled back, a check that only runs there), the run goes to a new work item with the run's address and
   the pull request it came from, and its fix is merged the same way. A fix whose own merge fails again is the next
@@ -183,7 +195,9 @@ slack:
 ```
 
 A mention from someone unmapped or not allowed gets one explanation in its thread. Only mentions, and replies in a
-thread a work item owns, count; other channel messages and direct messages are ignored.
+thread a work item owns, count; other channel messages and direct messages are ignored. A reply in a work item's thread
+from someone who may not ask reaches its worker as context only, and a reply from an allowed person in an ended item's
+thread resumes it.
 
 With `triage: true` in `.pi/superagent.yml`, a top-level channel message from an allowed, mapped person that mentions
 nobody and sits in no working thread is assessed like a new issue: a yes appears under Needs you in the web UI, with
