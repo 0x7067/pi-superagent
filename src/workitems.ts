@@ -1502,11 +1502,31 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return;
           }
         }
+        // A line comment's thread is known by its first comment, where every post to it goes, so a reply in the same
+        // thread names the same place as the comment that opened it. Unknown when the thread cannot be read.
+        const comment = job.reviewCommentId;
+        let root: number | undefined;
+        if (job.replyOn !== undefined && comment !== undefined && item.askAt?.kind === "review") {
+          try {
+            root = (await need().github.reviewThread(job.replyOn, comment))?.root;
+          } catch (error) {
+            runtime.report(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
         await runtime.commit(async (tx) => {
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
             current.prepared = true;
             if (baseSha !== undefined) current.baseSha = baseSha;
+            if (comment !== undefined && root !== undefined && root !== comment) {
+              const atRoot = <T extends QuestionTarget>(to: T): T =>
+                to.kind === "review" && to.comment === comment ? { ...to, comment: root } : to;
+              if (current.askAt !== undefined) current.askAt = atRoot(current.askAt);
+              if (current.owedAck !== undefined) current.owedAck.to = atRoot(current.owedAck.to);
+              for (const message of current.messages ?? []) {
+                if (message.key === jobKey(job)) message.to = atRoot(message.to);
+              }
+            }
           }
           return { status: "running", checkpoint: { phase: "run", job } };
         }, context);

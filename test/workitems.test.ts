@@ -3046,6 +3046,59 @@ describe("a worker's question while it keeps working", () => {
     }
   });
 
+  it("keeps a question repeated after a reply in its review thread, and posts it there once", async () => {
+    const w = world();
+    const heard: string[] = [];
+    const commit = () =>
+      call("bash", { command: "cd repo && git add -A && git commit -m 'feat: button'" });
+    const route: Route = ({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      // The worker asks on the thread's first comment and asks again on the reply in the same thread.
+      if (role === "user") {
+        return text.includes("Rename the helper") || text.includes("Checking with the team")
+          ? call("work_item_ask", { question: QUESTION })
+          : commit();
+      }
+      if (text === QUEUED || text === SAME) {
+        heard.push(text);
+        return commit();
+      }
+      if (text.includes("] change")) {
+        return say("Added the button.\nOUTCOME: The settings page has the new button.\nVERIFIED");
+      }
+      return say("Done.");
+    };
+    const { harness, dispatch, feedback } = await open(route, w);
+    // Comment 311 replies to 310: GitHub reports the same thread, with 310 as its first comment, for either.
+    const thread = { id: "T310", root: 310, resolved: false, bodies: ["Rename it."] };
+    w.github.threads.set(310, thread);
+    w.github.threads.set(311, thread);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const person = (id: number, body: string): Feedback => ({
+        pull: 1,
+        id: `comment-${id}`,
+        reviewCommentId: id,
+        author: "alice",
+        body,
+        bot: false,
+      });
+      expect(await feedback(person(310, "Rename the helper."))).toBe("continued");
+      await settle(harness);
+      expect(await feedback(person(311, "Checking with the team."))).toBe("continued");
+      await settle(harness);
+      expect(heard).toEqual([QUEUED, SAME]);
+      expect((await item(harness))!.question).toMatchObject({
+        key: "7.1",
+        to: { kind: "review", pull: 1, comment: 310 },
+      });
+      expect(thread.bodies.filter((body) => body.includes(QUESTION))).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("still ends with BLOCKED when no work can go on until a person acts", async () => {
     const w = world();
     const prompts: string[] = [];
