@@ -2,8 +2,9 @@
 // (about ten minutes) only then.
 // Usage: node scripts/app-changed.mjs <base-commit>
 //
-// The app's sources are found by following its imports from its entry points, so a module it starts to import is
-// covered without a list to keep up to date. app.json maps the `./shared/` prefix to src/.
+// The app's sources are found by following its imports from its entry points, and the scripts that build and test it
+// from theirs, so a module either starts to import is covered without a list to keep up to date. app.json maps the
+// `./shared/` prefix to src/.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -29,7 +30,12 @@ const shared = join(
   JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources.shared,
 );
 const appDir = join(root, "app") + sep;
-const entries = ["app/app.ts", "app/server/fixture.ts"].map((path) => join(root, path));
+const entries = [
+  "app/app.ts",
+  "app/server/fixture.ts",
+  "scripts/exact-build.mjs",
+  "scripts/exact-setup.mjs",
+].map((path) => join(root, path));
 
 const sources = new Set();
 const pending = [...entries];

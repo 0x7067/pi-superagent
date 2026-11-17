@@ -63,6 +63,9 @@ importers:
       oxlint:
         specifier: 1.93.0
         version: 1.93.0
+      portless:
+        specifier: 0.17.0
+        version: 0.17.0
       shx:
         specifier: 0.4.0
         version: 0.4.0
@@ -2104,6 +2107,12 @@ packages:
 
   pip-requirements-js@1.0.3:
     resolution: {integrity: sha512-1O9Bx0mPOZht3tW4LuxOA46qkD8A1AGymWXz3UwIMqGQgiTiOaFptsCf+9IE67qcbBrg8KHG6l8ePF7CoFRW/A==}
+
+  portless@0.17.0:
+    resolution: {integrity: sha512-UJdy5sGmNSwi8ETvVniUTqULJht16qvBR9rvsFqsVekEyabMH2xJ5mwIEYBmSSHVCUmQvAmaYAhBcCs8PA7IBA==}
+    engines: {node: '>=24'}
+    os: [darwin, linux, win32]
+    hasBin: true
 
   possible-typed-array-names@1.1.0:
     resolution: {integrity: sha512-/+5VFTchJDoVj3bhoqi6UeymcD00DAwb1nJwamzPvHEszJ4FpF6SNNbUbOS8yI56qHzdV8eK0qEfOSiodkTdxg==}
@@ -4340,6 +4349,8 @@ snapshots:
   pip-requirements-js@1.0.3:
     dependencies:
       ohm-js: 17.5.0
+
+  portless@0.17.0: {}
 
   possible-typed-array-names@1.1.0: {}
 

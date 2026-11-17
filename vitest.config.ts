@@ -10,6 +10,12 @@ export default defineConfig({
     fsModuleCache: false,
     // scripts/exact-setup.mjs fetches Exact into these git-ignored directories; their test files are not ours.
     exclude: [...configDefaults.exclude, ".exact/**", ".exact.tmp-*/**"],
+    // `--changed` (CI on a pull request) runs every test when one of these changes: no import leads to them.
+    forceRerunTriggers: [
+      ...configDefaults.forceRerunTriggers,
+      "**/wrangler.jsonc",
+      "**/pnpm-lock.yaml",
+    ],
     testTimeout: 30_000,
     // Guards against flaky tests: a random order each run, no second attempts, and no state carried between tests.
     sequence: { shuffle: true },

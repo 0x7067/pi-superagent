@@ -1,8 +1,8 @@
 name: deploy
 
-# Deploys the agent Worker after CI passes on a push to main, with the web app CI built for it. The Nimbus sandbox
-# Worker (nimbus/) still deploys by hand. To deploy a commit again, re-run this workflow's run while CI's artifact
-# lasts (90 days), or re-run CI on that commit, which builds the app again and triggers this workflow.
+# Deploys the agent Worker after CI passes on a push to main, with the web app CI built for it and the Nimbus sandbox
+# that runs inside it. To deploy a commit again, re-run this workflow's run while CI's artifact lasts (90 days), or
+# re-run CI on that commit, which builds the app again and triggers this workflow.
 on:
   workflow_run:
     workflows: [CI]
@@ -18,19 +18,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  # Whether the sandbox image for this commit's sandbox/ is already in Cloudflare's registry. It is unless sandbox/
+  # changed, and only then does the deploy need Docker.
+  sandbox:
     if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: denguinho-ci
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: 84ae5df2f38a0c49e03729133b1ba2aa
+    outputs:
+      pushed: ${{ steps.check.outputs.pushed }}
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      # Assigned first, so a failed check fails this job instead of reading as a missing image.
+      - id: check
+        run: |
+          pushed=$(node scripts/pin-sandbox-image.mjs --check)
+          echo "pushed=$pushed" >> "$GITHUB_OUTPUT"
+
+  # Builds and pushes the sandbox image when sandbox/ changed, on the pool `denguinho-vm`: a fresh Ubuntu virtual
+  # machine (runner-up, KVM), the one place with a Docker daemon, which starts without Docker, its Buildx plugin and
+  # libatomic (pnpm's executable links it).
+  sandbox-image:
+    needs: sandbox
+    if: needs.sandbox.outputs.pushed != 'true'
     runs-on: denguinho-vm
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: 84ae5df2f38a0c49e03729133b1ba2aa
     steps:
-      # The pool `denguinho-vm` gives this job a fresh Ubuntu virtual machine (runner-up, KVM), which starts without
-      # Docker, its Buildx plugin, jq and libatomic (pnpm's executable links it). Docker builds the sandbox image when
-      # sandbox/ changed.
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends docker.io docker-buildx jq git curl ca-certificates libatomic1
+          sudo apt-get install -y --no-install-recommends docker.io docker-buildx git curl ca-certificates libatomic1
           sudo chmod 666 /var/run/docker.sock
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -44,7 +67,24 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The web app, built for this Worker's address by CI's `app` job on the same commit.
+      - run: node scripts/pin-sandbox-image.mjs --push
+
+  # The deploy runs in the CI image (ci/runner/Dockerfile) on the pool `denguinho-ci`, which holds Node, pnpm, jq and
+  # the packages already.
+  deploy:
+    needs: [sandbox, sandbox-image]
+    if: always() && needs.sandbox.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.sandbox-image.result)
+    runs-on: denguinho-ci
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: 84ae5df2f38a0c49e03729133b1ba2aa
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      # The web app, built for this Worker's address by CI's `app-build` job on the same commit.
       - uses: actions/download-artifact@v4
         with:
           name: app-dist
@@ -52,8 +92,7 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
       - run: pnpm clean && pnpm exec vite build
-      # Builds and pushes the sandbox image only when sandbox/ changed (Docker is on the runner), and pins the deploy
-      # config to it.
+      # Pins the deploy config to the sandbox image for this sandbox/, which is in the registry by now.
       - run: node scripts/pin-sandbox-image.mjs
       # The version to return to, read before anything changes.
       - id: previous
