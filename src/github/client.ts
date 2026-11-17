@@ -24,11 +24,8 @@ export interface GitHubPort {
   markReady(number: number): Promise<void>;
   /** Turns an open pull request back into a draft; a draft, or one closed or merged, stays as it is. */
   markDraft(number: number): Promise<void>;
-  /**
-   * Merges an open pull request into its base as one commit and returns that commit; one already merged stays as it
-   * is. `head` is the commit whose checks were read: GitHub refuses the merge when the branch has moved past it.
-   */
-  merge(number: number, head: string): Promise<string>;
+  /** Withdraws auto-merge before new input is assessed or a new head is pushed. */
+  disableAutoMerge(number: number): Promise<void>;
   /** Title of an issue or pull request; `null` when it does not exist. */
   issueTitle(number: number): Promise<string | null>;
   /** An issue or pull request as a mention names it; `null` when the number does not exist. */
@@ -98,6 +95,7 @@ export type PullRequest = {
   readonly branch: string;
   /** The head commit, which the checks below belong to. */
   readonly head: string;
+  readonly mergedSha?: string;
   readonly additions: number;
   readonly deletions: number;
   readonly files: number;
@@ -284,18 +282,15 @@ export function githubClient(options: {
         `mark pull request #${number} a draft`,
       );
     },
-    merge: async (number, head) => {
+    disableAutoMerge: async (number) => {
       const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
-      const pull = (await found.json()) as { merged?: boolean; merge_commit_sha?: string };
-      if (pull.merged === true && pull.merge_commit_sha !== undefined) return pull.merge_commit_sha;
-      const merged = await ok(
-        await call(`/pulls/${number}/merge`, {
-          method: "PUT",
-          body: JSON.stringify({ merge_method: "squash", sha: head }),
-        }),
-        `merge pull request #${number}`,
+      const pull = (await found.json()) as { node_id: string; auto_merge?: unknown };
+      if (pull.auto_merge == null) return;
+      await graphql(
+        "mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+        { id: pull.node_id },
+        `withdraw auto-merge of pull request #${number}`,
       );
-      return ((await merged.json()) as { sha: string }).sha;
     },
     issueTitle: async (number) => {
       const response = await call(`/issues/${number}`);
@@ -364,6 +359,7 @@ export function githubClient(options: {
         state: "open" | "closed";
         draft?: boolean;
         merged?: boolean;
+        merge_commit_sha?: string | null;
         additions: number;
         deletions: number;
         changed_files: number;
@@ -395,6 +391,7 @@ export function githubClient(options: {
                 : "open",
         branch: pull.head.ref,
         head: pull.head.sha,
+        ...(pull.merge_commit_sha ? { mergedSha: pull.merge_commit_sha } : {}),
         additions: pull.additions,
         deletions: pull.deletions,
         files: pull.changed_files,
