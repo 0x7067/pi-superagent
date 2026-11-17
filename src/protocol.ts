@@ -319,20 +319,6 @@ export type ClientCommand =
       readonly limit: number;
     }
   | {
-      /**
-       * Fork a message of a work item's conversation: `correct` continues the same item from that message on its
-       * sandbox, branch and pull request, and `new` starts a work item of its own with its own branch and pull
-       * request. Both keep the history up to the message and run `direction`, the person's new request; without one
-       * the fork waits for the person's next message in its conversation.
-       */
-      readonly type: "work_item.fork";
-      readonly requestId: string;
-      readonly conversationId: number;
-      readonly entryId: number;
-      readonly kind: "correct" | "new";
-      readonly direction?: string;
-    }
-  | {
       readonly type: "prompt.submit";
       readonly requestId: string;
       readonly conversationId: number;
@@ -468,7 +454,6 @@ const commandTypes = new Set<ClientCommandType>([
   "conversation.entries",
   "prompt.submit",
   "session.search",
-  "work_item.fork",
 ]);
 
 const requireCommandType = (value: unknown): ClientCommandType => {
@@ -784,29 +769,6 @@ export function parseClientCommand(message: string): ClientCommand {
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
       };
-    case "work_item.fork": {
-      const kind = value.kind;
-      if (kind !== "correct" && kind !== "new") {
-        throw new InvalidClientCommand("kind must be correct or new");
-      }
-      const direction = value.direction;
-      if (direction !== undefined && typeof direction !== "string") {
-        throw new InvalidClientCommand("direction must be a string");
-      }
-      if (direction !== undefined && direction.length > MAX_PROMPT_CHARACTERS) {
-        throw new InvalidClientCommand(
-          `direction cannot exceed ${MAX_PROMPT_CHARACTERS} characters`,
-        );
-      }
-      return {
-        type: value.type,
-        requestId,
-        conversationId: requireId(value.conversationId, "conversationId"),
-        entryId: requireId(value.entryId, "entryId"),
-        kind,
-        ...(direction === undefined ? {} : { direction }),
-      };
-    }
     case "prompt.submit": {
       if (typeof value.content !== "string" || value.content.trim().length === 0) {
         throw new InvalidClientCommand("content must contain text");

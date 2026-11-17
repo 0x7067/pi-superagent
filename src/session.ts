@@ -3,7 +3,6 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   AgentDoc,
   configure,
-  defineDocFamily,
   ROOT_CONVERSATION_ID,
   type Conversation,
   type ConversationId,
@@ -37,7 +36,6 @@ import {
   admitPrompt,
   closeWorkItem,
   dispatchChatPrompt,
-  forkWorkItemInTx,
   WORK_ITEMS_KIND,
   WorkItems,
   proposalSummaries,
@@ -86,27 +84,6 @@ const reportError = (
 const HEARTBEAT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
 
-/** What a `work_item.fork` request did, kept by its request ID so a retry forks nothing twice. */
-type ForkReceipt = {
-  readonly conversationId: ConversationId;
-  /** The conversation a correction replaced, so a retry still stops the earlier try's run. */
-  readonly replaced?: ConversationId;
-};
-
-const ForkReceipts = defineDocFamily<
-  {
-    receipt?: ForkReceipt;
-  },
-  null
->({
-  family: true,
-  kind: "app.work-item-fork-receipt",
-  version: 1,
-  scope: "session",
-  initial: () => ({}),
-  // Written once per request ID, so there is no delta history to bound.
-  checkpointWhen: () => false,
-});
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
   readonly username: string;
@@ -706,73 +683,6 @@ export class Session extends DurableObject<Env> {
           ok: true,
           matches: found.matches,
           ...(found.truncated ? { truncated: true } : {}),
-        });
-        return;
-      }
-      case "work_item.fork": {
-        const parentConversationId = command.conversationId as ConversationId;
-        const entryId = command.entryId as EntryId;
-        const deps = this.#agent.workItemDeps;
-        if (deps === undefined) {
-          this.#send(socket, {
-            type: "command.result",
-            command: command.type,
-            requestId: command.requestId,
-            ok: false,
-            error: { code: "unavailable", message: "Work items are not configured" },
-          });
-          return;
-        }
-        const connection = connectionState(socket);
-        const forked = await this.#harness.commit(async (tx) => {
-          const doc = await tx.doc(ForkReceipts, command.requestId, null);
-          if (doc.receipt !== undefined) return doc.receipt;
-          const result = await forkWorkItemInTx(
-            tx,
-            await tx.doc(WorkItems),
-            deps,
-            this.#agent.workItems.promote,
-            {
-              parentConversationId,
-              entryId,
-              kind: command.kind,
-              ...(command.direction === undefined ? {} : { direction: command.direction }),
-              by: connection?.identity ?? connection?.username ?? "Guest",
-              ...(connection?.identity === undefined
-                ? {}
-                : {
-                    grant: {
-                      source: "chat" as const,
-                      by: connection.identity,
-                      strength: "explicit" as const,
-                      allowedBy: "access" as const,
-                    },
-                  }),
-            },
-          );
-          const receipt: ForkReceipt = {
-            conversationId: result.conversationId,
-            ...(result.replaced === undefined ? {} : { replaced: result.replaced }),
-          };
-          doc.receipt = receipt;
-          return receipt;
-        }, BACKGROUND_CONTEXT);
-        // A correction replaces the item's conversation: the earlier try's run stops, so it cannot push after the fork.
-        if (forked.replaced !== undefined) {
-          await (
-            await this.#harness.conversation(forked.replaced, BACKGROUND_CONTEXT)
-          )?.abort(BACKGROUND_CONTEXT);
-        }
-        // The harness owns the request, so the alarm must be armed for the worker to run it.
-        await this.#arm({ ...this.#harness.wake(), active: true });
-        await this.#watchConversation(socket, forked.conversationId);
-        await this.#broadcastSessionSnapshot();
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          conversationId: forked.conversationId,
         });
         return;
       }

@@ -548,9 +548,6 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemPrUrl: "",
   itemGrant: "",
   itemHold: "",
-  itemFork: false,
-  itemForkLabel: "",
-  itemForkConversation: 0,
   itemCorrected: "",
   activityLoaded: false,
   work: [],
@@ -787,7 +784,6 @@ const messagesOf = (
       timeIso: row.timeIso,
       diagnostics: [...row.diagnostics],
       gapBefore,
-      canFork: row.role === "user" || row.role === "assistant",
     });
   }
   // A gap past the last shown message, as after a reconnect whose window was empty.
@@ -1110,9 +1106,6 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemPrUrl: detail?.prUrl ?? "",
     itemGrant: detail?.grant ?? "",
     itemHold: detail?.hold ?? "",
-    itemFork: activeItem !== undefined,
-    itemForkLabel: detail?.fork?.label ?? "",
-    itemForkConversation: detail?.fork?.conversationId ?? 0,
     itemCorrected: detail?.corrected ?? "",
     activityLoaded: activity.loaded,
     work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
@@ -1306,21 +1299,6 @@ const sources: Sources = {
       type: "conversation.open",
       requestId: crypto.randomUUID(),
       conversationId,
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  // A fork of a work item's message corrects the item from there or starts an item of its own; the server's result
-  // makes its conversation the watched one.
-  forkWorkItem: ([id, conversationId, entryId, kind]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    if (kind !== "correct" && kind !== "new") return ack(false, "A fork is correct or new");
-    const sent = sendRetriable(runtime, {
-      type: "work_item.fork",
-      requestId: crypto.randomUUID(),
-      conversationId,
-      entryId,
-      kind,
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },

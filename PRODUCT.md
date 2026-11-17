@@ -59,8 +59,9 @@ One chat per repository, and what waits for a person comes first. Everything els
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
   person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
   conversation and one per work item, and the app offers no way to start or fork another chat (decided 2026-11-17).
-  A fork of a work item's message is work, not a chat: "Correct from here" (the default) continues the same item on
-  its sandbox, branch and pull request, and "New item from here" starts an item of its own with its own branch.
+  A fork of a work item's message is work, not a chat: a person asks for it in the main conversation, and the item's
+  worker carries it out — correcting the same item on its sandbox, branch and pull request (the default), or starting
+  an item of its own with its own branch. The item a correction replaced says so in its links.
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
   pull request #35"). It is the first section of the Chats list and absent when nothing waits. The section header
   carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its
@@ -115,9 +116,8 @@ One chat per repository, and what waits for a person comes first. Everything els
   the left under their name.
 - Time is a centred divider before the first message and wherever more than ten minutes passed or the day changed
   (the date only when it is not today). A tap on a message shows its exact time under it, a second tap hides it
-  (44pt tall on the phone); in a work item's conversation the same row offers "Correct from here" and "New item from
-  here", the two kinds of fork. The row is brought into view clear of the composer, and tapping prose or a message
-  never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
+  (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a message never
+  paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
 - A chat opens at its end: the transcript stays invisible until the first scroll to the end has run, then fades in.
   A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line
   with a spinner until there is text, then the text alone, so committing changes nothing. A queued message is a sent

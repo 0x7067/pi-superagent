@@ -75,8 +75,6 @@ let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
 let lastPrompt: string | undefined;
 let lastOpened: number | undefined;
-let lastForked: string | undefined;
-let lastForkKind: string | undefined;
 const received = new Map<string, number>();
 let credentials = 0;
 // How many device tokens were minted since the reset: each answer is another token, so a test tells an old one from a new one.
@@ -304,13 +302,6 @@ const view = (socket: Socket, conversationId: number): unknown => {
           },
         ],
       },
-    ];
-  }
-  if (socket.data.id === "s-fork" && conversationId === 3) {
-    // A work item forked from #7's message: the history up to that message, then the new try's own work.
-    entries = [
-      user(2, 3, "Fix the billing bug by retrying the charge."),
-      assistant(3, 3, "I retried the charge in the webhook handler."),
     ];
   }
   if (socket.data.id === "s-fork" && conversationId === 4) {
@@ -557,7 +548,7 @@ const conversationsOf = (id: string): { id: number; owner?: { conversationId: nu
       : id === "s-activity"
         ? [1, 5, 6, 7, 8, 9]
         : id === "s-fork"
-          ? [1, 2, 3, 4]
+          ? [1, 2, 4]
           : ["s-multi", "s-quiet", "s-people", "s-waiting", "s-waiting-many"].includes(id)
             ? [1, 2]
             : [1];
@@ -710,7 +701,7 @@ const quietItems = (): unknown[] => [
   },
 ];
 
-/** s-fork: an issue's item corrected from one of its messages, and a second try at it in an item of its own. */
+/** s-fork: an issue's item, corrected from one of its messages, and the attempt that was replaced. */
 const forkItems = (): unknown[] => [
   {
     id: "7",
@@ -722,21 +713,6 @@ const forkItems = (): unknown[] => [
     prUrl: "https://github.com/acme/web/pull/50",
     grant,
     correctedFrom: { entry: 3, conversationId: 2 },
-  },
-  {
-    id: "c1",
-    conversationId: 3,
-    title: "A second try at #7",
-    repo: "acme/web",
-    status: "running",
-    prUrl: "https://github.com/acme/web/pull/51",
-    grant: {
-      source: "chat",
-      by: "kim",
-      strength: "explicit",
-      allowedBy: "access",
-      fork: { item: "#7", conversationId: 2, entry: 3 },
-    },
   },
 ];
 
@@ -1007,17 +983,6 @@ const handle = (socket: Socket, raw: string): void => {
       view: view(socket, command.conversationId),
     });
     send(socket, { ...result, ok: true });
-  } else if (command.type === "work_item.fork") {
-    // The fork's conversation is a task's, as the Worker's is: it is created owned, and the app follows it.
-    lastForked = `${command.conversationId}/${command.entryId}`;
-    lastForkKind = command.kind;
-    const id = 4;
-    send(socket, {
-      type: "conversation.created",
-      conversation: { id, owner: { conversationId: 1 } },
-    });
-    send(socket, { type: "conversation.view", conversationId: id, view: view(socket, id) });
-    send(socket, { ...result, ok: true, conversationId: id });
   } else if (command.type === "prompt.submit") {
     if (command.content === "fail") {
       send(socket, {
@@ -1075,8 +1040,6 @@ const server = Bun.serve<Data>({
               received.clear();
               lastPrompt = undefined;
               lastOpened = undefined;
-              lastForked = undefined;
-              lastForkKind = undefined;
               connections.clear();
               credentials = 0;
               minted = 0;
@@ -1158,16 +1121,6 @@ const server = Bun.serve<Data>({
     const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);
     if (opened !== null && request.method === "GET") {
       const holds = lastOpened === Number(opened[1]);
-      return json({ holds }, holds ? 200 : 409);
-    }
-    const forked = /^\/test\/forked\/(\d+\/\d+)$/.exec(url.pathname);
-    if (forked !== null && request.method === "GET") {
-      const holds = lastForked === forked[1];
-      return json({ holds }, holds ? 200 : 409);
-    }
-    const forkKind = /^\/test\/fork-kind\/([^/]+)$/.exec(url.pathname);
-    if (forkKind !== null && request.method === "GET") {
-      const holds = lastForkKind === forkKind[1];
       return json({ holds }, holds ? 200 : 409);
     }
     const count = /^\/test\/received\/([^/]+)\/(\d+)$/.exec(url.pathname);
