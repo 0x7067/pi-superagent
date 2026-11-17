@@ -20,6 +20,11 @@ import {
   SandboxAssignment,
   THINKING_LEVEL,
 } from "./subagents.ts";
+import {
+  createSessionTitleExtension,
+  type SessionTitles,
+  type SessionTitlePort,
+} from "./session-title.ts";
 import { deployedVersionTool, scheduleTool } from "./tools.ts";
 import {
   createRepositoryExtension,
@@ -56,6 +61,8 @@ export type AgentConfig = {
   readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack">;
   /** `owner/name` of the served repository, for the `gh` of a work item's worker. */
   readonly repo?: string;
+  /** The session list that keeps the title the agent gives the session; without it a session keeps none. */
+  readonly sessionTitles?: SessionTitlePort;
   /** The commit the deployed Worker runs, as `/api/sessions` reports it; empty when its build has no tag. */
   readonly version?: string;
 };
@@ -71,6 +78,8 @@ export type Agent = {
   readonly mainThinking: string;
   /** Gives the main conversation the agent this session's new conversations start with. */
   configureMain(tx: Tx): Promise<void>;
+  /** Names the session after its first request, once. */
+  readonly sessionTitles: SessionTitles;
 };
 
 export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): HarnessOptions {
@@ -87,6 +96,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ? undefined
       : { ...config.workItems, sandboxes, workerModel, sessionKey };
   const workItems = createWorkItemExtension(workItemDeps);
+  const sessionTitles = createSessionTitleExtension(
+    config.sessionTitles ?? { title: async () => undefined, store: async () => undefined },
+  );
   const subagents = createSubagentExtensions({
     workerModel,
     maxConcurrent: config.maxSubagents ?? DEFAULT_MAX_SUBAGENTS,
@@ -122,6 +134,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   });
   const registry = createRegistry();
   registry.install(chatExtension);
+  registry.install(sessionTitles.extension);
   registry.install(deployedVersionExtension);
   registry.install(conversationSearchExtension);
   registry.install(subagents.parent);
@@ -142,6 +155,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     thinkingLevel: THINKING_LEVEL,
     extensions: [
       chatExtension,
+      sessionTitles.extension,
       deployedVersionExtension,
       subagents.parent,
       ...(withGitHub ? [repository.extension] : []),
@@ -187,6 +201,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   return {
     options,
     workItems,
+    sessionTitles,
     workItemDeps,
     mainTools: defaultAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
