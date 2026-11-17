@@ -729,6 +729,7 @@ const activityGraph = (): unknown => ({
       task(4, "pi.tool", 5, { state: { status: "running", phase: "call" } }),
       task(5, "app.subagent-run", 1, {
         subject: 6,
+        label: "search the docs",
         state: { status: "running", phase: "deliver" },
       }),
       task(6, "pi.generation", 6, { state: { status: "running", phase: "turn" } }),

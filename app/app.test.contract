@@ -905,7 +905,7 @@ test "a piece of work is named as the conversations list names it and says what 
   // The run of a work item is told under its own conversation, by the step that runs now.
   expect text "work-title-5" == "Fix login redirect"
   expect text "work-doing-5" == "Running a tool"
-  expect text "work-title-6" == "Subagent"
+  expect text "work-title-6" == "Subagent: search the docs"
   expect text "work-doing-6" == "Thinking"
   expect text "work-title-7" == "Tidy the docs"
   expect text "work-doing-7" == "Waiting for checks"

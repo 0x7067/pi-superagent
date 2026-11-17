@@ -14,44 +14,50 @@ import { keyOf, type RunInput, WorkItems } from "./workitems.ts";
 export interface ActivityReader {
   input(id: TaskId, context: Context): Promise<unknown>;
   workItemConversation(key: string, context: Context): Promise<number | undefined>;
-  subagentConversation(
+  subagent(
     parent: ConversationId,
     id: string,
     context: Context,
-  ): Promise<number | undefined>;
+  ): Promise<{ conversationId: number; label: string } | undefined>;
 }
+
+/** What the tagger adds to a task: the conversation it works for, and the work's name when that has no other. */
+type Tag = { readonly subject: number; readonly label?: string };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * The conversation a task works for, when the engine files it under another: a work item's run task and a triage
- * under the main conversation, a subagent's tasks under the one that spawned it. Undefined for any other task.
+ * under the main conversation, a subagent's tasks under the one that spawned it, with the subagent's label.
+ * Undefined for any other task.
  */
-const subjectOf = async (
+const tagOf = async (
   node: TaskGraphNode,
   read: ActivityReader,
   context: Context,
-): Promise<number | undefined> => {
+): Promise<Tag | undefined> => {
   switch (node.kind) {
     case TASK_KIND.workItemRun: {
       const input = await read.input(node.id, context);
-      return isRecord(input)
-        ? read.workItemConversation(keyOf(input as RunInput), context)
-        : undefined;
+      if (!isRecord(input)) return undefined;
+      const subject = await read.workItemConversation(keyOf(input as RunInput), context);
+      return subject === undefined ? undefined : { subject };
     }
     case TASK_KIND.triage: {
       const input = await read.input(node.id, context);
       return isRecord(input) && typeof input.conversationId === "number"
-        ? input.conversationId
+        ? { subject: input.conversationId }
         : undefined;
     }
     case TASK_KIND.subagentRun:
     case TASK_KIND.subagentFlush: {
       const input = await read.input(node.id, context);
-      return isRecord(input) && typeof input.id === "string"
-        ? read.subagentConversation(node.conversationId, input.id, context)
-        : undefined;
+      if (!isRecord(input) || typeof input.id !== "string") return undefined;
+      const record = await read.subagent(node.conversationId, input.id, context);
+      return record === undefined
+        ? undefined
+        : { subject: record.conversationId, label: record.label };
     }
     default:
       return undefined;
@@ -63,7 +69,7 @@ const subjectOf = async (
  * once while it lives; a task that leaves the graph leaves the cache.
  */
 export class ActivityTagger {
-  readonly #subjects = new Map<number, number | undefined>();
+  readonly #tags = new Map<number, Tag | undefined>();
 
   readonly #read: ActivityReader;
   readonly #context: Context;
@@ -75,15 +81,15 @@ export class ActivityTagger {
 
   async tag(graph: TaskGraph): Promise<ActivityGraph> {
     const live = new Set(Object.values(graph.tasks).map(({ id }) => id as number));
-    for (const id of this.#subjects.keys()) if (!live.has(id)) this.#subjects.delete(id);
+    for (const id of this.#tags.keys()) if (!live.has(id)) this.#tags.delete(id);
     const tasks: Record<string, ActivityTask> = {};
     for (const [key, node] of Object.entries(graph.tasks)) {
-      if (!this.#subjects.has(node.id)) {
-        this.#subjects.set(node.id, await subjectOf(node, this.#read, this.#context));
+      if (!this.#tags.has(node.id)) {
+        this.#tags.set(node.id, await tagOf(node, this.#read, this.#context));
       }
-      const subject = this.#subjects.get(node.id);
+      const tag = this.#tags.get(node.id);
       tasks[key] =
-        subject === undefined || subject === node.conversationId ? node : { ...node, subject };
+        tag === undefined || tag.subject === node.conversationId ? node : { ...node, ...tag };
     }
     return { tasks };
   }
@@ -96,6 +102,10 @@ export const harnessActivityReader = (
   input: async (id, context) => (await harness.getTask(id, context))?.input,
   workItemConversation: async (key, context) =>
     (await harness.snapshot(WorkItems, context))?.items[key]?.conversationId,
-  subagentConversation: async (parent, id, context) =>
-    (await harness.snapshot(Subagents, parent, context))?.agents[id]?.conversationId,
+  subagent: async (parent, id, context) => {
+    const record = (await harness.snapshot(Subagents, parent, context))?.agents[id];
+    return record === undefined
+      ? undefined
+      : { conversationId: record.conversationId, label: record.label };
+  },
 });

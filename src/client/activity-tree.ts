@@ -18,6 +18,8 @@ export type ActivityRole = "work" | "subagent" | "triage" | "chat";
 export interface ActivityUnit {
   readonly conversationId: number;
   readonly role: ActivityRole;
+  /** Its name when its conversation has no other, as the server tells it (a subagent's label), or "". */
+  readonly label: string;
   readonly section: ActivitySection;
   /** What it does now, in plain words; for a stuck one, why it stopped. */
   readonly doing: string;
@@ -127,11 +129,13 @@ export const buildActivity = (graph: ActivityGraph | undefined): Activity => {
   const units: ActivityUnit[] = [];
   for (const [conversationId, tasks] of byConversation) {
     const role = roleOf(tasks);
+    const label = tasks.find((task) => task.label !== undefined)?.label ?? "";
     const blocked = tasks.find((task) => task.blocked !== undefined)?.blocked;
     if (blocked !== undefined) {
       units.push({
         conversationId,
         role,
+        label,
         section: "stuck",
         doing: BLOCKED_REASON[blocked],
         wakeAt: 0,
@@ -150,6 +154,7 @@ export const buildActivity = (graph: ActivityGraph | undefined): Activity => {
     units.push({
       conversationId,
       role,
+      label,
       section: steps.some(isRunning) ? "working" : "waiting",
       doing: doingOf(lead),
       wakeAt: lead.state.status === "sleeping" ? lead.state.until : 0,

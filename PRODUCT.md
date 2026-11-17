@@ -94,7 +94,7 @@ One chat per repository, and what waits for a person comes first. Everything els
   title, what happened; "Ready for review" links the pull request in ink with an underline; a failure is the same
   line in red with the x), and the time note the host adds for the model is not shown.
 - Activity is the second tab, one list of pieces of work: each conversation with live tasks is one row, named as the
-  conversations list names it ("Main chat", the work item's title, "Subagent", "Triage"). The engine files a work
+  conversations list names it ("Main chat", the work item's title, "Subagent: " and its label, "Triage"). The engine files a work
   item's run and a subagent's under the conversation that started them; the server tags each with the one it works
   for, so its row is the work's own. Sections, each only when it holds a row: Stuck (a task the running version cannot
   go on with, the reason in red), Working (a spinner at the row's end), Waiting, then Scheduled. A row's one line says
