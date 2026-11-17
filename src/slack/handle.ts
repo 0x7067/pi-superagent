@@ -6,6 +6,7 @@ import { slackLogin, type SuperagentConfig } from "../github/config.ts";
 import {
   dispatchSlack,
   explainSlack,
+  noteContext,
   ownsSlackThread,
   proposeSlackMessage,
   type WorkItemDeps,
@@ -50,7 +51,6 @@ export async function handleSlack(
   const unowned = !owned;
   if (unowned) {
     if (config.triage === "off") return "ignored: thread has no work item";
-    if (event.threadTs !== event.ts) return "ignored: reply in a thread without a work item";
     // A message that names someone is addressed, perhaps to the bot: its mention event decides.
     if (/<@[A-Z0-9]+/.test(event.text)) return "ignored: addressed message";
   }
@@ -73,10 +73,26 @@ export async function handleSlack(
       );
     }
   };
+  /**
+   * A message from someone who may not ask reaches the open work items of its thread as context; `otherwise` is the
+   * answer when none takes it.
+   */
+  const asContext = async (author: string, otherwise: string): Promise<string> => {
+    const words = withoutMentions(event.text);
+    if (!threadOwned || words === "") return otherwise;
+    const taken = await noteContext(
+      harness,
+      { kind: "slack", channel: event.channel, threadTs: event.threadTs },
+      { key: `slack-${event.channel}-${event.ts}`, author, where: "on Slack", text: words },
+      context,
+    );
+    return taken === "no work item" ? otherwise : taken;
+  };
   if (login === undefined) {
-    if (!mention) return "ignored: author not allowed";
+    const author = `Slack user ${event.user}`;
+    if (!mention) return asContext(author, "ignored: author not allowed");
     await explain("unmapped");
-    return "refused: user not mapped";
+    return asContext(author, "refused: user not mapped");
   }
   // The decision a GitHub comment gets: the mapped login as author, the agent's mention as the body.
   const writer =
@@ -111,14 +127,14 @@ export async function handleSlack(
   );
   if (!decision.act) {
     if (decision.why === "not allowed") {
-      if (!mention) return "ignored: author not allowed";
+      if (!mention) return asContext(login, "ignored: author not allowed");
       await explain("not-allowed");
-      return "refused: user not allowed";
+      return asContext(login, "refused: user not allowed");
     }
     return `skipped: ${decision.reason}`;
   }
   if (unowned) {
-    return `triage: ${await proposeSlackMessage(harness, workItems, { channel: event.channel, ts: event.ts, text }, context)}`;
+    return `triage: ${await proposeSlackMessage(harness, workItems, { channel: event.channel, ts: event.ts, threadTs: event.threadTs, author: login, user: event.user, text }, context, config)}`;
   }
   let issue: { number: number; title: string } | undefined;
   if (number !== undefined) {

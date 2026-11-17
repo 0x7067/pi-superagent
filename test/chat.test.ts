@@ -2,8 +2,17 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { applyImmutable, type Op } from "@earendil-works/chord/delta";
-import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
 import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  type Message,
+} from "@earendil-works/pi-ai";
+import {
+  AgentDoc,
+  configure,
+  type Conversation,
   type ConversationId,
   type ConversationView,
   createRegistry,
@@ -15,16 +24,19 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
-import { createChatHarnessOptions } from "../src/chat.ts";
+import { createAgent, createChatHarnessOptions, modelRef } from "../src/chat.ts";
 import { alarmOnceSettled } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
 import {
+  IMAGE_REFUSALS,
   InvalidClientCommand,
   MAX_CLIENT_FRAME_CHARACTERS,
   MAX_CLIENT_REPORT,
+  MAX_IMAGE_BYTES,
   parseClientCommand,
+  promptContent,
   queuedInputs,
 } from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
@@ -517,85 +529,71 @@ describe("chat application", () => {
     ).toHaveLength(1);
     reopenedSocket.close(1000, "test complete");
   });
-  it("acknowledges and deduplicates retried conversation creation", async () => {
-    const sessionId = uniqueName("retried-conversation-create");
-    const command = JSON.stringify({
-      type: "conversation.create",
-      requestId: "stable-create-request",
+  it("lists, opens and prompts no conversation but the main one and those a task owns", async () => {
+    const sessionId = uniqueName("ownerless-conversation");
+    // A chat an older version let a person start: ownerless, beside the main conversation.
+    const leftover = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      await harness.root(BACKGROUND_CONTEXT);
+      const conversation = await harness.createConversation(
+        { ownership: { kind: "ownerless" } },
+        BACKGROUND_CONTEXT,
+      );
+      return conversation.id;
     });
     const response = await fetchSession(
       sessionId,
-      sessionSocketUrl(sessionId, "Alice", "create-retry-client"),
+      sessionSocketUrl(sessionId, "Alice", "ownerless-client"),
       { headers: { Upgrade: "websocket" } },
     );
     const socket = response.webSocket!;
     const messages = jsonMessages(socket);
     socket.accept();
-    await messages.skipConnectFrames();
-
-    socket.send(command);
-    type CreateEvent = {
-      type: string;
-      requestId?: string;
-      conversationId?: number;
-    };
-    const creationFrames: CreateEvent[] = [];
-    while (
-      !creationFrames.some(
-        ({ type, requestId }) => type === "command.result" && requestId === "stable-create-request",
-      ) ||
-      !creationFrames.some(
-        ({ type, conversationId }) => type === "conversation.view" && conversationId !== 1,
-      )
-    ) {
-      creationFrames.push(await messages.next<CreateEvent>());
-    }
-    const acknowledgementIndex = creationFrames.findIndex(
-      ({ type, requestId }) => type === "command.result" && requestId === "stable-create-request",
-    );
-    const watchIndex = creationFrames.findIndex(
-      ({ type, conversationId }) => type === "conversation.view" && conversationId !== 1,
-    );
-    expect(watchIndex).toBeLessThan(acknowledgementIndex);
-    const first = creationFrames[acknowledgementIndex]!;
-    expect(first).toMatchObject({
-      type: "command.result",
-      requestId: "stable-create-request",
-      conversationId: expect.any(Number),
-    });
-
-    const closed = new Promise<void>((resolve) =>
-      socket.addEventListener("close", () => resolve(), { once: true }),
-    );
-    socket.close(1000, "retry after eviction");
-    await closed;
-    await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
-
-    const reopened = await fetchSession(
-      sessionId,
-      sessionSocketUrl(sessionId, "Alice", "create-retry-client-2"),
-      { headers: { Upgrade: "websocket" } },
-    );
-    const reopenedSocket = reopened.webSocket!;
-    const reopenedMessages = jsonMessages(reopenedSocket);
-    reopenedSocket.accept();
-    const snapshot = await reopenedMessages.next<{
+    const snapshot = await messages.nextMatching<{
       type: string;
       session: { conversations: Array<{ id: number }> };
-    }>();
-    expect(snapshot.session.conversations).toHaveLength(2);
-    for (let index = 0; index < 2; index++) await reopenedMessages.next();
+    }>(({ type }) => type === "session.snapshot");
+    expect(snapshot.session.conversations).toEqual([{ id: 1 }]);
 
-    reopenedSocket.send(command);
-    const retried = await reopenedMessages.nextMatching<CreateEvent>(
-      ({ type, requestId }) => type === "command.result" && requestId === "stable-create-request",
+    type Result = { type: string; requestId?: string; ok?: boolean };
+    const refused = async (command: Record<string, unknown>): Promise<Result> => {
+      socket.send(JSON.stringify(command));
+      return messages.nextMatching<Result>(
+        ({ type, requestId }) => type === "command.result" && requestId === command.requestId,
+      );
+    };
+    expect(
+      await refused({
+        type: "conversation.open",
+        requestId: "open-leftover",
+        conversationId: leftover,
+      }),
+    ).toMatchObject({ ok: false });
+    // A refused prompt leaves the session list alone: it neither moves the session up nor names it.
+    const listed = async () =>
+      (
+        await (
+          await fetchSession(sessionId, "https://example.com/api/sessions")
+        ).json<{
+          sessions: Array<{ activeAt: number; title?: string }>;
+        }>()
+      ).sessions[0];
+    const before = await listed();
+    expect(
+      await refused({
+        type: "prompt.submit",
+        requestId: "prompt-leftover",
+        conversationId: leftover,
+        content: "Anyone here?",
+      }),
+    ).toMatchObject({ ok: false });
+    expect(await listed()).toEqual(before);
+
+    // Nothing makes another one: the commands that did are not part of the protocol.
+    socket.send(JSON.stringify({ type: "conversation.create", requestId: "create" }));
+    const invalid = await messages.nextMatching<{ type: string; error?: { code: string } }>(
+      ({ type }) => type === "error",
     );
-    expect(retried).toMatchObject({
-      type: "command.result",
-      requestId: "stable-create-request",
-      conversationId: first.conversationId,
-    });
-    reopenedSocket.close(1000, "test complete");
+    expect(invalid.error?.code).toBe("invalid_command");
   });
 
   it("lists the repository's session, moved up by use", async () => {
@@ -794,11 +792,12 @@ describe("chat application", () => {
         entries: [],
         docs: {
           "pi.agent": {
-            model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" },
+            model: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
             thinkingLevel: "high",
             tools: [
               "schedule",
               "search_history",
+              "fetch_url",
               "deployed_version",
               "subagent_spawn",
               "subagent_list",
@@ -820,6 +819,115 @@ describe("chat application", () => {
     socket!.close(1000, "test complete");
   });
 
+  it("moves a main conversation on an earlier model to the configured one when the session opens", async () => {
+    const sessionId = uniqueName("model-change");
+    const agent = createAgent();
+    await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      await harness.root(BACKGROUND_CONTEXT);
+      // Today's tools and thinking level, on the model an earlier deployment configured.
+      await harness.commit(async (tx) => {
+        await agent.configureMain(tx);
+        await configure(tx, ROOT_CONVERSATION_ID, {
+          model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" },
+        });
+      }, BACKGROUND_CONTEXT);
+    });
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "model-change-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+
+    await expect(
+      messages.nextMatching<{ type: string }>((event) => event.type === "conversation.view"),
+    ).resolves.toMatchObject({
+      view: {
+        docs: {
+          "pi.agent": { model: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" } },
+        },
+      },
+    });
+    socket.close(1000, "test complete");
+  });
+
+  it("moves other conversations on another provider to the worker model when the session opens", async () => {
+    const sessionId = uniqueName("provider-change");
+    const options = createChatHarnessOptions();
+    const [moved, kept] = await seedSession(sessionId, options, async (harness) => {
+      const root = await harness.root(BACKGROUND_CONTEXT);
+      const created: ConversationId[] = [];
+      for (const model of [
+        // A provider an earlier deployment configured.
+        { provider: "opendesign", modelId: "deepseek-v4.1-flash" },
+        // The worker's provider, with a model its spawner chose.
+        { provider: "opencode-go", modelId: "glm-5.3-flash" },
+      ]) {
+        // Owned by a waiting task of the main conversation, as a worker is, so the session keeps it.
+        created.push(
+          await root.commit(async (tx) => {
+            const task = await tx.createTask(
+              DeliverScheduledInstruction,
+              {
+                id: `schedule:${model.provider}`,
+                conversationId: root.id,
+                instruction: "Later",
+                runAt: Date.parse("2100-01-01T00:00:00.000Z"),
+              },
+              { ownership: { kind: "conversation" }, background: true },
+            );
+            const worker = await tx.createConversation({
+              ownership: { kind: "task", taskId: task },
+            });
+            await configure(tx, worker.id, { model });
+            return worker.id;
+          }, BACKGROUND_CONTEXT),
+        );
+      }
+      return created;
+    });
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "provider-change-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.nextMatching<{ type: string }>((event) => event.type === "conversation.view");
+    socket.close(1000, "test complete");
+
+    const models = await seedSession(sessionId, options, (harness) =>
+      harness.commit(async (tx) => {
+        const models = [];
+        for (const id of [moved!, kept!]) {
+          const { model } = await tx.doc(AgentDoc, id);
+          models.push({ provider: model?.provider, modelId: model?.modelId });
+        }
+        return models;
+      }, BACKGROUND_CONTEXT),
+    );
+    expect(models).toEqual([
+      { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
+      { provider: "opencode-go", modelId: "glm-5.3-flash" },
+    ]);
+  });
+
+  it("reads a model as <provider>/<model id>, splitting at the first slash", () => {
+    expect(modelRef("opencode-go/glm-5.3-flash")).toEqual({
+      provider: "opencode-go",
+      modelId: "glm-5.3-flash",
+    });
+    expect(modelRef("openrouter/z-ai/glm-5.3-flash")).toEqual({
+      provider: "openrouter",
+      modelId: "z-ai/glm-5.3-flash",
+    });
+    expect(modelRef("")).toEqual({ provider: "opencode-go", modelId: "deepseek-v4.1-flash" });
+    expect(() => modelRef("deepseek-v4.1-flash")).toThrow("must be <provider>/<model id>");
+  });
+
   it("restores participant and conversation state after Durable Object eviction", async () => {
     const sessionId = uniqueName("websocket-eviction");
     const response = await fetchSession(
@@ -832,39 +940,23 @@ describe("chat application", () => {
     socket.accept();
     await messages.skipConnectFrames();
 
-    socket.send(
-      JSON.stringify({ type: "conversation.create", requestId: "create-before-eviction" }),
-    );
-    const created = await messages.nextMatching<{
-      type: string;
-      requestId?: string;
-      conversationId?: number;
-    }>(
-      (message) =>
-        message.type === "command.result" && message.requestId === "create-before-eviction",
-    );
-    expect(created.conversationId).toEqual(expect.any(Number));
-
     await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
-    await configureOfflineModel(sessionId, created.conversationId);
+    await configureOfflineModel(sessionId);
     socket.send(
       JSON.stringify({
         type: "prompt.submit",
         requestId: "prompt-after-eviction",
-        conversationId: created.conversationId,
+        conversationId: 1,
         content: "Continue here",
       }),
     );
 
     // The restarted object watches the conversation again for the hibernated socket: a fresh first value.
     const restored = await messages.nextMatching<ProtocolMessage>(
-      (message) =>
-        message.type === "conversation.view" && message.conversationId === created.conversationId,
+      (message) => message.type === "conversation.view" && message.conversationId === 1,
     );
-    expect(restored.conversationId).toBe(created.conversationId);
-    await messages.untilView(created.conversationId!, (view) =>
-      submittedTexts(view).includes("[Alice]\nContinue here"),
-    );
+    expect(restored.conversationId).toBe(1);
+    await messages.untilView(1, (view) => submittedTexts(view).includes("[Alice]\nContinue here"));
     socket.close(1000, "test complete");
   });
 
@@ -972,6 +1064,229 @@ describe("chat application", () => {
     bob.socket.close(1000, "test complete");
   });
 
+  it("starts with a socket left on a chat the session no longer holds, and closes that socket alone", async () => {
+    const sessionId = uniqueName("restore-ownerless-watch");
+    // A chat an older version let a person start, which a tab still had open across the deploy.
+    const leftover = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      await harness.root(BACKGROUND_CONTEXT);
+      const conversation = await harness.createConversation(
+        { ownership: { kind: "ownerless" } },
+        BACKGROUND_CONTEXT,
+      );
+      return conversation.id;
+    });
+    const open = async (name: string) => {
+      const response = await fetchSession(
+        sessionId,
+        sessionSocketUrl(sessionId, name, `restore-${name.toLowerCase()}`),
+        { headers: { Upgrade: "websocket" } },
+      );
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      const closed = new Promise<number>((resolve) =>
+        socket.addEventListener("close", ({ code }) => resolve(code)),
+      );
+      socket.accept();
+      await messages.skipConnectFrames();
+      return { socket, messages, closed };
+    };
+    const alice = await open("Alice");
+    const bob = await open("Bob");
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    await runInDurableObject(stub, (_instance, state) => {
+      for (const socket of state.getWebSockets()) {
+        const attached = socket.deserializeAttachment() as { username: string };
+        if (attached.username === "Alice") {
+          socket.serializeAttachment({
+            username: "Alice",
+            watching: { conversationId: leftover, typing: false },
+          });
+        }
+      }
+    });
+    await evictDurableObject(stub);
+
+    // The session starts: Bob's command is answered, and Alice's socket is closed so her tab reconnects.
+    bob.socket.send(
+      JSON.stringify({ type: "conversation.open", requestId: "wake-restore", conversationId: 1 }),
+    );
+    await expect(
+      bob.messages.nextMatching<{ type: string; requestId?: string; ok?: boolean }>(
+        ({ type, requestId }) => type === "command.result" && requestId === "wake-restore",
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    expect(await alice.closed).toBe(1012);
+    bob.socket.close(1000, "test complete");
+  });
+
+  describe("chats an older version made", () => {
+    const agent = { model: { provider: "faux", modelId: "faux-1" }, tools: [] };
+    const farAway = Date.parse("2100-01-01T00:00:00.000Z");
+    const seedOptions = (answers: readonly string[]): HarnessOptions => {
+      const models = createModels();
+      const faux = fauxProvider();
+      faux.setResponses(answers.map((answer) => fauxAssistantMessage([fauxText(answer)])));
+      models.setProvider(faux.provider);
+      return { ...createChatHarnessOptions(), models };
+    };
+    const ask = async (conversation: Conversation, content: string) => {
+      const submission = await conversation.submit({ type: "input", content }, BACKGROUND_CONTEXT);
+      const settled = await submission.wait(BACKGROUND_CONTEXT);
+      if (settled.status !== "done" || settled.type !== "input" || settled.answer === undefined) {
+        throw new Error(`Seed question did not finish: ${settled.status}`);
+      }
+      return settled.answer;
+    };
+    /** A sleeping delivery in `conversation`, and a conversation that delivery owns. */
+    const sleepingTaskWithChild = (conversation: Conversation, background = true) =>
+      conversation.commit(async (tx) => {
+        const task = await tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            id: `schedule:${conversation.id}`,
+            conversationId: conversation.id,
+            instruction: "Later",
+            runAt: farAway,
+          },
+          { ownership: { kind: "conversation" }, background },
+        );
+        const child = await tx.createConversation({ ownership: { kind: "task", taskId: task } });
+        return { task, child: child.id };
+      }, BACKGROUND_CONTEXT);
+    /** The conversations each table still holds rows for, once the session has started. */
+    const stored = (sessionId: string) =>
+      runInDurableObject(env.SESSIONS.getByName(sessionName(sessionId)), (_instance, state) => {
+        const ids = (query: string) =>
+          state.storage.sql
+            .exec<{ id: number }>(query)
+            .toArray()
+            .map(({ id }) => id);
+        return {
+          conversations: ids("SELECT id FROM conversations ORDER BY id"),
+          entries: ids("SELECT DISTINCT conversation_id AS id FROM entries ORDER BY id"),
+          submissions: ids("SELECT DISTINCT conversation_id AS id FROM submissions ORDER BY id"),
+          tasks: ids("SELECT DISTINCT conversation_id AS id FROM tasks ORDER BY id"),
+          documents: ids(
+            "SELECT DISTINCT owner_id AS id FROM documents WHERE scope_kind = 'conversation' ORDER BY id",
+          ),
+          orphanRevisions: ids(
+            "SELECT document_id AS id FROM document_revisions WHERE document_id NOT IN (SELECT id FROM documents)",
+          ),
+          recorded: ids("SELECT id FROM record_ids WHERE record_type = 'conversation' ORDER BY id"),
+          mainEntries: state.storage.sql
+            .exec<{ record: string }>("SELECT record FROM entries WHERE conversation_id = 1")
+            .toArray()
+            .map(({ record }) => record)
+            .join("\n"),
+        };
+      });
+
+    it("deletes them with everything they own when the session starts, and keeps the main conversation", async () => {
+      const sessionId = uniqueName("delete-leftover-chats");
+      const seeded = await seedSession(
+        sessionId,
+        seedOptions(["Main answer", "Branch answer", "Chat answer"]),
+        async (harness) => {
+          const root = await harness.root(BACKGROUND_CONTEXT, { agent });
+          const answer = await ask(root, "Main question");
+          // "Branch from here" on the main chat.
+          const branch = await root.fork(
+            answer,
+            { ownership: { kind: "ownerless" } },
+            BACKGROUND_CONTEXT,
+          );
+          await ask(branch, "Branch question");
+          // A chat from the + button, whose finished task owns a conversation of its own.
+          const chat = await harness.createConversation(
+            { ownership: { kind: "ownerless" }, agent },
+            BACKGROUND_CONTEXT,
+          );
+          await ask(chat, "Chat question");
+          const { child } = await sleepingTaskWithChild(chat, false);
+          // Waits until the chat is idle: its task has finished.
+          await chat.abort(BACKGROUND_CONTEXT);
+          return { branch: branch.id, chat: chat.id, child };
+        },
+      );
+
+      const after = await stored(sessionId);
+      expect(after).toMatchObject({
+        conversations: [1],
+        entries: [1],
+        submissions: [1],
+        tasks: [1],
+        documents: [1],
+        orphanRevisions: [],
+        // The ids stay taken, so no new record reuses one.
+        recorded: [1, seeded.branch, seeded.chat, seeded.child].sort((a, b) => a - b),
+      });
+      expect(after.mainEntries).toContain("Main question");
+      expect(after.mainEntries).toContain("Main answer");
+
+      // The session opened its Harness on what is left, and lists the main conversation alone.
+      const response = await fetchSession(
+        sessionId,
+        sessionSocketUrl(sessionId, "Alice", "after-delete"),
+        { headers: { Upgrade: "websocket" } },
+      );
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const snapshot = await messages.nextMatching<{
+        type: string;
+        session: { conversations: Array<{ id: number }> };
+      }>(({ type }) => type === "session.snapshot");
+      expect(snapshot.session.conversations).toEqual([{ id: 1 }]);
+      socket.close(1000, "test complete");
+    });
+
+    it("stops the unfinished work of one it deletes, and keeps one a conversation the session holds was forked from", async () => {
+      const sessionId = uniqueName("keep-leftover-chats");
+      const seeded = await seedSession(
+        sessionId,
+        seedOptions(["Waiting answer", "Forked answer"]),
+        async (harness) => {
+          const root = await harness.root(BACKGROUND_CONTEXT, { agent });
+          // A chat whose scheduled delivery still sleeps, owning a conversation of its own.
+          const waiting = await harness.createConversation(
+            { ownership: { kind: "ownerless" }, agent },
+            BACKGROUND_CONTEXT,
+          );
+          await ask(waiting, "Waiting question");
+          const sleeping = await sleepingTaskWithChild(waiting);
+          const forked = await harness.createConversation(
+            { ownership: { kind: "ownerless" }, agent },
+            BACKGROUND_CONTEXT,
+          );
+          const answer = await ask(forked, "Forked question");
+          // A conversation the main conversation's task owns, forked from the old chat: it reads that chat's entries.
+          const { task, child: rootChild } = await sleepingTaskWithChild(root);
+          const fork = await forked.fork(
+            answer,
+            { ownership: { kind: "task", taskId: task } },
+            BACKGROUND_CONTEXT,
+          );
+          return {
+            waiting: waiting.id,
+            waitingChild: sleeping.child,
+            forked: forked.id,
+            fork: fork.id,
+            rootChild,
+          };
+        },
+      );
+
+      const after = await stored(sessionId);
+      expect(after.conversations).toEqual(
+        [1, seeded.forked, seeded.fork, seeded.rootChild].sort((a, b) => a - b),
+      );
+      // The sleeping delivery went with its chat; the main conversation's stays.
+      expect(after.tasks).not.toContain(seeded.waiting);
+      expect(after.tasks).toContain(1);
+      expect(after.entries).toContain(seeded.forked);
+    });
+  });
+
   it("closes the WebSocket after a malformed command frame", async () => {
     const response = await fetchSession(
       "malformed-frame",
@@ -1019,8 +1334,10 @@ describe("chat application", () => {
   });
 
   it("opens the served repository's session under the id `repo`", async () => {
-    const repo = `Acme/${uniqueName("widgets")}`;
+    const sessionId = uniqueName("widgets");
+    const repo = `Acme/${sessionId}`;
     const served = { ...env, GITHUB_REPO: repo };
+    await configureOfflineModel(sessionId);
 
     const listed = await worker.fetch(new Request("https://example.com/api/sessions"), served);
     const { sessions } = await listed.json<{ sessions: Array<{ id: string; title?: string }> }>();
@@ -1036,13 +1353,20 @@ describe("chat application", () => {
     const socket = response.webSocket!;
     const messages = jsonMessages(socket);
     socket.accept();
-    socket.send(JSON.stringify({ type: "conversation.create", requestId: "repo-session-create" }));
+    socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: "repo-session-prompt",
+        conversationId: 1,
+        content: "Through the chat",
+      }),
+    );
     await messages.nextMatching<{ type: string; requestId?: string }>(
-      ({ type, requestId }) => type === "command.result" && requestId === "repo-session-create",
+      ({ type, requestId }) => type === "command.result" && requestId === "repo-session-prompt",
     );
     socket.close(1000, "test complete");
 
-    // The session GitHub deliveries reach now holds the conversation created through the chat.
+    // The session GitHub deliveries reach now holds the prompt written through the chat.
     const direct = await env.SESSIONS.getByName(repoSessionName(repo)).fetch(
       sessionSocketUrl("ignored", "Bob", "repo-session-direct"),
       { headers: { Upgrade: "websocket" } },
@@ -1050,10 +1374,9 @@ describe("chat application", () => {
     const directSocket = direct.webSocket!;
     const directMessages = jsonMessages(directSocket);
     directSocket.accept();
-    const snapshot = await directMessages.next<{
-      session: { conversations: Array<{ id: number }> };
-    }>();
-    expect(snapshot.session.conversations).toHaveLength(2);
+    await directMessages.untilView(1, (view) =>
+      submittedTexts(view).includes("[Alice]\nThrough the chat"),
+    );
     directSocket.close(1000, "test complete");
   });
 
@@ -1206,93 +1529,6 @@ describe("chat application", () => {
     await extraSegmentResponse.body?.cancel();
   });
 
-  it("creates a durable fork at a committed transcript entry", async () => {
-    const sessionId = uniqueName("fork-over-websocket");
-    const entryId = await seedUserEntry(sessionId, "Fork this");
-
-    const response = await fetchSession(sessionId, "https://example.com/api/sessions/repo", {
-      headers: { Upgrade: "websocket" },
-    });
-    const socket = response.webSocket!;
-    const messages = jsonMessages(socket);
-    socket.accept();
-    await messages.skipConnectFrames();
-
-    socket.send(
-      JSON.stringify({
-        type: "conversation.fork",
-        requestId: "fork-1",
-        conversationId: 1,
-        entryId,
-      }),
-    );
-
-    type Event = {
-      type: string;
-      requestId?: string;
-      ok?: boolean;
-      conversationId?: number;
-      session?: {
-        conversations: Array<{
-          id: number;
-          parent?: { conversationId: number; at: number };
-        }>;
-      };
-    };
-    let forkId: number | undefined;
-    let forkSummary: { id: number; parent?: { conversationId: number; at: number } } | undefined;
-    let receivedForkSnapshot = false;
-    for (
-      let index = 0;
-      index < 10 && (forkId === undefined || forkSummary === undefined || !receivedForkSnapshot);
-      index++
-    ) {
-      const event = await messages.next<Event>();
-      if (event.type === "command.result" && event.requestId === "fork-1" && event.ok) {
-        forkId = event.conversationId;
-      }
-      if (event.type === "session.snapshot") {
-        forkSummary = event.session?.conversations.find(({ parent }) => parent !== undefined);
-      }
-      if (event.type === "conversation.view" && event.conversationId !== 1) {
-        receivedForkSnapshot = true;
-      }
-    }
-
-    expect(forkId).toEqual(expect.any(Number));
-    expect(forkSummary).toEqual({
-      id: forkId,
-      parent: { conversationId: 1, at: entryId },
-    });
-    expect(receivedForkSnapshot).toBe(true);
-    socket.send(
-      JSON.stringify({
-        type: "conversation.fork",
-        requestId: "fork-1",
-        conversationId: 1,
-        entryId,
-      }),
-    );
-    const retryFrames: Event[] = [];
-    while (
-      !retryFrames.some(
-        (event) => event.type === "command.result" && event.requestId === "fork-1",
-      ) ||
-      !retryFrames.some((event) => event.type === "session.snapshot")
-    ) {
-      retryFrames.push(await messages.next<Event>());
-    }
-    const retried = retryFrames.find(
-      (event) => event.type === "command.result" && event.requestId === "fork-1",
-    );
-    expect(retried).toMatchObject({ ok: true, conversationId: forkId });
-    const afterRetry = retryFrames.find((event) => event.type === "session.snapshot");
-    expect(
-      afterRetry?.session?.conversations.filter(({ parent }) => parent !== undefined),
-    ).toHaveLength(1);
-    socket.close(1000, "test complete");
-  });
-
   it("pages transcript entries outside the view's window", async () => {
     const sessionId = uniqueName("entries-paging");
     const input = await seedUserEntry(sessionId, "Page me");
@@ -1396,5 +1632,188 @@ describe("chat application", () => {
       }),
     ]);
     socket.close(1000, "test complete");
+  });
+});
+
+describe("images in a message", () => {
+  // A 1 by 1 PNG: what a prompt carries when a person attaches a picture.
+  const PNG =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOQs6kAAAFOANMiZ19PAAAAAElFTkSuQmCC";
+  const base64Bytes = (count: number): string => {
+    let binary = "";
+    for (let at = 0; at < count; at += 0x8000) binary += "A".repeat(Math.min(0x8000, count - at));
+    return btoa(binary);
+  };
+  const promptWith = (over: Record<string, unknown>): string =>
+    JSON.stringify({
+      type: "prompt.submit",
+      requestId: "image-prompt",
+      conversationId: 1,
+      content: "",
+      ...over,
+    });
+  /** The parts of the entries a page holds, so a stored image is read back as the model met it. */
+  const imageParts = (items: readonly EntryRecord[]) =>
+    items.flatMap((entry) =>
+      (entry.model ?? []).flatMap((message) =>
+        typeof message.content === "string"
+          ? []
+          : message.content.flatMap((part) => (part.type === "image" ? [part] : [])),
+      ),
+    );
+
+  it("takes an image alone as a message, and refuses a type, a size or a count it cannot carry", () => {
+    expect(parseClientCommand(promptWith({ images: [{ type: "image/png", data: PNG }] }))).toEqual({
+      type: "prompt.submit",
+      requestId: "image-prompt",
+      conversationId: 1,
+      content: "",
+      images: [{ type: "image/png", data: PNG }],
+    });
+    // A message with neither words nor an image says nothing.
+    expect(() => parseClientCommand(promptWith({}))).toThrow("text or an image");
+    expect(() =>
+      parseClientCommand(promptWith({ images: [{ type: "image/svg+xml", data: PNG }] })),
+    ).toThrow(IMAGE_REFUSALS.type);
+    expect(() =>
+      parseClientCommand(promptWith({ images: [{ type: "image/png", data: "not base64" }] })),
+    ).toThrow(IMAGE_REFUSALS.type);
+    expect(() =>
+      parseClientCommand(
+        promptWith({ images: [{ type: "image/png", data: base64Bytes(MAX_IMAGE_BYTES + 3) }] }),
+      ),
+    ).toThrow(IMAGE_REFUSALS.size);
+    // Each image fits; the three together do not fit one message.
+    const large = { type: "image/jpeg", data: base64Bytes(200_000) };
+    expect(() => parseClientCommand(promptWith({ images: [large, large, large] }))).toThrow(
+      IMAGE_REFUSALS.total,
+    );
+    expect(() =>
+      parseClientCommand(
+        promptWith({ images: Array.from({ length: 5 }, () => ({ type: "image/png", data: PNG })) }),
+      ),
+    ).toThrow(IMAGE_REFUSALS.count);
+  });
+
+  it("asks the model with the image part, and stores it in the conversation's entry", async () => {
+    const sessionId = uniqueName("image-model");
+    const seen: Message[][] = [];
+    const models = createModels();
+    const faux = fauxProvider();
+    faux.setResponses([
+      (context) => {
+        seen.push(context.messages);
+        return fauxAssistantMessage([fauxText("A dark blue pixel.")]);
+      },
+    ]);
+    models.setProvider(faux.provider);
+    const asked = await seedSession(
+      sessionId,
+      { models, registry: createRegistry() },
+      async (harness) => {
+        const root = await harness.root(BACKGROUND_CONTEXT, {
+          agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
+        });
+        // The submission the socket's prompt.submit admits: the person's words, then their image.
+        const submission = await root.submit(
+          {
+            type: "input",
+            content: promptContent("[Alice]\n", [{ type: "image/png", data: PNG }]),
+          },
+          BACKGROUND_CONTEXT,
+        );
+        const settled = await submission.wait(BACKGROUND_CONTEXT);
+        if (settled.type !== "input" || settled.entry === undefined) {
+          throw new Error(`The image submission did not settle: ${settled.status}`);
+        }
+        const page = await root.entries({ order: "ascending" }, 10, undefined, BACKGROUND_CONTEXT);
+        return page.items;
+      },
+    );
+    // The model met the image in the person's message, after their name.
+    const user = seen.flat().find((message) => message.role === "user");
+    expect(user?.content).toEqual([
+      { type: "text", text: "[Alice]\n" },
+      { type: "image", data: PNG, mimeType: "image/png" },
+    ]);
+    expect(imageParts(asked)).toEqual([{ type: "image", data: PNG, mimeType: "image/png" }]);
+  });
+
+  it("reads the image back from the conversation's own record after an eviction", async () => {
+    const sessionId = uniqueName("image-durable");
+    await configureOfflineModel(sessionId);
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "image-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    socket.send(promptWith({ images: [{ type: "image/png", data: PNG }] }));
+    await messages.nextMatching<{ type: string; requestId?: string }>(
+      (message) => message.type === "command.result" && message.requestId === "image-prompt",
+    );
+    socket.close(1000, "test complete");
+
+    const readPage = async (): Promise<EntryRecord[]> => {
+      const reopened = await fetchSession(
+        sessionId,
+        sessionSocketUrl(sessionId, "Alice", "image-page-reader"),
+        { headers: { Upgrade: "websocket" } },
+      );
+      const reader = reopened.webSocket!;
+      const readerMessages = jsonMessages(reader);
+      reader.accept();
+      await readerMessages.skipConnectFrames();
+      reader.send(
+        JSON.stringify({
+          type: "conversation.entries",
+          requestId: "image-page",
+          conversationId: 1,
+          order: "ascending",
+          limit: 10,
+        }),
+      );
+      const page = await readerMessages.nextMatching<{
+        type: string;
+        requestId?: string;
+        page?: { items: EntryRecord[] };
+      }>((message) => message.type === "command.result" && message.requestId === "image-page");
+      reader.close(1000, "test complete");
+      return page.page?.items ?? [];
+    };
+
+    const stored = imageParts(await readPage());
+    expect(stored).toEqual([{ type: "image", data: PNG, mimeType: "image/png" }]);
+    // The entry is the conversation's durable record, not a socket's memory: it outlives the object that wrote it.
+    await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
+    expect(imageParts(await readPage())).toEqual(stored);
+  });
+
+  it("refuses an image a client sends over the socket, and keeps the conversation", async () => {
+    const sessionId = uniqueName("image-refused");
+    await configureOfflineModel(sessionId);
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "image-refused-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    const closed = new Promise<CloseEvent>((resolve) =>
+      socket.addEventListener("close", resolve, { once: true }),
+    );
+    socket.send(promptWith({ images: [{ type: "image/tiff", data: PNG }] }));
+    await expect(
+      messages.nextMatching<{ type: string; error?: { message: string } }>(
+        (message) => message.type === "error",
+      ),
+    ).resolves.toMatchObject({ error: { code: "invalid_command", message: IMAGE_REFUSALS.type } });
+    // A command the protocol refuses closes the socket, as any other invalid command does.
+    await expect(closed).resolves.toMatchObject({ code: 1002 });
   });
 });

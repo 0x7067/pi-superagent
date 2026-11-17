@@ -5,7 +5,7 @@ allow:
   - 0x7067
 baseBranch: main
 # One sandbox at a time bounds what the agent spends on work it started itself.
-maxConcurrent: 1
+maxConcurrent: 3
 dryRun: false
 sandbox: linux
 # As in dsh-superagent, work nobody asked for only records what the agent would take until a written rule allows it.

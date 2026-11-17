@@ -13,18 +13,23 @@ in `features/` is one behavior with the command that drives it and what a pass l
 ## Local (default)
 
 `pnpm dev` runs `wrangler.jsonc`'s `env.verify`: no Cloudflare Access, the test repository
-`0x7067/pi-superagent-local` (production serves this repository itself, `0x7067/pi-superagent`), and the `NIMBUS`
-binding set to `remote: true`, so subagent tools run in the deployed `pi-superagent-nimbus` Worker.
+`0x7067/pi-superagent-local` (production serves this repository itself, `0x7067/pi-superagent`), and the sandbox
+Worker beside it (`wrangler.sandboxes.jsonc`'s `env.verify`), so subagent tools run locally. Its R2 caches are the account's shared buckets, reached remotely.
 
-1. `.dev.vars` (from `.dev.vars.example`) holds `OPENROUTER_API_KEY`, production's `NIMBUS_JWT_SECRET`, an
+1. `.dev.vars` (from `.dev.vars.example`; a worktree copies the main checkout's through `.worktreeinclude`) holds
+   the model key (`OPENCODE_API_KEY`, or `OPENROUTER_API_KEY` with
+   `MAIN_MODEL` and `WORKER_MODEL` set to `openrouter/<model id>` there), an
    `ADMIN_TOKEN` (any value; without Access the Worker refuses every call that lacks it), a `PERSON_TOKEN_SECRET`
    (any value; device tokens and the web app need it), the bot's `GITHUB_TOKEN` and a `GITHUB_WEBHOOK_SECRET`.
-   Cloudflare credentials (`wrangler login` or `CLOUDFLARE_API_TOKEN`) let the remote Nimbus binding connect.
+   Cloudflare credentials (`wrangler login` or `CLOUDFLARE_API_TOKEN`) let the remote R2 caches connect.
 2. Docker must give containers FUSE (see the README's "Run it locally"). On Linux that is rootless Docker:
    `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev` (the rootless daemon's socket; a terminal such as
    Rex can point `XDG_RUNTIME_DIR` elsewhere). The first start builds `sandbox/Dockerfile` (about four minutes);
-   later starts take about 15 seconds. Export `AGENT_URL` as the `Local:` address it prints
-   (`http://localhost:5173` unless that port is taken), and build the web app for it:
+   later starts take about 15 seconds. It runs through portless and prints its address,
+   `http://<branch>.pi-superagent.localhost:1355` in a worktree (README, "Run it locally"). The scripts here run in
+   Node, which resolves that name only after `pnpm exec portless hosts sync`; without it, export `AGENT_URL` as the
+   `Local:` address Vite prints. A recipe that runs two Workers side by side starts each with
+   `PORTLESS=0 pnpm dev --port <n> --strictPort`. Build the web app for the address the browser uses:
    `AGENT_URL=$AGENT_URL pnpm app:build` ([features/ui.md](features/ui.md)).
 3. For the GitHub features, forward the test repository's webhooks to the local Worker, as yourself rather than the
    bot (a shell that sourced `.dev.vars` has the bot's `GITHUB_TOKEN`; unset it first). The forwarder prints nothing;
@@ -51,8 +56,8 @@ ls /dev/fuse
 env -u GITHUB_TOKEN gh api repos/0x7067/pi-superagent-local/hooks --jq '.[]|.name'                    # cli, once
 ```
 
-`live-chat.mjs` opens a conversation per run, which the app lists as `Conversation <n>`; the local Worker keeps them
-in the worktree's `.wrangler/`. A feature that changes `.pi/superagent.yml` commits to the test repository's base
+`live-chat.mjs` writes in the main conversation, as a person does, and prints only what follows its start; the local
+Worker keeps the session in the worktree's `.wrangler/`. A feature that changes `.pi/superagent.yml` commits to the test repository's base
 branch; put the file back when it is done. Close the issues and pull requests a campaign opened in the test
 repository, and stop the forwarder.
 
@@ -62,33 +67,36 @@ Only Cloudflare proves the deploy itself and the container platform's own behavi
 either: [features/auth.md](features/auth.md) checks Access on production after merge, with requests that change
 nothing. For the rest, deploy the copy `pi-superagent-verify` from the same `env.verify`, never
 production (`pi-superagent`). It gets its own Durable Objects and container application
-(`pi-superagent-linuxsandbox-verify`). Every secret command carries the verify target; leave it off and you hit
+(`pi-superagent-sandboxes-linuxsandbox-verify`), in its sandbox Worker `pi-superagent-sandboxes-verify`, which
+`pnpm sandboxes:deploy:verify` deploys first. Every secret command carries the verify target; leave it off and you hit
 production.
 
 1. Keep the copy's secrets in a mode 600 file outside the repo, fresh per copy, with a new `ADMIN_TOKEN` and
-   `PERSON_TOKEN_SECRET` plus `OPENROUTER_API_KEY` and `NIMBUS_JWT_SECRET` from `.dev.vars`:
+   `PERSON_TOKEN_SECRET` plus the model key from `.dev.vars`:
    `printf 'ADMIN_TOKEN=%s\nPERSON_TOKEN_SECRET=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" >> <file>`.
    The GitHub features also need the bot's `GITHUB_TOKEN` and a `GITHUB_WEBHOOK_SECRET` the repository webhook shares;
    Slack needs the variables in [features/slack.md](features/slack.md). Never put production's `ADMIN_TOKEN` or
    `PERSON_TOKEN_SECRET` on the copy.
-2. Deploy the sandbox Worker once if it is missing: `CLOUDFLARE_ACCOUNT_ID=… NIMBUS_JWT_SECRET=… nimbus/deploy.sh`.
-   Copy the `NIMBUS_RUNTIME_CATALOG_SHA256` it prints into `nimbus/wrangler.jsonc` and run `npx wrangler deploy` there.
-3. Build and deploy the copy with `pnpm run deploy:verify`. `wrangler` prints `Deployed pi-superagent-verify` and the
+2. Build and deploy the copy with `pnpm run deploy:verify`. `wrangler` prints `Deployed pi-superagent-verify` and the
    URL. The build fixes the deploy target, so `wrangler deploy --env verify` after a plain build deploys to
    production; no other deploy command is used.
-4. Load the secrets on the copy by name: `pnpm exec wrangler secret bulk <secrets-file> --name pi-superagent-verify`.
+3. Load the secrets on the copy by name: `pnpm exec wrangler secret bulk <secrets-file> --name pi-superagent-verify`.
    Read the `Worker "pi-superagent-verify"` line it prints.
-5. Export `AGENT_URL=https://pi-superagent-verify.<account-subdomain>.workers.dev` and `ADMIN_TOKEN` (from the file).
+4. Export `AGENT_URL=https://pi-superagent-verify.<account-subdomain>.workers.dev` and `ADMIN_TOKEN` (from the file).
    For the GitHub features, point a repository webhook at the copy instead of running a forwarder.
 
 Before and after a campaign, `pnpm exec wrangler deployments list --name pi-superagent` and
-`pnpm exec wrangler containers list` should show production's latest deployment and `pi-superagent-linuxsandbox`
-unchanged. When it ends, delete the copy: `pnpm exec wrangler delete pi-superagent-verify`, then
-`pnpm exec wrangler containers delete <ID>` for `pi-superagent-linuxsandbox-verify` only.
+`pnpm exec wrangler containers list` should show production's latest deployment and
+`pi-superagent-sandboxes-linuxsandbox` unchanged. When it ends, delete the copy: `pnpm exec wrangler delete
+pi-superagent-verify` and `pnpm exec wrangler delete pi-superagent-sandboxes-verify`, then
+`pnpm exec wrangler containers delete <ID>` for `pi-superagent-sandboxes-linuxsandbox-verify` only.
 
 ## Features
 
-- [features/sandbox.md](features/sandbox.md): the Nimbus sandbox runs commands, files and git.
+- [features/admission.md](features/admission.md): main-conversation written-rule judgments, observe mode and active admission.
+
+- [features/sandbox.md](features/sandbox.md): the Nimbus sandbox, in the sandbox Worker, runs node, git, Python, files and
+  commits.
 - [features/subagents.md](features/subagents.md): the main agent spawns a background subagent and wakes on its result.
 - [features/github-flow.md](features/github-flow.md): an allowed mention on an issue becomes a pull request.
 - [features/linux-sandbox.md](features/linux-sandbox.md): a repository with `sandbox: linux` runs Go and `node --test`.
@@ -98,5 +106,9 @@ unchanged. When it ends, delete the copy: `pnpm exec wrangler delete pi-superage
   Access sign-in.
 - [features/device-tokens.md](features/device-tokens.md): a signed device token admits a named person to the API and the socket.
 - [features/ui.md](features/ui.md): the Exact web app loads, signs in with a device token and follows a session live.
+- [features/app-tests.md](features/app-tests.md): the app's tests and screenshot run beside another checkout's fixture.
+- [features/app-shot.md](features/app-shot.md): `pnpm app:shot` writes the screenshot a visual change needs.
+- [features/conversations.md](features/conversations.md): the session holds the main conversation and the ones tasks
+  own; chats an older version made are not listed, opened, prompted or searched.
 
 Keep the evidence: the scripts print full transcripts; save the output with the PR.

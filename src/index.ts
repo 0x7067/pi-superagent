@@ -6,10 +6,8 @@ import { normalizeUsername } from "./identity.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 
 export { Session } from "./session.ts";
-export { LinuxSandbox } from "./sandbox/linux.ts";
 export { SessionIndex } from "./session-index.ts";
-// The container of a Linux sandbox reaches its workspace through this entrypoint.
-export { WorkspaceProxy } from "@cloudflare/computer";
+// The sandboxes (LinuxSandbox, NimbusSession) are another Worker: src/sandboxes.ts.
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });

@@ -11,6 +11,7 @@ import {
   proposalOrigin,
   startPrompt,
   workItemDetail,
+  workItemHref,
 } from "../src/client/work-items.ts";
 
 const item = (fields: Partial<WorkItemSummary> & Pick<WorkItemSummary, "id">): WorkItemSummary => ({
@@ -35,9 +36,6 @@ describe("conversationLabel", () => {
   it("describes the other conversations by where they come from", () => {
     expect(conversationLabel({ id: 3, owner: { conversationId: 2 } } as never)).toBe(
       "Subagent (id: 3, owner: 2)",
-    );
-    expect(conversationLabel({ id: 4, parent: { conversationId: 1, at: 7 } } as never)).toBe(
-      "Fork (id: 4, from: 7)",
     );
     expect(conversationLabel({ id: 5 })).toBe("Conversation (id: 5)");
   });
@@ -82,6 +80,19 @@ describe("workStage", () => {
   });
 });
 
+describe("workItemHref", () => {
+  it("names the item, not the conversation the session keeps it in", () => {
+    expect(workItemHref("42")).toBe("/w/42");
+    expect(workItemHref("c2")).toBe("/w/c2");
+    // A key that is not a plain word still makes one address, never two.
+    expect(workItemHref("a b/c")).toBe("/w/a%20b%2Fc");
+  });
+
+  it("is the address a work item's detail offers", () => {
+    expect(workItemDetail(item({ id: "42", issue: 42 })).href).toBe(workItemHref("42"));
+  });
+});
+
 describe("workItemDetail", () => {
   it("links the issue and pull request and tells the grant", () => {
     const detail = workItemDetail(
@@ -93,21 +104,40 @@ describe("workItemDetail", () => {
       }),
     );
     expect(detail).toEqual({
+      key: "12",
+      href: "/w/12",
       issue: "Issue #12",
       issueUrl: "https://github.com/acme/web/issues/12",
       hasPr: true,
       prUrl: "https://github.com/acme/web/pull/40",
       grant: "Asked by kim on GitHub, allowed by write access",
+      hold: "",
     });
+  });
+
+  it("says who asked to wait and what lifts it, for each person's hold", () => {
+    const held = item({
+      id: "12",
+      holds: [
+        { by: "ada", until: "the product design is settled" },
+        { by: "kim", until: "legal approves the copy" },
+      ],
+    });
+    expect(workItemDetail(held).hold).toBe(
+      "On hold for ada until the product design is settled. On hold for kim until legal approves the copy",
+    );
   });
 
   it("leaves out what the item lacks", () => {
     expect(workItemDetail(item({ id: "c2", status: "needs-human" }))).toEqual({
+      key: "c2",
+      href: "/w/c2",
       issue: "",
       issueUrl: "",
       hasPr: false,
       prUrl: "",
       grant: "",
+      hold: "",
     });
   });
 

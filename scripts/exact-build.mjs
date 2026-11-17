@@ -2,14 +2,18 @@
 // Runs the Exact app in app/ with the build's settings, so nobody sets two variables by hand.
 //   node scripts/exact-build.mjs build   production web build into app/dist
 //   node scripts/exact-build.mjs test    the web tests, against the fixture backend (app/server/fixture.ts)
+//   node scripts/exact-build.mjs test --shard <i>/<n>   the i-th of n shards of the tests (scripts/app-tests.mjs)
 //   node scripts/exact-build.mjs dev     the dev loop, rebuilding on save
 //   node scripts/exact-build.mjs agent "<op>"...  drives the app as Exact's agent does (needs AGENT_URL)
 // AGENT_URL, the agent Worker's origin, is the one setting for people: build and dev fail without it. The WebSocket
 // origin the build grants is derived from it here, because a grant is read at build time and holds no computation.
 // Extra arguments go to Exact's verb. The Exact checkout comes from scripts/exact-setup.mjs ($EXACT, else .exact/).
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { appDir, appTests, linkShardFixtures, shardTests } from "./app-tests.mjs";
+import { fixturePort } from "./fixture-port.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fail = (message) => {
@@ -28,8 +32,27 @@ const exactVerb = verbs[name];
 if (exactVerb === undefined)
   fail(`usage: exact-build.mjs <${Object.keys(verbs).join("|")}> [exact arguments]`);
 
-// The tests run against the fixture backend on its own port, whatever the environment says.
-const given = name === "test" ? "http://127.0.0.1:4801" : process.env.AGENT_URL;
+// A shard: the tests scripts/app-tests.mjs assigns it, written to one file and run.
+const shardAt = rest.indexOf("--shard");
+if (shardAt !== -1) {
+  const spec = rest[shardAt + 1] ?? "";
+  const match = /^(\d+)\/(\d+)$/.exec(spec);
+  const [index, count] = match ? [Number(match[1]), Number(match[2])] : [0, 0];
+  if (name !== "test" || index < 1 || index > count)
+    fail(`--shard takes <i>/<n> with 1 <= i <= n, for test only (got "${spec}")`);
+  const tests = appTests();
+  const mine = shardTests(tests, index, count);
+  linkShardFixtures();
+  const file = `.shards/${index}-of-${count}.test.contract`;
+  writeFileSync(resolve(appDir, file), mine.map((test) => test.text).join("\n"));
+  console.error(
+    `exact-build: shard ${index}/${count} runs ${mine.length} of ${tests.length} tests`,
+  );
+  rest.splice(shardAt, 2, file);
+}
+
+// The tests run against the fixture backend on this checkout's own port, whatever the environment says.
+const given = name === "test" ? `http://127.0.0.1:${fixturePort(root)}` : process.env.AGENT_URL;
 if (given === undefined || given.trim() === "") {
   fail(
     "AGENT_URL is not set. Set it to the agent Worker's origin, e.g. AGENT_URL=https://agent.example.com " +
