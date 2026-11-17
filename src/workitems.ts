@@ -138,6 +138,11 @@ export type OpenQuestion = {
   key: string;
   text: string;
   to: QuestionTarget;
+  /**
+   * The number of the newest person's message the item had when the question was asked (`m3` is 3): only a person's
+   * later message can answer it, so the worker clears it only after one. Absent on questions stored before this.
+   */
+  after?: number;
   by?: TaskId;
   posting?: true;
   sent?: true;
@@ -228,6 +233,9 @@ function recordMessage(item: WorkItem, job: Job, to: QuestionTarget): void {
       ? [messages[0]!, ...messages.slice(-(MAX_PERSON_MESSAGES - 1))]
       : messages;
 }
+
+/** The number of the newest person's message an item received, `m3` being 3; 0 before any. */
+const newestMessage = (item: WorkItem): number => Number(item.messages?.at(-1)?.id.slice(1) ?? 0);
 
 /** Whether two questions go to the same place. */
 const sameTarget = (left: QuestionTarget, right: QuestionTarget): boolean =>
@@ -798,7 +806,7 @@ const ASK_TOOL = "work_item_ask";
 /** The most words a question may have: a message to a person stays under 100 words. */
 const QUESTION_MAX_WORDS = 100;
 /** How the worker asks for a person's decision and keeps working, as DeepSeek's workers do. */
-const ASK_RULE = `When a concrete decision only a person can make holds up part of the work, call ${ASK_TOOL} with one concrete question and go on with the work that is unambiguous and authorized. The harness posts it where the person whose message you are on wrote, or else where the request was made; when the decision belongs to the person of an earlier message, such as the original request, pass that message's id as for_message so it is asked where they wrote. Never leave the question only in your summary, on GitHub or in this conversation and wait. Write it in the request's language, under ${QUESTION_MAX_WORDS} words, without file paths, library names or implementation details. Never ask permission for authorized work, a routine implementation preference or a decision already asked. The same question again changes nothing; a different one replaces it. The question stays open until you call ${ASK_TOOL} without one, once its answer has reached you or you no longer need it; later progress alone does not settle it. A turn that ends with it open waits for the answer and posts nothing else. Use BLOCKED only when no work can go on until a person acts.`;
+const ASK_RULE = `When a concrete decision only a person can make holds up part of the work, call ${ASK_TOOL} with one concrete question and go on with the work that is unambiguous and authorized. The harness posts it where the person whose message you are on wrote, or else where the request was made; when the decision belongs to the person of an earlier message, such as the original request, pass that message's id as for_message so it is asked where they wrote. Never leave the question only in your summary, on GitHub or in this conversation and wait. Write it in the request's language, under ${QUESTION_MAX_WORDS} words, without file paths, library names or implementation details. Never ask permission for authorized work, a routine implementation preference or a decision already asked. The same question again changes nothing; a different one replaces it. Never make the asked decision yourself or pick an option for it: leave the part it decides undone. The question stays open until a person's message answers it; then act on the answer and call ${ASK_TOOL} without a question to clear it. Later progress alone does not settle it, and the harness refuses to clear it before a person has written since you asked it. A turn that ends with it open waits for the answer and posts nothing else. Use BLOCKED only when no work can go on until a person acts.`;
 /** The line that ends a turn for a message that asks nothing of the work item, such as thanks or ordinary discussion. */
 const NOTHING_TO_DO = "NOTHING TO DO";
 
@@ -1774,12 +1782,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
       "Ask a person one concrete question when a decision only they can make holds up part of your work, and go on " +
       "with the work that is unambiguous and authorized. The harness posts it where the person of the message you are " +
       "on wrote, or else where the request was made; name an earlier person's message with for_message to ask where " +
-      "that person wrote. Call it without a question to clear your open question once its answer has reached you or " +
-      "you no longer need it.",
+      "that person wrote. Never decide the asked question yourself. Call it without a question to clear your open " +
+      "question once a person's answer has reached you.",
     parameters: obj({
       question: opt(
         str({
-          description: `One concrete question, under ${QUESTION_MAX_WORDS} words, in the request's language. Leave it out to clear your open question.`,
+          description: `One concrete question, under ${QUESTION_MAX_WORDS} words, in the request's language. Leave it out to clear your open question once a person answered it.`,
         }),
       ),
       for_message: opt(
@@ -1810,6 +1818,16 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         }
         if (asked === "") {
           if (item.question === undefined) return { kind: "no question" } as const;
+          // The decision is the person's: only their later message answers it, unless the message the worker is on
+          // left the item with a handback. A drop ends the question with the item.
+          const after = item.question.after;
+          if (
+            after !== undefined &&
+            newestMessage(item) <= after &&
+            item.deciding?.outcome !== "handed back"
+          ) {
+            return { kind: "unanswered" } as const;
+          }
           delete item.question;
           return { kind: "cleared" } as const;
         }
@@ -1825,7 +1843,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           return { kind: "same" } as const;
         }
         item.asked = (item.asked ?? 0) + 1;
-        const question: OpenQuestion = { key: `${key}.${item.asked}`, text: asked, to };
+        const question: OpenQuestion = {
+          key: `${key}.${item.asked}`,
+          text: asked,
+          to,
+          after: newestMessage(item),
+        };
         question.by = await tx.createTask(
           QuestionDelivery,
           { item: key, question: question.key },
@@ -1848,9 +1871,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             ? "This question is open already and accepted for delivery. Go on with the work."
             : outcome.kind === "cleared"
               ? "Your question is cleared."
-              : outcome.kind === "no question"
-                ? "You have no open question."
-                : "Nothing to ask: this work item is closed.",
+              : outcome.kind === "unanswered"
+                ? "Not cleared: nobody has written since you asked it, so the decision is still the person's. Do not decide it yourself or pick an option for it: leave the part it decides undone, go on only with work that does not depend on it, and end your turn. The question stays open until their answer reaches you."
+                : outcome.kind === "no question"
+                  ? "You have no open question."
+                  : "Nothing to ask: this work item is closed.",
       );
     },
   };
