@@ -10,6 +10,7 @@
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fixturePort } from "./fixture-port.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fail = (message) => {
@@ -28,8 +29,8 @@ const exactVerb = verbs[name];
 if (exactVerb === undefined)
   fail(`usage: exact-build.mjs <${Object.keys(verbs).join("|")}> [exact arguments]`);
 
-// The tests run against the fixture backend on its own port, whatever the environment says.
-const given = name === "test" ? "http://127.0.0.1:4801" : process.env.AGENT_URL;
+// The tests run against the fixture backend on this checkout's own port, whatever the environment says.
+const given = name === "test" ? `http://127.0.0.1:${fixturePort(root)}` : process.env.AGENT_URL;
 if (given === undefined || given.trim() === "") {
   fail(
     "AGENT_URL is not set. Set it to the agent Worker's origin, e.g. AGENT_URL=https://agent.example.com " +

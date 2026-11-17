@@ -8,6 +8,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fixturePort } from "./fixture-port.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fail = (message) => {
@@ -18,8 +19,8 @@ const [scenario, file, ...ops] = process.argv.slice(2);
 if (scenario === undefined || file === undefined || !file.endsWith(".png"))
   fail('usage: app-shot.mjs <scenario> <file>.png ["<op>"...]');
 
-// The port the tests use, so one build serves both. Named here: the environment's PORT may be another server's.
-const port = "4801";
+// The port the tests use, so one build serves both: this checkout's own. The environment's PORT may be another server's.
+const port = String(fixturePort(root));
 const origin = `http://127.0.0.1:${port}`;
 const fixture = spawn("bun", ["server/fixture.ts"], {
   cwd: resolve(root, "app"),
