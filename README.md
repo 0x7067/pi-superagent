@@ -99,12 +99,12 @@ green marks it ready for review and only then tells the person; red sends the fa
 repository with no checks is ready after 90 seconds without one.
 
 A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
-missing>`. It reads the repository's `AGENTS.md` or README for how to run and test, and works it out when they do
-not say. A change with nothing to run is proven by a written check; a change to what a user sees needs a passing
-interface test and one real screenshot of the changed screen, taken after the change. In a Linux sandbox the
-worker has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull
-request exists it attaches screenshots, video and logs to it itself. An unproven change stays a draft and waits
-for a person.
+missing>`. It reads the repository's `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it
+has none, and works it out when they do not say. A change with nothing to run is proven by a written check; a
+change to what a user sees needs a passing interface test and one real screenshot of the changed screen, taken after
+the change. In a Linux sandbox the worker has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as
+the agent, and once its pull request exists it attaches screenshots, video and logs to it itself. An unproven change
+stays a draft and waits for a person.
 
 ### Feedback and merging
 
@@ -343,7 +343,10 @@ Put Cloudflare Access in front of the agent Worker:
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
    webhook secret, and the events Issue comments, Issues, Pull requests, Pull request reviews and Pull request
    review comments; with `merge: auto`, Workflow runs too.
-4. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
+4. Optionally, add `.pi/AGENTS.md` to say how the agent's worker runs, tests and proves a change in this
+   repository. Without it the worker reads the root `AGENTS.md` or the README, which also serve coding agents
+   working from a checkout.
+5. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
    let `/api/github/webhook` through; the signature is its authentication.
 
 ### The session
