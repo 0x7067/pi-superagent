@@ -126,6 +126,8 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
           (state === "changes_requested" ? "Changes requested. " : "") +
           words,
         bot: field(payload, source, "user", "type") === "Bot" || author.endsWith("[bot]"),
+        // A line comment opens a review thread, where an answer to it belongs.
+        ...(review ? {} : { reviewCommentId: id }),
       },
     };
   }

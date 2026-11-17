@@ -18,7 +18,7 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
-import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, openrouterModel } from "./chat.ts";
+import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
 import { handleSlack } from "./slack/handle.ts";
@@ -58,6 +58,7 @@ import { NIMBUS_SUBJECT, NIMBUS_TENANT } from "./sandbox/nimbus.ts";
 import {
   InvalidClientCommand,
   MAX_CLIENT_FRAME_CHARACTERS,
+  type ActivityGraph,
   parseClientCommand,
   type ClientCommand,
   type ConversationSummary,
@@ -65,6 +66,7 @@ import {
 } from "./protocol.ts";
 import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import { searchConversations } from "./search.ts";
+import { ActivityTagger, harnessActivityReader } from "./activity.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -218,6 +220,9 @@ export class Session extends DurableObject<Env> {
   #agent!: Agent;
   #sandboxes!: SandboxProvider;
   #activity!: WatchHandle<TaskGraph>;
+  /** Tags each graph with the conversations its tasks work for, one graph at a time, in the order they came. */
+  #tagger!: ActivityTagger;
+  #tagging: Promise<unknown> = Promise.resolve();
   /** Instructions waiting for their time, by schedule id; kept current from the commits. */
   readonly #scheduled = new ScheduledList();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
@@ -264,8 +269,8 @@ export class Session extends DurableObject<Env> {
         },
       },
       version: this.env.VERSION.tag ?? "",
-      mainModel: openrouterModel(this.env.MAIN_MODEL),
-      workerModel: openrouterModel(this.env.WORKER_MODEL),
+      mainModel: modelRef(this.env.MAIN_MODEL),
+      workerModel: modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
@@ -297,12 +302,14 @@ export class Session extends DurableObject<Env> {
       BACKGROUND_CONTEXT,
     );
 
-    // A main conversation made before its agent had today's tools, role and thinking level gets them now.
+    // A main conversation made before its agent had today's model, tools, role and thinking level gets them now.
     await harness.commit(async (tx) => {
       if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
       const stored = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
       const tools = stored.tools;
       const current =
+        stored.model?.provider === agent.mainModel.provider &&
+        stored.model.modelId === agent.mainModel.modelId &&
         stored.thinkingLevel === agent.mainThinking &&
         Array.isArray(tools) &&
         agent.mainTools.every((name) => tools.includes(name));
@@ -319,9 +326,13 @@ export class Session extends DurableObject<Env> {
       this.#harness = harness;
       activity = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
       this.#activity = activity;
+      this.#tagger = new ActivityTagger(harnessActivityReader(harness), BACKGROUND_CONTEXT);
       activity.start(async (call) => {
-        if (call.kind === "value")
-          this.#broadcast({ type: "session.activity", activity: call.value });
+        if (call.kind !== "value") return;
+        const tagged = this.#tag(call.value);
+        await tagged.then((graph) =>
+          this.#broadcast({ type: "session.activity", activity: graph }),
+        );
       });
       // Subagents are created by background tool tasks, not client commands.
       // Notify connected clients when their conversation records are committed.
@@ -976,6 +987,13 @@ export class Session extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
   }
 
+  /** The graph with its tasks' conversations, after every graph tagged before it. */
+  #tag(graph: TaskGraph): Promise<ActivityGraph> {
+    const tagged = this.#tagging.then(() => this.#tagger.tag(graph));
+    this.#tagging = tagged.catch(() => undefined);
+    return tagged;
+  }
+
   async #sessionSnapshotEvent(): Promise<ServerEvent> {
     const conversations = await this.#sessionSnapshot();
     const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
@@ -986,7 +1004,7 @@ export class Session extends DurableObject<Env> {
       type: "session.snapshot",
       session: {
         conversations,
-        activity: this.#activity.value,
+        activity: await this.#tag(this.#activity.value),
         ...(workItems.length === 0 ? {} : { workItems }),
         ...(proposals.length === 0 ? {} : { proposals }),
         ...(scheduled.length === 0 ? {} : { scheduled }),

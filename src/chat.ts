@@ -1,4 +1,7 @@
-import { createModels } from "@earendil-works/pi-ai/models";
+import { envApiKeyAuth } from "@earendil-works/pi-ai";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { createModels, createProvider } from "@earendil-works/pi-ai/models";
+import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import {
   configure,
@@ -33,17 +36,46 @@ import {
   type WorkItemExtension,
 } from "./workitems.ts";
 
+const OPENDESIGN_BASE_URL = "https://amr-link.open-design.ai/v1";
+
+/**
+ * OpenDesign GO's OpenAI-compatible Chat Completions endpoint. It serves the same model ids as OpenCode Go
+ * (`deepseek-v4.1-flash`, `glm-5.3-flash`, `kimi-k2.7-code`, ...), so their catalog entries describe its models.
+ */
+function opendesignProvider() {
+  return createProvider({
+    id: "opendesign",
+    name: "OpenDesign GO",
+    baseUrl: OPENDESIGN_BASE_URL,
+    auth: { apiKey: envApiKeyAuth("OpenDesign API key", ["OPENDESIGN_API_KEY"]) },
+    models: Object.values(OPENCODE_GO_MODELS).flatMap((model) =>
+      model.api === "openai-completions"
+        ? [{ ...model, provider: "opendesign", baseUrl: OPENDESIGN_BASE_URL }]
+        : [],
+    ),
+    api: openAICompletionsApi(),
+  });
+}
+
 const models = createModels();
 models.setProvider(openrouterProvider());
+models.setProvider(opendesignProvider());
 
-export const DEFAULT_MODEL_ID = "deepseek/deepseek-v4.1-flash-1017";
+export const DEFAULT_MODEL = "opendesign/deepseek-v4.1-flash";
 export const DEFAULT_MAX_SUBAGENTS = 3;
 
-/** An OpenRouter model id, such as `z-ai/glm-5.3-flash`. */
-export const openrouterModel = (modelId: string | undefined): ModelRef => ({
-  provider: "openrouter",
-  modelId: modelId === undefined || modelId === "" ? DEFAULT_MODEL_ID : modelId,
-});
+/**
+ * A model named `<provider>/<model id>`, such as `opendesign/deepseek-v4.1-flash` or
+ * `openrouter/z-ai/glm-5.3-flash`; empty or absent names the default.
+ */
+export function modelRef(name: string | undefined): ModelRef {
+  const spec = name === undefined || name === "" ? DEFAULT_MODEL : name;
+  const slash = spec.indexOf("/");
+  if (slash <= 0 || slash === spec.length - 1) {
+    throw new Error(`Model "${spec}" must be <provider>/<model id>`);
+  }
+  return { provider: spec.slice(0, slash), modelId: spec.slice(slash + 1) };
+}
 
 export type AgentConfig = {
   /** Model of the main chat agent. */
@@ -72,6 +104,8 @@ export type Agent = {
   readonly workItems: WorkItemExtension;
   /** What work items need besides GitHub; `undefined` while GitHub or the sandbox is not configured. */
   readonly workItemDeps: WorkItemDeps | undefined;
+  /** The model a new main conversation of this session gets. */
+  readonly mainModel: ModelRef;
   /** Names of the tools a new main conversation of this session gets. */
   readonly mainTools: readonly string[];
   /** The thinking level a new main conversation of this session gets. */
@@ -89,7 +123,7 @@ export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): Har
 /** Application-owned, platform-independent agent composition. */
 export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sandboxes = config.sandboxes;
-  const workerModel = config.workerModel ?? openrouterModel(undefined);
+  const workerModel = config.workerModel ?? modelRef(undefined);
   const sessionKey = config.sessionKey ?? "session";
   const workItemDeps: WorkItemDeps | undefined =
     config.workItems === undefined || sandboxes === undefined
@@ -146,12 +180,13 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     github: config.workItems?.github,
     deps: workItemDeps,
     promote: workItems.promote,
+    worker: workItems.worker,
   });
   registry.install(repository.extension);
   // Without GitHub the repository's tools could only fail, so the main agent does not get them.
   const withGitHub = config.workItems?.github !== undefined;
   const defaultAgent = {
-    model: config.mainModel ?? openrouterModel(undefined),
+    model: config.mainModel ?? modelRef(undefined),
     thinkingLevel: THINKING_LEVEL,
     extensions: [
       chatExtension,
@@ -203,6 +238,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     workItems,
     sessionTitles,
     workItemDeps,
+    mainModel: defaultAgent.model,
     mainTools: defaultAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     configureMain: (tx) => configure(tx, ROOT_CONVERSATION_ID, defaultAgent),

@@ -48,8 +48,15 @@ let status = 1;
     [
       resolve(root, "scripts/exact-build.mjs"),
       "agent",
+      // The agent's clock starts frozen: a millisecond runs what the first commit scheduled a commit later, which opens
+      // the socket. A settle would never end on a screen with a spinner.
+      "clock +1",
       'clock until state live.status == "live" within 15000',
+      // The session's snapshot comes over the socket in real time, before the open conversation's view.
+      "clock until state live.loaded == true within 15000",
       ...ops,
+      // And one more for what the operations scheduled, so the picture shows their result.
+      "clock +1",
       `screenshot ${resolve(file)}`,
     ],
     { cwd: root, stdio: "inherit", env: { ...process.env, AGENT_URL: origin } },

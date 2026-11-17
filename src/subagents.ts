@@ -22,6 +22,7 @@ import {
 import { guardExtension } from "./guard.ts";
 import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
+import { TASK_KIND } from "./protocol.ts";
 
 export const REPORT_TOOL_NAME = "report_to_parent";
 
@@ -214,7 +215,7 @@ export const codingExtension = defineExtension({ name: "coding", tools: [...codi
  * idle waits stop there, so the subagent outlives the turn that spawned it.
  */
 export const Anchor = defineTask<null, { phase: "done" }, null>({
-  name: "app.subagent-anchor",
+  name: TASK_KIND.anchor,
   version: 1,
   initial: () => ({ phase: "done" }),
   phases: {
@@ -232,7 +233,7 @@ type FlushState = { phase: "wait" } | { phase: "take" } | { phase: "send"; repor
 
 /** Delivers the newest held progress report once the throttle window has passed. */
 const ProgressFlush = defineTask<{ id: string; at: number }, FlushState, null>({
-  name: "app.subagent-progress-flush",
+  name: TASK_KIND.subagentFlush,
   version: 1,
   initial: () => ({ phase: "wait" }),
   phases: {
@@ -399,7 +400,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
    * result once.
    */
   const SubagentRun = defineTask<RunInput, RunState, null>({
-    name: "app.subagent-run",
+    name: TASK_KIND.subagentRun,
     version: 1,
     initial: () => ({ phase: "deliver" }),
     phases: {
@@ -588,7 +589,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
     parameters: obj({
       task: str({ description: "Complete, self-contained instructions" }),
       label: opt(str({ description: "Short name shown in status" })),
-      model: opt(str({ description: "OpenRouter model id, e.g. z-ai/glm-5.3-flash" })),
+      model: opt(str({ description: "Model id on the worker's provider, e.g. glm-5.3-flash" })),
     }),
     // A rerun finds the subagent this call created.
     replay: "safe",
