@@ -16,19 +16,17 @@
   "worker_loaders": [{ "binding": "LOADER" }],
   "containers": [
     {
-      // The Linux sandbox: each LinuxSandbox object starts its own container from this image.
+      // The Linux sandbox: each LinuxSandbox object starts its own container from this image. A container application
+      // belongs to its class's namespace and moved here with it, under the name the agent Worker gave it.
+      "name": "pi-superagent-linuxsandbox",
       "class_name": "LinuxSandbox",
       "scheduling_policy": "durable_object",
       "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
     },
   ],
+  // No bindings to its own classes: a binding cannot name a class still expecting its transfer, so the Worker reaches
+  // them through `ctx.exports` (WorkspaceProxy in src/sandboxes.ts).
   "durable_objects": {
-    "bindings": [
-      // The Linux sandbox's container reaches its workspace through this binding (WorkspaceProxy).
-      { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
-      // The Nimbus sandbox: one object per sandbox, holding its shell, processes and disk.
-      { "name": "NIMBUS_SESSION", "class_name": "NimbusSession" },
-    ],
     // A deploy leaves a sandbox that is working on its old code until it goes idle, for up to an hour, so it does not
     // cut off a build or a push in flight. Work a reset cuts off anyway starts over by itself.
     "code_update_strategy": { "mode": "deferred", "max_delay": 3600 },
@@ -73,16 +71,13 @@
       "name": "pi-superagent-sandboxes-verify",
       "containers": [
         {
+          "name": "pi-superagent-linuxsandbox-verify",
           "class_name": "LinuxSandbox",
           "scheduling_policy": "durable_object",
           "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
         },
       ],
       "durable_objects": {
-        "bindings": [
-          { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
-          { "name": "NIMBUS_SESSION", "class_name": "NimbusSession" },
-        ],
         "code_update_strategy": { "mode": "deferred", "max_delay": 3600 },
       },
       "worker_loaders": [{ "binding": "LOADER" }],

@@ -1,6 +1,8 @@
 // Deploys the sandbox Worker (wrangler.sandboxes.jsonc) when what it would ship differs from what is live, so a deploy
 // of the agent, which runs this first, leaves the sandboxes and the builds and pushes they run alone otherwise.
 // Usage: node scripts/deploy-sandboxes.mjs [--pin] [--dry-run]
+// Run it before the agent's deploy and again after it: the second run does nothing unless the first could not finish
+// (a container application that waited for its class to arrive from the agent).
 //   --pin       point the build at the sandbox image in Cloudflare's registry (scripts/pin-sandbox-image.mjs), as the
 //               deploy workflow does; without it wrangler builds sandbox/Dockerfile itself, which needs Docker.
 //   --dry-run   build and compare, and say whether it would deploy, without deploying.
@@ -8,9 +10,9 @@
 //
 // The version is tagged with a digest of what the build reads: the same inputs give the same digest, so a live
 // version with that tag is already this build.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -19,13 +21,22 @@ const OUT = resolve("dist-sandboxes");
 const pin = process.argv.includes("--pin");
 const dryRun = process.argv.includes("--dry-run");
 
-const run = (command, args, inherit = false) =>
+// The built config already is the chosen environment's: wrangler, given CLOUDFLARE_ENV again, would name the Worker
+// after it twice (pi-superagent-sandboxes-verify-verify). Only the build reads it.
+const { CLOUDFLARE_ENV: _environment, ...resolvedEnv } = process.env;
+const run = (command, args, inherit = false, env = resolvedEnv) =>
   execFileSync(command, args, {
     encoding: "utf8",
+    env,
     stdio: inherit ? "inherit" : ["ignore", "pipe", "inherit"],
   })?.trim();
 
-run(resolve("node_modules/.bin/vite"), ["build", "-c", "vite.sandboxes.config.ts"], true);
+run(
+  resolve("node_modules/.bin/vite"),
+  ["build", "-c", "vite.sandboxes.config.ts"],
+  true,
+  process.env,
+);
 
 const workerDir = readdirSync(OUT).find((name) => name !== "client");
 if (workerDir === undefined) throw new Error(`${OUT} holds no built Worker`);
@@ -94,14 +105,67 @@ const tags = (live ?? []).map(({ version_id, percentage }) => ({
     JSON.parse(run(WRANGLER, ["versions", "view", version_id, "--name", name, "--json"]))
       .annotations?.["workers/tag"] ?? "",
 }));
-if (tags.length === 1 && tags[0].tag === tag) {
+// A container application exists only once its class does: the deploy that took a class over from the agent could
+// not create it, and a later run that finds it missing deploys again.
+const listed = new Set(
+  JSON.parse(run(WRANGLER, ["containers", "list", "--json"])).map(
+    (application) => application.name,
+  ),
+);
+const missing = (config.containers ?? [])
+  .map((container) => container.name)
+  .filter((application) => !listed.has(application));
+if (tags.length === 1 && tags[0].tag === tag && missing.length === 0) {
   console.log(`${name} already serves ${tag}: nothing to deploy`);
   process.exit(0);
 }
 console.log(
-  `${name} serves ${tags.map(({ tag: live, percentage }) => `${live || "untagged"} (${percentage}%)`).join(", ") || "nothing"}; ${dryRun ? "would deploy" : "deploying"} ${tag}`,
+  `${name} serves ${tags.map(({ tag: live, percentage }) => `${live || "untagged"} (${percentage}%)`).join(", ") || "nothing"}${missing.length === 0 ? "" : `, without ${missing.join(", ")}`}; ${dryRun ? "would deploy" : "deploying"} ${tag}`,
 );
 
 if (dryRun) process.exit(0);
 if (pin) run("node", [resolve("scripts/pin-sandbox-image.mjs")], true);
-run(WRANGLER, ["deploy", "-c", configPath, "--tag", tag, "--message", `sandboxes ${tag}`], true);
+const deployOnce = () => {
+  const result = spawnSync(
+    WRANGLER,
+    ["deploy", "-c", configPath, "--tag", tag, "--message", `sandboxes ${tag}`],
+    { encoding: "utf8", env: resolvedEnv, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  return { status: result.status, output: result.stdout + result.stderr };
+};
+let deploy = deployOnce();
+let transferred = false;
+// Once the agent has handed the classes over, their namespaces live on this Worker and Cloudflare refuses
+// `transfer_from` for them: they deploy as ordinary classes from then on.
+if (
+  deploy.status !== 0 &&
+  /phase_one_transfer_(after_commit_mismatch|target_class_provisioned)/.test(deploy.output)
+) {
+  // Read again: pinning the image rewrote the file after `config` was read.
+  const built = JSON.parse(readFileSync(configPath, "utf8"));
+  for (const [cls, entry] of Object.entries(built.exports ?? {})) {
+    if (entry.state !== "expecting-transfer") continue;
+    const { state: _state, transfer_from: _from, ...live } = entry;
+    built.exports[cls] = live;
+  }
+  writeFileSync(configPath, JSON.stringify(built));
+  console.log(`${name}: the transfer is complete; deploying its classes as its own`);
+  transferred = true;
+  deploy = deployOnce();
+}
+if (deploy.status !== 0) {
+  // Classes the agent has not handed over yet have no namespace, so their container application cannot be set up:
+  // the version is live, and this script's run after the agent's deploy, which completes the transfer, finishes it.
+  const awaiting = Object.entries(config.exports ?? {}).filter(
+    ([, entry]) => entry.state === "expecting-transfer",
+  );
+  const containersPending = /Container application settings were not fully applied/.test(
+    deploy.output,
+  );
+  if (!containersPending || awaiting.length === 0 || transferred) process.exit(deploy.status ?? 1);
+  console.log(
+    `${name} ${tag} is live; its container application waits for ${awaiting.map(([cls]) => cls).join(", ")} to arrive from the agent: run this again after the agent's deploy`,
+  );
+}
