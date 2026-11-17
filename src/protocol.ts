@@ -856,6 +856,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.scheduled === undefined
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
+          ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
         },
       };
     }
