@@ -94,7 +94,7 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
 - [`src/github/`](src/github): the config file, dispatch rules, webhook verification and the REST client.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
-- [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions and the `schedule` tool.
+- [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
