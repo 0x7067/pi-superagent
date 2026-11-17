@@ -5,7 +5,7 @@ AGENT_URL=… ADMIN_TOKEN=… node scripts/live-chat.mjs \
   "Spawn one background subagent labelled hello to do this: clone https://github.com/octocat/Hello-World into the sandbox and report the exact README text. Then tell me what it found."
 ```
 
-Each run opens a conversation of its own, which the app lists as `Conversation <n>`.
+The run writes in the main conversation, as a person does, and prints only what follows its start.
 
 Pass, in the `[main]` lines, in this order:
 
