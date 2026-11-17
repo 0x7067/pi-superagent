@@ -81,17 +81,28 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
   return items;
 }
 
+/**
+ * One of the session's conversations: the main one, or one a task owns (a work item's worker, a subagent, triage or
+ * a search). `owner` is set for the owned ones.
+ */
 export interface ConversationSummary {
   readonly id: number;
-  readonly parent?: {
-    readonly conversationId: number;
-    readonly at: number;
-  };
-  /** Set for conversations created by a tool call, such as a search subagent. */
   readonly owner?: {
     readonly conversationId: number;
   };
 }
+
+/**
+ * Whether a conversation is one of the session's: the main one, or one a task owns. Any other is a chat an older
+ * version let a person start or fork; it stays stored, and nothing lists, opens or prompts it.
+ */
+export const inSession = ({
+  id,
+  owner,
+}: {
+  readonly id: number;
+  readonly owner?: unknown;
+}): boolean => id === ROOT_CONVERSATION_ID || owner !== undefined;
 
 export const WORK_STATUSES = [
   "queued",
@@ -242,23 +253,13 @@ export type ClientCommand =
       readonly limit: number;
     }
   | {
-      readonly type: "conversation.create";
-      readonly requestId: string;
-    }
-  | {
-      readonly type: "conversation.fork";
-      readonly requestId: string;
-      readonly conversationId: number;
-      readonly entryId: number;
-    }
-  | {
       readonly type: "prompt.submit";
       readonly requestId: string;
       readonly conversationId: number;
       readonly content: string;
     }
   | {
-      /** The messages of the session's ordinary conversations that contain `term`, ignoring case. */
+      /** The messages of the main conversation that contain `term`, ignoring case. */
       readonly type: "session.search";
       readonly requestId: string;
       readonly term: string;
@@ -385,8 +386,6 @@ const optionalCommandId = (value: unknown, name: string): number | undefined => 
 const commandTypes = new Set<ClientCommandType>([
   "conversation.open",
   "conversation.entries",
-  "conversation.create",
-  "conversation.fork",
   "prompt.submit",
   "session.search",
 ]);
@@ -506,13 +505,6 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   const summary: { -readonly [K in keyof ConversationSummary]: ConversationSummary[K] } = {
     id: requireId(value.id, "conversation.id"),
   };
-  if (value.parent !== undefined) {
-    if (!isRecord(value.parent)) throw new Error("Conversation parent is invalid");
-    summary.parent = {
-      conversationId: requireId(value.parent.conversationId, "conversation.parent.conversationId"),
-      at: requireId(value.parent.at, "conversation.parent.at"),
-    };
-  }
   if (value.owner !== undefined) {
     if (!isRecord(value.owner)) throw new Error("Conversation owner is invalid");
     summary.owner = {
@@ -659,15 +651,6 @@ export function parseClientCommand(message: string): ClientCommand {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
-      };
-    case "conversation.create":
-      return { type: value.type, requestId };
-    case "conversation.fork":
-      return {
-        type: value.type,
-        requestId,
-        conversationId: requireId(value.conversationId, "conversationId"),
-        entryId: requireId(value.entryId, "entryId"),
       };
     case "prompt.submit": {
       if (typeof value.content !== "string" || value.content.trim().length === 0) {

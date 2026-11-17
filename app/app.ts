@@ -33,7 +33,6 @@ import {
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
   type ClientCommand,
-  type ConversationSummary,
   type ProposalSummary,
   type SearchMatch,
   type WorkItemSummary,
@@ -474,20 +473,10 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
         );
       }
     }
-    // Restore the previous watch first; replayed create commands then leave the newest conversation watched.
+    // Restore the previous watch first, then deliver the prompts the server has not acknowledged.
     runtime.outbox.replay((command) => socket.send(JSON.stringify(command)));
   }
-  if (parsed.type === "command.result") {
-    const acknowledged = runtime.outbox.acknowledge(parsed);
-    if (
-      acknowledged !== undefined &&
-      parsed.ok &&
-      parsed.conversationId !== undefined &&
-      acknowledged.type === "conversation.fork"
-    ) {
-      runtime.selectedConversation = parsed.conversationId;
-    }
-  }
+  if (parsed.type === "command.result") runtime.outbox.acknowledge(parsed);
 };
 
 // ---- What the contract draws.
@@ -763,7 +752,6 @@ const messagesOf = (
       prevAt,
       url,
       timeIso: row.timeIso,
-      canFork: row.canFork,
       diagnostics: [...row.diagnostics],
       gapBefore,
     });
@@ -898,11 +886,7 @@ const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
   return entry === undefined ? "" : firstLine(entry.text.replace(/\s+/g, " "), 90);
 };
 
-/** A conversation that is neither the main chat nor work: a fork says what it came from, any other its number. */
-const chatTitle = ({ id, parent }: ConversationSummary): string =>
-  parent === undefined ? `Conversation ${id}` : `Fork of conversation ${parent.conversationId}`;
-
-/** The conversation's list of the home: the main chat, the chats that are not work, then work items by who needs whom. */
+/** The conversations of the home: the main chat, then work items by who needs whom. */
 const homeOf = (
   state: SessionState,
   items: Map<number, WorkItemSummary>,
@@ -910,12 +894,6 @@ const homeOf = (
 ): { rows: Row[]; doneRows: Row[] } => {
   const rows: Row[] = [];
   const done: Row[] = [];
-  const chats = state.conversations.filter(
-    (conversation) =>
-      !items.has(conversation.id) &&
-      conversation.owner === undefined &&
-      conversation.id !== ROOT_CONVERSATION_ID,
-  );
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
   if (main !== undefined) {
     rows.push({
@@ -923,15 +901,6 @@ const homeOf = (
       kind: "chat",
       title: "Main chat",
       phrase: lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository",
-      mark: "",
-    });
-  }
-  for (const conversation of chats) {
-    rows.push({
-      id: conversation.id,
-      kind: "chat",
-      title: chatTitle(conversation),
-      phrase: lastSaid(state.snapshots[conversation.id]),
       mark: "",
     });
   }
@@ -1051,9 +1020,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
           ? "Main chat"
           : activeSummary === undefined
             ? "Conversation"
-            : activeSummary.owner === undefined
-              ? chatTitle(activeSummary)
-              : conversationLabel(activeSummary, undefined, true),
+            : conversationLabel(activeSummary, undefined, true),
     ...detailsOf(active),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
@@ -1314,18 +1281,6 @@ const sources: Sources = {
       type: "conversation.open",
       requestId: crypto.randomUUID(),
       conversationId,
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  // A fork starts a conversation from an entry; the server's result makes it the watched one.
-  forkConversation: ([id, conversationId, entryId]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendRetriable(runtime, {
-      type: "conversation.fork",
-      requestId: crypto.randomUUID(),
-      conversationId,
-      entryId,
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },

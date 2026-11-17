@@ -56,8 +56,9 @@ One chat per repository, and what waits for a person comes first. Everything els
 ### Structure
 
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
-- A person writes in the repository's main chat. Work items branch from it, each as its own conversation. The app
-  offers no way to start a separate conversation: the only other chat is a branch a person makes from a message.
+- A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
+  person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
+  conversation and one per work item, and the app offers no way to start or fork another (decided 2026-11-17).
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
   pull request #35"). It is the first section of the Chats list and absent when nothing waits. The section header
   carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its
@@ -73,8 +74,7 @@ One chat per repository, and what waits for a person comes first. Everything els
   with Undo (a text button with a 44pt target); a thin bar along the line's foot runs out over the 4 seconds Undo
   lasts, then the line collapses to nothing in 160ms (the decision stays under Needs you). "Start" collapses the box
   the same way at once. The transcript's end follows the box's height frame by frame, so nothing jumps.
-- Search finds the messages of the repository's conversations that contain a term; a found message opens its
-  conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
+- Search finds the messages of the main chat that contain a term; a found message opens its conversation. Search starts 300 ms after the last keystroke once the term has two characters; the match is bold in
   the snippet. A result is three lines: the conversation's title, the snippet, then who wrote it and when (12pt, tertiary). Search is the third tab: its field is the platform's
   search field in the tab's header and the results are a list. A found message opens its conversation in the Chats tab.
 - The tab bar is the platform's: Chats, Activity and Search, each a symbol and a label, every tab keeping its stack and
@@ -105,8 +105,8 @@ One chat per repository, and what waits for a person comes first. Everything els
 - The agent writes plain prose with no name and no box. People are bubbles: the person on the right, teammates on
   the left under their name.
 - Time is a centred divider before the first message and wherever more than ten minutes passed or the day changed
-  (the date only when it is not today). A tap on a message shows its exact time and "Branch from here" under it, a second tap
-  hides them (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a
+  (the date only when it is not today). A tap on a message shows its exact time under it, a second tap
+  hides it (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a
   message never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
 - A chat opens at its end: the transcript stays invisible until the first scroll to the end has run, then fades in.
   A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line

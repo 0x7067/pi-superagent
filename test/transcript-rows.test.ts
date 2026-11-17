@@ -19,7 +19,6 @@ const entry = (id: number, fields: Partial<TranscriptEntry> = {}): TranscriptEnt
   kind: "pi.user",
   role: "user",
   text: `text ${id}`,
-  canFork: false,
   ...fields,
 });
 const request = (id: number, text: string, ...callIds: string[]): TranscriptEntry =>
@@ -328,17 +327,6 @@ describe("every kind of entry the reducer makes", () => {
       [8, "Event", '{"a":1}'],
       [9, "Event", "app.bare"],
       [10, "Assistant", "The model failed"],
-    ]);
-    expect(rows.map(({ canFork }) => canFork)).toEqual([
-      true,
-      true,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      true,
     ]);
     expect(rows[2]?.paragraphs).toEqual(["Rules", "Be brief"]);
   });
