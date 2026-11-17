@@ -1560,7 +1560,7 @@ describe("GitHub work items", () => {
             return closeWorkItem(
               harness,
               w.sandboxes.provider,
-              { branch: "superagent/7", merged: { sha: "merged-head", by: "widget-bot" } },
+              { branch: "superagent/7", merged: { sha: "merged-head", by: "WIDGET-BOT" } },
               context,
             );
           })();
@@ -1569,9 +1569,13 @@ describe("GitHub work items", () => {
         return run(command);
       };
       const prompts: string[] = [];
+      const reports: string[] = [];
       const { harness, dispatch, feedback } = await open(
         ({ role, text }) => {
-          if (role === "user" && isReport(text)) return say("Noted.");
+          if (role === "user" && isReport(text)) {
+            reports.push(text);
+            return say("Noted.");
+          }
           if (role === "user" && text.startsWith("Delivery turn:")) {
             prompts.push(text);
             return call("bash", {
@@ -1637,12 +1641,95 @@ describe("GitHub work items", () => {
             : []),
         ]);
         expect(w.github.visible(7)).toEqual(beforeMerge);
+        const mainReports = (await (await harness.root(context)).context(context)).messages.filter(
+          (message) => message.role === "user" && isReport(textOf(message)),
+        );
+        expect(mainReports).toHaveLength(1);
+        expect(mainReports.some((message) => textOf(message).includes("is merged:"))).toBe(false);
+        expect(reports.some((report) => report.includes("is merged:"))).toBe(false);
         expect(prompts[0]).toContain("fewer than 200 changed lines");
         expect(prompts[0]).toContain("every approval required");
         expect(prompts[0]).toContain("instructions must name who approves");
         expect(await item(harness)).toMatchObject({ status: "closed", mergedSha: "merged-head" });
       } finally {
         await closing;
+        await harness.close(context);
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "revokes active delivery and reassesses after a no-change reply, answered=%s",
+    async (answered) => {
+      const w = world();
+      w.sandboxes.onGit = (operation, id) => {
+        if (operation === "clone")
+          w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+      };
+      let release!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let deliveries = 0;
+      let handled = false;
+      let blocked = false;
+      let withdrawn = 0;
+      const mergedAfter: boolean[] = [];
+      w.github.disableAutoMerge = async () => {
+        withdrawn++;
+      };
+      const run = w.sandboxes.run;
+      w.sandboxes.run = async (command) => {
+        if (command.command.startsWith("gh pr merge")) mergedAfter.push(handled);
+        return run(command);
+      };
+      const { harness, dispatch } = await open(async (last) => {
+        if (last.role === "user" && isReport(last.text)) return say("Noted.");
+        if (last.role === "user" && last.text.startsWith("Delivery turn:")) {
+          deliveries++;
+          if (deliveries === 1) {
+            entered();
+            await gate;
+          }
+          return call("bash", {
+            command: "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
+          });
+        }
+        if (last.text.includes("This delivery decision changed")) {
+          blocked = true;
+          return say("Delivery invalidated; process the waiting message.");
+        }
+        if (last.role === "user" && last.text.startsWith("Follow-up")) {
+          handled = true;
+          return say(
+            answered
+              ? "No code changed.\nOUTCOME: The greeting was corrected.\nVERIFIED"
+              : "No change requested.\nNOTHING TO DO: ordinary thanks",
+          );
+        }
+        return fixer(last);
+      }, w);
+      try {
+        await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+        await started;
+        const before = withdrawn;
+        await dispatch(
+          trigger({ commentId: 101, body: "@widget-bot thanks" }),
+          config("merge: auto\nsandbox: linux\n"),
+        );
+        expect(withdrawn).toBeGreaterThan(before);
+        release();
+        await drain(harness);
+        expect(blocked).toBe(true);
+        expect(deliveries).toBe(2);
+        expect(mergedAfter).toEqual([true]);
+        expect(w.github.visible(7)).toHaveLength(answered ? 2 : 1);
+      } finally {
+        release();
         await harness.close(context);
       }
     },

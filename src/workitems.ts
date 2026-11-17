@@ -3614,7 +3614,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             await promote(tx, state);
             // The agent's own merge closed the item before this answer: the main conversation still hears of it,
             // which is the one place a request from the chat is answered.
-            if (current?.mergedSha === undefined || reply.status !== "done") return done;
+            if (
+              reply.job.delivery === true ||
+              current?.mergedSha === undefined ||
+              reply.status !== "done"
+            )
+              return done;
             // A result that came before it, for a request that waited for it, still has the merge's own to go.
             if (reply.then !== undefined) return { status: "running", checkpoint: reply.then };
             if (reply.summary !== undefined) current.summary = reply.summary;
@@ -3667,6 +3672,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             delete current.active;
             current.status = resting.status;
             if (resting.held === true) current.held = true;
+            if (reply.job.delivery !== true)
+              await scheduleDelivery(tx, state, current, `quiet-${jobKey(reply.job)}`);
             await promote(tx, state);
             if (resting.status !== "closed") return done;
             // Ended again as it was: the branch its resume would have started is forgotten with the sandbox.
@@ -3799,21 +3806,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         await runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const current = state.items[keyOf(task.input)];
-          if (
-            current?.status === "done" &&
-            current.prReady === true &&
-            current.merge === "auto" &&
-            current.sandbox === "linux" &&
-            current.pending.length === 0
-          ) {
-            await enqueue(tx, state, promote, current, {
-              id: `delivery-${key ?? commentId}`,
-              author: need().git.username,
-              request: "Apply the ready pull request's delivery policy.",
-              auto: true,
-              delivery: true,
-            });
-          }
+          if (current !== undefined)
+            await scheduleDelivery(tx, state, current, String(key ?? commentId));
           return done;
         }, context);
       },
@@ -3986,8 +3980,36 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     return true;
   }
 
+  async function scheduleDelivery(
+    tx: Tx,
+    state: WorkItemsState,
+    item: WorkItem,
+    key: string,
+  ): Promise<void> {
+    if (
+      item.status !== "done" ||
+      item.prReady !== true ||
+      item.merge !== "auto" ||
+      item.sandbox !== "linux" ||
+      item.pending.length > 0 ||
+      holding(item) ||
+      item.question !== undefined
+    )
+      return;
+    await enqueue(tx, state, promote, item, {
+      id: `delivery-${key}`,
+      author: need().git.username,
+      request: "Apply the ready pull request's delivery policy.",
+      auto: true,
+      delivery: true,
+    });
+  }
+
   async function promote(tx: Tx, state: WorkItemState): Promise<void> {
     const items = Object.values(state.items);
+    // New input revokes an existing GitHub auto-merge request before a running delivery may proceed.
+    for (const item of items)
+      if (item.pending.some((job) => job.delivery !== true)) await withdraw(item);
     let running = items.filter((item) => item.status === "running").length;
     for (const item of items) {
       if (running >= state.maxConcurrent) return;
@@ -4050,6 +4072,16 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           );
           if (item?.active?.job.delivery !== true)
             return "Enable auto-merge only in the harness's delivery turn, after the current ready result reaches the person. Finish this turn first.";
+          if (
+            item.pending.length > 0 ||
+            item.prReady !== true ||
+            holding(item) ||
+            item.question !== undefined ||
+            (item.creditDue?.length ?? 0) > 0
+          ) {
+            await withdraw(item);
+            return "This delivery decision changed: process pending input, holds, questions and reviewer credit before a fresh verified delivery turn.";
+          }
           if (!/--auto\b/.test(command) || !/--match-head-commit\b/.test(command))
             return "Delivery requires --auto and --match-head-commit for the inspected head.";
           return undefined;
@@ -4235,8 +4267,8 @@ async function enqueue(
       };
     }
     item.status = "queued";
-    await promote(tx, state);
   }
+  await promote(tx, state);
 }
 
 /**
@@ -4904,13 +4936,16 @@ async function markClosed(
             (candidate) =>
               candidate.branch === closed.branch &&
               (candidate.status !== "closed" ||
-                (closed.merged !== undefined && closed.merged.by === candidate.mergeAccount)),
+                (closed.merged !== undefined &&
+                  candidate.mergeAccount !== undefined &&
+                  samePerson(closed.merged.by, candidate.mergeAccount))),
           );
   if (current === undefined) return undefined;
   if (
     "branch" in closed &&
     closed.merged !== undefined &&
-    closed.merged.by === current.mergeAccount
+    current.mergeAccount !== undefined &&
+    samePerson(closed.merged.by, current.mergeAccount)
   )
     current.mergedSha = closed.merged.sha;
   current.status = "closed";

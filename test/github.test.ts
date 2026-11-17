@@ -551,7 +551,7 @@ describe("GitHub deliveries", () => {
         reviewCommentId: 6,
       },
     });
-    // An approval asks nothing.
+    // A textless approval still reaches reviewer credit and delivery.
     expect(
       parseEvent("pull_request_review", {
         action: "submitted",
@@ -559,7 +559,10 @@ describe("GitHub deliveries", () => {
         pull_request,
         review: { id: 7, state: "approved", body: null, user: { login: "alice" } },
       }),
-    ).toEqual({ kind: "ignored", reason: "pull_request_review without words" });
+    ).toMatchObject({
+      kind: "feedback",
+      feedback: { author: "alice", body: "Approved.", id: "review-7" },
+    });
   });
 
   it("reads a closed issue and a closed work item pull request as the end of the work item", () => {

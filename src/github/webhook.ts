@@ -113,7 +113,8 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
     const state = field(payload, "review", "state");
     const words = typeof body === "string" ? body.trim() : "";
     // An approval or a review whose words are all in its line comments asks nothing by itself.
-    if (words === "") return { kind: "ignored", reason: `${name} without words` };
+    if (words === "" && !(review && state === "approved"))
+      return { kind: "ignored", reason: `${name} without words` };
     return {
       kind: "feedback",
       repo,
@@ -124,7 +125,7 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
         body:
           (typeof path === "string" ? `On ${path}: ` : "") +
           (state === "changes_requested" ? "Changes requested. " : "") +
-          words,
+          (words || "Approved."),
         bot: field(payload, source, "user", "type") === "Bot" || author.endsWith("[bot]"),
         // A line comment opens a review thread, where an answer to it belongs.
         ...(review ? {} : { reviewCommentId: id }),
