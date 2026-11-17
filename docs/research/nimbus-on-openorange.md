@@ -15,6 +15,13 @@ Research date: 2026-11-17. OpenOrange release: **1.0.3** (npm `open-orange@1.0.3
 Paths without a prefix are files in this repository. Anything marked **UNVERIFIED** has no primary source or run
 behind it.
 
+## Integration version
+
+The recorded runs below tested the earlier standalone `nimbus/` deployment and its endpoint-based client. Those
+runs remain historical evidence for that revision, not verification of today's integration. Current code uses
+`Nimbus.fromEnv` and cross-Worker Durable Object bindings (`src/session.ts`, `src/sandboxes.ts`,
+`wrangler.sandboxes.jsonc`); the standalone project is gone and the sandbox Worker's HTTP entrypoint returns 404.
+
 ## Bottom line
 
 **Reachability is not the problem; Nimbus itself does not run on OpenOrange.** A service binding from the main Worker
@@ -358,15 +365,19 @@ Reachability (the service binding) needs **no change in either project**. It nee
 
 **(c2) Neither: keep Nimbus on Cloudflare and call it over HTTPS (interim)**
 
-- **What it takes:** in `src/session.ts:244-253`, drop `fetch` and set `endpoint` to the deployed URL (one new var).
-  Then remove the `NIMBUS` service binding from `wrangler.jsonc`.
-- **Verified:** run 7 above.
-- **Effort:** hours.
+- **What it takes:** implement an authenticated HTTP adapter in the current Cloudflare sandbox Worker and a remote
+  `SandboxPort` client in the off-Cloudflare agent. Preserve exec, files, lifecycle and keyed durable runs. The
+  existing `nimbusSandboxes(nimbus)` takes a `Nimbus` instance; removing a binding or adding an endpoint variable
+  does not create that API.
+- **Verified historically:** run 7 below used the earlier endpoint-based integration. The adapter for the current
+  code is **UNVERIFIED** and needs its own authentication, recovery and end-to-end proof before cutover.
+- **Effort:** not re-estimated for the current adapter; the earlier hours estimate covered the old client switch.
 - **Owner:** us.
 - **Risks:**
   - It keeps a Cloudflare account and a Workers Paid plan. The $5 a month figure is PR #62's and was not re-checked.
   - It adds a public network hop.
-  - The endpoint is protected only by the shared JWT secret (`NIMBUS_JWT_SECRET`).
+  - The historical endpoint used `NIMBUS_JWT_SECRET`; the new adapter needs an explicit authenticated protocol and
+    must not expose sandbox operations until it is verified.
 
 **(c3) Both:** fixing items #1 to #3 upstream is cheap and worth reporting whatever we pick, but without #4 Nimbus
 still cannot run JavaScript. Not a path on its own.
