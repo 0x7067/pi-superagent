@@ -33,12 +33,26 @@ deploy checks itself and rolls back when its version does not answer.
   (a device token) it also waits until the session's own code runs the commit. `pnpm status` prints what the session
   runs and holds, and flags a running work item no run task serves. `pnpm logs` tails the production Worker's log.
 
-- Set up with `pnpm install`. Prove any change with `pnpm lint`, `pnpm test` and `pnpm check`; run `pnpm format`
-  before a commit.
+- Set up with `pnpm install`, and run `pnpm format` before a commit. Push early and let CI prove the change: a draft
+  pull request from the first push is expected, not a failure, and CI (`.github/workflows/ci.yml`) runs `pnpm lint`
+  and `pnpm check`, the Vitest files the change reaches, and the web app's tests when `scripts/app-changed.mjs` finds
+  an app input changed. Read the result in the pull request's checks (`gh pr checks`) and fix a red check by pushing
+  again rather than re-running the suites here. A work item marks its pull request ready for review only when the
+  checks of its head commit are green: a worker's long local run proves nothing the pull request does not show
+  on its own.
+- On the first turn, finish after pushing so the harness can open the pull request; inspect its checks in later turns.
+  Skip a local suite only when the repository's CI definition covers it for this change. If CI is absent or filters
+  out a required suite, run it locally and record the result; missing checks prove nothing.
+- Locally, run only the cheap checks that catch a mistake before it costs a CI round: `pnpm format:check`, `pnpm lint`,
+  the type check (`pnpm exec tsc -p tsconfig.json && pnpm exec tsc -p tsconfig.client.json`) and
+  `pnpm test --changed <base>` for the Vitest files your change reaches. Leave `pnpm test` over the whole suite, and
+  `pnpm check`'s builds and deploy dry run, to CI.
 - A change to the agent, its subagents, the sandbox or the GitHub flow is proven end to end with the real model and
   real sandboxes by the `verify-pi-superagent` skill (`.claude/skills/verify-pi-superagent`).
 - A change to the web app (`app/`, `src/client/`) is proven by `pnpm app:test`, which builds the app and runs its
-  tests in headless Chromium against the fixed backend `app/server/fixture.ts`. A new screen state gets a test in
+  tests in headless Chromium against the fixed backend `app/server/fixture.ts`; CI runs all of it in three shards, so
+  locally run only the contract file of the screen or flow you changed, `pnpm app:test <screen>.test.contract` (a path
+  inside `app/`), and take the picture below, which CI cannot. A new screen state gets a test in
   `app/*.test.contract` and, when the fixture lacks it, a scenario there.
 - A Before and After pair of the changed screen, after the tests pass:
   `pnpm app:shot <scenario> <file>.png ["<operation>"...]`, for example `pnpm app:shot s-work work.png` or

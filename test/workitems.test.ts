@@ -1560,7 +1560,7 @@ describe("GitHub work items", () => {
           "- test: failure",
           "  1 test failed: greet says Helo",
           "",
-          "Find the cause, fix it on the same branch and commit. Run the failing check's command yourself before you finish. End with a short technical summary, then one line `OUTCOME: <one sentence>` saying what the person who asked can now see, use or decide, then your verdict line (`VERIFIED` or `UNVERIFIED: <what is missing>`). If you cannot continue, end your answer with `BLOCKED: <why>` when only a person's decision or access can unblock you and no other work can go on meanwhile, or `FAILED: <why>` when you cannot do it. Commit nothing more; nothing else is posted for you.",
+          "Find the cause, fix it on the same branch, commit and push: the check runs again on the new head. The suites are the pull request's checks, not a sandbox run: locally, run only the cheap checks that catch a mistake before it costs a CI round — the formatter, the linter, the type-checker, and the tests covering the files you touched where those are quick — plus what CI cannot do, such as a screenshot of what a person sees. End with a short technical summary, then one line `OUTCOME: <one sentence>` saying what the person who asked can now see, use or decide, then your verdict line (`VERIFIED` or `UNVERIFIED: <what is missing>`). If you cannot continue, end your answer with `BLOCKED: <why>` when only a person's decision or access can unblock you and no other work can go on meanwhile, or `FAILED: <why>` when you cannot do it. Commit nothing more; nothing else is posted for you.",
         ].join("\n"),
       );
       expect(w.git.pushed).toHaveLength(2);
@@ -1574,6 +1574,65 @@ describe("GitHub work items", () => {
       expect(reports).toEqual([
         '[work item #7 "Typo in README"] ready for review: https://github.com/acme/widgets/pull/1',
       ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("tells a worker to push early and read the pull request's checks instead of running the suites itself", async () => {
+    const w = world();
+    // The transport outside the sandbox creates the checkout and records the push.
+    w.sandboxes.onGit = (operation, sandboxId) => {
+      if (operation === "clone")
+        w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
+      const repo = w.git.repos.get(sandboxId)!;
+      if (operation === "push")
+        w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
+    };
+    // Its first push draws a failing check, which comes back to the worker as it did before.
+    w.github.checkResults.push([
+      { name: "test", result: "failure", detail: "1 test failed: greet says Helo" },
+    ]);
+    const prompts: string[] = [];
+    const { harness, dispatch } = await open((last) => {
+      if (last.role === "user") prompts.push(last.text);
+      return fixer(last);
+    }, w);
+    try {
+      await dispatch(trigger(), config("sandbox: linux"));
+      await settle(harness);
+
+      const brief = prompts[0]!;
+      // The suites are the pull request's checks: a draft from the first push is expected, not a failure.
+      expect(brief).toContain("Push early");
+      expect(brief).toContain("a draft from the first push is expected, not a failure");
+      expect(brief).toContain("gh pr checks");
+      expect(brief).toContain("finish your first turn after pushing");
+      expect(brief).toContain(
+        "when CI is absent or filters out a required suite, run that suite locally and record the result",
+      );
+      // The three automatic rounds still bound the loop, so a worker cannot spin.
+      expect(brief).toContain("three automatic rounds bound that loop");
+      // Locally only the cheap checks, and what CI cannot do: an app change keeps its test and its pair.
+      expect(brief).toContain(
+        "the formatter, the linter, the type-checker, and the tests covering the files you touched",
+      );
+      expect(brief).toContain("CI cannot look at a screen");
+      expect(brief).toContain("its interface test and a Before and After pair of real screenshots");
+      // Nothing becomes less proven: readiness is the head commit's green checks, and no unseen run counts.
+      expect(brief).toContain("ready for review only when the checks of its head commit are green");
+      expect(brief).toContain(
+        "Never mark your change proven on the strength of a run you did not see",
+      );
+      expect(brief).not.toContain("Run the tests and typecheck");
+      // The turn that puts the proof on the pull request gathers it instead of running the suites again.
+      expect(prompts[1]).toContain("Put the proof of your change on it now");
+      expect(prompts[1]).toContain("Do not run the suites again here");
+      // A red check comes back as before, to be fixed and pushed, so the check runs again on the new head.
+      expect(prompts[2]).toContain("Automatic feedback on your pull request (round 1 of 3):");
+      expect(prompts[2]).toContain("the check runs again on the new head");
+      expect(prompts[2]).not.toContain("Run the failing check's command yourself");
+      expect(await listed(harness)).toMatchObject({ status: "done", prReady: true });
     } finally {
       await harness.close(context);
     }
