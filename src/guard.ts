@@ -196,7 +196,7 @@ function leasedLine(line: string, lease: Lease): boolean {
 /**
  * Whether the command pushes with force or deletes a remote ref. Two checks must both find nothing: the rough split
  * of the line, and the lexed simple commands; a line the lexer does not follow is blocked when it names `git`, `push`
- * and a forcing word anywhere. Only a line that is exactly `lease`'s push gets through.
+ * and a forcing word in the same simple command. Only a line that is exactly `lease`'s push gets through.
  */
 function forcePush(command: string, lease: Lease | undefined): boolean {
   if (lease !== undefined && leasedLine(command, lease)) return false;
@@ -204,8 +204,12 @@ function forcePush(command: string, lease: Lease | undefined): boolean {
   const { commands, unclear } = lex(command);
   if (commands.some(pushesWithForce)) return true;
   if (!unclear) return false;
-  const words = command.split(/[\s;&|<>()`$"'{}\\]+/).filter((word) => word !== "");
-  return words.includes("git") && words.includes("push") && words.some(rewritesRemote);
+  return commands.some((simple) => {
+    const words = simple
+      .flatMap((word) => word.split(/[\s;&|<>()`$"'{}\\]+/))
+      .filter((word) => word !== "");
+    return words.includes("git") && words.includes("push") && words.some(rewritesRemote);
+  });
 }
 
 export type CommandCheck = { readonly ok: true } | { readonly ok: false; readonly reason: string };
