@@ -610,8 +610,8 @@ test "the home's conversations are the main chat, and work items by who needs th
   expect state live.rows.1.id == 6
   expect state live.rows.2.id == 2
   expect state live.rows.3.id == 3
-  // A failed item is paused until a person writes; once one has, its request is queued, not paused.
-  expect text "row-phrase-6" == "Paused until you write again"
+  // A failed item says what it failed on until a person writes; once one has, its request is queued, not paused.
+  expect text "row-phrase-6" == "The sandbox ran out of disk before the branch was pushed."
   expect text "row-phrase-2" == "Running · Issue #12"
   expect text "row-phrase-3" == "Queued · Issue #13"
   expect state live.rows.0.kind == "chat"
@@ -731,7 +731,7 @@ test "finished work items fold under Done with a count, until opened"
   tap "done-toggle"
   expect tree missing "conversation-7"
 
-test "what waits for a person is one sentence each, starting with a verb"
+test "what waits for a person leads with the worker's own words, and the item's name follows them"
   at "/"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
@@ -739,15 +739,16 @@ test "what waits for a person is one sentence each, starting with a verb"
   clock until state live.needs.length == 4 within 15000
   expect text "attention-heading" == "Needs you · 4"
   expect tree missing "needs-more"
-  expect text "need-text-p-17" == "Start \"Rate limit\"?"
+  expect text "need-text-p-17" == "\"Add a limiter to the API.\""
   expect tree has "need-dot-p-17"
-  expect text "need-sub-p-17" == "Main chat · proposed from issue #17"
-  expect text "need-text-p-s-1" == "Start \"Slack idea\"?"
-  expect text "need-sub-p-s-1" == "Main chat · proposed from Slack"
+  expect text "need-sub-p-17" == "Rate limit · proposed from issue #17"
+  expect text "need-text-p-s-1" == "\"Look into the report.\""
+  expect text "need-sub-p-s-1" == "Slack idea · proposed from Slack"
   expect text "need-text-i-4" == "Review pull request #41"
   expect text "need-sub-i-4" == "Write docs"
-  expect text "need-text-i-5" == "Answer \"Billing bug\""
-  expect text "need-sub-i-5" == "Issue #15"
+  // A worker's question leads, in its own words, and the item's name is the second line.
+  expect text "need-text-i-5" == "\"Should the retry apply to the deploy step only, or to every step in the workflow?\""
+  expect text "need-sub-i-5" == "Billing bug · Issue #15"
   tap "need-i-4"
   clock +1
   clock +1
@@ -794,8 +795,8 @@ test "a proposal is pinned above the composer with one filled action and one pla
   reload
   clock settle
   clock until state live.decisions.length == 2 within 15000
-  expect text "decision-title" == "Start \"Rate limit\"?"
-  expect text "decision-sub" == "Proposed from issue #17. Nothing runs until you start it."
+  expect text "decision-title" == "\"Add a limiter to the API.\""
+  expect text "decision-sub" == "Rate limit · proposed from issue #17. Nothing runs until you start it."
   expect tree has "decision-go"
   expect tree has "decision-later"
   expect tree has "composer-bar"
@@ -808,7 +809,7 @@ test "Not now leaves a quiet section of the same place with Undo; Start asks the
   reload
   clock settle
   clock until state live.decisions.length == 2 within 15000
-  expect text "decision-title" == "Start \"Rate limit\"?"
+  expect text "decision-title" == "\"Add a limiter to the API.\""
   tap "decision-later"
   expect enabled "decision-undo"
   // What is faded out cannot be pressed, by pointer or by keyboard.
@@ -819,7 +820,7 @@ test "Not now leaves a quiet section of the same place with Undo; Start asks the
   expect tree has "composer-bar"
   tap "decision-undo"
   expect enabled "decision-later"
-  expect text "decision-title" == "Start \"Rate limit\"?"
+  expect text "decision-title" == "\"Add a limiter to the API.\""
   tap "decision-go"
   expect state isGone == true
   expect state boxH == 0
@@ -836,7 +837,7 @@ test "a proposal's row under Needs you pins that proposal, and brings it back af
   clock +1
   clock +1
   clock until state live.active == 1 within 15000
-  expect text "decision-title" == "Start \"Slack idea\"?"
+  expect text "decision-title" == "\"Look into the report.\""
   expect enabled "decision-go"
   tap "decision-later"
   clock +200
@@ -846,16 +847,16 @@ test "a proposal's row under Needs you pins that proposal, and brings it back af
   expect enabled "decision-undo"
   tap "decision-undo"
   clock +200
-  expect text "decision-title" == "Start \"Slack idea\"?"
+  expect text "decision-title" == "\"Look into the report.\""
   expect state isPassed == false
   tap "decision-later"
   clock +4000
-  expect text "decision-title" == "Start \"Rate limit\"?"
+  expect text "decision-title" == "\"Add a limiter to the API.\""
   expect state live.needs.length == 4
   tap "need-p-s-1"
   clock +1
   clock +1
-  expect text "decision-title" == "Start \"Slack idea\"?"
+  expect text "decision-title" == "\"Look into the report.\""
   expect state isPassed == false
   expect enabled "decision-go"
 
@@ -920,17 +921,89 @@ test "a pull request waiting for review is pinned with one filled action that op
   expect state live.decisions.0.url == "https://github.com/acme/web/pull/41"
   expect state live.decisions.0.kind == "review"
 
-test "a worker that asks a question pins a Reply, which takes the person to the composer"
-  at "/chat/5"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+test "a worker's question is the decision's title, and the person answers it in the decision itself"
+  at "/chat/2"
+  request POST "/test/mode" {"reset": true, "scenario": "s-blocked"}
   reload
-  clock +1
-  clock +1
-  clock until state live.active == 5 within 15000
-  expect text "decision-title" == "Answer \"Billing bug\""
+  clock settle
+  clock until state live.decisions.0.kind == "answer" within 15000
+  // The worker's own words lead, the item's name follows them, and the line to answer in sits under both.
+  expect text "decision-title" == "\"Should the retry apply to the deploy step only, or to every step in the workflow?\""
+  expect text "decision-sub" == "Add the retry · Issue #22"
+  expect tree has "decision-answer"
+  expect text "composer" == ""
+  // Nothing is sent until the person writes: Send waits for their words, and Not now is no way to send.
+  expect disabled "decision-go"
+  expect enabled "decision-later"
+  type "decision-answer" "Every step."
+  expect text "decision-answer" == "Every step."
+  clock +5000
+  clock settle
+  expect text "decision-answer" == "Every step."
+  expect enabled "decision-go"
   tap "decision-go"
-  expect tree has "composer"
-  expect text "item-grant" == "Proposed by triage, approved by ada on Slack"
+  // The answer reaches this item's worker on this item's conversation, once, and shows there as the person's message.
+  clock until state live.entries.2.text == "Every step." within 15000
+  expect text "text-101-0" == "Every step."
+  request GET "/test/prompt/2/Every%20step."
+  request GET "/test/received/prompt.submit/1"
+  // Answered, the decision collapses as Start does, and the composer stays as it is for ordinary chat.
+  clock until state isGone == true within 15000
+  expect state boxH == 0
+  expect tree has "composer-bar"
+  clock +5000
+  clock settle
+  expect state isGone == true
+  expect state boxH == 0
+  // A later question has its own key, even if it repeats the same words.
+  request POST "/test/question/next" {}
+  clock until state isGone == false within 15000
+  expect tree has "decision-answer"
+  expect text "decision-answer" == ""
+  request POST "/test/mode" {"reset": true}
+
+test "Enter in a question's field answers its worker, as Send does"
+  at "/chat/2"
+  request POST "/test/mode" {"reset": true, "scenario": "s-blocked"}
+  reload
+  clock settle
+  clock until state live.decisions.0.kind == "answer" within 15000
+  // One line is enough to answer in: Enter in it sends what Send sends, to the same worker.
+  type "decision-answer" "Every step."
+  type "decision-answer" key "Enter"
+  clock settle
+  request GET "/test/prompt/2/Every%20step."
+  clock until state live.entries.2.text == "Every step." within 15000
+  expect text "text-101-0" == "Every step."
+  request POST "/test/mode" {"reset": true}
+
+test "a worker's question leads the row under Needs you, and Not now puts it off without answering it"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"reset": true, "scenario": "s-blocked"}
+  reload
+  clock settle
+  clock until state live.needs.length == 1 within 15000
+  expect text "need-text-i-2" == "\"Should the retry apply to the deploy step only, or to every step in the workflow?\""
+  expect text "need-sub-i-2" == "Add the retry · Issue #22"
+  tap "need-i-2"
+  clock +1
+  clock +1
+  clock until state live.active == 2 within 15000
+  expect tree has "decision-answer"
+  tap "decision-later"
+  clock +200
+  expect state isPassed == true
+  expect tree has "decision-undo"
+  expect tree has "decision-passed"
+  // Putting a question off answers nothing: no word of it reached the worker, and its row is still there.
+  request GET "/test/received/prompt.submit/0"
+  expect state live.needs.length == 1
+  tap "decision-undo"
+  clock +200
+  expect state isPassed == false
+  expect state live.decisions.0.kind == "answer"
+  request POST "/test/mode" {"reset": true}
 
 test "a conversation nothing waits on pins no decision"
   at "/chat/2"
@@ -1307,13 +1380,13 @@ test "with more waiting items than a phone screen holds, the rest opens from one
   reload
   clock settle
   clock until state live.needs.length == 12 within 15000
-  expect text "need-text-p-40" == "Start \"Proposal 40\"?"
+  expect text "need-text-p-40" == "\"Take it on.\""
   expect text "attention-heading" == "Needs you · 12"
   expect text "needs-more" == "Show 8 more"
   expect tree missing "need-text-p-51"
   tap "needs-more"
   expect text "needs-more" == "Show fewer"
-  expect text "need-text-p-51" == "Start \"Proposal 51\"?"
+  expect text "need-text-p-51" == "\"Take it on.\""
   expect text "row-title-1" == "Main chat"
   tap "create-token"
   clock data
@@ -1506,7 +1579,7 @@ test "on a phone the decision shows its title, its sub line and both buttons, No
   expect enabled "decision-go"
   tap "decision-later"
   clock settle
-  expect text "decision-title" == "Start \"Slack idea\"?"
+  expect text "decision-title" == "\"Look into the report.\""
   expect state isPassed == false
   expect state boxH == 116
   expect enabled "decision-go"

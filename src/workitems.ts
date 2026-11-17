@@ -806,6 +806,9 @@ export const workItemSummaries = (
       // Only a finished item: a later request starts the worker again, and the pull request waits no more.
       ...(stageOf(item) === "review" ? { prReady: true as const } : {}),
       ...(item.pending.length === 0 ? {} : { waiting: waitingOf(item) }),
+      ...(item.summary === undefined ? {} : { summary: item.summary }),
+      ...(item.question === undefined ? {} : { questionKey: item.question.key }),
+      ...(item.error === undefined ? {} : { error: item.error }),
       ...(item.grant === undefined ? {} : { grant: item.grant }),
     }))
     .sort(
