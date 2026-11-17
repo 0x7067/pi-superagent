@@ -630,6 +630,22 @@ describe("session state", () => {
     expect(state.workItems).toEqual([done]);
     expect(state.proposals).toEqual([proposal]);
 
+    // A person's hold says who asked to wait and what lifts it; one without either is refused.
+    const held = { ...done, holds: [{ by: "ada", until: "the product design is settled" }] };
+    expect(
+      sessionReducer(state, {
+        type: "event",
+        event: event({ type: "session.work-items", workItems: [held], proposals: [] }),
+      }).workItems,
+    ).toEqual([held]);
+    expect(() =>
+      event({
+        type: "session.work-items",
+        workItems: [{ ...item, holds: [{ by: "ada" }] }],
+        proposals: [],
+      }),
+    ).toThrow("Work item is invalid");
+
     expect(() =>
       event({
         type: "session.work-items",
