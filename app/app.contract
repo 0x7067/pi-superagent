@@ -266,6 +266,10 @@ component App
   state nameDraft = ""
   state nameError = ""
   state message = ""
+  // What the person typed into a question's decision, and the decision it was typed for: the one line it sends to that
+  // item's worker. Tagged, so words written for one question can never reach another's worker.
+  state answer = ""
+  state answerKey = ""
   state sending = ""
   state attempt = 0
   state waited = 0
@@ -284,6 +288,8 @@ component App
   // The message whose exact time shows (0 when none), the composer's own focus (the ring), and the floating column's height.
   state revealed = 0
   state composing = false
+  // The answer's own field holds focus, so it says so as the composer's bar does.
+  state answering = false
   state floatH = 0
   // The work item whose link was just copied, so its chip says Copied for a moment.
   state copiedKey = ""
@@ -393,8 +399,13 @@ component App
   derive pinKey = match pinned.at(0) { case some(d) => d.key, case none => "" }
   derive isPassed = pinKey != "" and passed.includes(`|${pinKey}|`)
   derive isGone = pinKey != "" and (gone.includes(`|${pinKey}|`) or starting == pinKey)
+  // A worker's question is answered in its own decision: the question leads in its own words, the item's name follows, then
+  // one line to answer it in, Send for it and Not now beside it.
+  derive answerKind = match pinned.at(0) { case some(d) => d.kind == "answer", case none => false }
+  derive answerReady = canSend and answerKey == pinKey and answer.trim() != "" and not pending(submitted)
   // The decision's box is a decision tall, one line tall once put off, and nothing once started or run out: it collapses over 160 ms.
-  derive boxH = isGone ? 0 : (isPassed ? 52 : (wide ? 84 : 116))
+  // A question's box is taller: its question over three lines, the item's name, then the one line to answer it in.
+  derive boxH = isGone ? 0 : (isPassed ? 52 : (answerKind ? 168 : (wide ? 84 : 116)))
   derive endKey = `${live.active} ${top(nav).id}`
   derive atEnd = endedFor == endKey or (top(nav).name != "chat" and top(nav).name != "work")
   derive sendable = canSend and message.trim() != "" and not pending(submitted)
@@ -524,6 +535,10 @@ component App
     composing = true
   action composerOut
     composing = false
+  action answerIn
+    answering = true
+  action answerOut
+    answering = false
   action floatResized(w: number, h: number)
     floatH = h
   action undoPutOff(key: string)
@@ -606,6 +621,12 @@ component App
     if match submitted { case some(r) => r.ok, case none => false }
       if message == sending
         message = ""
+      // The answer went to the worker: its field empties and the decision collapses, as Start does, because the question
+      // is answered. The item's worker says so when it has acted on the answer.
+      if answerKey == pinKey and answer.trim() == sending
+        answer = ""
+        answerKey = ""
+        starting = pinKey
   action openRouted
     if canSend and routed != `${live.active}`
       if typingOn
@@ -655,10 +676,20 @@ component App
         send opened = openConversation(openId, 1)
       sending = ""
       send submitted = submitPrompt(openId, 1, prompt)
+  action editAnswer(v: string)
+    answer = v
+    answerKey = pinKey
+  // The person's own words go to this item's worker, on the conversation the decision belongs to, and nowhere else: the
+  // main agent relays nothing.
+  action answerWorker(key: string)
+    if canSend and answerKey == key and answer.trim() != "" and not pending(submitted)
+      if typingOn
+        send typed = setTyping(openId, typingIn, false)
+        typingOn = false
+      sending = answer.trim()
+      send submitted = submitPrompt(openId, live.active, answer.trim())
   action putOff(key: string)
     passed = `${passed}${key}|`
-  action replyNow
-    focus("composer")
   action toggleDone
     doneOpen = not doneOpen
   action loadEarlier
@@ -750,9 +781,10 @@ component App
                             link href=(path("chat", `${n.conversationId}`) + `?decision=${n.key}`) testId=`need-${n.key}`
                               column flex=1 min-width=0 gap=2 padding-top=6 padding-bottom=6
                                 // The orange that says "this waits for you" leads the sentence: a section's header is one text, drawn by the platform.
+                                // The sentence is what the worker asked, in its own words, so it may take two lines; the item's name follows it.
                                 row gap=8 align-items="center"
                                   row width=7 height=7 border-radius=999 background-color="signal.wait" flex-shrink=0 aria-hidden=true testId=`need-dot-${n.key}`
-                                  text n.sentence flex=1 min-width=0 font-weight=500 testId=`need-text-${n.key}`
+                                  text n.sentence flex=1 min-width=0 font-weight=500 line-clamp=2 testId=`need-text-${n.key}`
                                 text n.sub font-size=13 color="text.secondary" line-clamp=1 testId=`need-sub-${n.key}`
                               image "symbol:forward-chevron"
                           if live.needs.length > 4
@@ -931,26 +963,34 @@ component App
                                 row position="absolute" left=0 right=0 bottom=0 height=2 overflow="hidden" aria-hidden=true testId="decision-drain"
                                   row width="100%" height=2 background-color="line.strong" animation=(isPassed ? "drain 4000ms linear both" : "none")
                               // Title and sub stack at the left; the buttons sit at the right on a wide window and in a row of their own below on a phone.
-                              column display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "center" : "stretch") gap=(wide ? 16 : 8) min-height=(wide ? 84 : 116) justify-content="center" padding=(wide ? "0 16px" : "12px 16px") box-sizing="border-box" opacity=(isPassed or isGone ? 0 : 1) pointer-events=(isPassed or isGone ? "none" : "auto") aria-hidden=(isPassed or isGone) transition="opacity 120ms ease" testId="decision"
-                                column flex=(wide ? 1 : "none") min-width=0 gap=2
-                                  text d.title font-size=17 font-weight=600 line-height="24px" line-clamp=1 testId="decision-title"
-                                  text d.sub font-size=13 color="text.secondary" line-clamp=2 testId="decision-sub"
-                                row gap=8 align-items="center" justify-content="flex-end" flex-shrink=0
-                                  if d.kind == "start"
-                                    button press=putOff(d.key) disabled=isPassed appearance="none" min-height=44 padding="0 14px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" font-weight=500 testId="decision-later"
+                              // A worker's question takes the whole line on both, the item's name under it, then the one line that answers it.
+                              column display="flex" flex-direction=(wide and not answerKind ? "row" : "column") align-items=(wide and not answerKind ? "center" : "stretch") gap=(wide and not answerKind ? 16 : 8) min-height=(wide and not answerKind ? 84 : 116) justify-content="center" padding=(wide and not answerKind ? "0 16px" : "12px 16px") box-sizing="border-box" opacity=(isPassed or isGone ? 0 : 1) pointer-events=(isPassed or isGone ? "none" : "auto") aria-hidden=(isPassed or isGone) transition="opacity 120ms ease" testId="decision"
+                                column flex=(wide and not answerKind ? 1 : "none") min-width=0 gap=2
+                                  text d.title font-size=17 font-weight=600 line-height="24px" line-clamp=(answerKind ? 3 : 1) testId="decision-title"
+                                  text d.sub font-size=13 color="text.secondary" line-clamp=(answerKind ? 1 : 2) testId="decision-sub"
+                                if answerKind
+                                  // The answer goes to this item's worker alone, and only the person's own words: the field is the one
+                                  // way to answer the question beside it, and Not now is beside it rather than among the answers.
+                                  row gap=8 align-items="center"
+                                    input value=(answerKey == d.key ? answer : "") input=editAnswer submit=answerWorker(d.key) focus=answerIn blur=answerOut placeholder="Your answer" aria-label="Your answer" flex=1 min-width=0 min-height=44 padding="0 12px" font-size=15 outline="none" border-radius=8 border-width=1 border-style="solid" border-color=(answering ? "text.secondary" : "line.hair") background-color="surface.well" testId="decision-answer"
+                                    button press=answerWorker(d.key) disabled=(not answerReady or isPassed) appearance="none" flex-shrink=0 min-height=44 padding="0 18px" border-radius=999 border-width=1 border-style="solid" background-color=(answerReady and not isPassed ? "fill.ink" : "transparent") border-color=(answerReady and not isPassed ? "fill.ink" : "line.strong") color=(answerReady and not isPassed ? "ink.on-fill" : "text.primary") font-weight=600 testId="decision-go"
+                                      text d.label
+                                    button press=putOff(d.key) disabled=isPassed appearance="none" flex-shrink=0 min-height=44 padding="0 14px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" font-weight=500 testId="decision-later"
                                       text "Not now"
-                                    button press=startProposal(d.key, d.prompt) disabled=(isPassed or live.status != "live" or pending(submitted)) appearance="none" min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
-                                      text d.label
-                                  if d.kind == "review"
-                                    if d.url != "" and not isPassed
-                                      link href=d.url display="flex" align-items="center" gap=8 min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
+                                else
+                                  row gap=8 align-items="center" justify-content="flex-end" flex-shrink=0
+                                    if d.kind == "start"
+                                      button press=putOff(d.key) disabled=isPassed appearance="none" min-height=44 padding="0 14px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" font-weight=500 testId="decision-later"
+                                        text "Not now"
+                                      button press=startProposal(d.key, d.prompt) disabled=(isPassed or live.status != "live" or pending(submitted)) appearance="none" min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
                                         text d.label
-                                        Icon(kind="external", size=14)
-                                    else
-                                      text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
-                                  if d.kind == "answer"
-                                    button press=replyNow disabled=isPassed appearance="none" min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
-                                      text d.label
+                                    if d.kind == "review"
+                                      if d.url != "" and not isPassed
+                                        link href=d.url display="flex" align-items="center" gap=8 min-height=44 padding="0 18px" border-radius=999 background-color="fill.ink" color="ink.on-fill" font-weight=600 testId="decision-go"
+                                          text d.label
+                                          Icon(kind="external", size=14)
+                                      else
+                                        text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
                               row position="absolute" left=0 right=0 bottom=0 height="-exact-hairline" background-color="-exact-separator" testId="decision-rule"
                           column gap=4 padding="12px 12px 12px 16px" testId="composer-bar"
                             if live.typing != ""
