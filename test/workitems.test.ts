@@ -2394,13 +2394,13 @@ describe("GitHub work items", () => {
           await settle(harness);
         }
         const current = (await item(harness))!;
-        if (action === "noop") {
-          expect(current.status).toBe("needs-human");
-          expect(current.wait).toBe("Needs repository access.");
-        } else {
-          expect(current.wait).toBeUndefined();
-          expect((await listed(harness))!.wait).toBeUndefined();
-        }
+        expect(current.status).toBe(
+          { close: "closed", drop: "closed", resume: "done", noop: "needs-human" }[action],
+        );
+        expect(current.wait).toBe(action === "noop" ? "Needs repository access." : undefined);
+        expect((await listed(harness))!.wait).toBe(
+          action === "noop" ? "Needs repository access." : undefined,
+        );
       } finally {
         await harness.close(context);
       }
