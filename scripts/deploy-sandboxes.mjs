@@ -137,6 +137,24 @@ const deployOnce = () => {
 };
 let deploy = deployOnce();
 let transferred = false;
+// A binding cannot name a class whose namespace has not arrived yet: this one deploy goes without the Worker's
+// bindings to its own expecting classes, and the run after the agent's deploy brings them back.
+const expecting = new Set(
+  Object.entries(config.exports ?? {})
+    .filter(([, entry]) => entry.state === "expecting-transfer")
+    .map(([cls]) => cls),
+);
+if (deploy.status !== 0 && /declared in `exports` but not yet provisioned/.test(deploy.output)) {
+  const built = JSON.parse(readFileSync(configPath, "utf8"));
+  built.durable_objects.bindings = built.durable_objects.bindings.filter(
+    (binding) => binding.script_name !== undefined || !expecting.has(binding.class_name),
+  );
+  writeFileSync(configPath, JSON.stringify(built));
+  console.log(
+    `${name}: its classes have not arrived from the agent; deploying without its bindings to them`,
+  );
+  deploy = deployOnce();
+}
 // Once the agent has handed the classes over, their namespaces live on this Worker and Cloudflare refuses
 // `transfer_from` for them: they deploy as ordinary classes from then on.
 if (
@@ -158,14 +176,12 @@ if (
 if (deploy.status !== 0) {
   // Classes the agent has not handed over yet have no namespace, so their container application cannot be set up:
   // the version is live, and this script's run after the agent's deploy, which completes the transfer, finishes it.
-  const awaiting = Object.entries(config.exports ?? {}).filter(
-    ([, entry]) => entry.state === "expecting-transfer",
-  );
+  const awaiting = [...expecting];
   const containersPending = /Container application settings were not fully applied/.test(
     deploy.output,
   );
   if (!containersPending || awaiting.length === 0 || transferred) process.exit(deploy.status ?? 1);
   console.log(
-    `${name} ${tag} is live; its container application waits for ${awaiting.map(([cls]) => cls).join(", ")} to arrive from the agent: run this again after the agent's deploy`,
+    `${name} ${tag} is live; its container application and bindings wait for ${awaiting.join(", ")} to arrive from the agent: run this again after the agent's deploy`,
   );
 }
