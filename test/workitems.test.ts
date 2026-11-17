@@ -5720,6 +5720,72 @@ describe("the threads a work item subscribes to", () => {
     }
   });
 
+  it("answers every request that waited for its verification when the agent's own merge closes the item first", async () => {
+    const w = world();
+    const running = [{ name: "test", result: "in_progress" }];
+    w.github.checkResults.push(running, running);
+    w.github.afterMerge = () =>
+      closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch, feedback } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && text.startsWith("An automated reviewer"))
+          return say("No finding needs a change.\nOUTCOME: Nothing changed.\nVERIFIED");
+        if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
+        return say(
+          text.includes("commit2")
+            ? "Fixed the heading.\nOUTCOME: The heading is spelled right.\nVERIFIED"
+            : "Fixed the typo.\nOUTCOME: The README is spelled right.\nVERIFIED",
+        );
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    const nextLook = async () => {
+      now += CHECKS_POLL_MS;
+      harness.resume();
+      do await drain(harness);
+      while (harness.wake().active);
+    };
+    try {
+      await dispatch(trigger(), config("merge: auto\n"));
+      await drain(harness);
+      // A person's request interrupts the first verification, and a bot's review the second: both requests wait.
+      await dispatch(
+        trigger({ commentId: 101, body: "@widget-bot also fix the heading" }),
+        config("merge: auto\n"),
+      );
+      await nextLook();
+      expect(
+        await feedback({
+          pull: 1,
+          id: "review-9",
+          author: "verify-reviewer[bot]",
+          body: "Automated review: looks fine.",
+          bot: true,
+        }),
+      ).toBe("continued");
+      await nextLook();
+      await settle(harness);
+
+      // The checks passed, the agent merged, and GitHub's close came before the merge was recorded: each request that
+      // waited still gets its merged result, oldest first.
+      expect(w.github.agentMerged).toEqual([1]);
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        mergedSha: "1".padEnd(40, "a"),
+      });
+      expect(w.github.visible(7)).toEqual([
+        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1): The README is spelled right.",
+        "✅ Merged [PR #1](https://github.com/acme/widgets/pull/1): The heading is spelled right.",
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("posts a request's ready result only once its verification finished, though an automated review interrupted it", async () => {
     const w = world();
     const running = [{ name: "test", result: "in_progress" }];

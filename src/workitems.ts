@@ -472,6 +472,7 @@ function owe(item: WorkItem): void {
   delete item.interrupted;
   item.awaiting = [
     ...(item.awaiting ?? []),
+    ...(interrupted.awaiting ?? []),
     {
       job: interrupted.job,
       summary: interrupted.summary,
@@ -1455,9 +1456,10 @@ const delivered = (item: WorkItem, summary: string, verb?: "Updated" | "Merged")
 function afterAwaiting(
   item: WorkItem,
   reply: Extract<RunState, { phase: "reply" }>,
+  carried: readonly Awaiting[] = [],
   verb?: "Merged",
 ): RunState {
-  const awaiting = item.awaiting ?? [];
+  const awaiting = [...carried, ...(item.awaiting ?? [])];
   delete item.awaiting;
   return awaiting.reduceRight<RunState>(
     (then, owed) => ({
@@ -1624,6 +1626,11 @@ type RunState =
       merging?: string;
       /** The review threads the worker settled were resolved on this pass. */
       threadsResolved?: true;
+      /**
+       * The requests that wait for this verification's result, moved here from the item before the agent's own merge,
+       * so the close GitHub reports for that merge, which can come first, never takes them.
+       */
+      awaiting?: Awaiting[];
       /**
        * Set when a message interrupted this verification: the key of the question open then, which is this request's
        * (`null` for none). Its ready answer settles only that one, never a question a later message opened.
@@ -3182,6 +3189,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const waiting = task.state.checkpoint as Extract<RunState, { phase: "checks" }>;
         const { job, summary, updated, since } = waiting;
         const missing = waiting.unverified;
+        /** A result that is not ready leaves the requests this verification carried waiting on the open item. */
+        const restore = (current: WorkItem) => {
+          if (waiting.awaiting === undefined || current.status === "closed") return;
+          current.awaiting = [...waiting.awaiting, ...(current.awaiting ?? [])];
+        };
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
         const answer = (
@@ -3193,6 +3205,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           runtime.commit(async (tx) => {
             const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
             if (current !== undefined && note !== undefined) note(current);
+            if (current !== undefined && status !== "done") restore(current);
             const reply: Extract<RunState, { phase: "reply" }> = {
               phase: "reply",
               job,
@@ -3205,7 +3218,9 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return {
               status: "running" as const,
               checkpoint:
-                current !== undefined && status === "done" ? afterAwaiting(current, reply) : reply,
+                current !== undefined && status === "done"
+                  ? afterAwaiting(current, reply, waiting.awaiting)
+                  : reply,
             };
           }, context);
         const ready = (prReady?: true, note?: (current: WorkItem) => void) =>
@@ -3245,7 +3260,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               };
               return {
                 status: "running",
-                checkpoint: current === undefined ? reply : afterAwaiting(current, reply, "Merged"),
+                checkpoint:
+                  current === undefined
+                    ? reply
+                    : afterAwaiting(current, reply, waiting.awaiting, "Merged"),
               };
             }, context);
           if (pull.state === "merged") {
@@ -3314,7 +3332,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // verification waits for the hold to lift, and goes on then even when nothing new is pushed.
             if ((item.holds?.length ?? 0) > 0) {
               return ready(true, (current) => {
-                const { merging: _merging, question: _question, ...paused } = waiting;
+                const {
+                  merging: _merging,
+                  question: _question,
+                  awaiting: _awaiting,
+                  ...paused
+                } = waiting;
                 current.paused = paused;
               });
             }
@@ -3329,11 +3352,21 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // The team's rule lets the agent merge what it proved: green checks and the worker's own verdict.
             // The attempt is recorded first and the phase runs again, so a stop right after GitHub merges still
             // finds the merge to be the agent's.
+            // So are the requests that wait for this result, which its close would otherwise drop.
             if (waiting.merging !== pull.head) {
-              return runtime.commit(
-                () => ({ status: "running", checkpoint: { ...waiting, merging: pull.head } }),
-                context,
-              );
+              return runtime.commit(async (tx) => {
+                const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+                const awaiting = [...(waiting.awaiting ?? []), ...(current?.awaiting ?? [])];
+                if (current !== undefined) delete current.awaiting;
+                return {
+                  status: "running",
+                  checkpoint: {
+                    ...waiting,
+                    merging: pull.head,
+                    ...(awaiting.length === 0 ? {} : { awaiting }),
+                  },
+                };
+              }, context);
             }
             let mergedSha: string;
             try {
@@ -3392,10 +3425,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return { status: "running", checkpoint: { phase: "take" } };
           }, context);
         } catch (error) {
-          await runtime.commit(
-            () => failed(job, "I could not read the pull request's checks", error),
-            context,
-          );
+          await runtime.commit(async (tx) => {
+            const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+            if (current !== undefined) restore(current);
+            return failed(job, "I could not read the pull request's checks", error);
+          }, context);
         }
       },
 
@@ -3570,6 +3604,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             // The agent's own merge closed the item before this answer: the main conversation still hears of it,
             // which is the one place a request from the chat is answered.
             if (current?.mergedSha === undefined || reply.status !== "done") return done;
+            // A result that came before it, for a request that waited for it, still has the merge's own to go.
+            if (reply.then !== undefined) return { status: "running", checkpoint: reply.then };
             if (reply.summary !== undefined) current.summary = reply.summary;
             return {
               status: "running",
