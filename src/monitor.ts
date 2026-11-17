@@ -206,9 +206,9 @@ async function restart(
     const current = state.items[key];
     if (current === undefined || current.status !== "running") return "nothing";
     // Unfinished work returns to a worker: the request the dead run held waits again, ahead of the others.
-    const held = current.active?.job;
+    const request = current.active?.job;
     delete current.active;
-    if (held !== undefined) current.pending.unshift(held);
+    if (request !== undefined) current.pending.unshift(request);
     const tries = current.revived ?? 0;
     if (tries >= MONITOR_MAX_REVIVALS || current.pending.length === 0) {
       // Nothing the session can do moves it: it waits for a person, held as a worker that gave up leaves it.
