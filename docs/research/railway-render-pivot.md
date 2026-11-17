@@ -29,7 +29,17 @@ whether the better first step is a hybrid where the Worker stays on Cloudflare a
   - **nimbus:** stays on Cloudflare. It keeps its service binding during the hybrid, and moves to HTTPS (Workers Paid,
     $5) once the Worker leaves.
 - **Estimated monthly cost** at about 40 active sandbox-hours a month:
-  - Today on Cloudflare: about **$12**.
+  - Today on Cloudflare: about **$12** at that assumed load. **Measured on 2026-11-17** for 2026-10-17 to 2026-11-16
+    (Cloudflare GraphQL Analytics): the account stayed inside every Workers Paid allowance, so it paid **$5**.
+    - Containers: about 1.7 instance-hours, mostly on `standard-2`. That is 10.0 of 25 included GiB-hours,
+      11.4 of 375 vCPU-minutes and 20.1 of 200 GB-hours.
+    - Durable Objects: about 2,840 GB-s, about 756k rows read and 170k rows written.
+    - Workers: under 3,000 requests.
+    - R2: 0.21 GB stored.
+
+    The sandbox has run about 1.7 hours a month, not 40. The instance moved to `standard-4` on 2026-11-17, so the
+    included memory now covers about 2 instance-hours a month. Each further hour costs about $0.11 for memory and disk,
+    plus up to $0.29 for CPU when it is fully busy.
   - Hybrid: about **$16**.
   - celld on Railway with Nimbus still on Cloudflare: about **$23**.
 - **Main risks:**
