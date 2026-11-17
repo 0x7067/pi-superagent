@@ -4385,6 +4385,8 @@ export async function forkWorkItemInTx(
     ...(parent.merge === "auto" ? { merge: "auto" as const } : {}),
     status: "queued",
     prepared: false,
+    // Its worker is new, so its first request is the one with the rules, as any item's is.
+    briefed: false,
     handled: [],
     pending: [],
     grant,
