@@ -42,7 +42,7 @@ import {
   workItemSummaries,
   type WorkItemsState,
 } from "./workitems.ts";
-import { linuxSandboxes } from "./sandbox/linux.ts";
+import { type LinuxSandbox, linuxSandboxes } from "./sandbox/linux.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
@@ -58,6 +58,13 @@ import {
   TASK_KIND,
 } from "./protocol.ts";
 import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
+import {
+  lookAtSession,
+  MONITOR_INTERVAL_MS,
+  nextLookAfter,
+  readWatch,
+  writeWatch,
+} from "./monitor.ts";
 import { searchConversations } from "./search.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
 import { deleteConversations, unreachableConversations } from "./conversation-delete.ts";
@@ -174,7 +181,15 @@ const conversationSummary = (conversation: ConversationRecord): ConversationSumm
     : { owner: { conversationId: conversation.owner.conversationId } }),
 });
 
-export class Session extends DurableObject<Env> {
+/**
+ * The agent's environment, with the Linux sandbox's binding typed by its class: `wrangler types` cannot see a class in
+ * the sandbox Worker (wrangler.sandboxes.jsonc), which is the one src/sandbox/linux.ts defines.
+ */
+type SessionEnv = Omit<Env, "LINUX_SANDBOX"> & {
+  readonly LINUX_SANDBOX: DurableObjectNamespace<LinuxSandbox>;
+};
+
+export class Session extends DurableObject<SessionEnv> {
   #harness!: Harness;
   #agent!: Agent;
   #sandboxes!: SandboxProvider;
@@ -185,10 +200,12 @@ export class Session extends DurableObject<Env> {
   /** Instructions waiting for their time, by schedule id; kept current from the commits. */
   readonly #scheduled = new ScheduledList();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
+  /** When the session next looks at its own work; absent while nothing is alive to watch. */
+  #monitorAt: number | undefined;
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   #alarmWrites: Promise<void> = Promise.resolve();
 
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: DurableObjectState, env: SessionEnv) {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(() => this.#initialize());
   }
@@ -211,7 +228,7 @@ export class Session extends DurableObject<Env> {
         JSON.stringify({ message: "Removed conversations the session does not hold", ...removed }),
       );
     }
-    // Nimbus runs in this Worker: its sandboxes are this Worker's NimbusSession objects.
+    // The sandboxes are the sandbox Worker's NimbusSession and LinuxSandbox objects, bound by `script_name`.
     const nimbus = nimbusSandboxes(Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG));
     const linux = linuxSandboxes(this.env.LINUX_SANDBOX);
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
@@ -361,6 +378,9 @@ export class Session extends DurableObject<Env> {
       // After the observer, so no commit falls between; a task seen by both is set twice to the same entry.
       await this.#loadScheduled();
       await this.#restoreViews();
+      // The cadence an earlier instance kept: the alarm it left says when this one looks.
+      this.#monitorAt = await readWatch(harness, BACKGROUND_CONTEXT);
+      await this.#watchSession();
       // Armed before `resume()` runs anything, as for any call that can start work.
       await this.#arm(harness.wake());
       // Continue work a lost instance left, and make due sleeps runnable.
@@ -511,6 +531,9 @@ export class Session extends DurableObject<Env> {
     // Armed before `resume()` can start work, as on open.
     await this.#arm({ ...this.#harness.wake(), active: true });
     this.#harness.resume();
+    // The regular look at the session's own work, on a cadence it keeps itself.
+    await this.#watchSession();
+    if (this.#monitorAt !== undefined && this.#monitorAt <= Date.now()) await this.#lookAround();
     // Alarms are at-least-once, and `onWake` repeats no unchanged wake: an early or spurious alarm would otherwise
     // leave the heartbeat armed with nothing to do. `wake()` already counts the work `resume()` made runnable.
     await this.#arm(this.#harness.wake());
@@ -832,6 +855,9 @@ export class Session extends DurableObject<Env> {
         ...(workItems.length === 0 ? {} : { workItems }),
         ...(proposals.length === 0 ? {} : { proposals }),
         ...(scheduled.length === 0 ? {} : { scheduled }),
+        ...(this.env.VERSION.tag === undefined || this.env.VERSION.tag === ""
+          ? {}
+          : { version: this.env.VERSION.tag }),
       },
     };
   }
@@ -962,16 +988,67 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  /** The one alarm: the earliest sleep, or a recovery heartbeat while work can run, whichever comes first. */
+  /**
+   * Begins the monitor's cadence once the session has work to watch, and keeps one an earlier instance kept: a work
+   * item queued or running, or any live task, which a scheduled instruction waiting for its time is.
+   */
+  async #watchSession(): Promise<void> {
+    if (this.#monitorAt !== undefined) return;
+    const wake = this.#harness.wake();
+    const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
+    const items = Object.values(state?.items ?? {}).some(
+      (item) => item.status === "queued" || item.status === "running",
+    );
+    if (!wake.active && wake.at === undefined && !items) return;
+    this.#monitorAt = Date.now() + MONITOR_INTERVAL_MS;
+    await writeWatch(this.#harness, this.#monitorAt, BACKGROUND_CONTEXT);
+  }
+
+  /**
+   * One look at the session's own work: a dead run started again, a silent worker nudged, a person told once of what
+   * only they can move. What it does is journaled, so the log says what a stall cost.
+   */
+  async #lookAround(): Promise<void> {
+    try {
+      const outcome = await lookAtSession({
+        harness: this.#harness,
+        workItems: this.#agent.workItems,
+        graph: () => this.#activity.value,
+        now: Date.now(),
+        context: BACKGROUND_CONTEXT,
+      });
+      this.#monitorAt = nextLookAfter(outcome.alive, Date.now());
+      await writeWatch(this.#harness, this.#monitorAt, BACKGROUND_CONTEXT);
+      if (
+        outcome.nudged.length + outcome.repaired.length + outcome.lost.length > 0 ||
+        outcome.told.length > 0
+      ) {
+        console.log(JSON.stringify({ message: "Session monitor acted", ...outcome }));
+      }
+    } catch (error) {
+      // A look that failed still moves the cadence on: a deadline in the past would fire the alarm again at once.
+      reportError("Session monitor failed", error);
+      this.#monitorAt = Date.now() + MONITOR_INTERVAL_MS;
+      await writeWatch(this.#harness, this.#monitorAt, BACKGROUND_CONTEXT).catch(() => undefined);
+    }
+  }
+
+  /**
+   * The one alarm: the earliest sleep, the monitor's next look, or a recovery heartbeat while work can run,
+   * whichever comes first.
+   */
   #arm(wake: Wake): Promise<void> {
     // Serialized, so an older wake cannot overwrite a newer, earlier deadline.
     const write = this.#alarmWrites.then(async () => {
       const heartbeat = wake.active ? Date.now() + HEARTBEAT_MS : undefined;
       // `wake.at` is on the Harness clock, which is the default `Date.now`.
-      const at =
-        heartbeat === undefined || wake.at === undefined
-          ? (heartbeat ?? wake.at)
-          : Math.min(heartbeat, wake.at);
+      const at = [heartbeat, wake.at, this.#monitorAt]
+        .filter((candidate): candidate is number => candidate !== undefined)
+        .reduce<number | undefined>(
+          (earliest, candidate) =>
+            earliest === undefined || candidate < earliest ? candidate : earliest,
+          undefined,
+        );
       if (at === undefined) await this.ctx.storage.deleteAlarm();
       else await this.ctx.storage.setAlarm(at);
     });

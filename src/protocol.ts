@@ -369,6 +369,12 @@ export type ServerEvent =
         readonly proposals?: readonly ProposalSummary[];
         /** Absent while nothing is scheduled. */
         readonly scheduled?: readonly ScheduledSummary[];
+        /**
+         * The commit the session's own code runs, its version's tag. A deploy can leave a working session on its old
+         * code for a while, so this, not `/api/sessions`'s `version` (the Worker's), says what the session runs. Absent
+         * for a build without a tag.
+         */
+        readonly version?: string;
       };
     }
   | {
@@ -865,6 +871,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.scheduled === undefined
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
+          ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
         },
       };
     }

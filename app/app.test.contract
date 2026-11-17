@@ -1503,6 +1503,64 @@ test "the Chats title is the repository's full name on a wide window"
   expect text "repo-name" == "acme/web"
   request POST "/test/mode" {"reset": true}
 
+test "on a wide window the sidebar folds to its tab symbols, works from the keyboard, and stays folded on the next visit"
+  at "/"
+  size 1200x800
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock settle
+  // A wide window leads with the tabs and their names, and the fold is one plain control beside them.
+  expect tree has "tab-chats"
+  expect text "tab-chats" == "Chats"
+  expect state rails == false
+  expect tree has "sidebar-toggle-chats"
+  // Space presses the control, as it presses any button.
+  type "sidebar-toggle-chats" key "Space"
+  clock +1
+  clock +200 real
+  expect state folded == true
+  expect state rails == true
+  // Folded, a tab is its symbol alone, and it still says which tab it is: a screen reader finds it by its name.
+  expect text "tab-activity" == ""
+  tap "Activity"
+  clock +1
+  expect state tab == "activity"
+  tap "Chats"
+  clock +1
+  expect state tab == "chats"
+  // Every wide screen leads with the fold: the one on Activity folds and unfolds the same sidebar.
+  tap "tab-activity"
+  clock +1
+  expect text "tab-activity" == ""
+  expect tree has "sidebar-toggle-activity"
+  tap "sidebar-toggle-activity"
+  clock +1
+  clock +200 real
+  expect state rails == false
+  expect text "tab-activity" == "Activity"
+  tap "sidebar-toggle-activity"
+  clock +1
+  clock +200 real
+  expect state rails == true
+  // Folded once, the sidebar stays folded on the next visit.
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  expect state folded == true
+  expect state rails == true
+  // A phone has no sidebar: the tabs are its bar, with their names, and there is nothing to fold.
+  resize 390x844
+  clock +1
+  clock settle
+  expect state rails == false
+  expect text "tab-activity" == "Activity"
+  expect tree missing "sidebar-toggle-activity"
+  request POST "/test/mode" {"reset": true}
+
 test "on a wide window pressing the Chats tab again keeps the open conversation"
   at "/"
   size 1200x800

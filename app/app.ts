@@ -103,6 +103,8 @@ type Runtime = {
   countedAttempt: number;
   conversationOpened: boolean;
   selectedConversation: number;
+  /** The work item key a launch address names (`/w/16`), or "": the conversation to open is that item's. */
+  wanted: string;
   /** The name this client joined as: the speaker of its own messages. */
   username: string;
 };
@@ -240,7 +242,7 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number, username: string): Runtime => ({
+const newRuntime = (conversation: number, username: string, wanted: string): Runtime => ({
   state: initialSessionState,
   views: new Map(),
   windows: new Map(),
@@ -253,6 +255,7 @@ const newRuntime = (conversation: number, username: string): Runtime => ({
   countedAttempt: -1,
   conversationOpened: false,
   selectedConversation: conversation,
+  wanted,
   username,
 });
 
@@ -460,7 +463,15 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   dispatch(runtime, { type: "event", event: parsed });
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
     runtime.conversationOpened = true;
-    const desired = runtime.selectedConversation;
+    // A work item's address names the item, whose conversation the session keeps: that one opens first, so the app lands on
+    // the item rather than on the main chat. A key the session has no item for opens the conversation the address's
+    // fallback names, and the location is corrected once the app sees no such item.
+    const wanted =
+      runtime.wanted === ""
+        ? undefined
+        : (parsed.session.workItems ?? []).find((item) => item.id === runtime.wanted)
+            ?.conversationId;
+    const desired = wanted ?? runtime.selectedConversation;
     const conversations = parsed.session.conversations;
     const conversationId = conversations.some(({ id }) => id === desired)
       ? desired
@@ -547,6 +558,10 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemPr: false,
   itemPrUrl: "",
   itemGrant: "",
+  itemKey: "",
+  itemHref: "",
+  itemLink: "",
+  itemConversation: 0,
   itemHold: "",
   itemCorrected: "",
   activityLoaded: false,
@@ -1051,6 +1066,7 @@ const cadenceOf = (every: string | undefined): string =>
 const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   if (runtime === undefined) return emptyLive("connecting");
   const state = runtime.state;
+  const wanted = runtime.wanted;
   const activeId = state.activeConversationId ?? 0;
   const active = state.activeConversationId === undefined ? undefined : state.snapshots[activeId];
   const { messages, gapEnd } = messagesOf(active, runtime.username, state.workItems);
@@ -1105,6 +1121,14 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemPr: detail?.hasPr ?? false,
     itemPrUrl: detail?.prUrl ?? "",
     itemGrant: detail?.grant ?? "",
+    itemKey: detail?.key ?? "",
+    itemHref: detail?.href ?? "",
+    // The link a person shares carries the app's own origin, which a native app has no address bar to give it.
+    itemLink: detail === undefined || AGENT === "" ? "" : `${AGENT}${detail.href}`,
+    // The conversation the work item a launch address names has; 0 (no such item) is the link the app answers as one it
+    // cannot open, as it answers a conversation it does not have.
+    itemConversation:
+      wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
     itemCorrected: detail?.corrected ?? "",
     activityLoaded: activity.loaded,
@@ -1129,15 +1153,17 @@ const follow = (
   username: string,
   attempt: number,
   deepLink: string,
+  wanted: string,
 ): Promise<Result<"follow">> => {
   // The conversation a link names is opened with the session's first snapshot, when the React client accepts it.
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, wanted);
     runtimes.set(id, runtime);
   }
   const current = runtime;
+  current.wanted = wanted;
   current.username = username;
   const query = new URLSearchParams({ username });
   // The browser's socket cannot set headers, so the device token rides in the query.
@@ -1221,8 +1247,8 @@ const sources: Sources = {
     return { retryMs: retryDelay(runtime.failures) };
   },
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
-  follow: ([id, token, username, attempt, deepLink]) =>
-    follow(id, token, username, attempt, deepLink),
+  follow: ([id, token, username, attempt, deepLink, wanted]) =>
+    follow(id, token, username, attempt, deepLink, wanted),
   // Answers once the server acknowledges the prompt (command.result), as usePiSession's submitPrompt does.
   submitPrompt: ([id, conversationId, content]) => {
     const runtime = runtimes.get(id);
