@@ -45,12 +45,12 @@ test "a sleeping task's wake time is told in the viewer's zone"
   request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
   reload
   clock settle
-  clock until state live.activityCount == 9 within 15000
+  clock until state live.work.length == 6 within 15000
   back
   clock settle
   tap "tab-activity"
   clock settle
-  expect text "task-status-3" == "Sleeping until"
-  // The wake-up is today in the viewer's zone, so no date comes before the time.
-  expect tree missing "task-wake-date-3"
-  expect text "task-wake-3" == "3:13 PM"
+  expect text "work-doing-7" == "Waiting for checks"
+  // The next look is today in the viewer's zone, so no date comes before the time.
+  expect tree missing "work-wake-date-7"
+  expect text "work-wake-7" == "3:13 PM"

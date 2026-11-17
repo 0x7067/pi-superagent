@@ -47,8 +47,8 @@
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 //   GET /test/forked/<conversationId>/<entryId>       200 only when the last conversation.fork names them; a fork answers
 //                                                     with conversation 3, as a new conversation does.
-// Activity: s-activity holds a nested task graph of nine tasks in session.snapshot, every state and blocked reason among
-// them, and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
+// Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
+// conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
@@ -516,7 +516,7 @@ const stored = (id: number): unknown =>
 const range = (from: number, to: number): unknown[] =>
   Array.from({ length: to - from + 1 }, (_, index) => stored(from + index));
 
-const conversationsOf = (id: string): { id: number }[] =>
+const conversationsOf = (id: string): { id: number; owner?: { conversationId: number } }[] =>
   id === "s-multi"
     ? [{ id: 1 }, { id: 2 }]
     : id === "s-shot"
@@ -525,7 +525,16 @@ const conversationsOf = (id: string): { id: number }[] =>
         ? [1, 2, 3, 4, 5, 6, 7, 8].map((conversation) => ({ id: conversation }))
         : id === "s-quiet" || id === "s-people"
           ? [{ id: 1 }, { id: 2 }]
-          : [{ id: 1 }];
+          : id === "s-activity"
+            ? [
+                { id: 1 },
+                { id: 5 },
+                { id: 6, owner: { conversationId: 1 } },
+                { id: 7 },
+                { id: 8 },
+                { id: 9 },
+              ]
+            : [{ id: 1 }];
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
 const workItems = (phase: "first" | "later"): unknown[] => [
@@ -689,48 +698,96 @@ const scheduledTwo = (): unknown[] => [
   { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000 },
 ];
 
-const task = (id: number, conversationId: number, fields: object): unknown => ({
+const task = (id: number, kind: string, conversationId: number, fields: object): unknown => ({
   id,
-  kind: `kind-${id}`,
+  kind,
   conversationId,
-  background: false,
+  background: true,
   abortRequested: false,
   conversations: [],
   ...fields,
 });
-/** Nine tasks: 1 owns 2 and 3; 3 owns conversation 4, so 4 nests under it; 4 owns 5 and 6; 6 owns 7 and 8; 9 stands alone. */
+/**
+ * Eleven live tasks, as the server sends them: the run of a work item and a subagent's run are filed under the main
+ * conversation and tagged with the one they work for (`subject`). Main chat thinks; #21 runs a tool in its worker; a
+ * subagent (6) thinks; #19 sleeps between looks at its checks; #23's model sleeps before trying again; #17's run was
+ * started by a newer version, so it is stuck.
+ * The anchor and the scheduled delivery are plumbing.
+ */
 const activityGraph = (): unknown => ({
   tasks: Object.fromEntries(
     [
-      task(1, 1, { conversations: [2], state: { status: "running", phase: "turn" } }),
-      task(2, 2, { owner: 1, background: true, state: { status: "pending", phase: "queued" } }),
-      task(3, 3, {
-        owner: 1,
-        conversations: [4],
-        state: { status: "sleeping", phase: "backoff", until: 1_700_003_600_000 },
+      task(1, "pi.generation", 1, {
+        background: false,
+        state: { status: "running", phase: "turn" },
       }),
-      task(4, 4, { state: { status: "waiting", phase: "wait", on: [5, 6], policy: "failFast" } }),
-      task(5, 5, {
-        owner: 4,
-        abortRequested: true,
-        blocked: "missing_task",
-        state: { status: "completing", outcome: "failed" },
+      task(2, "app.subagent-anchor", 1, {
+        conversations: [5],
+        state: { status: "running", phase: "done" },
       }),
-      task(6, 6, {
-        owner: 4,
-        conversations: [7, 8],
-        state: { status: "waiting", phase: "wait", on: [7], policy: "allSettled" },
+      task(3, "app.work-item-run", 1, { subject: 5, state: { status: "running", phase: "run" } }),
+      task(4, "pi.tool", 5, { state: { status: "running", phase: "call" } }),
+      task(5, "app.subagent-run", 1, {
+        subject: 6,
+        state: { status: "running", phase: "deliver" },
       }),
-      task(7, 7, { owner: 6, blocked: "task_too_old", state: { status: "pending", phase: "go" } }),
-      task(8, 8, {
-        owner: 6,
-        blocked: "migration_failed",
-        state: { status: "running", phase: "go" },
+      task(6, "pi.generation", 6, { state: { status: "running", phase: "turn" } }),
+      task(7, "app.work-item-run", 1, {
+        subject: 7,
+        state: { status: "sleeping", phase: "checks", until: 1_700_003_600_000 },
       }),
-      task(9, 1, { state: { status: "running", phase: "tick" } }),
+      task(8, "app.work-item-run", 1, {
+        subject: 8,
+        blocked: "task_too_old",
+        state: { status: "pending", phase: "run" },
+      }),
+      // #23's worker: its run awaits the worker's turn, and the model sleeps before trying a failed request again.
+      task(10, "app.work-item-run", 1, { subject: 9, state: { status: "running", phase: "run" } }),
+      task(11, "pi.generation", 9, {
+        state: { status: "sleeping", phase: "retry", until: 1_700_003_900_000 },
+      }),
+      task(9, "app.deliver-scheduled-instruction", 1, {
+        state: { status: "sleeping", phase: "mark", until: 1_700_090_000_000 },
+      }),
     ].map((each) => [String((each as { id: number }).id), each]),
   ),
 });
+/** s-activity's work items: one per worker conversation of the graph. */
+const activityItems = (): unknown[] => [
+  {
+    id: "21",
+    conversationId: 5,
+    issue: 21,
+    title: "Fix login redirect",
+    repo: "acme/web",
+    status: "running",
+  },
+  {
+    id: "19",
+    conversationId: 7,
+    issue: 19,
+    title: "Tidy the docs",
+    repo: "acme/web",
+    status: "running",
+    prUrl: "https://github.com/acme/web/pull/39",
+  },
+  {
+    id: "17",
+    conversationId: 8,
+    issue: 17,
+    title: "Rate limit",
+    repo: "acme/web",
+    status: "running",
+  },
+  {
+    id: "23",
+    conversationId: 9,
+    issue: 23,
+    title: "Bump the dependencies",
+    repo: "acme/web",
+    status: "running",
+  },
+];
 
 /** Appends one entry to the view the socket holds of a conversation, as the server's operations do. */
 const append = (socket: Socket, conversationId: number, entry: unknown): void => {
@@ -764,7 +821,7 @@ const connect = (socket: Socket): void => {
         ? { workItems: quietItems() }
         : {}),
       ...(socket.data.id === "s-activity"
-        ? { activity: activityGraph(), scheduled: scheduledTwo() }
+        ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
         : {}),
     },
   });

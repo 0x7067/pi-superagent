@@ -20,6 +20,7 @@ import {
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { AUTOMATED_NOTICE, type GitHubPort } from "./github/client.ts";
 import {
+  TASK_KIND,
   workStage,
   type ProposalSummary,
   type WorkItemSummary,
@@ -787,8 +788,9 @@ type RunState =
   | { phase: "report"; commentId?: number; key?: string; report: string };
 
 /** What a run task works on: `id`, or `issue` on tasks started before items had ids. */
-type RunInput = { issue?: number; id?: string };
-const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
+export type RunInput = { issue?: number; id?: string };
+/** The key of the work item a run task works on. */
+export const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
 
 type WorkItemState = { maxConcurrent: number; items: Record<string, WorkItem> };
 
@@ -899,7 +901,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * before it is made, so a rerun after a restart converges on one comment, one branch and one pull request.
    */
   const WorkItemRun = defineTask<RunInput, RunState, null>({
-    name: "app.work-item-run",
+    name: TASK_KIND.workItemRun,
     version: 1,
     initial: () => ({ phase: "take" }),
     phases: {
@@ -1578,7 +1580,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     { phase: "ask" },
     null
   >({
-    name: "app.triage",
+    name: TASK_KIND.triage,
     version: 1,
     initial: () => ({ phase: "ask" }),
     phases: {

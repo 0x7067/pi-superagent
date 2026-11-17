@@ -7,7 +7,6 @@ import type {
   InboxState,
   LiveState,
   RunFailure,
-  TaskGraph,
   ToolDiagnostic,
   TranscriptItem,
   TranscriptView,
@@ -16,6 +15,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import {
   ROOT_CONVERSATION_ID,
+  type ActivityGraph,
   parseScheduledInstruction,
   queuedInputs,
   type ConversationSummary,
@@ -127,7 +127,7 @@ export interface SessionState {
   readonly conversations: readonly ConversationSummary[];
   readonly activeConversationId?: number;
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
-  readonly activity?: TaskGraph;
+  readonly activity?: ActivityGraph;
   readonly workItems: readonly WorkItemSummary[];
   readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];

@@ -1,138 +1,165 @@
-import type { BlockedReason, TaskGraph, TaskGraphNode } from "@earendil-works/pi-durable";
+import type { BlockedReason } from "@earendil-works/pi-durable";
+import { type ActivityGraph, type ActivityTask, TASK_KIND } from "../protocol.ts";
 
-/** Why a task cannot run, in words. */
+/** Why a task cannot go on, in words a person reads: what happened to the version that runs it. */
 export const BLOCKED_REASON: Readonly<Record<BlockedReason, string>> = {
-  missing_task: "no installed task definition",
-  task_too_old: "task definition too old",
-  migration_failed: "task migration failed",
+  missing_task: "Stopped: the running version no longer has this kind of task",
+  task_too_old: "Stopped: started by a newer version than the one running",
+  migration_failed: "Stopped: could not be carried over to the running version",
 };
 
-export interface StatusOptions {
-  readonly locale?: string;
-  readonly timeZone?: string;
-  /** The zone as an offset in minutes east of UTC, for a runtime that gives no zone name; it wins over `timeZone`. */
-  readonly utcOffset?: number;
-  /** False when the view tells a wake-up time itself (from a row's `sleep`): the status then leaves it out. */
-  readonly wakeTimes?: boolean;
-}
+/** Where a piece of work stands: it cannot go on, something runs now, or all of it sleeps or waits its turn. */
+export type ActivitySection = "stuck" | "working" | "waiting";
 
-const wakeTime = (
-  until: number,
-  { locale, timeZone, utcOffset, wakeTimes }: StatusOptions,
-): string =>
-  wakeTimes === false
-    ? ""
-    : utcOffset === undefined
-      ? new Date(until).toLocaleString(locale, { timeZone })
-      : new Date(until + utcOffset * 60_000).toLocaleString(locale, { timeZone: "UTC" });
+/** What a piece of work is, as far as its tasks tell; its title comes from the conversation and its work item. */
+export type ActivityRole = "work" | "subagent" | "triage" | "chat";
 
-/** A task's state in words; a sleeping task's wake-up time is told in the viewer's locale and zone unless given. */
-export const taskStatus = (node: TaskGraphNode, options: StatusOptions = {}): string => {
-  const state = node.state;
-  switch (state.status) {
-    case "pending":
-      return `Pending · ${state.phase}`;
-    case "running":
-      return `Running · ${state.phase}`;
-    case "sleeping":
-      return `Sleeping until ${wakeTime(state.until, options)} · ${state.phase}`;
-    case "waiting":
-      return `Waiting for ${state.on.map((id) => `#${id}`).join(", ")} · ${state.policy === "failFast" ? "fail fast" : "all settled"}`;
-    case "completing":
-      return `Finishing · ${state.outcome}`;
-  }
-};
-
-export interface ActivityRow {
-  readonly id: number;
-  /** How deeply the task is nested under the one that owns it; 0 for a root. */
-  readonly depth: number;
-  readonly kind: string;
-  /** What the task does now, as the engine says it; `status` is the same in words. */
-  readonly state: TaskGraphNode["state"]["status"];
-  readonly status: string;
-  /** The tasks a waiting task waits for; empty for any other. */
-  readonly waitingOn: readonly number[];
-  /** Why the task cannot run, when it cannot; `blocked` is the same in words, or "". */
-  readonly blockedBy?: BlockedReason;
-  readonly blocked: string;
+/** One piece of work: the live tasks of one conversation, told as one row. */
+export interface ActivityUnit {
   readonly conversationId: number;
-  readonly owner: number | undefined;
-  readonly background: boolean;
-  readonly aborting: boolean;
-  /** The conversations this task owns. */
-  readonly owns: readonly number[];
-  /** When a sleeping task wakes (epoch milliseconds) and its phase, for a view that tells the time itself. */
-  readonly sleep?: { readonly until: number; readonly phase: string };
+  readonly role: ActivityRole;
+  readonly section: ActivitySection;
+  /** What it does now, in plain words; for a stuck one, why it stopped. */
+  readonly doing: string;
+  /** When what it waits for is next looked at (epoch milliseconds), or 0. */
+  readonly wakeAt: number;
 }
 
 export interface Activity {
-  /** False until the session sent its task graph. */
+  /** False until the session sent its tasks. */
   readonly loaded: boolean;
-  readonly count: number;
-  readonly countLabel: string;
-  /** The tasks in the order the panel lists them: each root, then what it owns, depth first, by id. */
-  readonly rows: readonly ActivityRow[];
+  /** Stuck first, then working, then waiting; by conversation within each, so the main one leads. */
+  readonly units: readonly ActivityUnit[];
 }
 
+/** Plumbing: each finishes at once or is told elsewhere (the Scheduled section), unless it cannot go on. */
+const QUIET: ReadonlySet<string> = new Set([
+  TASK_KIND.anchor,
+  TASK_KIND.subagentFlush,
+  TASK_KIND.scheduledDelivery,
+]);
+
+/** A work item's run, by the phase it is in or wakes into. */
+const WORK_PHASE: Readonly<Record<string, string>> = {
+  ack: "Starting",
+  prepare: "Preparing the sandbox",
+  run: "Working",
+  publish: "Opening the pull request",
+  evidence: "Attaching the evidence",
+  checks: "Waiting for checks",
+  reply: "Replying",
+  report: "Reporting back",
+};
+
+/** The engine's own tasks, by what they do; the later of two running at once is the one a person wants to hear of. */
+const ENGINE: Readonly<Record<string, string>> = {
+  "pi.generation": "Thinking",
+  "pi.compaction": "Compacting the conversation",
+  "pi.tool": "Running a tool",
+};
+const ENGINE_RANK = Object.keys(ENGINE);
+
+/** The tasks that drive a piece of work: they say what it is about when nothing more telling runs. */
+const DRIVERS: ReadonlySet<string> = new Set([
+  TASK_KIND.workItemRun,
+  TASK_KIND.subagentRun,
+  TASK_KIND.triage,
+]);
+
+const isRunning = ({ state }: ActivityTask): boolean =>
+  state.status === "running" || state.status === "completing";
+
+/** One task's state in words. */
+const doingOf = (task: ActivityTask): string => {
+  const { state } = task;
+  if (task.abortRequested || state.status === "completing") return "Stopping";
+  if (state.status === "pending") return "Queued";
+  if (task.kind === TASK_KIND.workItemRun) {
+    // A reply that sleeps tries Slack again later.
+    if (state.phase === "reply" && state.status === "sleeping") return "Retrying the reply";
+    return WORK_PHASE[state.phase] ?? "Working";
+  }
+  if (task.kind === TASK_KIND.triage) return "Reading the request";
+  const engine = ENGINE[task.kind];
+  // The engine's step sleeps only to try a failed model request again, or to look again for a deferred answer.
+  if (engine !== undefined) return state.status === "sleeping" ? "Waiting to try again" : engine;
+  if (state.status === "sleeping") return "Waiting";
+  if (state.status === "waiting") return "Waiting for its steps";
+  return "Working";
+};
+
 /**
- * The Activity tab's content. Nodes are sorted by id; a task nests under the task that owns it, else under the task
- * that owns its conversation; a task with no such parent (or that would be its own) is a root.
+ * How telling a step is of its conversation's state: what runs (the engine's latest kind of step first, then the
+ * driver), then what sleeps, which has a time to tell, then the rest.
  */
-export const buildActivity = (
-  graph: TaskGraph | undefined,
-  options: StatusOptions = {},
-): Activity => {
-  const nodes = Object.values(graph?.tasks ?? {}).sort((left, right) => left.id - right.id);
-  const nodesById = new Map(nodes.map((node) => [node.id, node]));
-  const children = new Map<number, TaskGraphNode[]>();
-  const roots: TaskGraphNode[] = [];
-  for (const node of nodes) {
-    const directOwner = node.owner === undefined ? undefined : nodesById.get(node.owner);
-    const conversationOwner =
-      directOwner === undefined
-        ? nodes.find((candidate) => candidate.conversations.includes(node.conversationId))
-        : undefined;
-    const parent = directOwner ?? conversationOwner;
-    if (parent === undefined || parent.id === node.id) {
-      roots.push(node);
+const weight = (task: ActivityTask): number =>
+  isRunning(task)
+    ? task.kind in ENGINE
+      ? 4 + ENGINE_RANK.indexOf(task.kind)
+      : DRIVERS.has(task.kind)
+        ? 3
+        : 2
+    : task.state.status === "sleeping"
+      ? 1
+      : 0;
+
+const roleOf = (tasks: readonly ActivityTask[]): ActivityRole =>
+  tasks.some(({ kind }) => kind === TASK_KIND.workItemRun)
+    ? "work"
+    : tasks.some(({ kind }) => kind === TASK_KIND.triage)
+      ? "triage"
+      : tasks.some(({ kind }) => kind === TASK_KIND.subagentRun)
+        ? "subagent"
+        : "chat";
+
+const ORDER: Readonly<Record<ActivitySection, number>> = { stuck: 0, working: 1, waiting: 2 };
+
+/**
+ * The Activity tab's content: the live tasks grouped by the conversation they work for (the server's `subject`, else
+ * the one the engine filed them under), each group told by its most telling task.
+ */
+export const buildActivity = (graph: ActivityGraph | undefined): Activity => {
+  const byConversation = new Map<number, ActivityTask[]>();
+  for (const task of Object.values(graph?.tasks ?? {})) {
+    const conversationId = task.subject ?? task.conversationId;
+    byConversation.set(conversationId, [...(byConversation.get(conversationId) ?? []), task]);
+  }
+  const units: ActivityUnit[] = [];
+  for (const [conversationId, tasks] of byConversation) {
+    const role = roleOf(tasks);
+    const blocked = tasks.find((task) => task.blocked !== undefined)?.blocked;
+    if (blocked !== undefined) {
+      units.push({
+        conversationId,
+        role,
+        section: "stuck",
+        doing: BLOCKED_REASON[blocked],
+        wakeAt: 0,
+      });
       continue;
     }
-    const siblings = children.get(parent.id) ?? [];
-    siblings.push(node);
-    children.set(parent.id, siblings);
-  }
-  const rows: ActivityRow[] = [];
-  const seen = new Set<number>();
-  const visit = (node: TaskGraphNode, depth: number): void => {
-    // A cycle of ownership is not reachable from a root; the guard keeps a malformed graph from looping.
-    if (seen.has(node.id)) return;
-    seen.add(node.id);
-    rows.push({
-      id: node.id,
-      depth,
-      kind: node.kind,
-      state: node.state.status,
-      status: taskStatus(node, options),
-      waitingOn: node.state.status === "waiting" ? [...node.state.on] : [],
-      ...(node.blocked === undefined ? {} : { blockedBy: node.blocked }),
-      blocked: node.blocked === undefined ? "" : `Blocked · ${BLOCKED_REASON[node.blocked]}`,
-      conversationId: node.conversationId,
-      owner: node.owner,
-      background: node.background,
-      aborting: node.abortRequested,
-      owns: [...node.conversations],
-      ...(node.state.status === "sleeping"
-        ? { sleep: { until: node.state.until, phase: node.state.phase } }
-        : {}),
+    const shown = tasks.filter(({ kind }) => !QUIET.has(kind));
+    // While the engine has steps in the conversation, they are its state: a driver that runs only awaits them (a
+    // work item's run waits on its worker's turn), so a model that sleeps before trying again leaves the work waiting.
+    const engine = shown.filter(({ kind }) => kind in ENGINE);
+    const steps = (engine.length > 0 ? engine : shown).toSorted(
+      (left, right) => weight(right) - weight(left) || left.id - right.id,
+    );
+    const lead = steps[0];
+    if (lead === undefined) continue;
+    units.push({
+      conversationId,
+      role,
+      section: steps.some(isRunning) ? "working" : "waiting",
+      doing: doingOf(lead),
+      wakeAt: lead.state.status === "sleeping" ? lead.state.until : 0,
     });
-    for (const child of children.get(node.id) ?? []) visit(child, depth + 1);
-  };
-  for (const root of roots) visit(root, 0);
+  }
   return {
     loaded: graph !== undefined,
-    count: nodes.length,
-    countLabel: `${nodes.length} active task${nodes.length === 1 ? "" : "s"}`,
-    rows,
+    units: units.toSorted(
+      (left, right) =>
+        ORDER[left.section] - ORDER[right.section] || left.conversationId - right.conversationId,
+    ),
   };
 };

@@ -50,6 +50,8 @@ import {
   WORK_ITEMS_KIND,
   WorkItems,
 } from "../src/workitems.ts";
+import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
+import { TASK_KIND } from "../src/protocol.ts";
 import type { Grant } from "../src/grant.ts";
 import type { SlackPort } from "../src/slack/client.ts";
 import type { SlackEvent } from "../src/slack/events.ts";
@@ -669,6 +671,29 @@ describe("a worker that pushes for itself and gives up on its own", () => {
 });
 
 describe("GitHub work items", () => {
+  it("tags the task that runs a work item with the item's conversation, though the engine files it under the main one", async () => {
+    const w = world();
+    const { harness, dispatch } = await open(fixer, w);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      const watch = await harness.watchTaskGraph(context);
+      const graph = watch.value;
+      await watch.stop();
+      const tagged = await new ActivityTagger(harnessActivityReader(harness), context).tag(graph);
+      const run = Object.values(tagged.tasks).find(({ kind }) => kind === TASK_KIND.workItemRun)!;
+      expect(run.conversationId).toBe(ROOT_CONVERSATION_ID);
+      expect(run.subject).toBe((await item(harness))!.conversationId);
+      // A task the tagger knows nothing of keeps no subject.
+      const others = Object.values(tagged.tasks).filter(
+        ({ kind }) => kind !== TASK_KIND.workItemRun,
+      );
+      expect(others.every((task) => task.subject === undefined)).toBe(true);
+      await settle(harness);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("reacts to a mention, runs a worker on its own branch, opens a pull request and replies with the link", async () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);
