@@ -13,7 +13,7 @@ in `features/` is one behavior with the command that drives it and what a pass l
 ## Local (default)
 
 `pnpm dev` runs `wrangler.jsonc`'s `env.verify`: no Cloudflare Access, the test repository
-`0x7067/pi-superagent-local` (production keeps `0x7067/pi-superagent-playground` to itself), and the `NIMBUS`
+`0x7067/pi-superagent-local` (production serves this repository itself, `0x7067/pi-superagent`), and the `NIMBUS`
 binding set to `remote: true`, so subagent tools run in the deployed `pi-superagent-nimbus` Worker.
 
 1. `.dev.vars` (from `.dev.vars.example`) holds `OPENROUTER_API_KEY`, production's `NIMBUS_JWT_SECRET`, an

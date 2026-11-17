@@ -457,7 +457,7 @@ export const evidencePrompt = (item: WorkItem, number: number): string =>
     `Your commits are pushed and pull request #${number} is open as a draft: ${item.prUrl}`,
     "Put the proof of your change on it now. Change no code in this turn.",
     `- Gather what ${EVIDENCE_DIR} holds and run again what is missing: the tests, and the application itself when the change shows in it.`,
-    "- For a change to what a user sees, you need real before and after screenshots; a short video (ffmpeg is installed) for a flow.",
+    "- For a change to what a user sees, you need its passing interface test and one real screenshot of the changed screen; a short video for a flow.",
     `- Attach it yourself with gh, which is signed in as the agent: \`gh pr comment ${number} --body-file <notes>.md --attach <file> --attach <file>\`. Images and video go in --attach. The notes start with the line "${AUTOMATED_NOTICE}", say in a sentence what each file shows, and carry short log excerpts in code blocks.`,
     "- For a change with nothing to run, attach nothing: your written check is the proof.",
     `End with your verdict line: \`${VERIFIED}\`, or \`${UNVERIFIED}: <what is missing>\`.`,
@@ -479,7 +479,7 @@ export const MAX_AUTO_ROUNDS = 3;
 export const CHECKS_GRACE_MS = 90_000;
 export const CHECKS_POLL_MS = 30_000;
 /** How long checks may run before the item stops waiting for them. */
-export const CHECKS_MAX_MS = 30 * 60_000;
+export const CHECKS_MAX_MS = 60 * 60_000;
 
 const PENDING_CHECKS = new Set(["queued", "in_progress", "pending", "waiting", "requested"]);
 const FAILED_CHECKS = new Set([
@@ -518,10 +518,10 @@ export function workerPrompt(item: WorkItem, job: Job): string {
         ]
       : []),
     "- Prove your work. Read AGENTS.md or the README for how to run and test the project; when they do not say, work it out. Run the tests and typecheck, and the application itself when the change shows in it.",
-    "- A change with nothing to run, such as documentation, is proven by a written check of what you read. A change to what a user sees is proven only by real before and after screenshots: take the before screenshot before you change anything.",
+    "- A change with nothing to run, such as documentation, is proven by a written check of what you read. A change to what a user sees is proven by a passing test of the interface and one real screenshot of the changed screen, taken after the change. Size the proof to the change: one build, one screenshot.",
     ...(item.sandbox === "linux"
       ? [
-          `- Keep evidence outside the repository, in ${EVIDENCE_DIR}: command output in files, and screenshots from \`chromium --headless --no-sandbox --disable-gpu --window-size=1280,800 --screenshot=<file>.png <url>\`. You attach it to the pull request in a later turn.`,
+          `- Keep evidence outside the repository, in ${EVIDENCE_DIR}: command output in files, and screenshots. When AGENTS.md names a screenshot command, use it; otherwise one call takes one: \`agent-browser batch --bail "open <url>" "wait '<selector>'" "screenshot --full <file>.png" "close"\`, with \`click\` and \`wait --text\` steps before the screenshot as needed, and \`record start <file>.mp4\` and \`record stop\` around them for a video. You attach it to the pull request in a later turn.`,
         ]
       : []),
     "- Commit your work with clear messages (git add + git commit), then push the branch yourself: `git push origin <branch>`. You work as the agent's GitHub account, so git and gh are signed in. Never force-push. If a push is rejected or anything else fails, work out why and fix it (fetch, rebase or merge what is on origin, resolve conflicts keeping both changes' intent, push again) and keep going until it works. The harness opens the pull request as a draft once your branch is pushed.",
@@ -614,6 +614,8 @@ type RunState =
       since: number;
       /** What the worker says is missing; the pull request then stays a draft. */
       unverified?: string;
+      /** The head commit the agent set out to merge, recorded before it asks GitHub: a merge found later is its own. */
+      merging?: string;
     }
   | {
       phase: "reply";
@@ -1050,7 +1052,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (pull.state === "merged") {
             // A stop between GitHub's merge and its record here returns to this phase: the merge is read again, not
             // repeated, so its commit is still recorded and its answer still given.
-            if (item.merge !== "auto" || item.mergedSha !== undefined) return ready();
+            // A merge with no attempt recorded is a person's: its commit is not the agent's to repair.
+            if (waiting.merging === undefined || item.mergedSha !== undefined) return ready();
             return mergedByAgent(await github.merge(number, pull.head));
           }
           const now = runtime.now();
@@ -1086,7 +1089,23 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }
             if (pull.state === "draft") await github.markReady(number);
             if (item.merge !== "auto") return ready(true);
+            // The rule is green checks and the worker's verdict: a pull request no check ran on has only the verdict.
+            if (pull.checks.length === 0) {
+              return answer(
+                "needs-human",
+                `⚠️ No check ran on the PR, so I did not merge it and it waits for you: ${item.prUrl}`,
+                true,
+              );
+            }
             // The team's rule lets the agent merge what it proved: green checks and the worker's own verdict.
+            // The attempt is recorded first and the phase runs again, so a stop right after GitHub merges still
+            // finds the merge to be the agent's.
+            if (waiting.merging !== pull.head) {
+              return runtime.commit(
+                () => ({ status: "running", checkpoint: { ...waiting, merging: pull.head } }),
+                context,
+              );
+            }
             let mergedSha: string;
             try {
               mergedSha = await github.merge(number, pull.head);

@@ -2,7 +2,7 @@
 // sandbox/ changed. Run after `vite build`, before `wrangler deploy`.
 //
 // The image is tagged with the git tree hash of sandbox/, so the same directory always maps to the same tag: a deploy
-// that leaves sandbox/ alone reuses the pushed image instead of rebuilding and re-pushing about 1.4 GB. wrangler.jsonc
+// that leaves sandbox/ alone reuses the pushed image instead of rebuilding and re-pushing several gigabytes. wrangler.jsonc
 // keeps the Dockerfile, which `pnpm dev` and hand deploys build as before.
 //
 // Needs CLOUDFLARE_ACCOUNT_ID and Cloudflare credentials; Docker only when the image has to be built.
