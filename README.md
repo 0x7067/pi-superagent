@@ -445,7 +445,7 @@ Put Cloudflare Access in front of the agent Worker:
    allow: [your-github-login] # who may dispatch work
    allowWriters: false # true: anyone with write access may dispatch work too
    baseBranch: main
-   maxConcurrent: 1
+   maxConcurrent: 1 # work items running at once; raising it starts the waiting ones without a restart
    dryRun: true # record work items only; set false when you trust it
    sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
    triage: false # true/propose: observe written-rule judgments; start: execute accepted work
@@ -458,6 +458,20 @@ Put Cloudflare Access in front of the agent Worker:
      - { label: agent-ok, action: work } # legacy written label condition
      - { label: no-agent, action: ignore } # never act on these
    ```
+
+   Every value in this file is read again at the moment a decision depends on it: a GitHub or Slack delivery, starting
+   an issue's work, promoting the items waiting behind the ones running, a tool call from the chat, a closed or dropped
+   item, and the session as it opens. A change merged to the base branch takes effect at the next such decision, with
+   no restart, no redeploy and no new request needed to shake the old value loose, and it costs one read of the file
+   per decision. Raising `maxConcurrent` starts the waiting items at once; lowering it only means fewer new ones
+   start, since work already running is never stopped. A file that cannot be read or parsed starts nothing new and
+   stops nothing already running, and no decision is taken on a default in its place.
+
+   An item keeps four values as its own, written once as it opens, because an edit never changes running work: the
+   repository it belongs to, its `baseBranch`, its `sandbox` and its `merge` rule. `work_items` names each item's
+   branch and base branch, its sandbox kind and its merge rule, so a person can read what an item runs with.
+   Everything else — `allow`, `allowWriters`, `mention`, `rules`, `dryRun`, `triage`, `maxConcurrent` and the `slack`
+   mapping — is read at every decision and kept nowhere: no stored work item carries a copy of it.
 
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
    webhook secret, and the events Issue comments, Issues, Pull requests, Pull request reviews and Pull request

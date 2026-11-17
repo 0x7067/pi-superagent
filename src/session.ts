@@ -35,6 +35,7 @@ import { sessionIndex } from "./session-index.ts";
 import {
   admitPrompt,
   closeWorkItem,
+  promoteNow,
   WORK_ITEMS_KIND,
   WorkItems,
   proposalSummaries,
@@ -276,11 +277,9 @@ export class Session extends DurableObject<SessionEnv> {
           reportError("Harness reported a failure", error, report);
           // A faulted run leaves its work item running with nothing to run it: the item gets a new run.
           if (report.kind === "task_faulted" && report.task?.kind === TASK_KIND.workItemRun) {
-            void this.#harness
-              .commit((tx) => agent.workItems.restartStalledRuns(tx), BACKGROUND_CONTEXT)
-              .catch((failure: unknown) =>
-                reportError("Restarting a faulted work item run failed", failure),
-              );
+            void this.#restartStalled(this.#harness).catch((failure: unknown) =>
+              reportError("Restarting a faulted work item run failed", failure),
+            );
           }
         },
         // Called after open and whenever the next wake changes. With `onWake`, the Harness keeps no timer for
@@ -318,7 +317,7 @@ export class Session extends DurableObject<SessionEnv> {
       if (!current) await agent.configureMain(tx);
     }, BACKGROUND_CONTEXT);
     // A work item whose run a lost instance's harness faulted is still running with nothing to run it.
-    await harness.commit((tx) => agent.workItems.restartStalledRuns(tx), BACKGROUND_CONTEXT);
+    await this.#restartStalled(harness);
 
     // A storage error closes the harness. Reset the object so the next event reopens it.
     void harness.closed.then((end) => {
@@ -385,6 +384,9 @@ export class Session extends DurableObject<SessionEnv> {
       await this.#arm(harness.wake());
       // Continue work a lost instance left, and make due sleeps runnable.
       harness.resume();
+      // Work that waited behind the limit the file had when it was queued starts here, at the limit it has now: a
+      // raised maxConcurrent starts it as the session opens, without a request having to arrive first.
+      await promoteNow(harness, agent.workItems, BACKGROUND_CONTEXT);
     } catch (error) {
       await activity?.stop();
       await harness.close(BACKGROUND_CONTEXT);
@@ -503,6 +505,7 @@ export class Session extends DurableObject<SessionEnv> {
         this.#sandboxes,
         event.closed,
         BACKGROUND_CONTEXT,
+        this.#agent.workItems,
       );
       return { result: closed === undefined ? "ignored: no work item" : "closed" };
     }
@@ -950,6 +953,26 @@ export class Session extends DurableObject<SessionEnv> {
       ].sort((left, right) => left.localeCompare(right));
       this.#send(receiver, { type: "presence.typing", conversationId, usernames });
     }
+  }
+
+  /**
+   * Gives a work item whose run ended without finishing it a new run, and starts what waits, at the limit the file sets
+   * now: the file is read for this decision, not taken from the state an earlier one left.
+   */
+  async #restartStalled(harness: Harness): Promise<void> {
+    // Nothing is running: there is no stalled run to restart, and the file is not read for a decision with nothing in it.
+    const state = await harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
+    if (
+      !Object.values(state?.items ?? {}).some(
+        (item) => item.status === "running" || item.status === "queued",
+      )
+    )
+      return;
+    const config = await this.#agent.workItems.currentConfig();
+    await harness.commit(
+      (tx) => this.#agent.workItems.restartStalledRuns(tx, config),
+      BACKGROUND_CONTEXT,
+    );
   }
 
   /**
