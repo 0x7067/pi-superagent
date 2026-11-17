@@ -322,8 +322,9 @@ pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars                     
 ```
 
 `pnpm sandboxes:deploy` (`scripts/deploy-sandboxes.mjs`) builds the sandbox Worker and tags it with a digest of what
-it ships: the built code and configuration, Nimbus's assets and the image's directory. When the live version carries
-that tag it deploys nothing, so running it on every deploy of the agent leaves the sandboxes alone unless they changed.
+the build reads, as it is on disk: `src/sandboxes.ts`, `src/sandbox/`, its Wrangler and Vite configuration, the
+lockfile and `sandbox/` (with `--pin`, the committed `sandbox/`, whose image the registry holds). When the live
+version carries that tag it deploys nothing, so running it on every deploy of the agent leaves the sandboxes alone unless they changed.
 
 Every push to `main` deploys through `.github/workflows/deploy.yml` once CI passes, with the repository secret
 `CLOUDFLARE_API_TOKEN`: the sandbox Worker when it changed, then the agent Worker with the web app CI built for that
