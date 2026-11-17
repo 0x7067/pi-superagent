@@ -389,10 +389,11 @@ export type Handback = {
   /** The worker conversations of every item that handed this message back, this one's and earlier ones'. */
   handedBy?: ConversationId[];
   /**
-   * The keys of the other items the message reached on its thread, whose workers decide it themselves: it is never
-   * passed to them.
+   * The other items the message reached on its thread, by key and by the worker conversation that got it: those workers
+   * decide it themselves, so it is never passed to them. An item that replaced one a person stopped has a new worker,
+   * which never got it.
    */
-  reached?: string[];
+  reached?: Array<{ item: string; conversationId: ConversationId }>;
   /** When it expires undecided, as DeepSeek's undecided candidates do after the assessment timeout. */
   expires?: number;
   decided?:
@@ -1183,7 +1184,7 @@ const handbackReport = (item: WorkItem, handback: Handback): string =>
     ...(handback.reached === undefined || handback.reached.length === 0
       ? []
       : [
-          `It also reached ${handback.reached.map(keyName).join(", ")}, whose workers decide it themselves.`,
+          `It also reached ${handback.reached.map(({ item }) => keyName(item)).join(", ")}, whose workers decide it themselves.`,
         ]),
   ].join("\n");
 
@@ -1815,7 +1816,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 (message) => ("key" in message ? message.key : jobKey(message)) === jobKey(job),
               ),
           )
-          .map(([other]) => other);
+          .map(([other, candidate]) => ({ item: other, conversationId: candidate.conversationId }));
         const handbacks = state.handbacks ?? [];
         const handback: Handback = {
           id: `h${Number(handbacks.at(-1)?.id.slice(1) ?? 0) + 1}`,
@@ -3945,7 +3946,10 @@ const handedBack = (handback: Handback, item: WorkItem): boolean =>
 const refusal = (handback: Handback, item: WorkItem): string | undefined =>
   handedBack(handback, item)
     ? `Refused: ${itemName(item)} handed this message (${handback.id}) back as beyond its work, so it never goes back there. Start it as new work, pass it to another work item, or ignore it.`
-    : handback.reached?.includes(itemKey(item)) === true
+    : handback.reached?.some(
+          (reached) =>
+            reached.item === itemKey(item) && reached.conversationId === item.conversationId,
+        ) === true
       ? `Refused: ${handback.id} reached ${itemName(item)} already, whose worker decides it. Start it as new work, pass it to another work item, or ignore it.`
       : undefined;
 

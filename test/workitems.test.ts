@@ -5706,4 +5706,80 @@ describe("a message a worker hands back, and a thread it detaches", () => {
       await harness.close(context);
     }
   });
+
+  it("passes a handed-back message to an item that replaced one it reached, whose new worker never got it", async () => {
+    const w = world();
+    w.github.files.set(
+      "main:.pi/superagent.yml",
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\n',
+    );
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const reports: string[] = [];
+    const route = workers(
+      prompts,
+      (text) =>
+        /hands back h1/.test(text)
+          ? call("work_item_message", { id: "8", handback: "h1" })
+          : say("Noted."),
+      answers,
+      reports,
+    );
+    const { harness, dispatch, feedback } = await open(({ role, text }) => {
+      if (role === "user" && text === "[Pedro]\nStop #8.")
+        return call("work_item_drop", { id: "8", reason: "Not needed." });
+      if (role === "user" && text === "[Pedro]\nPass h2 to #8.")
+        return call("work_item_message", { id: "8", handback: "h2" });
+      if (text.startsWith("Dropped #8")) return say("Stopped.");
+      return route({ role, text });
+    }, w);
+    const tell = async (requestId: string, content: string) => {
+      const main = await harness.root(context);
+      await (await main.submit({ type: "input", content, requestId }, context)).wait(context);
+      await drain(harness);
+    };
+    const comment = (id: number, body: string) => ({
+      pull: 1,
+      id: `comment-${id}`,
+      commentId: id,
+      author: "alice",
+      body,
+      bot: false,
+      grant: GRANT,
+    });
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await dispatch(
+        trigger({ issue: 8, commentId: 200, title: "Crash on start", body: "@widget-bot fix it" }),
+      );
+      await settle(harness, 8);
+      // #8 joins pull request #1, and the next message there reaches both; #7 hands it back as h2.
+      await feedback(comment(300, "also add a dark mode to the settings page"));
+      await settle(harness, 8);
+      await feedback(comment(303, "also add a dark mode to the footer"));
+      await settle(harness);
+      await settle(harness, 8);
+      expect(reports.at(-1)).toContain("hands back h2");
+      expect(reports.at(-1)).toContain("It also reached #8");
+
+      // A person stops #8, and a mention on its issue starts a new item there, with a new worker.
+      const before = (await item(harness, 8))!.conversationId;
+      await tell("stop", "[Pedro]\nStop #8.");
+      await dispatch(trigger({ issue: 8, commentId: 201, body: "@widget-bot start again" }));
+      await settle(harness, 8);
+      expect((await item(harness, 8))!.conversationId).not.toBe(before);
+
+      // The new worker never got h2, so it may take it.
+      prompts.length = 0;
+      await tell("pass", "[Pedro]\nPass h2 to #8.");
+      await settle(harness, 8);
+      expect(answers).toContain("Passed on to the worker of #8 with h2.");
+      expect(prompts.filter((prompt) => prompt.includes("dark mode to the footer"))).toHaveLength(
+        1,
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
 });
