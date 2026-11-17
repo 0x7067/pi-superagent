@@ -10,6 +10,7 @@ Research date: 2026-11-17. OpenOrange release: **1.0.3** (npm `open-orange@1.0.3
 
 - `OO:` = `https://github.com/rivet-dev/open-orange/blob/00bdf6a0a5172df6a636d12de7540b4c7070ddb1/`
 - `NB:` = `https://github.com/AshishKumar4/Nimbus/blob/60f1c95fb74606bad968cf6f14e4594ae8e4c86a/`
+- `AO:` = `https://github.com/rivet-dev/agentos/blob/e57c6aa3bfdf929dc82b707c31876517a63e2813/`
 
 Paths without a prefix are files in this repository. Anything marked **UNVERIFIED** has no primary source or run
 behind it.
@@ -314,6 +315,16 @@ Reachability (the service binding) needs **no change in either project**. It nee
 - **Effort:**
   - Items #1 to #3: days, as upstream PRs.
   - Item #4: weeks for someone who knows OpenOrange's actor and VM internals, with blockers past it still unknown.
+  - **Revised on 2026-11-17 after reading agentOS (`e57c6aa`):** the first route above already has the parts it needs.
+    agentOS guests support `node:sqlite`, where `new DatabaseSync(path)` uses a file in the VM filesystem
+    (`AO:docs/content/docs/javascript-compatibility.mdx#L76-L78`). A VM root can be durable
+    (`AO:docs/content/docs/persistence.mdx#L9-L23`). So a dynamic class's `ctx.storage.sql` can be synchronous inside its
+    own VM, with no synchronous call across the boundary. agentOS's public host functions are async only
+    (`AO:docs/content/docs/host-functions.mdx#L7`); its internal sync bridge (`applySyncPromise`) is not exposed to
+    embedders. What remains for #4 is the class token in `loader.ts`, accepting it in `facets.ts`, and constructing the
+    class in `child.ts`. **Revised estimate for #1–#4: about one to two weeks, still UNVERIFIED.** The 32-Worker and
+    64 MiB-per-VM caps against Nimbus's one-isolate-per-process model are the main unknown. Not pursued for now
+    (decision of 2026-11-17).
 - **Risks:** maintainers may choose a different design; performance with each facet call going through the Rivet
   gateway (`OO:docs/modules/durable-objects.mdx#L662`); agentOS "is in beta and is still undergoing security review"
   (PR #62, citing agentOS's security model).
