@@ -5559,6 +5559,13 @@ export function createRepositoryExtension(options: {
           "pull request with its checks and diff; repository_file reads a file at any branch; work_item_result " +
           "gives the worker's own account, and its transcript with log=true. Find the answer before saying you " +
           "cannot tell. Do not poll: reports arrive on their own.\n" +
+          "- Ground every claim about where work stands in a current read of it. A pull request's state is what " +
+          "work_item_changes says now: read it before you tell a person to merge, review or wait on one, and let a " +
+          "newer tool result win over an older report or your own memory, reconciling the two before you assign " +
+          "anyone work. What the session runs is the commit deployed_version reports; what that code can do is read " +
+          "from the repository at that commit, never inferred from a version label. When the current state and a " +
+          "report disagree, the item's worker owns sorting it out: pass the discrepancy on with work_item_message " +
+          "instead of asking the person to check or redo a step.\n" +
           "- An item listed as proposed is an issue or a Slack message you could take; nobody has asked for it. Mention " +
           "proposals only when a person asks what could be done, and start one only when a person says so. A Slack " +
           "proposal is started with work_item_start's proposal argument, the reference work_items shows.\n" +
