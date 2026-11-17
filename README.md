@@ -37,6 +37,9 @@ request. Where requests come from, and the kinds without an issue, are under [St
   the served repository's session it follows the work items and can look at the work itself: `work_items` lists
   them, `work_item_changes` shows a pull request with its checks and diff, `repository_file` reads a file at any
   branch, and `work_item_result` gives the worker's own account. It changes nothing in the repository; workers do.
+  Its tools, its extensions and its prompt are the served repository's own files, and the Worker it runs in is that
+  repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
+  before calling a capability unavailable.
   It is told once when a request ends (ready for review, needs an answer, failed) and passes that on in one
   sentence.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
@@ -420,8 +423,11 @@ Put Cloudflare Access in front of the agent Worker:
 ### The session
 
 The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older
-`/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A chat without a
-repository does not exist, so `GET /api/sessions` lists that one session and nothing else, any other session id
+`/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A work item has an
+address of its own, `/w/42` for an issue and `/w/c2` for work asked for in the chat, which the conversation's Copy
+link offers and which opens that item's conversation; an address no work item of the session answers opens the main
+chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
+`GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
 stored and are not listed. The session holds the main conversation and one conversation per work item, each with
 its transcript, and an Activity tab; subagents, triage and history search run in conversations their tasks own,

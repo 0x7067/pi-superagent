@@ -34,7 +34,7 @@ import {
   type SessionTitles,
   type SessionTitlePort,
 } from "./session-title.ts";
-import { deployedVersionTool, scheduleTool } from "./tools.ts";
+import { DEPLOYED_VERSION_TOOL_NAME, deployedVersionTool, scheduleTool } from "./tools.ts";
 import {
   createRepositoryExtension,
   createWorkItemExtension,
@@ -168,6 +168,16 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         "preamble",
         () =>
           "You are a concise assistant. User messages may begin with a display name in brackets; treat it as speaker attribution.",
+        { tag: false },
+      ),
+      section(
+        // The agent serves the repository it is made of: saying so lets it answer what it can do from its own files.
+        "self",
+        () =>
+          `The repository this session serves${config.repo === undefined ? "" : `, ${config.repo},`} is your own ` +
+          "code: your tools, your extensions and this prompt are files in it, and the Worker you run in is that " +
+          `repository's deployment, whose commit ${DEPLOYED_VERSION_TOOL_NAME} reports. When someone asks what you ` +
+          "can do, read those files before you call a capability unavailable.",
         { tag: false },
       ),
       section(
