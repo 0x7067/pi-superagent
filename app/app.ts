@@ -579,6 +579,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemLink: "",
   itemConversation: 0,
   itemHold: "",
+  itemCorrected: "",
   activityLoaded: false,
   work: [],
   scheduled: [],
@@ -1243,6 +1244,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemConversation:
       wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
+    itemCorrected: detail?.corrected ?? "",
     activityLoaded: activity.loaded,
     work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
     scheduled: state.scheduled.map((each) => ({

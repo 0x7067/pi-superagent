@@ -111,12 +111,25 @@ stopped, and otherwise the request it interrupted gets its result with the next 
 ready, just before that one.
 
 A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
-missing>`. It reads the repository's `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it
-has none, and works it out when they do not say. A change with nothing to run is proven by a written check; a change
-to what a user sees needs a passing interface test and a Before and After pair of real screenshots of the changed
-screen, Before from the base revision and After from the change. In a Linux sandbox the worker has Chromium,
-`agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull request exists it attaches
-screenshots, video and logs to it itself. An unproven change stays a draft and waits for a person.
+missing>`. The repository's CI is what runs the suites, so the worker pushes early: a draft pull request from its
+first push is expected, not a failure, and the checks of its head commit are the run that counts. In its sandbox it
+runs only the cheap checks that catch a mistake before it costs a CI round — the formatter, the linter, the
+type-checker and the tests covering the files it touched where those are quick — and what CI cannot do. A red check
+returns to it as feedback, and it fixes and pushes again; the three automatic rounds bound that loop, so a worker
+cannot spin. The worker finishes its first turn after pushing so the harness can open the pull request; it reads
+those checks in later turns. It skips a local suite only after confirming the repository's CI definition covers it
+for this change. When CI is absent or filters out a required suite, the worker runs it locally and records its result;
+missing checks prove nothing.
+
+Nothing is proven by a run nobody saw: an item becomes ready for review only when the checks of its head commit are
+green, and a worker that says `VERIFIED` of a suite it did not run has proven nothing. It reads the repository's
+`.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it has none, and works it out when they do
+not say. A change with nothing to run is proven by a written check. A change to what a user sees still needs a passing
+interface test and a Before and After pair of real screenshots of the changed screen, Before from the base revision
+and After from the change: CI cannot look at a screen, so the worker runs that test and takes that pair itself. In a
+Linux sandbox it has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull
+request exists it attaches screenshots, video and logs to it itself. An unproven change stays a draft and waits for a
+person.
 
 ### Feedback and merging
 
@@ -291,6 +304,30 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
   or an answer to a worker, and `work_item_drop` stops an item and closes its pull request with the reason.
   Requests made in the chat are answered in the chat: nothing is written on an issue. The agent asks a person's
   GitHub login once, to name them on the pull request.
+
+### A second try
+
+A person who wants the work done differently at a point in an item's conversation can fork that message two ways,
+and one is the default because it is the smaller change and the common retry:
+
+- **A correction** (the default, and `work_item_fork`'s `kind=correct`) continues the same item. The fork
+  becomes the item's conversation, keeping the history up to the message; the tail after it stays in storage and is
+  no longer the item's. The worker carries on the same sandbox, `superagent/…` branch and pull request, with the
+  person's direction as the request. Nothing new opens on GitHub and no second item appears: the item keeps the
+  grant it opened with, and says "Corrected from message N". The earlier try's run is stopped, and a run that was
+  answering when the fork landed publishes nothing, so the branch never carries work the conversation has dropped.
+- **A new item** (`kind=new`) starts a work item of its own with its own conversation, sandbox, branch off the
+  base branch and draft pull request, keeping the history up to the message. A new item forked from an issue's item
+  is a chat-style item (`c…`) named "A second try at #7", so one item per issue still holds; its grant records who
+  forked and from which item and message. Both items may be alive at once, with
+  two branches from the same base that will probably conflict, and the pull request says so.
+
+Both kinds are asked for in words: a person says in the main conversation that the work should go another way, and the
+main agent forks with `work_item_fork`. The app has no control for it, because a session is the main conversation and
+one per work item: a button on a message would put a second way to start work beside the one place a person talks to
+the agent, and every tap on a message would cost a decision. The item that a correction replaced says so in the row
+of its links ("Corrected from message N"). A fork with no direction runs nothing until the person writes in its
+conversation: the message is then the item's request, as one passed on from the chat is.
 
 ## Run it locally
 

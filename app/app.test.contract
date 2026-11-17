@@ -1574,6 +1574,22 @@ test "a tap on a message shows its time under it, with nothing to branch from, a
   expect tree missing "time-3"
   request POST "/test/mode" {"reset": true}
 
+test "a message row offers its exact time and no fork, and a corrected item says which message corrected it"
+  at "/chat/4"
+  request POST "/test/mode" {"reset": true, "scenario": "s-fork"}
+  reload
+  clock settle
+  clock until state live.active == 4 within 15000
+  // The item says where its conversation came from, in the row that already holds its issue, pull request and grant.
+  expect text "item-corrected" == "Corrected from message 3"
+  expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
+  tap "bubble-2"
+  expect tree has "time-2"
+  expect tree missing "fork-2"
+  expect tree missing "fork-correct-2"
+  expect tree missing "fork-new-2"
+  request POST "/test/mode" {"reset": true}
+
 test "on a phone the decision shows its title, its sub line and both buttons, Not now then Undo restores it, and a run-out Not now pins the next"
   at "/chat/1"
   size 390x844

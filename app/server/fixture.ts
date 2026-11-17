@@ -318,6 +318,13 @@ const view = (socket: Socket, conversationId: number): unknown => {
       },
     ];
   }
+  if (socket.data.id === "s-fork" && conversationId === 4) {
+    // #7 corrected from its message: the history up to that message, then the corrected try's own work.
+    entries = [
+      user(2, 4, "Fix the billing bug by retrying the charge."),
+      assistant(3, 4, "I retried the charge in the webhook handler."),
+    ];
+  }
   // s-blocked's worker asked its question and waits: the turn that asked it is what its conversation shows.
   if (socket.data.id === "s-blocked" && conversationId === 2) {
     entries = [
@@ -583,11 +590,13 @@ const conversationsOf = (id: string): { id: number; owner?: { conversationId: nu
       ? [1, 2, 3, 4, 5, 6, 7, 8, 9]
       : id === "s-activity"
         ? [1, 5, 6, 7, 8, 9]
-        : ["s-multi", "s-quiet", "s-people", "s-waiting", "s-waiting-many", "s-blocked"].includes(
-              id,
-            )
-          ? [1, 2]
-          : [1];
+        : id === "s-fork"
+          ? [1, 2, 4]
+          : ["s-multi", "s-quiet", "s-people", "s-waiting", "s-waiting-many", "s-blocked"].includes(
+                id,
+              )
+            ? [1, 2]
+            : [1];
   return ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
 };
 
@@ -749,6 +758,21 @@ const quietItems = (): unknown[] => [
     title: "Bump deps",
     repo: "acme/web",
     status: "running",
+  },
+];
+
+/** s-fork: an issue's item, corrected from one of its messages, and the attempt that was replaced. */
+const forkItems = (): unknown[] => [
+  {
+    id: "7",
+    conversationId: 4,
+    issue: 7,
+    title: "Billing bug",
+    repo: "acme/web",
+    status: "running",
+    prUrl: "https://github.com/acme/web/pull/50",
+    grant,
+    correctedFrom: { entry: 3, conversationId: 2 },
   },
 ];
 
@@ -959,6 +983,7 @@ const connect = (socket: Socket): void => {
       ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
         ? { workItems: quietItems() }
         : {}),
+      ...(socket.data.id === "s-fork" ? { workItems: forkItems() } : {}),
       ...(socket.data.id === "s-multi" ? { workItems: multiItems() } : {}),
       ...(socket.data.id === "s-waiting" ? { workItems: waitingItems() } : {}),
       ...(socket.data.id === "s-blocked" ? { workItems: blockedItems() } : {}),

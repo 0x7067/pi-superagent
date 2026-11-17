@@ -94,6 +94,17 @@ describe("the grant sentence", () => {
     ).toBe("Asked by github-actions on GitHub, allowed by the team's rule");
   });
 
+  it("says a fork came from another item's message", () => {
+    const forked = grant({
+      source: "chat",
+      allowedBy: "access",
+      fork: { item: "#7", conversationId: 2, entry: 12 },
+    });
+    expect(grantSentence(forked)).toBe("Forked by alice on the chat from #7 at message 12");
+    expect(parseGrant(forked)).toEqual(forked);
+    expect(parseGrant({ ...forked, fork: { item: "#7", conversationId: 2 } })).toBeUndefined();
+  });
+
   it("reads a grant back and refuses anything else", () => {
     expect(parseGrant(grant({ label: "x" }))).toEqual(grant({ label: "x" }));
     expect(parseGrant({ source: "email" })).toBeUndefined();

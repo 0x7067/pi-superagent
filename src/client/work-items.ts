@@ -60,6 +60,10 @@ export interface WorkItemDetail {
   readonly grant: string;
   /** Who asked to wait and what lifts it, one sentence per hold; "" when nobody did. */
   readonly hold: string;
+  /** The item this one was forked from, when it was: its name and the conversation to open. */
+  readonly fork?: { readonly label: string; readonly conversationId: number };
+  /** "" unless the item's conversation was replaced by a correction: the message it was corrected from. */
+  readonly corrected: string;
 }
 
 /**
@@ -98,6 +102,16 @@ export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
   prUrl: item.prUrl === undefined ? "" : githubPullRequest(item.prUrl),
   grant: item.grant === undefined ? "" : grantSentence(item.grant),
   hold: holdSentence(item),
+  ...(item.grant?.fork === undefined
+    ? {}
+    : {
+        fork: {
+          label: `From ${item.grant.fork.item}`,
+          conversationId: item.grant.fork.conversationId,
+        },
+      }),
+  corrected:
+    item.correctedFrom === undefined ? "" : `Corrected from message ${item.correctedFrom.entry}`,
 });
 
 /** Who asked to wait and what lifts it: "On hold for ada until the product design is settled". */

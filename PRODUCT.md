@@ -59,6 +59,9 @@ One chat per repository, and what waits for a person comes first. Everything els
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
   person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
   conversation and one per work item, and the app offers no way to start or fork another (decided 2026-11-17).
+  A fork of a work item's message is work, not a chat: a person asks for it in the main conversation, and the item's
+  worker carries it out — correcting the same item on its sandbox, branch and pull request (the default), or starting
+  an item of its own with its own branch. The item a correction replaced says so in its links.
 - A work item has an address of its own, the one its Copy link puts on the clipboard: `/w/42` for an issue and `/w/c2`
   for work asked for in the chat, at the app's address. It opens that item's conversation for anyone the app lets in,
   and says Copied for 2 seconds. An address no work item of the session answers opens the main chat, as a link to a
@@ -139,9 +142,9 @@ One chat per repository, and what waits for a person comes first. Everything els
   picture in a bubble, with no text and no "(image)" line. An image waiting behind a running turn is drawn in its
   queued bubble, which stays at 60% opacity with the rest of it.
 - Time is a centred divider before the first message and wherever more than ten minutes passed or the day changed
-  (the date only when it is not today). A tap on a message shows its exact time under it, a second tap
-  hides it (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a
-  message never paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
+  (the date only when it is not today). A tap on a message shows its exact time under it, a second tap hides it
+  (44pt tall on the phone). The row is brought into view clear of the composer, and tapping prose or a message never
+  paints a ground behind it. There is no hover form: a tap is the one gesture on every device.
 - A chat opens at its end: the transcript stays invisible until the first scroll to the end has run, then fades in.
   A streaming reply keeps its end in view as it grows and looks like a committed message: a quiet "Thinking…" line
   with a spinner until there is text, then the text alone, so committing changes nothing. A queued message is a sent

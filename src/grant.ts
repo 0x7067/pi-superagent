@@ -13,6 +13,17 @@ export type Grant = {
   readonly allowedBy: "allow" | "writer" | "bot" | "access" | "rule";
   /** The label of the work rule that started this without a mention, when one did. */
   readonly label?: string;
+  /**
+   * A fork of another work item's conversation: the item it came from, that item's conversation, and the message it
+   * was taken from. Written once, when the fork's item opens.
+   */
+  readonly fork?: {
+    readonly item: string;
+    readonly conversationId: number;
+    readonly entry: number;
+    /** The tool call that made the fork, so a rerun of it finds the item instead of making another. */
+    readonly byTask?: string;
+  };
 };
 
 /** The grant of a GitHub request admitted by `allowedBy`, for the work rule's `label` when one started it. */
@@ -41,16 +52,45 @@ export function parseGrant(value: unknown): Grant | undefined {
   const strength: unknown = Reflect.get(value, "strength");
   const allowedBy: unknown = Reflect.get(value, "allowedBy");
   const label: unknown = Reflect.get(value, "label");
+  const fork: unknown = Reflect.get(value, "fork");
   if (
     !isOneOf(SOURCES, source) ||
     typeof by !== "string" ||
     !isOneOf(STRENGTHS, strength) ||
     !isOneOf(ALLOWED_BY, allowedBy) ||
-    (label !== undefined && typeof label !== "string")
+    (label !== undefined && typeof label !== "string") ||
+    (fork !== undefined && parseFork(fork) === undefined)
   ) {
     return undefined;
   }
-  return { source, by, strength, allowedBy, ...(label === undefined ? {} : { label }) };
+  return {
+    source,
+    by,
+    strength,
+    allowedBy,
+    ...(label === undefined ? {} : { label }),
+    ...(fork === undefined ? {} : { fork: parseFork(fork)! }),
+  };
+}
+
+/** A fork's origin read back from a grant, or undefined when the value is not one. */
+function parseFork(value: unknown): Grant["fork"] {
+  if (typeof value !== "object" || value === null) return undefined;
+  const item: unknown = Reflect.get(value, "item");
+  const conversationId: unknown = Reflect.get(value, "conversationId");
+  const entry: unknown = Reflect.get(value, "entry");
+  const byTask: unknown = Reflect.get(value, "byTask");
+  if (
+    typeof item !== "string" ||
+    typeof conversationId !== "number" ||
+    !Number.isSafeInteger(conversationId) ||
+    typeof entry !== "number" ||
+    !Number.isSafeInteger(entry) ||
+    (byTask !== undefined && typeof byTask !== "string")
+  ) {
+    return undefined;
+  }
+  return { item, conversationId, entry, ...(byTask === undefined ? {} : { byTask }) };
 }
 
 const place = (source: Grant["source"]): string => {
@@ -87,9 +127,9 @@ export function grantSentence(grant: Grant): string {
         ? `Opened by ${grant.by} on ${place(grant.source)}, started by triage under the team's rule`
         : `Proposed by triage, approved by ${grant.by} on ${place(grant.source)}`;
     case "explicit":
-      return (
-        `Asked by ${grant.by} on ${place(grant.source)}, allowed by ${admission(grant.allowedBy)}` +
-        (grant.label === undefined ? "" : ` (label ${grant.label})`)
-      );
+      return grant.fork === undefined
+        ? `Asked by ${grant.by} on ${place(grant.source)}, allowed by ${admission(grant.allowedBy)}` +
+            (grant.label === undefined ? "" : ` (label ${grant.label})`)
+        : `Forked by ${grant.by} on ${place(grant.source)} from ${grant.fork.item} at message ${grant.fork.entry}`;
   }
 }
