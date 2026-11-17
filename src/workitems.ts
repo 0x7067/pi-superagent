@@ -310,6 +310,13 @@ export type WorkItem = {
   handled: number[];
   /** Requests waiting for the worker, oldest first. */
   pending: Job[];
+  /**
+   * The request the run holds now, and when the worker last moved it on. Written when a run takes a request and again
+   * as the run passes each step, so the session's own monitor can tell from stored state alone how long the work in
+   * hand has shown nothing new, across a restart. Absent while the item is at rest — and kept on an item whose run
+   * died before it answered the request, which is how the monitor knows a request was left unfinished.
+   */
+  active?: { job: Job; since: number };
   /** The Slack thread that opened this item: later messages in it are requests to this item. */
   slackThread?: { channel: string; threadTs: string };
   /** Further Slack threads that reached this item: a mention there named its issue. */
@@ -1414,9 +1421,13 @@ function settleCredit(
     ...crediting.credits.map((credit) => ({ ...credit, rewrote })),
   ];
   creditedOrDropped(item, crediting.credits);
-  // "An approval of a commit also covers its rewritten copy, which has the same tree": so does its proof.
-  if (item.pushedSha === crediting.old) item.pushedSha = to;
-  if (item.unproven?.sha === crediting.old) item.unproven.sha = to;
+  // "An approval of a commit also covers its rewritten copy, which has the same tree": so does its proof. The copy
+  // takes the place of the head it leased, which can hold a person's commits on top of the agent's last push: it is on
+  // GitHub, and the pull request keeps the proof and readiness it had, so the turn's publish finds no new work in it.
+  if (item.unproven !== undefined && [item.pushedSha, crediting.old].includes(item.unproven.sha)) {
+    item.unproven.sha = to;
+  }
+  item.pushedSha = to;
 }
 
 /** Records what the proof of a pushed commit lacks; a commit proven in full clears the record. */
@@ -1595,8 +1606,11 @@ type RunState =
   | { phase: "prepare"; job: Job }
   /** `resumed` is set when the item resumed after it ended: its sandbox is new. */
   | { phase: "run"; job: Job; resumed?: Resumed }
-  /** `bound` is the pull request this phase bound to the item before it ran again. */
-  | { phase: "publish"; job: Job; summary: string; bound?: string }
+  /**
+   * `credited` is the rewritten head the turn's reviewer credit pushed, when it did: it carries the proof of the head it
+   * copies, so it is no new work. `bound` is the pull request this phase bound to the item before it ran again.
+   */
+  | { phase: "publish"; job: Job; summary: string; credited?: string; bound?: string }
   | { phase: "evidence"; job: Job; summary: string; updated: boolean; head: string }
   | {
       phase: "checks";
@@ -2472,6 +2486,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             await promote(tx, state);
             return done;
           }
+          // The request this run holds, kept where the session's own monitor reads it.
+          item.active = { job, since: runtime.now() };
           // The worker acknowledges a person's message itself, once, where it was written.
           // One handed over for an earlier request still goes out, before that request's result.
           if (item.owedAck?.text === undefined) {
@@ -2611,6 +2627,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) {
             current.prepared = true;
+            // Setting the repository up took time that was not the worker's: its own turn starts now.
+            if (current.active !== undefined) current.active.since = runtime.now();
             delete current.crediting;
             if (plan.kind === "rewrite") current.crediting = plan.crediting;
             if (plan.kind === "credit")
@@ -2710,7 +2728,11 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               `the worker did not answer (${settled.status})`,
             );
           }
-          if (current !== undefined) current.briefed = true;
+          if (current !== undefined) {
+            current.briefed = true;
+            // The worker's turn is over: what it does next is a new piece of work.
+            if (current.active !== undefined) current.active.since = runtime.now();
+          }
           const answer = await tx.entry(AssistantEntry, settled.answer);
           const summary = tail(textOf(answer?.model?.[0] as AssistantMessage | undefined).trim());
           // Ordinary discussion, left unanswered: the turn changes nothing on the item. Nothing is posted or pushed, and
@@ -2808,12 +2830,20 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               asked: true,
             };
           }
-          return { phase: "publish", job, summary };
+          return {
+            phase: "publish",
+            job,
+            summary,
+            ...(rewritten === undefined ? {} : { credited: rewritten }),
+          };
         }
       },
 
       publish: async (task, runtime, context) => {
-        const { job, summary } = task.state.checkpoint as Extract<RunState, { phase: "publish" }>;
+        const { job, summary, credited } = task.state.checkpoint as Extract<
+          RunState,
+          { phase: "publish" }
+        >;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
         // After a merge the work is on the new branch, from its own base, with no pull request yet.
@@ -2845,7 +2875,13 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               if (current !== undefined) bindPull(current, url, on);
               return {
                 status: "running",
-                checkpoint: { phase: "publish", job, summary, bound: url },
+                checkpoint: {
+                  phase: "publish",
+                  job,
+                  summary,
+                  ...(credited === undefined ? {} : { credited }),
+                  bound: url,
+                },
               };
             }, context);
           };
@@ -2900,8 +2936,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }
           }
           // An automated review whose findings were all declined changes nothing: the pull request goes on as it was,
-          // with the proof its commit already has. The assessment's own verdict says nothing about that commit.
-          if (head === pushedSha && job.review === true) {
+          // with the proof its commit already has. The assessment's own verdict says nothing about that commit. Nor
+          // does a reviewer's credit, whose rewritten head has the tree of the head it copies and that head's proof:
+          // the turn asks for no new proof unless the worker committed on top of it.
+          if (head === pushedSha && (job.review === true || head === credited)) {
             const missing = item.unproven?.sha === head ? item.unproven.missing : undefined;
             await runtime.commit(async (tx) => {
               const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
@@ -3578,6 +3616,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }
             const resting = current.resting ?? { status: reply.status };
             delete current.resting;
+            // The item comes to rest with nothing in hand: the monitor watches only work a run holds.
+            delete current.active;
             current.status = resting.status;
             if (resting.held === true) current.held = true;
             await promote(tx, state);
@@ -3626,6 +3666,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             return { status: "running", checkpoint: { phase: "take" } };
           }
           current.status = reply.status;
+          // The item is at rest: nothing is in hand for the monitor to watch.
+          delete current.active;
           delete current.resting;
           await promote(tx, state);
           // A question for the chat reached the main conversation when it was asked.
@@ -4772,6 +4814,7 @@ async function markClosed(
   current.status = "closed";
   if (stopped === true) current.stopped = true;
   current.pending = [];
+  delete current.active;
   delete current.owedAck;
   delete current.question;
   delete current.interrupted;

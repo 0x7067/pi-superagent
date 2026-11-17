@@ -132,7 +132,8 @@ credited on it once, as DeepSeek's workers credit reviewers. In the worker's nex
 `Co-authored-by: <name> <id+login@users.noreply.github.com>` trailer per person credited so far, changing only commit
 messages, and the worker pushes the branch leased against the exact head it was given; a rejected push stops it with
 `BLOCKED`. Commits it adds later carry the same trailers. The work item records who was credited and the commits the
-rewrite replaced. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
+rewrite replaced. The rewritten head has the old head's tree, so it keeps that head's proof and readiness: the turn
+attaches no new evidence unless the worker commits on top of it. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
 reviewer is recorded as uncredited.
 
 People merge, unless the team wrote `merge: auto`: then the agent squash-merges a work item's pull request itself
@@ -239,6 +240,24 @@ announced as its own result. In the chat, the main agent passes a request to wai
 shows each hold. The web app's row says who asked to wait ("On hold for ada"), and the work item's detail line adds
 what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
 workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
+
+### The session watches its own work
+
+Every five minutes, while anything is alive, the session looks at what it runs — queued and running work items with
+their pending requests, the run of each, subagents, a scheduled instruction waiting for its time — and acts quietly.
+An item whose run ended without finishing it gets the run the work item gives it anyway: a new run when a request
+still waits, and otherwise the state it rested in, with one sentence to the main conversation when it is left waiting
+for a person. A worker whose turn has shown nothing new for twenty minutes is asked where it stands, once per
+unchanged piece of work, and a person hears of it once when it has gone on for an hour. A subagent nothing runs any
+more is reported once, since it will never report itself. An item on hold is left alone.
+
+Every judgement comes from state the session already stores — the work item, the live tasks, and the request and
+instant a run writes on the item as it takes it and passes each step — so a restart changes nothing and a repeated
+look costs nothing; each report and each nudge is delivered once under a request id built from that instant. A
+healthy session is never mentioned. The cadence is kept in storage and armed on the session's one alarm, so a
+reopened instance looks when the alarm it left says rather than an interval later, and a session with nothing alive
+keeps no look at all. It is a default, not a setting: a team that wants none removes the `#watchSession` and
+`#lookAround` calls from [`src/session.ts`](src/session.ts), which nothing else depends on.
 
 ## Starting work
 
@@ -529,6 +548,7 @@ records no person.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
+- [`src/monitor.ts`](src/monitor.ts): the session's regular look at its own work: what counts as stalled, what it does about it, and when it looks again.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
 - [`src/fetch.ts`](src/fetch.ts): the `fetch_url` tool: one public URL over HTTPS, read as data, never acted on.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
