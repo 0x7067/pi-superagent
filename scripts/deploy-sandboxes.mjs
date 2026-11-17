@@ -10,7 +10,8 @@
 // image's directory: the same inputs give the same digest, so a live version with that tag is already this build.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
 const WRANGLER = resolve("node_modules/.bin/wrangler");
@@ -44,14 +45,38 @@ const { configPath: _config, userConfigPath: _user, ...shipped } = config;
 digest.update(JSON.stringify(shipped));
 for (const dir of [join(OUT, workerDir), join(OUT, "client")]) {
   for (const file of files(dir)) {
-    if (file === "wrangler.json") continue;
+    // Source maps name each source by its path from the checkout, which differs from machine to machine.
+    if (file === "wrangler.json" || file.endsWith(".map")) continue;
     digest.update(`${relative(OUT, join(dir, file))}\0`);
     digest.update(readFileSync(join(dir, file)));
   }
 }
-// The image is built from sandbox/, which the deploy pins by its git tree hash.
-digest.update(run("git", ["rev-parse", "HEAD:sandbox"]));
+// The image: pinned, the registry's image of the committed sandbox/ (pin-sandbox-image.mjs tags it by HEAD:sandbox);
+// otherwise wrangler builds sandbox/ as it is on disk, uncommitted edits included.
+digest.update(pin ? run("git", ["rev-parse", "HEAD:sandbox"]) : workingTree("sandbox"));
 const tag = digest.digest("hex").slice(0, 12);
+
+/**
+ * The git tree hash of `path` as it is on disk, ignored files left out as git leaves them: written through an index
+ * of its own, so the repository's index stays as it is. Equal to `HEAD:<path>` when the tree is clean.
+ */
+function workingTree(path) {
+  const dir = mkdtempSync(join(tmpdir(), "sandbox-tree-"));
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
+    const git = (...args) =>
+      execFileSync("git", args, {
+        encoding: "utf8",
+        env,
+        stdio: ["ignore", "pipe", "inherit"],
+      }).trim();
+    git("read-tree", "HEAD");
+    git("add", "--all", "--", path);
+    return git("rev-parse", `${git("write-tree")}:${path}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 const name = config.name;
 /** The versions the Worker serves; none before its first deploy, when wrangler finds no such Worker. */
