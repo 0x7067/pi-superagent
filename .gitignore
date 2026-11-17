@@ -9,3 +9,4 @@ dist/
 /app/dist/
 /app/dist.*
 /app/app.contract.d.ts
+/app/.shards/
