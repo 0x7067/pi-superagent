@@ -1,5 +1,8 @@
 name: CI
 
+# Jobs run on the owner's own machines through runner-up (https://github.com/kunchenguid/runner-up): the pool
+# `denguinho-linux` gives each job a fresh container of GitHub's runner image.
+
 on:
   pull_request:
   push:
@@ -13,7 +16,7 @@ jobs:
   # Whether this change can affect the web app (scripts/app-changed.mjs follows the app's imports). Most changes don't,
   # and the app tests take about ten minutes.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: denguinho-linux
     outputs:
       app: ${{ steps.diff.outputs.app }}
     steps:
@@ -34,7 +37,7 @@ jobs:
           echo "app=$app" >> "$GITHUB_OUTPUT"
 
   check:
-    runs-on: ubuntu-latest
+    runs-on: denguinho-linux
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -46,7 +49,7 @@ jobs:
       - run: pnpm check
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: denguinho-linux
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -64,7 +67,7 @@ jobs:
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true' || github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: denguinho-linux
     timeout-minutes: 45
     env:
       EXACT_FEEDBACK: "0"
@@ -79,11 +82,15 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: pnpm install --frozen-lockfile
+      # GitHub's hosted image carries these; the self-hosted runner image does not. Exact's setup needs rustup and a
+      # C toolchain.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev curl ca-certificates xz-utils unzip
+          command -v rustup || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - id: pin
         run: echo "sha=$(tr -d '[:space:]' < app/EXACT_COMMIT)" >> "$GITHUB_OUTPUT"
-      # The cache archive is written next to the toolchains on the runner's disk, and the first run ran out of space
-      # saving it ("No space left on device"). These preinstalled toolchains are not used here.
-      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
       # Exact's setup installs Rust 1.97.0 (pinned by its rust-toolchain.toml), the wasm tools and Chromium into these;
       # the web tests build their wasm modules into ~/.cache/exact. Incremental build state is large and not worth
       # saving; cargo rebuilds only what changed without it.
