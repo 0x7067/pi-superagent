@@ -51,8 +51,8 @@ ls /dev/fuse
 env -u GITHUB_TOKEN gh api repos/0x7067/pi-superagent-local/hooks --jq '.[]|.name'                    # cli, once
 ```
 
-`live-chat.mjs` opens a conversation per run, which the app lists as `Conversation <n>`; the local Worker keeps them
-in the worktree's `.wrangler/`. A feature that changes `.pi/superagent.yml` commits to the test repository's base
+`live-chat.mjs` writes in the main conversation, as a person does, and prints only what follows its start; the local
+Worker keeps the session in the worktree's `.wrangler/`. A feature that changes `.pi/superagent.yml` commits to the test repository's base
 branch; put the file back when it is done. Close the issues and pull requests a campaign opened in the test
 repository, and stop the forwarder.
 

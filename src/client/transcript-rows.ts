@@ -71,7 +71,6 @@ export interface TranscriptRow {
   readonly timeIso: string;
   /** The entry's instant in epoch milliseconds, 0 for an entry made without a message. */
   readonly at: number;
-  readonly canFork: boolean;
   readonly text: string;
   /** The text split on blank lines; empty for a tool request or a lone result. */
   readonly paragraphs: readonly string[];
@@ -264,7 +263,6 @@ export function transcriptRows(
     const base = {
       id: entry.id,
       role: entry.role,
-      canFork: entry.canFork,
       ...time,
     };
 

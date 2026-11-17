@@ -32,8 +32,8 @@ await new Promise((resolve, reject) => {
   socket.addEventListener("open", resolve, { once: true });
   socket.addEventListener("error", () => reject(new Error("socket failed")), { once: true });
 });
-// The session keeps a receipt per request id and answers a repeated id with the first result, so each run needs ids
-// of its own: a second run that reused `verify-1` would get the first run's conversation back.
+// The session admits a prompt once per request id and answers a repeated id with the first result, so each run needs
+// ids of its own: a second run that reused `verify-1` would have its prompt taken as the first run's.
 const run = crypto.randomUUID();
 let sequence = 0;
 const command = (body) =>
@@ -56,37 +56,59 @@ const textOf = (message) =>
               : "",
         )
         .join("");
-const entries = async (conversationId) =>
-  (await command({ type: "conversation.entries", conversationId, order: "ascending", limit: 100 }))
-    .page.items;
+const entries = async (conversationId, minEntryId) =>
+  (
+    await command({
+      type: "conversation.entries",
+      conversationId,
+      ...(minEntryId === undefined ? {} : { minEntryId }),
+      order: "ascending",
+      limit: 100,
+    })
+  ).page.items;
 const lines = (items) =>
   items.flatMap((entry) =>
     (entry.model ?? []).map((message) => `${message.role}: ${textOf(message).slice(0, 1500)}`),
   );
 
-const { conversationId } = await command({ type: "conversation.create" });
+// A person talks in the main conversation and nowhere else: the run writes there and reads what follows its start.
+const conversationId = 1;
+const newest = (
+  await command({ type: "conversation.entries", conversationId, order: "descending", limit: 1 })
+).page.items[0];
+const start = newest === undefined ? undefined : newest.id + 1;
 let printed = 0;
+// Where the previous prompt's own message stands, so each prompt finds its own after it.
+let from = 0;
 for (const prompt of prompts) {
   await command({ type: "prompt.submit", conversationId, content: prompt });
-  // Done when the main agent has answered a subagent's final report, or answered directly without spawning.
+  // The session stores the prompt under the run's name; a busy conversation queues it behind a turn already running.
+  const own = lines([{ model: [{ role: "user", content: `[verify]\n${prompt}` }] }])[0];
+  // Done when the main agent has answered a subagent's final report, or answered directly without spawning, after this
+  // prompt's own message: a turn that ran before it is someone else's.
   for (;;) {
     if (Date.now() > deadline) throw new Error("timed out waiting for the main agent");
     await new Promise((resolve) => setTimeout(resolve, 4000));
-    const transcript = lines(await entries(conversationId));
+    const transcript = lines(await entries(conversationId, start));
     for (const line of transcript.slice(printed)) console.log(`[main] ${line}`);
     printed = transcript.length;
-    const last = transcript.at(-1) ?? "";
-    const spawned = transcript.some((line) => line.includes("<call subagent_spawn"));
-    const reports = transcript.filter((line) =>
+    const at = transcript.indexOf(own, from);
+    if (at === -1) continue;
+    const turn = transcript.slice(at);
+    const last = turn.at(-1) ?? "";
+    const spawned = turn.some((line) => line.includes("<call subagent_spawn"));
+    const reports = turn.filter((line) =>
       /^user: \[\w+ \[subagent|^user: \[subagent .*\] (done|failed)/.test(line),
     ).length;
-    const spawns = transcript.filter((line) => line.includes("<call subagent_spawn")).length;
+    const spawns = turn.filter((line) => line.includes("<call subagent_spawn")).length;
     if (
       last.startsWith("assistant: ") &&
       !last.includes("<call ") &&
       (!spawned || reports >= spawns)
-    )
+    ) {
+      from = at + 1;
       break;
+    }
   }
 }
 for (const child of children) {

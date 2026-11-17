@@ -11,7 +11,7 @@ import {
  * has work items (`inRepository`), where a person talks to the agent about the work; else its place in the session.
  */
 export const conversationLabel = (
-  { id, parent, owner }: ConversationSummary,
+  { id, owner }: ConversationSummary,
   workItem?: WorkItemSummary,
   inRepository = false,
 ): string => {
@@ -20,9 +20,9 @@ export const conversationLabel = (
   }
   if (id === ROOT_CONVERSATION_ID && inRepository) return "Chat";
   if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
-  if (owner !== undefined) return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
-  if (parent !== undefined) return `Fork (id: ${id}, from: ${parent.at})`;
-  return `Conversation (id: ${id})`;
+  return owner === undefined
+    ? `Conversation (id: ${id})`
+    : `Subagent (id: ${id}, owner: ${owner.conversationId})`;
 };
 
 /** The work items that have a conversation, by that conversation. */
