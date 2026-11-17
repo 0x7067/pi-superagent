@@ -312,6 +312,8 @@ describe("GitHub deliveries", () => {
       kind: "ignored",
       reason: "workflow_run did not fail",
     });
+    // A deploy that starts when CI completes is chained to the push, and reports `workflow_run` as its cause.
+    expect(delivery({ event: "workflow_run" })).toMatchObject({ kind: "run-failed" });
     expect(delivery({ event: "pull_request" })).toEqual({
       kind: "ignored",
       reason: "workflow_run not for a push",
