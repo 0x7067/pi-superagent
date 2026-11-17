@@ -154,6 +154,24 @@ describe("correlating results with their requests", () => {
 });
 
 describe("transcript rows", () => {
+  it("carries the images a message holds, and groups a run of tool calls with their own", () => {
+    const chart = { type: "image/png", data: "iVBORw0KGgo=" };
+    const rows = transcriptRows(
+      [
+        entry(2, { text: "What is this?", images: [chart] }),
+        entry(3, { text: "", images: [chart] }),
+        request(4, "", "a"),
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows[0]).toMatchObject({ images: [chart], paragraphs: ["What is this?"] });
+    // A message of images alone has no words, and is still not a tool request.
+    expect(rows[1]).toMatchObject({ images: [chart], paragraphs: [""], detail: "" });
+    expect(rows[2]).toMatchObject({ images: [], detail: "Tool request" });
+  });
+
   it("shows a request's text, then its executions with the results folded in", () => {
     const rows = transcriptRows(
       [

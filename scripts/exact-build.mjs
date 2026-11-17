@@ -9,10 +9,10 @@
 // origin the build grants is derived from it here, because a grant is read at build time and holds no computation.
 // Extra arguments go to Exact's verb. The Exact checkout comes from scripts/exact-setup.mjs ($EXACT, else .exact/).
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appDir, appTests, shardTests } from "./app-tests.mjs";
+import { appDir, appTests, linkShardFixtures, shardTests } from "./app-tests.mjs";
 import { fixturePort } from "./fixture-port.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -42,7 +42,7 @@ if (shardAt !== -1) {
     fail(`--shard takes <i>/<n> with 1 <= i <= n, for test only (got "${spec}")`);
   const tests = appTests();
   const mine = shardTests(tests, index, count);
-  mkdirSync(resolve(appDir, ".shards"), { recursive: true });
+  linkShardFixtures();
   const file = `.shards/${index}-of-${count}.test.contract`;
   writeFileSync(resolve(appDir, file), mine.map((test) => test.text).join("\n"));
   console.error(

@@ -2,7 +2,13 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { applyImmutable, type Op } from "@earendil-works/chord/delta";
-import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  type Message,
+} from "@earendil-works/pi-ai";
 import {
   AgentDoc,
   configure,
@@ -24,10 +30,13 @@ import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
 import {
+  IMAGE_REFUSALS,
   InvalidClientCommand,
   MAX_CLIENT_FRAME_CHARACTERS,
   MAX_CLIENT_REPORT,
+  MAX_IMAGE_BYTES,
   parseClientCommand,
+  promptContent,
   queuedInputs,
 } from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
@@ -1623,5 +1632,188 @@ describe("chat application", () => {
       }),
     ]);
     socket.close(1000, "test complete");
+  });
+});
+
+describe("images in a message", () => {
+  // A 1 by 1 PNG: what a prompt carries when a person attaches a picture.
+  const PNG =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOQs6kAAAFOANMiZ19PAAAAAElFTkSuQmCC";
+  const base64Bytes = (count: number): string => {
+    let binary = "";
+    for (let at = 0; at < count; at += 0x8000) binary += "A".repeat(Math.min(0x8000, count - at));
+    return btoa(binary);
+  };
+  const promptWith = (over: Record<string, unknown>): string =>
+    JSON.stringify({
+      type: "prompt.submit",
+      requestId: "image-prompt",
+      conversationId: 1,
+      content: "",
+      ...over,
+    });
+  /** The parts of the entries a page holds, so a stored image is read back as the model met it. */
+  const imageParts = (items: readonly EntryRecord[]) =>
+    items.flatMap((entry) =>
+      (entry.model ?? []).flatMap((message) =>
+        typeof message.content === "string"
+          ? []
+          : message.content.flatMap((part) => (part.type === "image" ? [part] : [])),
+      ),
+    );
+
+  it("takes an image alone as a message, and refuses a type, a size or a count it cannot carry", () => {
+    expect(parseClientCommand(promptWith({ images: [{ type: "image/png", data: PNG }] }))).toEqual({
+      type: "prompt.submit",
+      requestId: "image-prompt",
+      conversationId: 1,
+      content: "",
+      images: [{ type: "image/png", data: PNG }],
+    });
+    // A message with neither words nor an image says nothing.
+    expect(() => parseClientCommand(promptWith({}))).toThrow("text or an image");
+    expect(() =>
+      parseClientCommand(promptWith({ images: [{ type: "image/svg+xml", data: PNG }] })),
+    ).toThrow(IMAGE_REFUSALS.type);
+    expect(() =>
+      parseClientCommand(promptWith({ images: [{ type: "image/png", data: "not base64" }] })),
+    ).toThrow(IMAGE_REFUSALS.type);
+    expect(() =>
+      parseClientCommand(
+        promptWith({ images: [{ type: "image/png", data: base64Bytes(MAX_IMAGE_BYTES + 3) }] }),
+      ),
+    ).toThrow(IMAGE_REFUSALS.size);
+    // Each image fits; the three together do not fit one message.
+    const large = { type: "image/jpeg", data: base64Bytes(200_000) };
+    expect(() => parseClientCommand(promptWith({ images: [large, large, large] }))).toThrow(
+      IMAGE_REFUSALS.total,
+    );
+    expect(() =>
+      parseClientCommand(
+        promptWith({ images: Array.from({ length: 5 }, () => ({ type: "image/png", data: PNG })) }),
+      ),
+    ).toThrow(IMAGE_REFUSALS.count);
+  });
+
+  it("asks the model with the image part, and stores it in the conversation's entry", async () => {
+    const sessionId = uniqueName("image-model");
+    const seen: Message[][] = [];
+    const models = createModels();
+    const faux = fauxProvider();
+    faux.setResponses([
+      (context) => {
+        seen.push(context.messages);
+        return fauxAssistantMessage([fauxText("A dark blue pixel.")]);
+      },
+    ]);
+    models.setProvider(faux.provider);
+    const asked = await seedSession(
+      sessionId,
+      { models, registry: createRegistry() },
+      async (harness) => {
+        const root = await harness.root(BACKGROUND_CONTEXT, {
+          agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
+        });
+        // The submission the socket's prompt.submit admits: the person's words, then their image.
+        const submission = await root.submit(
+          {
+            type: "input",
+            content: promptContent("[Alice]\n", [{ type: "image/png", data: PNG }]),
+          },
+          BACKGROUND_CONTEXT,
+        );
+        const settled = await submission.wait(BACKGROUND_CONTEXT);
+        if (settled.type !== "input" || settled.entry === undefined) {
+          throw new Error(`The image submission did not settle: ${settled.status}`);
+        }
+        const page = await root.entries({ order: "ascending" }, 10, undefined, BACKGROUND_CONTEXT);
+        return page.items;
+      },
+    );
+    // The model met the image in the person's message, after their name.
+    const user = seen.flat().find((message) => message.role === "user");
+    expect(user?.content).toEqual([
+      { type: "text", text: "[Alice]\n" },
+      { type: "image", data: PNG, mimeType: "image/png" },
+    ]);
+    expect(imageParts(asked)).toEqual([{ type: "image", data: PNG, mimeType: "image/png" }]);
+  });
+
+  it("reads the image back from the conversation's own record after an eviction", async () => {
+    const sessionId = uniqueName("image-durable");
+    await configureOfflineModel(sessionId);
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "image-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    socket.send(promptWith({ images: [{ type: "image/png", data: PNG }] }));
+    await messages.nextMatching<{ type: string; requestId?: string }>(
+      (message) => message.type === "command.result" && message.requestId === "image-prompt",
+    );
+    socket.close(1000, "test complete");
+
+    const readPage = async (): Promise<EntryRecord[]> => {
+      const reopened = await fetchSession(
+        sessionId,
+        sessionSocketUrl(sessionId, "Alice", "image-page-reader"),
+        { headers: { Upgrade: "websocket" } },
+      );
+      const reader = reopened.webSocket!;
+      const readerMessages = jsonMessages(reader);
+      reader.accept();
+      await readerMessages.skipConnectFrames();
+      reader.send(
+        JSON.stringify({
+          type: "conversation.entries",
+          requestId: "image-page",
+          conversationId: 1,
+          order: "ascending",
+          limit: 10,
+        }),
+      );
+      const page = await readerMessages.nextMatching<{
+        type: string;
+        requestId?: string;
+        page?: { items: EntryRecord[] };
+      }>((message) => message.type === "command.result" && message.requestId === "image-page");
+      reader.close(1000, "test complete");
+      return page.page?.items ?? [];
+    };
+
+    const stored = imageParts(await readPage());
+    expect(stored).toEqual([{ type: "image", data: PNG, mimeType: "image/png" }]);
+    // The entry is the conversation's durable record, not a socket's memory: it outlives the object that wrote it.
+    await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
+    expect(imageParts(await readPage())).toEqual(stored);
+  });
+
+  it("refuses an image a client sends over the socket, and keeps the conversation", async () => {
+    const sessionId = uniqueName("image-refused");
+    await configureOfflineModel(sessionId);
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "image-refused-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    const closed = new Promise<CloseEvent>((resolve) =>
+      socket.addEventListener("close", resolve, { once: true }),
+    );
+    socket.send(promptWith({ images: [{ type: "image/tiff", data: PNG }] }));
+    await expect(
+      messages.nextMatching<{ type: string; error?: { message: string } }>(
+        (message) => message.type === "error",
+      ),
+    ).resolves.toMatchObject({ error: { code: "invalid_command", message: IMAGE_REFUSALS.type } });
+    // A command the protocol refuses closes the socket, as any other invalid command does.
+    await expect(closed).resolves.toMatchObject({ code: 1002 });
   });
 });

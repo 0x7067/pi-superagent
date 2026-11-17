@@ -33,6 +33,7 @@ import {
   type TaskId,
   type ToolRegistration,
   type Tx,
+  type UserInput,
 } from "@earendil-works/pi-durable";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/client.ts";
@@ -718,7 +719,7 @@ export async function recordPromptIdentity(
 export async function admitPrompt(
   harness: Harness,
   conversation: Conversation,
-  prompt: { readonly content: string; readonly requestId: string },
+  prompt: { readonly content: UserInput; readonly requestId: string },
   identity: string | undefined,
   context: Context,
 ): Promise<SubmissionId> {
