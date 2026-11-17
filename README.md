@@ -201,10 +201,14 @@ opens under "Needs you" and no worker starts.
 
 A work item's worker pushes its own branch with `git` and uses `gh`, signed in as the agent's account, as in
 dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request once the branch is on
-GitHub. The pull request is the harness's: the guard refuses `gh pr create`, `edit`, `close`, `reopen`, `merge` and
-`ready` and their REST and GraphQL equivalents, and the harness takes the work from the tip of the item's branch,
-so commits elsewhere never reach the pull request or its description: the turn stops with a message saying so. A
-worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent then posts that one
+GitHub. A worker may open or adopt a pull request itself, as DeepSeek's do; it reports the actual number with its
+result (`PULL REQUEST: #<number>`), as their report's `pr_number`, and the harness binds that pull request to the item
+once GitHub shows it open on a branch of the repository: it becomes the item's pull request, its thread one the item
+subscribes to, and its branch the item's, which the harness publishes, verifies and answers on. An unreported one is
+found by the branch the worker's checkout stands on, as DeepSeek's host recovers a missing association. The harness
+always takes the work from the tip of the item's branch, never from wherever the checkout stands, so commits on
+another branch with no pull request never reach the item's pull request or its description: the turn stops with a
+message saying so. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent then posts that one
 message and holds: failing checks and bot reviews are recorded but not delivered until a person writes again, and
 any person's message lifts that hold. Transient model failures are retried by the harness (three times, growing
 backoff) without a word on GitHub.
