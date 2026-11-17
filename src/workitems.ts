@@ -636,8 +636,14 @@ type RunState =
   | { phase: "report"; commentId?: number; key?: string; report: string };
 
 /** What a run task works on: `id`, or `issue` on tasks started before items had ids. */
-type RunInput = { issue?: number; id?: string };
-const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
+export type RunInput = { issue?: number; id?: string };
+/** The key of the work item a run task works on. */
+export const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
+
+/** The task that runs one work item, filed under the main conversation. */
+export const WORK_ITEM_RUN_KIND = "app.work-item-run";
+/** The task that assesses one request in the triage conversation, filed under the main conversation. */
+export const TRIAGE_KIND = "app.triage";
 
 type WorkItemState = { maxConcurrent: number; items: Record<string, WorkItem> };
 
@@ -706,7 +712,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * before it is made, so a rerun after a restart converges on one comment, one branch and one pull request.
    */
   const WorkItemRun = defineTask<RunInput, RunState, null>({
-    name: "app.work-item-run",
+    name: WORK_ITEM_RUN_KIND,
     version: 1,
     initial: () => ({ phase: "take" }),
     phases: {
@@ -1317,7 +1323,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     { phase: "ask" },
     null
   >({
-    name: "app.triage",
+    name: TRIAGE_KIND,
     version: 1,
     initial: () => ({ phase: "ask" }),
     phases: {

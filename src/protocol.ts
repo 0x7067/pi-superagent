@@ -6,12 +6,22 @@ import type {
   Cursor,
   EntryRecord,
   InboxState,
-  TaskGraph,
   TaskGraphNode,
   TaskGraphState,
 } from "@earendil-works/pi-durable";
 
 export const ROOT_CONVERSATION_ID = 1;
+
+/**
+ * One live task, with the conversation it works for when the server knows it: the work item's for the task that runs
+ * one, the subagent's for a subagent's. The engine files those tasks under the conversation that started them.
+ */
+export type ActivityTask = TaskGraphNode & { readonly subject?: number };
+
+/** Every live task of the session, keyed by its decimal id, as the Activity tab reads them. */
+export interface ActivityGraph {
+  readonly tasks: Readonly<Record<string, ActivityTask>>;
+}
 export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 /** Entries one `conversation.entries` command may ask for. */
@@ -295,7 +305,7 @@ export type ServerEvent =
       readonly type: "session.snapshot";
       readonly session: {
         readonly conversations: readonly ConversationSummary[];
-        readonly activity?: TaskGraph;
+        readonly activity?: ActivityGraph;
         /** Absent while the session holds no work item. */
         readonly workItems?: readonly WorkItemSummary[];
         /** Absent while nothing is proposed. */
@@ -321,7 +331,7 @@ export type ServerEvent =
     }
   | {
       readonly type: "session.activity";
-      readonly activity: TaskGraph;
+      readonly activity: ActivityGraph;
     }
   | {
       /** The conversation's view, as a watch starts: a window over its transcript and its built-in documents. */
@@ -464,9 +474,9 @@ const taskGraphState = (value: unknown): TaskGraphState => {
   throw new Error("Activity task status is invalid");
 };
 
-const parseTaskGraph = (value: unknown): TaskGraph => {
+const parseActivityGraph = (value: unknown): ActivityGraph => {
   if (!isRecord(value) || !isRecord(value.tasks)) throw new Error("Activity graph is invalid");
-  const tasks: Record<string, TaskGraphNode> = {};
+  const tasks: Record<string, ActivityTask> = {};
   for (const [key, candidate] of Object.entries(value.tasks)) {
     if (
       !isRecord(candidate) ||
@@ -481,6 +491,7 @@ const parseTaskGraph = (value: unknown): TaskGraph => {
     if (key !== String(id)) throw new Error("Activity task key does not match its id");
     const owner = optionalId(candidate.owner, "activity.task.owner");
     const blocked = optionalBlockedReason(candidate.blocked);
+    const subject = optionalId(candidate.subject, "activity.task.subject");
     tasks[key] = {
       id: id as TaskGraphNode["id"],
       kind: candidate.kind,
@@ -496,6 +507,7 @@ const parseTaskGraph = (value: unknown): TaskGraph => {
       conversations: candidate.conversations.map((conversationId) =>
         requireId(conversationId, "activity.task.conversations"),
       ) as unknown as TaskGraphNode["conversations"],
+      ...(subject === undefined ? {} : { subject }),
     };
   }
   return { tasks };
@@ -755,7 +767,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           conversations,
           ...(value.session.activity === undefined
             ? {}
-            : { activity: parseTaskGraph(value.session.activity) }),
+            : { activity: parseActivityGraph(value.session.activity) }),
           ...(value.session.workItems === undefined
             ? {}
             : { workItems: parseWorkItems(value.session.workItems) }),
@@ -779,7 +791,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
     case "conversation.created":
       return { type: value.type, conversation: parseConversationSummary(value.conversation) };
     case "session.activity":
-      return { type: value.type, activity: parseTaskGraph(value.activity) };
+      return { type: value.type, activity: parseActivityGraph(value.activity) };
     case "conversation.view": {
       const conversationId = requireId(value.conversationId, "conversationId");
       if (

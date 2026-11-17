@@ -198,6 +198,11 @@ const describe = (record: SubagentRecord): string => {
 /** How hard the main agent and every worker think before they answer. */
 export const THINKING_LEVEL = "high" as const;
 
+/** The task that runs one subagent, filed under the conversation that spawned it. */
+export const SUBAGENT_RUN_KIND = "app.subagent-run";
+/** The task that delivers a subagent's held progress, filed under the conversation that spawned it. */
+export const SUBAGENT_FLUSH_KIND = "app.subagent-progress-flush";
+
 export const BACKGROUND = { ownership: { kind: "conversation" }, background: true } as const;
 
 /** The tools an unattended worker runs in its sandbox. */
@@ -232,7 +237,7 @@ type FlushState = { phase: "wait" } | { phase: "take" } | { phase: "send"; repor
 
 /** Delivers the newest held progress report once the throttle window has passed. */
 const ProgressFlush = defineTask<{ id: string; at: number }, FlushState, null>({
-  name: "app.subagent-progress-flush",
+  name: SUBAGENT_FLUSH_KIND,
   version: 1,
   initial: () => ({ phase: "wait" }),
   phases: {
@@ -399,7 +404,7 @@ export function createSubagentExtensions(options: SubagentOptions): SubagentExte
    * result once.
    */
   const SubagentRun = defineTask<RunInput, RunState, null>({
-    name: "app.subagent-run",
+    name: SUBAGENT_RUN_KIND,
     version: 1,
     initial: () => ({ phase: "deliver" }),
     phases: {

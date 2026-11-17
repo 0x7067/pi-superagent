@@ -21,7 +21,8 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createChatHarnessOptions } from "../src/chat.ts";
-import { PROGRESS_THROTTLE_MS, Subagents } from "../src/subagents.ts";
+import { PROGRESS_THROTTLE_MS, SUBAGENT_RUN_KIND, Subagents } from "../src/subagents.ts";
+import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 import { uniqueName } from "./names.ts";
@@ -329,6 +330,41 @@ describe("background subagents", () => {
       ]);
     } finally {
       release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("tags the task that runs a subagent with the subagent's conversation, though the engine files it under the main one", async () => {
+    const started = Promise.withResolvers<void>();
+    const sandboxes = new MemorySandboxes();
+    sandboxes.run = () => {
+      started.resolve();
+      return new Promise(() => {});
+    };
+    const { harness, main } = await open(
+      ({ role, text }) => {
+        if (text.includes("Start a long job"))
+          return call("subagent_spawn", { task: "Run the long job", label: "job" });
+        if (text.includes("Cancel it")) return call("subagent_stop", { id: "sa1" });
+        if (role === "toolResult") return say("Done.");
+        if (text.includes("Run the long job")) return call("bash", { command: "sleep 600" });
+        return say("?");
+      },
+      { sandboxes },
+    );
+    try {
+      await ask(main, "Start a long job");
+      await started.promise;
+      const watch = await harness.watchTaskGraph(context);
+      const graph = watch.value;
+      await watch.stop();
+      const tagged = await new ActivityTagger(harnessActivityReader(harness), context).tag(graph);
+      const run = Object.values(tagged.tasks).find(({ kind }) => kind === SUBAGENT_RUN_KIND)!;
+      expect(run.conversationId).toBe(main.id);
+      expect(run.subject).toBe((await agents(harness, main)).sa1!.conversationId);
+      await ask(main, "Cancel it");
+      await drain(harness);
+    } finally {
       await harness.close(context);
     }
   });
