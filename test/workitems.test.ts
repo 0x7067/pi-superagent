@@ -2977,6 +2977,75 @@ describe("a worker's question while it keeps working", () => {
     }
   });
 
+  it("posts a new question after its issue's work item was closed and opened again", async () => {
+    const w = world();
+    const questions = ["Should the new button be blue?", "Should the new button be round?"];
+    let turns = 0;
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") return call("work_item_ask", { question: questions[turns++]! });
+      if (text === QUEUED) {
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'feat: button'" });
+      }
+      return say("Added the button.\nOUTCOME: The settings page has the new button.\nVERIFIED");
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(w.github.visible(7)).toEqual([questions[0]]);
+      await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
+      expect(
+        await dispatch(trigger({ commentId: 101, body: "@widget-bot add the button again" })),
+      ).toBe("opened");
+      await settle(harness);
+      // The new item's question is numbered after the closed one's, so its marker matches no earlier post.
+      expect(w.github.visible(7)).toEqual(questions);
+      expect((await item(harness))!.question).toMatchObject({ key: "7.2", sent: true });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("asks a bot-raised question on the issue that opened the item, not in a Slack thread that joined it later", async () => {
+    const w = world();
+    w.github.issues.set(7, "Typo in README");
+    const s = seen();
+    const { harness, dispatch, feedback, slackEvent } = await open(
+      asker((prompt) => prompt.includes("An automated reviewer"), s),
+      w,
+    );
+    w.github.threads.set(320, { id: "T320", root: 320, resolved: false, bodies: ["Rename."] });
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(
+        await slackEvent(
+          mention({
+            eventId: "Ev9",
+            text: "<@UBOT> also look at #7",
+            ts: "200.1",
+            threadTs: "200.1",
+          }),
+        ),
+      ).toBe("continued");
+      await settle(harness);
+      expect((await item(harness))!.slackThread).toEqual({ channel: "C1", threadTs: "200.1" });
+      await feedback({
+        pull: 1,
+        id: "comment-320",
+        reviewCommentId: 320,
+        author: "lint[bot]",
+        body: "Rename.",
+        bot: true,
+      });
+      await settle(harness);
+      expect(w.github.visible(7).at(-1)).toBe(QUESTION);
+      expect(w.slack.posts.map((post) => post.text)).not.toContain(QUESTION);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("still ends with BLOCKED when no work can go on until a person acts", async () => {
     const w = world();
     const prompts: string[] = [];

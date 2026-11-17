@@ -150,13 +150,20 @@ function ackTarget(item: WorkItem, job: Job): AckTarget | undefined {
   return undefined;
 }
 
-/** Where the request that opened an item was made: its Slack thread, its issue, or else the chat. */
+/**
+ * Where the request that opened an item was made, as its grant records: its Slack thread, its issue, or the chat. A
+ * Slack thread that joined an item opened on GitHub is not its source. An item stored before grants falls back to its
+ * issue, then its Slack thread.
+ */
 function sourceOf(item: WorkItem): QuestionTarget {
-  if (item.grant?.source !== "chat") {
-    if (item.slackThread !== undefined) {
-      return { kind: "slack", channel: item.slackThread.channel, ts: item.slackThread.threadTs };
-    }
-    if (item.issue !== undefined) return { kind: "comment", on: item.issue };
+  const origin = item.grant?.source;
+  const slack = item.slackThread;
+  if (origin === "slack" && slack !== undefined) {
+    return { kind: "slack", channel: slack.channel, ts: slack.threadTs };
+  }
+  if (origin !== "chat" && item.issue !== undefined) return { kind: "comment", on: item.issue };
+  if (origin !== "chat" && slack !== undefined) {
+    return { kind: "slack", channel: slack.channel, ts: slack.threadTs };
   }
   return { kind: "chat" };
 }
@@ -2391,6 +2398,8 @@ async function openItem(
     prepared: false,
     // A reopened issue keeps the comments its closed work item took.
     handled: [...(existing?.handled ?? [])],
+    // And the count of its questions, so a new question's marker never matches one an earlier item posted.
+    ...(existing?.asked === undefined ? {} : { asked: existing.asked }),
     pending: [],
     ...(spec.grant === undefined ? {} : { grant: spec.grant }),
   };
