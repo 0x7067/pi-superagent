@@ -45,6 +45,8 @@
 // people's prompts, the speaker named in front as the host writes it, and a message handed to the work item's worker.
 // s-waiting holds a running work item and one request its worker has not picked up yet; s-waiting-many holds three,
 // from a teammate, a person in the chat, and a pull request's failed checks.
+// s-blocked holds one work item whose worker is blocked on a person's answer, in the worker's own words, so the row under
+// Needs you and the decision pinned in its conversation lead with that question.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/prompt-images/<n>                       200 only when the last prompt.submit carried n images.
 // Sessions with an image: s-images holds a person's message that carries a chart, and a queued message with one.
@@ -323,6 +325,17 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(3, 4, "I retried the charge in the webhook handler."),
     ];
   }
+  // s-blocked's worker asked its question and waits: the turn that asked it is what its conversation shows.
+  if (socket.data.id === "s-blocked" && conversationId === 2) {
+    entries = [
+      user(2, 2, "Make the deploy retry when it fails."),
+      assistant(
+        3,
+        2,
+        "Before I wire it in: should the retry apply to the deploy step only, or to every step in the workflow?",
+      ),
+    ];
+  }
   if (socket.data.id === "s-people" && conversationId === 1) {
     // Prompts the host attributes to a speaker, and a message handed to a work item's worker.
     entries = [
@@ -579,7 +592,9 @@ const conversationsOf = (id: string): { id: number; owner?: { conversationId: nu
         ? [1, 5, 6, 7, 8, 9]
         : id === "s-fork"
           ? [1, 2, 4]
-          : ["s-multi", "s-quiet", "s-people", "s-waiting", "s-waiting-many"].includes(id)
+          : ["s-multi", "s-quiet", "s-people", "s-waiting", "s-waiting-many", "s-blocked"].includes(
+                id,
+              )
             ? [1, 2]
             : [1];
   return ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
@@ -625,6 +640,9 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     title: "Billing bug",
     repo: "acme/web",
     status: phase === "first" ? "needs-human" : "running",
+    // The worker's own words, as its question left the item waiting for a person.
+    questionKey: `22.${blockedQuestion}`,
+    summary: "Should the retry apply to the deploy step only, or to every step in the workflow?",
     grant: { source: "slack", by: "ada", strength: "inferred", allowedBy: "allow" },
   },
   // Failed: the harness gave up, and automatic feedback waits until a person writes again.
@@ -635,6 +653,8 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     repo: "acme/web",
     status: "failed",
     held: true,
+    summary: "I could not finish: the sandbox ran out of disk.",
+    error: "The sandbox ran out of disk before the branch was pushed.",
   },
   // A repository and a pull request address the view must not link: the server's strings are not trusted to be addresses.
   {
@@ -743,6 +763,26 @@ const forkItems = (): unknown[] => [
     prUrl: "https://github.com/acme/web/pull/50",
     grant,
     correctedFrom: { entry: 3, conversationId: 2 },
+  },
+];
+
+/**
+ * s-blocked: one work item whose worker is blocked on a person's answer, in the worker's own words, and nothing else
+ * waits. A person answers it from the decision pinned in its conversation.
+ */
+let blockedQuestion = 1;
+const blockedItems = (): unknown[] => [
+  {
+    id: "22",
+    conversationId: 2,
+    issue: 22,
+    title: "Add the retry",
+    repo: "acme/web",
+    status: "needs-human",
+    held: true,
+    questionKey: `22.${blockedQuestion}`,
+    summary: "Should the retry apply to the deploy step only, or to every step in the workflow?",
+    grant,
   },
 ];
 
@@ -936,6 +976,7 @@ const connect = (socket: Socket): void => {
       ...(socket.data.id === "s-fork" ? { workItems: forkItems() } : {}),
       ...(socket.data.id === "s-multi" ? { workItems: multiItems() } : {}),
       ...(socket.data.id === "s-waiting" ? { workItems: waitingItems() } : {}),
+      ...(socket.data.id === "s-blocked" ? { workItems: blockedItems() } : {}),
       ...(socket.data.id === "s-waiting-many" ? { workItems: manyWaitingItems() } : {}),
       ...(socket.data.id === "s-activity"
         ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
@@ -1055,6 +1096,13 @@ const server = Bun.serve<Data>({
   fetch(request, srv) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    if (url.pathname === "/test/question/next" && request.method === "POST") {
+      blockedQuestion++;
+      for (const socket of sockets)
+        if (socket.data.id === "s-blocked")
+          send(socket, { type: "session.work-items", workItems: blockedItems(), proposals: [] });
+      return json({ ok: true });
+    }
     if (url.pathname === "/test/mode" && request.method === "POST") {
       return request
         .json()
@@ -1078,6 +1126,7 @@ const server = Bun.serve<Data>({
               sendStage = 0;
               usernames.clear();
               received.clear();
+              blockedQuestion = 1;
               lastPrompt = undefined;
               lastPromptImages = 0;
               lastOpened = undefined;

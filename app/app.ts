@@ -601,6 +601,30 @@ const recordOf = (json: string): Record<string, unknown> => {
 
 const firstLine = (text: string, limit = 90): string => (text.split("\n")[0] ?? "").slice(0, limit);
 
+/**
+ * A worker's own words, quoted and cut to one row's worth: the question a person has to answer, or what a worker
+ * proposes to do, as it wrote it. A row leads with it so nothing has to be opened to know what is asked.
+ */
+const quoted = (words: string, limit = 120): string => {
+  const line = words.replace(/\s+/g, " ").trim();
+  const short = line.length > limit ? `${line.slice(0, limit).trimEnd()}…` : line;
+  return `"${short}"`;
+};
+
+/** A work item's name as a row's second line: what it is called, then its issue number. */
+const named = (item: WorkItemSummary): string =>
+  item.issue === undefined ? item.title : `${item.title} · Issue #${item.issue}`;
+
+/** What a person has to answer on an item: the worker's question in its own words, or, with none, that it asked. */
+const asked = (item: WorkItemSummary): string =>
+  item.summary === undefined || item.summary.trim() === ""
+    ? `Answer "${item.title}"`
+    : quoted(item.summary);
+
+/** What a person may start: the agent's own words for the work, or, with none, a sentence naming the proposal. */
+const planned = (proposal: ProposalSummary): string =>
+  proposal.plan.trim() === "" ? `Start "${proposal.title}"?` : quoted(proposal.plan);
+
 /** What a tool call was asked, as one short line: its command, path or first text argument. */
 const summaryOf = (args: Record<string, unknown>): string => {
   for (const key of ["command", "cmd", "path", "file", "url", "query", "id"]) {
@@ -1007,9 +1031,9 @@ const stateWords = (item: WorkItemSummary, brief = false): string => {
     }
     case "answer":
       return issue === "" ? "Asked a question" : issue;
-    // The red mark says it failed; the phrase says what starts it again.
+    // The red mark says it failed; the phrase says why, until a person's message starts it again.
     case "failed":
-      return "Paused until you write again";
+      return item.error === undefined ? "Paused until you write again" : firstLine(item.error, 70);
     case "queued":
       return plain("Queued");
     case "running":
@@ -1079,27 +1103,24 @@ const homeOf = (
   return { rows, doneRows: done };
 };
 
-/** What waits for a person, one sentence each, starting with a verb. */
+/**
+ * What waits for a person, one sentence each: the worker's own words when it asked or proposed something, so the
+ * question leads, and a sentence starting with a verb when it is a pull request to review.
+ */
 const needsOf = (
   items: readonly WorkItemSummary[],
   proposals: readonly ProposalSummary[],
 ): Result<"follow">["needs"] => [
   ...proposals.map((proposal) => ({
     key: `p-${proposal.id}`,
-    sentence: `Start "${proposal.title}"?`,
-    sub: `Main chat · proposed from ${proposalOrigin(proposal)}`,
+    sentence: planned(proposal),
+    sub: `${proposal.title} · proposed from ${proposalOrigin(proposal)}`,
     conversationId: ROOT_CONVERSATION_ID,
   })),
   ...items.filter(waits).map((item) => ({
     key: `i-${item.conversationId}`,
-    sentence:
-      workStage(item) === "review" ? `Review ${pullRequestOf(item)}` : `Answer "${item.title}"`,
-    sub:
-      workStage(item) === "review"
-        ? item.title
-        : item.issue === undefined
-          ? "Asked in the chat"
-          : `Issue #${item.issue}`,
+    sentence: workStage(item) === "review" ? `Review ${pullRequestOf(item)}` : asked(item),
+    sub: workStage(item) === "review" ? item.title : named(item),
     conversationId: item.conversationId,
   })),
 ];
@@ -1115,9 +1136,10 @@ const decisionsOf = (
       const origin = proposalOrigin(proposal);
       return {
         key: `p-${proposal.id}`,
+        identity: `p-${proposal.id}`,
         kind: "start",
-        title: `Start "${proposal.title}"?`,
-        sub: `Proposed from ${origin}. Nothing runs until you start it.`,
+        title: planned(proposal),
+        sub: `${proposal.title} · proposed from ${origin}. Nothing runs until you start it.`,
         label: "Start",
         prompt: startPrompt(proposal),
         url: "",
@@ -1130,6 +1152,7 @@ const decisionsOf = (
       workStage(item) === "review"
         ? {
             key: `i-${item.conversationId}`,
+            identity: `i-${item.conversationId}:${item.questionKey ?? JSON.stringify(item.summary ?? item.error ?? "")}`,
             kind: "review",
             title: `Review ${pullRequestOf(item)}`,
             sub: "The worker is finished and waits for your review.",
@@ -1139,10 +1162,11 @@ const decisionsOf = (
           }
         : {
             key: `i-${item.conversationId}`,
+            identity: `i-${item.conversationId}:${item.questionKey ?? JSON.stringify(item.summary ?? item.error ?? "")}`,
             kind: "answer",
-            title: `Answer "${item.title}"`,
-            sub: "The worker is waiting for your answer.",
-            label: "Reply",
+            title: asked(item),
+            sub: named(item),
+            label: "Send",
             prompt: "",
             url: "",
           },
