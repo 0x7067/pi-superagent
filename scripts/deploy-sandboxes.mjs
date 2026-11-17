@@ -125,10 +125,11 @@ console.log(
 
 if (dryRun) process.exit(0);
 if (pin) run("node", [resolve("scripts/pin-sandbox-image.mjs")], true);
+let deployTag = tag;
 const deployOnce = () => {
   const result = spawnSync(
     WRANGLER,
-    ["deploy", "-c", configPath, "--tag", tag, "--message", `sandboxes ${tag}`],
+    ["deploy", "-c", configPath, "--tag", deployTag, "--message", `sandboxes ${deployTag}`],
     { encoding: "utf8", env: resolvedEnv, stdio: ["ignore", "pipe", "pipe"] },
   );
   process.stdout.write(result.stdout);
@@ -150,6 +151,8 @@ if (deploy.status !== 0 && /declared in `exports` but not yet provisioned/.test(
     (binding) => binding.script_name !== undefined || !expecting.has(binding.class_name),
   );
   writeFileSync(configPath, JSON.stringify(built));
+  // Bootstrap omits self-bindings; it must never satisfy the complete configuration's digest check.
+  deployTag = `${tag}-bootstrap`;
   console.log(
     `${name}: its classes have not arrived from the agent; deploying without its bindings to them`,
   );
