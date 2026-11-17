@@ -352,6 +352,28 @@ the real model, both sandboxes and GitHub, runs against `pnpm dev`; a deployed c
 deploy and the container platform. Follow
 [`.claude/skills/verify-pi-superagent`](.claude/skills/verify-pi-superagent/SKILL.md).
 
+## CI
+
+CI (`.github/workflows/ci.yml`) runs on the owner's machine through
+[runner-up](https://github.com/kunchenguid/runner-up): each job asks for the pool `denguinho-ci` and gets a fresh
+container of the CI image, `pi-superagent-ci:latest`. The image (`ci/runner/Dockerfile`) is GitHub's runner image
+with Node, pnpm, bun, the system libraries, rustup and Exact at `app/EXACT_COMMIT` already installed, the lockfile's
+packages in pnpm's store, and main's web app built once, so Exact's build caches are warm. A job spends seconds on
+setup instead of minutes.
+
+`ci/runner/build.sh` builds the image from `origin/main` into the machine's Docker, and only when main moved. A
+systemd user timer on the runner machine runs it every 30 minutes. An image behind main costs time, never
+correctness: a job installs what the lockfile added, and sets Exact up itself when `app/EXACT_COMMIT` names another
+commit. To try a change to the Dockerfile before it merges, run `ci/runner/build.sh <commit>` on the runner machine;
+the timer's next run puts main's image back.
+
+A pull request runs only the Vitest files its changes can reach (`vitest --changed`); a change to `wrangler.jsonc`,
+the lockfile or the Vitest config runs them all, and main always does. The web app's tests run only when
+`scripts/app-changed.mjs` finds an app input changed, split over three jobs (`pnpm app:test --shard <i>/3`) that
+take about as long as each other: the longest tests go first, each to the emptiest shard, by the times
+`app/test-times.json` records. A new test counts as the average until `node scripts/app-test-times.mjs` records it
+again.
+
 ## Commands
 
 ```sh
