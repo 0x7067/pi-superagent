@@ -5,6 +5,7 @@ import {
   type Conversation,
   type ConversationId,
   configure,
+  type Cursor,
   defineDoc,
   defineExtension,
   defineTask,
@@ -1426,6 +1427,9 @@ export type RunInput = { issue?: number; id?: string };
 /** The key of the work item a run task works on. */
 export const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
 
+/** Statuses of a task that has not ended. */
+const LIVE_TASK_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
+
 type WorkItemState = { maxConcurrent: number; items: Record<string, WorkItem> };
 
 /** What a worker conversation runs with: the coding tools, the guard, and its acknowledgement tool. */
@@ -1439,6 +1443,8 @@ export type WorkItemExtension = {
   readonly worker: WorkerAgent;
   /** Starts queued work items while slots are free. */
   promote(tx: Tx, state: WorkItemState): Promise<void>;
+  /** Gives each running work item whose run ended without finishing it a new run. */
+  restartStalledRuns(tx: Tx): Promise<void>;
   /** Has a new issue assessed, once; `false` when it already was. */
   triage(tx: Tx, issue: NewIssue, start?: Placement): Promise<boolean>;
   /** Has a Slack message assessed, once; `false` when it already was. */
@@ -3471,7 +3477,39 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
     tools: [...codingTools, ackTool, askTool, handbackTool, unrelatedTool, holdTool],
   };
 
-  return { extension, worker, promote, triage, triageSlack };
+  /**
+   * A running item's run can end without moving the item on: the harness faults a task it cut off too often without
+   * progress, as a worker's long turn is by every restart of the session, and an aborted run leaves the item as it was.
+   * Such an item stays running with nothing to run it. Its interrupted request is lost; a queued one starts a new run,
+   * and without one the item goes back to where it rested, or waits for a person, with the worker's last words.
+   */
+  async function restartStalledRuns(tx: Tx): Promise<void> {
+    const state = await tx.doc(WorkItems);
+    const running = Object.values(state.items).filter((item) => item.status === "running");
+    if (running.length === 0) return;
+    const live = new Set<string>();
+    for (const status of LIVE_TASK_STATUSES) {
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
+        for (const task of page.items) live.add(keyOf(task.input as RunInput));
+        cursor = page.next;
+      } while (cursor !== undefined);
+    }
+    for (const item of running) {
+      if (live.has(itemKey(item))) continue;
+      if (item.pending.length > 0) {
+        item.status = "queued";
+        continue;
+      }
+      item.status = item.resting?.status ?? "needs-human";
+      if (item.resting?.held === true) item.held = true;
+      delete item.resting;
+    }
+    await promote(tx, state);
+  }
+
+  return { extension, worker, promote, restartStalledRuns, triage, triageSlack };
 }
 
 export type DispatchResult = "opened" | "continued" | "resumed" | "duplicate" | "dry-run";
