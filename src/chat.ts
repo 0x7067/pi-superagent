@@ -12,6 +12,7 @@ import {
   type HarnessOptions,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { fetchUrlTool } from "./fetch.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { DeliverScheduledInstruction } from "./schedule.ts";
@@ -150,7 +151,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const chatExtension = defineExtension({
     name: "chat",
     tasks: [DeliverScheduledInstruction],
-    tools: [scheduleTool, searchHistoryTool],
+    tools: [scheduleTool, searchHistoryTool, fetchUrlTool],
     sections: [
       section(
         "preamble",
@@ -198,6 +199,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     tools: [
       scheduleTool,
       searchHistoryTool,
+      fetchUrlTool,
       versionTool,
       ...subagents.parentTools,
       ...(withGitHub ? repository.tools : []),
