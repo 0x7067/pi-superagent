@@ -479,7 +479,7 @@ export const MAX_AUTO_ROUNDS = 3;
 export const CHECKS_GRACE_MS = 90_000;
 export const CHECKS_POLL_MS = 30_000;
 /** How long checks may run before the item stops waiting for them. */
-export const CHECKS_MAX_MS = 30 * 60_000;
+export const CHECKS_MAX_MS = 60 * 60_000;
 
 const PENDING_CHECKS = new Set(["queued", "in_progress", "pending", "waiting", "requested"]);
 const FAILED_CHECKS = new Set([
@@ -614,6 +614,8 @@ type RunState =
       since: number;
       /** What the worker says is missing; the pull request then stays a draft. */
       unverified?: string;
+      /** The head commit the agent set out to merge, recorded before it asks GitHub: a merge found later is its own. */
+      merging?: string;
     }
   | {
       phase: "reply";
@@ -1050,7 +1052,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           if (pull.state === "merged") {
             // A stop between GitHub's merge and its record here returns to this phase: the merge is read again, not
             // repeated, so its commit is still recorded and its answer still given.
-            if (item.merge !== "auto" || item.mergedSha !== undefined) return ready();
+            // A merge with no attempt recorded is a person's: its commit is not the agent's to repair.
+            if (waiting.merging === undefined || item.mergedSha !== undefined) return ready();
             return mergedByAgent(await github.merge(number, pull.head));
           }
           const now = runtime.now();
@@ -1095,6 +1098,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               );
             }
             // The team's rule lets the agent merge what it proved: green checks and the worker's own verdict.
+            // The attempt is recorded first and the phase runs again, so a stop right after GitHub merges still
+            // finds the merge to be the agent's.
+            if (waiting.merging !== pull.head) {
+              return runtime.commit(
+                () => ({ status: "running", checkpoint: { ...waiting, merging: pull.head } }),
+                context,
+              );
+            }
             let mergedSha: string;
             try {
               mergedSha = await github.merge(number, pull.head);
