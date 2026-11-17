@@ -2,7 +2,8 @@
 
 The session holds the main conversation (id 1) and the conversations a task owns: a work item's worker, a subagent,
 triage, a history search. Chats a person started (`conversation.create`) or forked (`conversation.fork`) before #64
-stay stored, and nothing lists, opens, prompts or searches them. `scripts/conversations-check.mjs` drives the socket
+are deleted when the session starts (the Worker logs `Removed conversations the session does not hold` with
+their ids), and nothing lists, opens, prompts or searches them. `scripts/conversations-check.mjs` drives the socket
 checks; it reads `AGENT_URL` and `ADMIN_TOKEN` as `live-chat.mjs` does.
 
 ## Make the old chats
