@@ -98,6 +98,8 @@ shape Message
   timeIso: string
   diagnostics: Diagnostic[]
   gapBefore: number
+  // A person's or the agent's own message, which a work item's conversation can be forked from.
+  canFork: bool
 
 // navigationType is how a browser loaded the page (navigate, reload or back_forward) and is empty in a native app.
 shape Page

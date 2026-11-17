@@ -787,6 +787,7 @@ const messagesOf = (
       timeIso: row.timeIso,
       diagnostics: [...row.diagnostics],
       gapBefore,
+      canFork: row.role === "user" || row.role === "assistant",
     });
   }
   // A gap past the last shown message, as after a reconnect whose window was empty.

@@ -1,6 +1,10 @@
 import type { ClientCommand, CommandResult } from "../protocol.ts";
 
-export type RetriableCommand = Extract<ClientCommand, { readonly type: "prompt.submit" }>;
+/** Commands a client may resend unchanged after a lost connection: they carry their own durable request ID. */
+export type RetriableCommand = Extract<
+  ClientCommand,
+  { readonly type: "prompt.submit" | "work_item.fork" }
+>;
 
 type Completion = (accepted: boolean) => void;
 
