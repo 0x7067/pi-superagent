@@ -588,6 +588,39 @@ describe("a worker that pushes for itself and gives up on its own", () => {
     }
   });
 
+  it("lifts the hold when a person restarts the work, so a failing check of the restart is repaired", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    let blocked = false;
+    const { harness, dispatch } = await open((last) => {
+      if (last.role === "user" && isReport(last.text)) return say("Noted.");
+      if (last.role === "user") {
+        prompts.push(last.text);
+        return blocked ? say("Stuck.\nBLOCKED: needs a decision") : fixer(last);
+      }
+      return fixer(last);
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      blocked = true;
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot use the staging service" }));
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({ status: "needs-human", held: true });
+
+      // A person restarts it, and the checks of what the worker pushes then fail once.
+      blocked = false;
+      w.github.checkResults.push([{ name: "test", result: "failure" }]);
+      await dispatch(trigger({ commentId: 102, body: "@widget-bot the key is in vault" }));
+      await settle(harness);
+      expect(prompts.at(-1)).toContain("Automatic feedback on your pull request (round 1 of 3):");
+      expect(await item(harness)).toMatchObject({ status: "done", autoRounds: 1 });
+      expect((await item(harness))!.held).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("settles a held item whose automatic feedback queued while it worked, and a person then restarts it", async () => {
     const w = world();
     const prompts: string[] = [];
@@ -2899,6 +2932,51 @@ describe("a worker's question while it keeps working", () => {
       // The main conversation asks the person; the request's end tells it nothing more.
       expect(s.reports).toEqual([`[work item c1 "Add a button"] asks: ${QUESTION}`]);
       expect(w.github.comments.size).toBe(0);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps a question a follow-up asked while an earlier request's checks waited, and retries and reminds it", async () => {
+    const w = world();
+    w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
+    let now = 1_800_000_000_000;
+    const s = seen();
+    const { harness, dispatch } = await open(
+      asker((prompt) => prompt.includes("pick a color"), s),
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    /** Moves the clock on, and waits until nothing due is left to run. */
+    const later = async (ms: number) => {
+      now += ms;
+      harness.resume();
+      do await drain(harness);
+      while (harness.wake().active);
+    };
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({ status: "running" });
+
+      // A follow-up arrives while the checks run; its question's first post fails.
+      w.github.failNextComment = true;
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot pick a color for the button" }));
+      await later(CHECKS_POLL_MS);
+      // The earlier request was answered, and the follow-up's question stays open.
+      expect(w.github.visible(7)).toEqual([PR]);
+      expect(await item(harness)).toMatchObject({ status: "needs-human" });
+      expect((await item(harness))!.question).toMatchObject({ text: QUESTION });
+      expect((await item(harness))!.question?.sent).toBeUndefined();
+
+      await later(60_000);
+      expect(w.github.visible(7)).toEqual([PR, QUESTION]);
+      expect((await item(harness))!.question?.sent).toBe(true);
+
+      await dispatch(trigger({ commentId: 102, body: "@widget-bot blue" }));
+      await settle(harness);
+      expect(s.prompts.at(-1)).toContain(`Your question is still open: "${QUESTION}"`);
     } finally {
       await harness.close(context);
     }

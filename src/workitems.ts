@@ -1059,6 +1059,11 @@ type RunState =
       merging?: string;
       /** The review threads the worker settled were resolved on this pass. */
       threadsResolved?: true;
+      /**
+       * Set when a message interrupted this verification: the key of the question open then, which is this request's
+       * (`null` for none). Its ready answer settles only that one, never a question a later message opened.
+       */
+      question?: string | null;
     }
   | {
       phase: "reply";
@@ -1085,6 +1090,8 @@ type RunState =
       quiet?: true;
       /** What the run goes on with after this answer: the message whose turn found this request's verification interrupted. */
       then?: RunState;
+      /** The only question a ready answer settles, when set: the one its own request opened (`null` for none). */
+      settles?: string | null;
     }
   | { phase: "report"; commentId?: number; key?: string; report: string }
   /** An item that went back to ended releases the sandbox its resume made. */
@@ -1717,8 +1724,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               checkpoint: { phase: "reply", job, status: "done", message: "", quiet: true },
             };
           }
-          // A person asked for something: the automatic rounds start over.
-          if (current !== undefined && job.auto !== true) current.autoRounds = 0;
+          // A person asked for something: the automatic rounds start over, and a hold the worker set is lifted, so the
+          // automatic feedback of this request's own checks reaches the worker.
+          if (current !== undefined && job.auto !== true) {
+            current.autoRounds = 0;
+            delete current.held;
+          }
           const next = nextAfterTurn(current, summary);
           // A request whose verification this message interrupted is answered first, as it was before the turn ran.
           const interrupted = current?.interrupted;
@@ -1738,6 +1749,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 interrupted.updated ? "Updated" : undefined,
               ),
               summary: interrupted.summary,
+              settles: interrupted.question ?? null,
               then: next,
             },
           };
@@ -2004,6 +2016,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 message,
                 summary,
                 ...(prReady === undefined ? {} : { prReady }),
+                ...(waiting.question === undefined ? {} : { settles: waiting.question }),
               },
             }),
             context,
@@ -2018,7 +2031,9 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         if (item.pending.length > 0) {
           return runtime.commit(async (tx) => {
             const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
-            if (current !== undefined) current.interrupted = { ...waiting };
+            if (current !== undefined) {
+              current.interrupted = { ...waiting, question: current.question?.key ?? null };
+            }
             return { status: "running", checkpoint: { phase: "take" } };
           }, context);
         }
@@ -2039,6 +2054,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   status: "done",
                   message: delivered(item, summary, "Merged"),
                   summary,
+                  ...(waiting.question === undefined ? {} : { settles: waiting.question }),
                 },
               };
             }, context);
@@ -2387,8 +2403,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           else current.error = reply.error;
           if (reply.summary !== undefined) current.summary = reply.summary;
           if (reply.status === "done" && current.prUrl !== undefined) current.announced = true;
-          // A ready result settles the worker's question, as DeepSeek's ready report does.
-          if (reply.status === "done") delete current.question;
+          // A ready result settles the worker's question, as DeepSeek's ready report does: the one its request opened,
+          // never one a later message opened while this request's verification waited.
+          if (
+            reply.status === "done" &&
+            (reply.settles === undefined || current.question?.key === reply.settles)
+          ) {
+            delete current.question;
+          }
           // An interrupted request was answered: the message whose turn interrupted it goes on.
           if (reply.then !== undefined) return { status: "running", checkpoint: reply.then };
           // A request that arrived meanwhile keeps the item running; the next one starts from `take`, and goes back to
