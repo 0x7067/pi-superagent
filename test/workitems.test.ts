@@ -2511,6 +2511,53 @@ describe("a worker's acknowledgement of a person's message", () => {
     }
   });
 
+  it("posts no acknowledgement claimed before its item was closed", async () => {
+    const w = world();
+    // The delivery's look for an earlier post is cut off by the process stopping.
+    let hold = true;
+    const claimed = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<string[]>();
+    const bodies = w.github.commentBodies;
+    w.github.commentBodies = async (issue) => {
+      if (!hold) return bodies(issue);
+      claimed.resolve();
+      return stopped.promise;
+    };
+    // The worker acknowledges, then asks a question instead of changing anything.
+    const route: Route = ({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") return call("work_item_ack", { text: ACK });
+      return say("OUTCOME: Which README do you mean?\nVERIFIED");
+    };
+    await runInDurableObject(
+      env.SESSIONS.getByName(uniqueName("work-item-ack-closed")),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const first = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
+        await first.dispatch(trigger());
+        // The delivery task has claimed the acknowledgement and is posting it when the process stops.
+        await claimed.promise;
+        expect((await item(first.harness))!.owedAck).toMatchObject({ key: "100", posting: true });
+        const closing = first.harness.close(context);
+        stopped.reject(new Error("the process stopped"));
+        await closing;
+        hold = false;
+        const second = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
+        try {
+          // The issue is closed before the delivery resumes from its saved post checkpoint.
+          await closeWorkItem(second.harness, w.sandboxes.provider, { issue: 7 }, context);
+          second.harness.resume();
+          await drain(second.harness);
+          expect(await item(second.harness)).toMatchObject({ status: "closed" });
+          expect((await item(second.harness))!.owedAck).toBeUndefined();
+          expect(w.github.comments.get(7)).toBeUndefined();
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
+  });
+
   it("acknowledges no allow-listed bot's mention, which stays a request like a person's", async () => {
     const w = world();
     const prompts: string[] = [];

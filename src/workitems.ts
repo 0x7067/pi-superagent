@@ -1043,6 +1043,17 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
       },
       post: async (task, runtime, context) => {
         const posting = task.state.checkpoint as Extract<AckDeliveryState, { phase: "post" }>;
+        // The checkpoint may be older than the item's state, as after a restart: post only while the item is open and
+        // still owes this acknowledgement to this task.
+        const item = (await runtime.snapshot(WorkItems, context))?.items[task.input.item];
+        if (
+          item === undefined ||
+          item.status === "closed" ||
+          item.owedAck?.key !== task.input.ack ||
+          item.owedAck.by !== task.id
+        ) {
+          return runtime.commit(() => done, context);
+        }
         let posted = true;
         try {
           await postAck({ key: task.input.ack, to: posting.to }, posting.text);
@@ -1675,7 +1686,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         // An acknowledgement still pending goes out first, so the person reads it before the result, and its retries
         // end here. A post in flight is waited for; otherwise this phase takes the acknowledgement over and tries once.
         const ack = item?.owedAck;
-        if (owed && ack?.text !== undefined && reply.ack !== "sent") {
+        if (owed && item.status !== "closed" && ack?.text !== undefined && reply.ack !== "sent") {
           if (ack.by !== task.id) {
             if (ack.posting === true) {
               return runtime.sleepUntil(runtime.now() + ACK_WAIT_MS, { ...reply }, context);
