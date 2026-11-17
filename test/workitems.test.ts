@@ -126,7 +126,11 @@ class FakeGitHub implements GitHubPort {
   failNextMerge = false;
   /** What GitHub does on a merge before the agent hears of it: its webhook says the pull request closed. */
   afterMerge: (() => Promise<unknown>) | undefined;
-  merge = async (number: number) => {
+  /** The head commit each merge was bound to, in order. */
+  readonly mergedHeads: string[] = [];
+  merge = async (number: number, head: string) => {
+    if (this.merged.has(number)) return `${number}`.padEnd(40, "a");
+    this.mergedHeads.push(head);
     if (this.failNextMerge) {
       this.failNextMerge = false;
       throw new Error("405 Pull Request is not mergeable");
@@ -147,6 +151,7 @@ class FakeGitHub implements GitHubPort {
       body: pull.body,
       state: this.merged.has(number) ? "merged" : this.drafts.has(number) ? "draft" : "open",
       branch,
+      head: `head-${number}`,
       additions: 1,
       deletions: 1,
       files: 1,
@@ -157,14 +162,20 @@ class FakeGitHub implements GitHubPort {
   readonly issueLabels = new Map<number, string[]>();
   /** Numbers that are pull requests, which `issue` reports as such. */
   readonly pullNumbers = new Set<number>();
+  readonly closedIssues = new Set<number>();
   issue: GitHubPort["issue"] = async (number) => {
     if (this.pullNumbers.has(number)) {
-      return { title: "A pull request", labels: [], pullRequest: true };
+      return { title: "A pull request", labels: [], pullRequest: true, closed: false };
     }
     const title = this.issues.get(number);
     return title === undefined
       ? null
-      : { title, labels: this.issueLabels.get(number) ?? [], pullRequest: false };
+      : {
+          title,
+          labels: this.issueLabels.get(number) ?? [],
+          pullRequest: false,
+          closed: this.closedIssues.has(number),
+        };
   };
   issueTitle = async (number: number) => this.issues.get(number) ?? null;
   readonly closed: Array<{ number: number; reason: string }> = [];
@@ -913,6 +924,8 @@ describe("GitHub work items", () => {
       await dispatch(trigger(), config("merge: auto\n"));
       await settle(harness);
       expect(w.github.agentMerged).toEqual([1]);
+      // Bound to the commit whose checks were read, so a later push is refused by GitHub, not merged unchecked.
+      expect(w.github.mergedHeads).toEqual(["head-1"]);
       expect(await item(harness)).toMatchObject({
         status: "done",
         merge: "auto",
@@ -955,6 +968,44 @@ describe("GitHub work items", () => {
       expect(w.github.visible(7)).toEqual([
         "✅ Merged: https://github.com/acme/widgets/pull/1\n\nFixed the typo in README.md; no tests exist.",
       ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("records a merge GitHub made before the agent was stopped, and tells the main conversation of a merge that closed its item", async () => {
+    const w = world();
+    const reports: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) {
+        reports.push(text);
+        return say("Noted.");
+      }
+      return fixer({ role, text });
+    }, w);
+    try {
+      // GitHub merged, its webhook closed the item, and the agent stopped before recording the commit.
+      const read = w.github.pullRequest;
+      w.github.pullRequest = async (number) => {
+        if (!w.github.merged.has(number)) {
+          w.github.merged.add(number);
+          await closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
+        }
+        return read(number);
+      };
+      await dispatch(trigger(), config("merge: auto\n"));
+      await settle(harness);
+      expect(w.github.agentMerged).toEqual([]);
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        mergedSha: "1".padEnd(40, "a"),
+      });
+      expect(w.github.visible(7)).toEqual([
+        "✅ Merged: https://github.com/acme/widgets/pull/1\n\nFixed the typo in README.md; no tests exist.",
+      ]);
+      expect(reports.at(-1)).toMatch(
+        /^\[work item #7 ".*"\] is merged: https:\/\/github\.com\/acme\/widgets\/pull\/1$/,
+      );
     } finally {
       await harness.close(context);
     }
@@ -1097,6 +1148,21 @@ describe("GitHub work items", () => {
         "Opened by @alice as #7; triage started it under the team's rule.",
       );
       expect(w.github.visible(7)).toEqual(["✅ PR: https://github.com/acme/widgets/pull/1"]);
+
+      // An issue closed while triage assessed it starts nothing.
+      w.github.issues.set(9, "label misspells Hello");
+      w.github.closedIssues.add(9);
+      expect(await propose(issue(9, "label misspells Hello"), rules)).toBe("assessing");
+      await settle(harness);
+      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["7"]);
+
+      // Checks that fail once send the worker back; the issue still gets its one answer afterwards.
+      w.github.issues.set(10, "title misspells Hello");
+      w.github.checkResults.push([{ name: "test", result: "failure" }]);
+      expect(await propose(issue(10, "title misspells Hello"), rules)).toBe("assessing");
+      await settle(harness, 10);
+      expect(w.github.visible(10)).toHaveLength(1);
+      expect(w.github.visible(10)[0]).toContain("https://github.com/acme/widgets/pull/2");
     } finally {
       await harness.close(context);
     }
