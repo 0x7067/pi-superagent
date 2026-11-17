@@ -62,6 +62,10 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-to
     && EXACT_FEEDBACK=0 bun scripts/exact.mjs setup
 # A build without debug information keeps Exact's build directory near 1 GB where it would take 5 GB of the disk.
 ENV EXACT=/opt/exact CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+# computerd gives a worker's command PATH, HOME and the variables named COMPUTER_VAR_<name> (as <name>): the settings
+# above reach this build and docker exec, and these copies reach the commands a worker runs.
+ENV COMPUTER_VAR_AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium COMPUTER_VAR_AGENT_BROWSER_NO_VERSION_CHECK=1 \
+    COMPUTER_VAR_EXACT=/opt/exact COMPUTER_VAR_CARGO_PROFILE_DEV_DEBUG=0 COMPUTER_VAR_CARGO_INCREMENTAL=0
 
 COPY --from=computerd /usr/local/bin/computerd /usr/local/bin/computerd
 ENV PORT=8080 MOUNT_POINT=/workspace FUSE_MOUNT=auto EXEC_SHELL=/bin/bash
