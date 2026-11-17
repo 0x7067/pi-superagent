@@ -44,7 +44,8 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   once. Every judgement comes from state the session already stores — the work item, the live tasks, the timestamp a
   run writes as it moves — so a restart changes nothing and a repeated look costs nothing, and a healthy session is
   never mentioned. It is a default, not a setting, and an idle session keeps no look at all: a team that wants none
-  removes the call in `#lookAround` of [`src/session.ts`](src/session.ts); nothing else depends on it.
+  removes the `#watchSession` and `#lookAround` calls from [`src/session.ts`](src/session.ts), which nothing else
+  depends on.
 - **Draft until proven.** A pull request opens as a draft. The work item then waits for the checks of its head
   commit, asleep between looks: green marks it ready for review and only then tells the person; red sends the
   failure back to the worker. A repository with no checks is ready after 90 seconds without one.
