@@ -11,6 +11,7 @@ import {
   proposalOrigin,
   startPrompt,
   workItemDetail,
+  workItemHref,
 } from "../src/client/work-items.ts";
 
 const item = (fields: Partial<WorkItemSummary> & Pick<WorkItemSummary, "id">): WorkItemSummary => ({
@@ -82,6 +83,19 @@ describe("workStage", () => {
   });
 });
 
+describe("workItemHref", () => {
+  it("names the item, not the conversation the session keeps it in", () => {
+    expect(workItemHref("42")).toBe("/w/42");
+    expect(workItemHref("c2")).toBe("/w/c2");
+    // A key that is not a plain word still makes one address, never two.
+    expect(workItemHref("a b/c")).toBe("/w/a%20b%2Fc");
+  });
+
+  it("is the address a work item's detail offers", () => {
+    expect(workItemDetail(item({ id: "42", issue: 42 })).href).toBe(workItemHref("42"));
+  });
+});
+
 describe("workItemDetail", () => {
   it("links the issue and pull request and tells the grant", () => {
     const detail = workItemDetail(
@@ -93,6 +107,8 @@ describe("workItemDetail", () => {
       }),
     );
     expect(detail).toEqual({
+      key: "12",
+      href: "/w/12",
       issue: "Issue #12",
       issueUrl: "https://github.com/acme/web/issues/12",
       hasPr: true,
@@ -103,6 +119,8 @@ describe("workItemDetail", () => {
 
   it("leaves out what the item lacks", () => {
     expect(workItemDetail(item({ id: "c2", status: "needs-human" }))).toEqual({
+      key: "c2",
+      href: "/w/c2",
       issue: "",
       issueUrl: "",
       hasPr: false,

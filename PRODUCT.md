@@ -58,6 +58,10 @@ One chat per repository, and what waits for a person comes first. Everything els
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation. The app
   offers no way to start a separate conversation: the only other chat is a branch a person makes from a message.
+- A work item has an address of its own, the one its Copy link puts on the clipboard: `/w/42` for an issue and `/w/c2`
+  for work asked for in the chat, at the app's address. It opens that item's conversation for anyone the app lets in,
+  and says Copied for 2 seconds. An address no work item of the session answers opens the main chat, as a link to a
+  conversation the app does not have. The address the app keeps for a conversation, `/chat/<id>`, still opens it.
 - "Needs you" leads: one sentence per waiting thing, starting with a verb ("Start 'Add retry to deploy'?", "Review
   pull request #35"). It is the first section of the Chats list and absent when nothing waits. The section header
   carries the count above one ("Needs you · 12"); four rows show, and a row ("Show 8 more") opens the rest in place. A waiting thing is said once: its
@@ -121,8 +125,8 @@ One chat per repository, and what waits for a person comes first. Everything els
 - The composer keeps focus while a message is sent (the field is read-only meanwhile, never disabled), has no
   square outline, and the bar takes a ring while the textarea itself holds focus (its own focus state, not one shared
   with other fields). Send fills the moment there is text. The foot reads "<model> · thinking <level>" in mono 13pt on one line: a long model name ends in an ellipsis, the level never wraps and Send keeps its place.
-- The header is the platform's navigation bar and holds the title only. The work item's Issue and Pull request links
-  are the first row of the transcript's content. A chat opens already at its end, with no travelling scroll.
+- The header is the platform's navigation bar and holds the title only. The work item's Issue and Pull request links,
+  and Copy link, are the first row of the transcript's content. A chat opens already at its end, with no travelling scroll.
 - What arrives conditionally (the offline row, the Needs-you section, the work item's chips, a message's row, the
   decision's box, the transcript's first paint) fades in over 160ms; nothing pops.
 - Machine work folds to one line ("Used 4 tools", a 44pt row on the phone). A failed step stays in place, as the same

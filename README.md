@@ -314,7 +314,7 @@ Then put Cloudflare Access in front of the agent Worker:
 4. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
    let `/api/github/webhook` through; the signature is its authentication.
 
-The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older `/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A chat without a repository does not exist, so
+The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older `/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A work item has an address of its own, `/w/42` for an issue and `/w/c2` for work asked for in the chat, which the conversation's Copy link offers and which opens that item's conversation; an address no work item of the session answers opens the main chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
 `GET /api/sessions` lists that one session and nothing else, any other session id answers 404, and there is no call
 that creates a session. Rows the session index kept of earlier chats stay stored and are not listed. The session holds
 one conversation per work item, each with its transcript, and an Activity tab. The first prompt in its chat titles

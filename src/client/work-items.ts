@@ -46,6 +46,10 @@ export const startPrompt = ({ id, source }: ProposalSummary): string =>
 
 /** What the active work item's detail line shows; a link or the grant is "" when the item has none. */
 export interface WorkItemDetail {
+  /** What the item is called in the address a person shares: the issue number, or `c2` for work asked for in the chat. */
+  readonly key: string;
+  /** The item's own address in the app, the one its Copy link offers; a work item's key is what it names. */
+  readonly href: string;
   readonly issue: string;
   /** "" unless the repository is an `owner/name` GitHub allows: the text shows, with no link. */
   readonly issueUrl: string;
@@ -55,6 +59,12 @@ export interface WorkItemDetail {
   readonly prUrl: string;
   readonly grant: string;
 }
+
+/**
+ * A work item's own address in the app: its key, which is the issue number or `c2` for work asked for in the chat. It is
+ * what a person shares, so it names the item rather than the conversation the session happens to keep it in.
+ */
+export const workItemHref = (key: string): string => `/w/${encodeURIComponent(key)}`;
 
 // GitHub's owner (letters, digits and hyphens) and repository name (letters, digits, hyphens, underscores and dots).
 const GITHUB_REPOSITORY = /^[A-Za-z0-9-]+\/(?!\.+$)[A-Za-z0-9._-]+$/;
@@ -75,6 +85,8 @@ const githubPullRequest = (value: string): string => {
 };
 
 export const workItemDetail = (item: WorkItemSummary): WorkItemDetail => ({
+  key: item.id,
+  href: workItemHref(item.id),
   issue: item.issue === undefined ? "" : `Issue #${item.issue}`,
   issueUrl:
     item.issue === undefined || !GITHUB_REPOSITORY.test(item.repo)
