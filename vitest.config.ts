@@ -23,6 +23,7 @@ export default defineConfig({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
         bindings: {
+          OPENDESIGN_API_KEY: "test-opendesign-key",
           OPENROUTER_API_KEY: "test-openrouter-key",
           NIMBUS_JWT_SECRET: "test-secret",
           GITHUB_WEBHOOK_SECRET: "test-webhook-secret",
