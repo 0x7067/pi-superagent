@@ -3,6 +3,7 @@ import type {
   SandboxExecResult,
   SandboxPort,
   SandboxProvider,
+  SandboxRunState,
 } from "../src/sandbox/port.ts";
 
 export type ExecCall = {
@@ -15,6 +16,10 @@ export class MemorySandboxes {
   readonly files = new Map<string, Map<string, Uint8Array>>();
   readonly calls: ExecCall[] = [];
   readonly destroyed: string[] = [];
+  /** Commands started under a key (`SandboxPort.runs`), each also among `calls`. */
+  readonly starts: (ExecCall & { readonly key: string })[] = [];
+  /** What became of each keyed command, by sandbox id and key; a pending `run` keeps it running. */
+  readonly #runs = new Map<string, { result?: SandboxExecResult; failed?: true }>();
   /** Kind each sandbox id was opened as. */
   readonly kinds = new Map<string, string>();
   /** Clones and pushes made through the host-side git transport of Linux sandboxes. */
@@ -55,6 +60,32 @@ export class MemorySandboxes {
         const call = { sandboxId: id, command, ...options };
         this.calls.push(call);
         return this.run(call);
+      },
+      runs: {
+        start: async (key, command, options) => {
+          if (this.#runs.has(`${id}/${key}`)) return false;
+          const call = { sandboxId: id, command, ...options };
+          this.calls.push(call);
+          this.starts.push({ ...call, key });
+          const run: { result?: SandboxExecResult; failed?: true } = {};
+          this.#runs.set(`${id}/${key}`, run);
+          const outcome = this.run(call);
+          if (outcome instanceof Promise) {
+            outcome.then(
+              (result) => (run.result = result),
+              () => (run.failed = true),
+            );
+          } else {
+            run.result = outcome;
+          }
+          return true;
+        },
+        result: async (key): Promise<SandboxRunState> => {
+          const run = this.#runs.get(`${id}/${key}`);
+          if (run === undefined) return { status: "unknown" };
+          if (run.result !== undefined) return { status: "done", result: run.result };
+          return { status: run.failed === true ? "lost" : "running", startedAt: 0 };
+        },
       },
       readBytes: async (path) => files().get(path) ?? null,
       write: async (path, content) => {

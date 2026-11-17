@@ -79,7 +79,9 @@ settings page's “Save changes” button to “Save”." The harness posts it o
 written: on the issue or pull request, in the line comment's review thread, or in the Slack thread. A post that
 fails is retried in the background until it goes through; one still pending when the result is due is posted just
 before it. Bots, failing checks, failed runs and triage get none, and neither does the chat, where the main agent
-confirms a request itself. A quick question is answered directly instead.
+confirms a request itself. A quick question is answered directly instead: a turn that changes nothing and asks
+nothing posts the worker's outcome sentence as the answer, where the person wrote, and the item goes back to where it
+stood, a person's hold included, as DeepSeek's report with `reply_to_trigger_id`.
 
 ### One question at a time
 
@@ -93,15 +95,20 @@ message and where it was written, and refuses an id it does not know. A question
 the main conversation, which asks it there. Delivery is retried like an acknowledgement's, and comes after the
 acknowledgement of the same request. The same question again changes nothing, and a different one replaces it. A
 turn that ends with the question open posts nothing else and opens no pull request: the item waits for the answer.
-The answer reaches the worker as a follow-up that names the open question, and the worker clears it with
-`work_item_ask` and no question once answered or no longer needed; a ready result clears it too. `BLOCKED` stays
+The decision is the person's: meanwhile the worker continues only work that is unambiguous and authorized. The
+answer reaches it as a follow-up that names the open question, and it clears the question explicitly with
+`work_item_ask` and no question once answered or no longer needed, as DeepSeek's `human_action: null`; a ready result
+clears it too. `BLOCKED` stays
 for when no work can go on until a person acts.
 
 ### Nothing unproven
 
 A pull request opens as a draft. The work item then waits for the checks of its head commit, asleep between looks:
 green marks it ready for review and only then tells the person; red sends the failure back to the worker. A
-repository with no checks is ready after 90 seconds without one.
+repository with no checks is ready after 90 seconds without one. A person's message or a bot's review comes before
+the checks: when it asks for nothing, or only asks something the worker answers, the verification goes on where it
+stopped, and otherwise the request it interrupted gets its result with the next result that finds the pull request
+ready, just before that one.
 
 A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
 missing>`. It reads the repository's `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it
@@ -165,10 +172,13 @@ starting or passing on work from it, subscribes the item again.
 
 ### Handing back
 
-A worker decides every person's message on its item's threads. A request beyond the item, or for other work, it
-hands back with `work_item_handback` and a one-sentence reason, without acknowledging it, as DeepSeek's
-`orchestrator_trigger_handback`. A message the worker already acknowledged, and the request that opened the item,
-stay the item's. The turn then posts nothing, and the item goes back to where it stood.
+A worker decides every person's message on its item's threads, first, before it acknowledges it. A request beyond
+the item, or for other work, it hands back with `work_item_handback` and a one-sentence reason, without acknowledging
+it, as DeepSeek's `orchestrator_trigger_handback`; so is a message that reports a problem beyond the item, even one
+that asks nothing of its pull request. Its prompt gives an example: while the item fixes a greeting, "separately, the
+calculator's sum subtracts; please fix that in its own pull request" is handed back. A message the worker already
+acknowledged, and the request that opened the item, stay the item's. The turn then posts nothing, and the item goes
+back to where it stood.
 
 The main agent receives the message with its id (`h1`, `h2`, …), the reason, who wrote it and where, and decides
 it as DeepSeek's router does. It can start it as new work (`work_item_start` with `handback`), pass it to another
@@ -192,7 +202,14 @@ opens under "Needs you" and no worker starts.
 
 A work item's worker pushes its own branch with `git` and uses `gh`, signed in as the agent's account, as in
 dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request once the branch is on
-GitHub. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent then posts that one
+GitHub. A worker may open or adopt a pull request itself, as DeepSeek's do; it reports the actual number with its
+result (`PULL REQUEST: #<number>`), as their report's `pr_number`, and the harness binds that pull request to the item
+once GitHub shows it open on a branch of the repository: it becomes the item's pull request, its thread one the item
+subscribes to, and its branch the item's, which the harness publishes, verifies and answers on. An unreported one is
+found by the branch the worker's checkout stands on, as DeepSeek's host recovers a missing association. The harness
+always takes the work from the tip of the item's branch, never from wherever the checkout stands, so commits on
+another branch with no pull request never reach the item's pull request or its description: the turn stops with a
+message saying so. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent then posts that one
 message and holds: failing checks and bot reviews are recorded but not delivered until a person writes again, and
 any person's message lifts that hold. Transient model failures are retried by the harness (three times, growing
 backoff) without a word on GitHub.
@@ -246,8 +263,9 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
 
 - **On GitHub.** A signed `issue_comment` webhook reaches the session of the served repository, and the repo's own
   `.pi/superagent.yml` (allow list, label rules) decides whether the comment opens work. The worker replies with
-  the pull request's link, or with one question when it commits nothing. A teammate with write access who mentions
-  the agent without being on the allow list is told once why nothing happened; anyone else gets nothing.
+  the pull request's link, or with its answer when the comment only asked something. A teammate with write access
+  who mentions the agent without being on the allow list is told once why nothing happened; anyone else gets
+  nothing.
 - **From triage.** With `triage: true`, each new issue is assessed once by a conversation with no tools: could the
   agent resolve it alone with one small pull request? A yes is recorded as a proposal with a one-sentence plan and
   shown under "Needs you" in the web UI. Nothing starts and nothing is written on GitHub; a person starts one with

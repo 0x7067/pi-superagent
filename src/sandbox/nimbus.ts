@@ -1,5 +1,6 @@
 import { Nimbus, type NimbusConfig, type NimbusSandbox } from "@nimbus-sh/sdk/sandbox";
-import type { SandboxPort, SandboxProvider, SandboxStat } from "./port.ts";
+import type { SandboxExecOptions, SandboxPort, SandboxProvider, SandboxStat } from "./port.ts";
+import { fileRuns } from "./runs.ts";
 
 const SANDBOX_ROOT = "/home/user";
 /** Namespace of the agent's sandboxes in Nimbus. */
@@ -35,11 +36,7 @@ export function nimbusSandboxes(nimbus: Nimbus): SandboxProvider {
       id: `nimbus:${id}`,
       root: SANDBOX_ROOT,
       exec: async (command, options) => {
-        const result = await open().exec(command, {
-          ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
-          ...(options?.env === undefined ? {} : { env: { ...options.env } }),
-          ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-        });
+        const result = await open().exec(command, execOptions(options));
         return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
       },
       readBytes: async (path) => open().files.readBytes(path),
@@ -60,6 +57,23 @@ export function nimbusSandboxes(nimbus: Nimbus): SandboxProvider {
         await open().destroy({ reason });
       },
     };
-    return port;
+    return {
+      ...port,
+      // A started process belongs to the sandbox, not to the call that started it: it runs on when that call ends.
+      runs: fileRuns(port, {
+        start: async (command, options) =>
+          String((await open().startProcess(command, execOptions(options))).pid),
+        running: async (handle) =>
+          (await open().processes.list()).some(
+            (process) => process.pid === Number(handle) && process.endTime === null,
+          ),
+      }),
+    };
   };
 }
+
+const execOptions = (options: SandboxExecOptions | undefined) => ({
+  ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
+  ...(options?.env === undefined ? {} : { env: { ...options.env } }),
+  ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+});

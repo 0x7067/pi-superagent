@@ -31,7 +31,7 @@ Pass:
    `{"result":"opened: mentioned by allowed user"}`.
 2. The bot's only comment reads `_This is by an automated agent, not a human._` and then `✅ PR: <url>`. The pull
    request from `superagent/<issue>` is authored by the bot and is no longer a draft. An unproven change ends in
-   `🔎 … stays a draft`, and a worker that committed nothing asks with `❓`.
+   `🔎 … stays a draft`, and a question the comment only asked gets the worker's answer, with no prefix.
 3. A second mention on the same issue that asks for a concrete change ends in `✅ Updated the PR: <same url>`
    followed by the worker's summary, and adds a commit to that pull request.
 4. A comment without the mention gets nothing and answers `{"result":"skipped: no mention"}`.

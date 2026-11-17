@@ -19,7 +19,32 @@ export interface SandboxPort {
    * the agent's token separately, through its execution environment.
    */
   readonly git?: SandboxGit;
+  /**
+   * Commands that run on in the sandbox after the call that started them ends, as a session's restart ends it. A sandbox
+   * without them runs every command attached to its caller.
+   */
+  readonly runs?: SandboxRuns;
 }
+
+/**
+ * Commands started under a key: a key runs its command once, however often it is started, and its result can be read
+ * by whoever asks for it later, such as the same tool call run again after a restart.
+ */
+export interface SandboxRuns {
+  /** Starts `command` under `key` unless something already started under it; `true` when this call started it. */
+  start(key: string, command: string, options?: SandboxExecOptions): Promise<boolean>;
+  /** What became of the command started under `key`. */
+  result(key: string): Promise<SandboxRunState>;
+}
+
+export type SandboxRunState =
+  /** Started and not finished. `startedAt` is when it was started, in milliseconds since the epoch. */
+  | { readonly status: "running"; readonly startedAt: number }
+  | { readonly status: "done"; readonly result: SandboxExecResult }
+  /** It stopped without a result: the sandbox was reset or stopped it, as at its deadline. */
+  | { readonly status: "lost"; readonly startedAt: number }
+  /** Nothing was started under `key`. */
+  | { readonly status: "unknown" };
 
 export interface SandboxGit {
   /** Clones `owner/name` at `branch` into `dir`. A directory that already holds the clone is left as it is. */
