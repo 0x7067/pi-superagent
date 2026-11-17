@@ -56,8 +56,9 @@ Built on the [pi-durable-cloudflare](https://github.com/earendil-works/pi-durabl
   on the pull request, a Slack message), the worker calls `work_item_ack` with one sentence naming the change, such
   as "On it: changing the settings page's “Save changes” button to “Save”." The harness posts it once per message,
   where the message was written: on the issue or pull request, in the line comment's review thread, or in the Slack
-  thread. Bots, failing checks, failed runs and triage get none, and neither does the chat, where the main agent
-  confirms a request itself. A quick question is answered directly instead.
+  thread. A post that fails is retried in the background until it goes through; one still pending when the result
+  is due is posted just before it. Bots, failing checks, failed runs and triage get none, and neither does the chat,
+  where the main agent confirms a request itself. A quick question is answered directly instead.
 - **Feedback.** What a person on the allow list (or, with `allowWriters`, anyone with write access) writes on a work item's pull request (a comment, a review, a line
   comment) goes to its worker without a mention, and a fix is answered by the push alone. Failing checks and
   automated reviewers get three automatic rounds per work item; after that it waits for a person, whose next request

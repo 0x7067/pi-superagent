@@ -1312,7 +1312,10 @@ describe("GitHub work items", () => {
       id: "T502",
       root: 502,
       resolved: false,
-      bodies: ["Rename it.", `${AUTOMATED_NOTICE}\n\nThe name matches its callers.`],
+      bodies: [
+        "Rename it.",
+        `${AUTOMATED_NOTICE}\n\nThe name matches its callers.\n\n<!-- superagent:declined -->`,
+      ],
     });
     try {
       await dispatch(trigger());
@@ -1334,7 +1337,10 @@ describe("GitHub work items", () => {
         id: "T501",
         root: 501,
         resolved: true,
-        bodies: ["Rename the helper.", `${AUTOMATED_NOTICE}\n\nthe name matches its callers.`],
+        bodies: [
+          "Rename the helper.",
+          `${AUTOMATED_NOTICE}\n\nthe name matches its callers.\n\n<!-- superagent:declined -->`,
+        ],
       });
       // Nothing new was pushed, and nobody is asked a question: the pull request stays ready.
       expect(w.git.pushed).toHaveLength(pushes);
@@ -1353,7 +1359,11 @@ describe("GitHub work items", () => {
         id: "T700",
         root: 700,
         resolved: true,
-        bodies: ["Why?", "Rename it.", `${AUTOMATED_NOTICE}\n\nthe name matches its callers.`],
+        bodies: [
+          "Why?",
+          "Rename it.",
+          `${AUTOMATED_NOTICE}\n\nthe name matches its callers.\n\n<!-- superagent:declined -->`,
+        ],
       });
 
       // A thread the agent already explained itself in gets no second reply.
@@ -1361,6 +1371,46 @@ describe("GitHub work items", () => {
       await settle(harness);
       expect(w.github.threads.get(502)!.bodies).toHaveLength(2);
       expect(w.github.threads.get(502)!.resolved).toBe(true);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives a declined finding its reason in a thread the agent only acknowledged a person in", async () => {
+    const w = world();
+    const { harness, dispatch, feedback } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.startsWith("An automated reviewer")) {
+        const comment = /in review comment (\d+)/.exec(text)![1];
+        return say(
+          `Kept the helper's name.\nDECLINED ${comment}: the name matches its callers.\nOUTCOME: Nothing changes.\nVERIFIED`,
+        );
+      }
+      return fixer({ role, text });
+    }, w);
+    // A person's line comment the agent acknowledged, then a bot's reply in the same thread.
+    const thread = {
+      id: "T800",
+      root: 800,
+      resolved: false,
+      bodies: [
+        "Rename the helper.",
+        `${AUTOMATED_NOTICE}\n\nOn it: renaming the helper.\n\n<!-- superagent:ack:comment-800 -->`,
+        "Rename it again.",
+      ],
+    };
+    w.github.threads.set(800, thread);
+    w.github.threads.set(801, thread);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      expect(await feedback(botComment(801))).toBe("continued");
+      await settle(harness);
+      expect(thread.bodies).toHaveLength(4);
+      expect(thread.bodies[3]).toBe(
+        `${AUTOMATED_NOTICE}\n\nthe name matches its callers.\n\n<!-- superagent:declined -->`,
+      );
+      expect(thread.resolved).toBe(true);
     } finally {
       await harness.close(context);
     }
@@ -2223,9 +2273,12 @@ describe("GitHub work items", () => {
 
 describe("a worker's acknowledgement of a person's message", () => {
   const ACK = "On it: fixing the typo in the README.";
-  const POSTED = "Posted where the person wrote. Go on with the work.";
+  const POSTED =
+    "Accepted for delivery: the harness posts it where the person wrote, and retries until it is posted. Do not call again or post it another way; go on with the work.";
+  const ALREADY =
+    "This request's acknowledgement is already accepted for delivery. Do not call again; go on with the work.";
   const NOTHING =
-    "Nothing to acknowledge: this request is acknowledged already, or it is not a person's message on GitHub or Slack. Go on with the work.";
+    "Nothing to acknowledge: this request is not a person's message on GitHub or Slack, or its acknowledgement is posted already. Go on with the work.";
 
   /** A worker that acknowledges every request twice before it commits, and records what it was told. */
   const acker = (prompts: string[], results: string[]): Route => {
@@ -2235,8 +2288,9 @@ describe("a worker's acknowledgement of a person's message", () => {
         prompts.push(text);
         return call("work_item_ack", { text: ACK });
       }
-      if (text === POSTED || text === NOTHING) {
-        results.push(text);
+      if (text === POSTED || text === ALREADY || text === NOTHING) {
+        // Whether a second call hears "already accepted" or "posted already" depends on when the post lands.
+        results.push(text === POSTED ? "accepted" : "refused");
         return results.length % 2 === 1
           ? call("work_item_ack", { text: "On it, again." })
           : call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
@@ -2256,8 +2310,8 @@ describe("a worker's acknowledgement of a person's message", () => {
       await dispatch(trigger());
       await settle(harness);
       expect(prompts[0]).toContain("call work_item_ack once with one brief sentence");
-      // The second call in the same turn posts nothing.
-      expect(results).toEqual([POSTED, NOTHING]);
+      // The second call in the same turn adds nothing.
+      expect(results).toEqual(["accepted", "refused"]);
       expect(w.github.visible(7)).toEqual([
         ACK,
         "✅ [PR #1](https://github.com/acme/widgets/pull/1): The README is fixed.",
@@ -2269,7 +2323,7 @@ describe("a worker's acknowledgement of a person's message", () => {
       await settle(harness);
       expect(prompts[1]).toContain("Follow-up from @alice on issue #7");
       expect(prompts[1]).toContain("call work_item_ack once with one brief sentence");
-      expect(results).toEqual([POSTED, NOTHING, POSTED, NOTHING]);
+      expect(results).toEqual(["accepted", "refused", "accepted", "refused"]);
       expect(w.github.visible(7)).toEqual([
         ACK,
         "✅ [PR #1](https://github.com/acme/widgets/pull/1): The README is fixed.",
@@ -2290,7 +2344,7 @@ describe("a worker's acknowledgement of a person's message", () => {
     try {
       await dispatch(trigger());
       await settle(harness);
-      expect(results).toEqual([POSTED, NOTHING]);
+      expect(results).toEqual(["accepted", "refused"]);
       expect(w.github.comments.get(7)).toHaveLength(2);
       expect(w.github.comments.get(7)![0]).toBe(posted);
     } finally {
@@ -2312,7 +2366,7 @@ describe("a worker's acknowledgement of a person's message", () => {
       await settle(harness);
       expect(prompts[1]).toContain("Automatic feedback on your pull request");
       expect(prompts[1]).not.toContain("work_item_ack");
-      expect(results).toEqual([POSTED, NOTHING, NOTHING, NOTHING]);
+      expect(results).toEqual(["accepted", "refused", "refused", "refused"]);
       expect(w.github.visible(7)).toEqual([
         ACK,
         "✅ [PR #1](https://github.com/acme/widgets/pull/1): The README is fixed.",
@@ -2350,10 +2404,140 @@ describe("a worker's acknowledgement of a person's message", () => {
       await settle(harness);
       expect(prompts.at(-1)).toContain("An automated reviewer, lint[bot]");
       expect(prompts.at(-1)).not.toContain("work_item_ack");
-      expect(results.slice(tries)).toEqual([NOTHING, NOTHING]);
+      expect(results.slice(tries)).toEqual(["refused", "refused"]);
       expect(w.github.threads.get(320)!.bodies).toEqual(["Rename."]);
       expect(w.github.visible(1)).toEqual([ACK]);
       expect(w.github.visible(7)).toHaveLength(2);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("retries an acknowledgement whose post failed and posts it once, before the result", async () => {
+    const w = world();
+    let now = 1_800_000_000_000;
+    const ackPosts = (key: string) =>
+      w.github
+        .visible(7)
+        .filter((_, index) =>
+          w.github.comments.get(7)![index]!.includes(`<!-- superagent:ack:${key} -->`),
+        );
+    // GitHub fails the first post of each acknowledgement; the test hears of every try.
+    const failedOnce = new Set<string>();
+    const tries: string[] = [];
+    const heard = Promise.withResolvers<void>();
+    const comment = w.github.comment;
+    w.github.comment = async (issue, body) => {
+      const key = /<!-- superagent:ack:(\S+) -->/.exec(body)?.[1];
+      if (key !== undefined) tries.push(key);
+      try {
+        if (key !== undefined && !failedOnce.has(key)) {
+          failedOnce.add(key);
+          throw new Error("GitHub is down");
+        }
+        await comment(issue, body);
+      } finally {
+        if (key !== undefined) heard.resolve();
+      }
+    };
+    // The first turn waits after its acknowledgement until the test lets it go on.
+    const working = Promise.withResolvers<void>();
+    const route: Route = ({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user") return call("work_item_ack", { text: ACK });
+      if (text === POSTED) {
+        return working.promise.then(() =>
+          call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" }),
+        );
+      }
+      if (text.includes("change")) return say("Fixed.\nOUTCOME: The README is fixed.\nVERIFIED");
+      return say("unexpected");
+    };
+    const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
+    try {
+      // The first post fails while the worker works; the harness posts it on its own a few seconds later.
+      await dispatch(trigger());
+      await heard.promise;
+      expect(tries).toEqual(["100"]);
+      // The failed try is recorded, and its task sleeps until the next one is due.
+      for (;;) {
+        const next = new Promise<void>((resolve) => {
+          const observation = harness.observeCommits({
+            advance: () => {
+              observation.detach();
+              resolve();
+            },
+            end: () => resolve(),
+          });
+        });
+        if ((await item(harness))!.owedAck?.posting === undefined) break;
+        await next;
+      }
+      now += 5_000;
+      // The delivery task named on the item retries once it is due, and ends when its post is through.
+      const delivery = (await item(harness))!.owedAck!.by!;
+      await harness.waitForTask(delivery, context);
+      expect(tries).toEqual(["100", "100"]);
+      expect(w.github.visible(7)).toEqual([ACK]);
+      working.resolve();
+      await settle(harness);
+      expect(w.github.visible(7)).toEqual([
+        ACK,
+        "✅ [PR #1](https://github.com/acme/widgets/pull/1): The README is fixed.",
+      ]);
+
+      // A retry still waiting when the result is due: the result's reply posts the acknowledgement first, and the
+      // retries end there.
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot also the footer" }));
+      for (let round = 0; round < 3; round++) {
+        await drain(harness);
+        now += 120_000;
+        harness.resume();
+      }
+      await drain(harness);
+      await settle(harness);
+      expect(ackPosts("101")).toEqual([ACK]);
+      expect(tries.filter((key) => key === "101")).toHaveLength(2);
+      expect(w.github.visible(7)).toEqual([
+        ACK,
+        "✅ [PR #1](https://github.com/acme/widgets/pull/1): The README is fixed.",
+        ACK,
+        "✅ Updated [PR #1](https://github.com/acme/widgets/pull/1): The README is fixed.",
+      ]);
+      expect((await item(harness))!.owedAck).toBeUndefined();
+    } finally {
+      working.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("acknowledges no allow-listed bot's mention, which stays a request like a person's", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const results: string[] = [];
+    const { harness, dispatch } = await open(acker(prompts, results), w);
+    const rules = parseConfig(
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice, "maintenance[bot]"]\n',
+    );
+    const asked = trigger({ author: "maintenance[bot]", bot: true });
+    const grant: Grant = {
+      source: "github",
+      by: "maintenance[bot]",
+      strength: "explicit",
+      allowedBy: "allow",
+    };
+    try {
+      expect(decide(asked, rules)).toMatchObject({ act: true, allowedBy: "allow" });
+      expect(await dispatch(asked, rules, grant)).toBe("opened");
+      await settle(harness);
+      expect(prompts[0]).toContain("requested by @maintenance[bot]");
+      expect(prompts[0]).not.toContain("work_item_ack");
+      expect(results).toEqual(["refused", "refused"]);
+      expect(w.github.visible(7)).toEqual([
+        "✅ [PR #1](https://github.com/acme/widgets/pull/1): The README is fixed.",
+      ]);
+      // Its admission is unchanged, and it is no automatic feedback.
+      expect(await item(harness)).toMatchObject({ grant, autoRounds: 0 });
     } finally {
       await harness.close(context);
     }
@@ -2368,7 +2552,7 @@ describe("a worker's acknowledgement of a person's message", () => {
       expect(await slackEvent(mention())).toBe("opened");
       await settle(harness, "c1");
       expect(prompts[0]).toContain("call work_item_ack once with one brief sentence");
-      expect(results).toEqual([POSTED, NOTHING]);
+      expect(results).toEqual(["accepted", "refused"]);
       expect(w.slack.posts).toEqual([
         { channel: "C1", threadTs: "100.1", text: ACK, key: "ack:slack-C1-100.1" },
         {
