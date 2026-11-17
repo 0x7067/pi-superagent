@@ -229,6 +229,7 @@ shape Live
   itemHref: string
   itemLink: string
   itemConversation: number
+  itemHold: string
   activityLoaded: bool
   work: Work[]
   scheduled: Sched[]
@@ -388,7 +389,7 @@ component App
   // The conversation's decision pinned in the composer's surface, or, put off, a quiet section of the same size: the one
   // a Needs you row asked for, else the first. Once a put-off line runs out, the next decision not put off is pinned.
   derive pinned = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not gone.includes(`|${d.key}|`)).slice(0, 1)
-  derive chipsOn = live.itemKey != ""
+  derive chipsOn = live.itemKey != "" or live.itemHold != ""
   derive pinKey = match pinned.at(0) { case some(d) => d.key, case none => "" }
   derive isPassed = pinKey != "" and passed.includes(`|${pinKey}|`)
   derive isGone = pinKey != "" and (gone.includes(`|${pinKey}|`) or starting == pinKey)
@@ -816,6 +817,8 @@ component App
                                 text (copiedKey == live.itemKey ? "Copied" : "Copy link") testId="item-copy-label"
                               if live.itemGrant != ""
                                 text live.itemGrant color="text.tertiary" testId="item-grant"
+                              if live.itemHold != ""
+                                text live.itemHold color="text.secondary" testId="item-hold"
                           // A short conversation sits at the foot, above the composer; what leads the content stays at the top.
                           row flex=1 aria-hidden=true
                           if live.error != ""

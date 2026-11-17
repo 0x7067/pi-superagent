@@ -99,12 +99,12 @@ green marks it ready for review and only then tells the person; red sends the fa
 repository with no checks is ready after 90 seconds without one.
 
 A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
-missing>`. It reads the repository's `AGENTS.md` or README for how to run and test, and works it out when they do
-not say. A change with nothing to run is proven by a written check; a change to what a user sees needs a passing
-interface test and one real screenshot of the changed screen, taken after the change. In a Linux sandbox the
-worker has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull
-request exists it attaches screenshots, video and logs to it itself. An unproven change stays a draft and waits
-for a person.
+missing>`. It reads the repository's `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it
+has none, and works it out when they do not say. A change with nothing to run is proven by a written check; a change
+to what a user sees needs a passing interface test and a Before and After pair of real screenshots of the changed
+screen, Before from the base revision and After from the change. In a Linux sandbox the worker has Chromium,
+`agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull request exists it attaches
+screenshots, video and logs to it itself. An unproven change stays a draft and waits for a person.
 
 ### Feedback and merging
 
@@ -178,8 +178,36 @@ opens under "Needs you" and no worker starts.
 A work item's worker pushes its own branch with `git` and uses `gh`, signed in as the agent's account, as in
 dsh-superagent, and fixes a rejected push itself; the harness opens the draft pull request once the branch is on
 GitHub. A worker that cannot go on ends with `BLOCKED: <why>` or `FAILED: <why>`; the agent then posts that one
-message and holds: failing checks and bot reviews are recorded but not delivered until a person writes again.
-Transient model failures are retried by the harness (three times, growing backoff) without a word on GitHub.
+message and holds: failing checks and bot reviews are recorded but not delivered until a person writes again, and
+any person's message lifts that hold. Transient model failures are retried by the harness (three times, growing
+backoff) without a word on GitHub.
+
+### Dropped work
+
+When the work ends with nothing for a person to do (not reproduced, not a defect, a decision already tracked
+elsewhere, no request), the worker ends with `DROPPED: <why>`, as DeepSeek's workers report `dropped`. The item closes
+without a message, to the thread or to the main conversation, and its sandbox is released; the reason stays on the
+item. A request whose verification the dropping message interrupted gets no result either. An open pull request stays
+as an explicitly incomplete draft: it becomes a draft again, and its description says the work stopped, what remains
+(the worker's reason), the checks that ran on its head and the worker's account. A person's later message on its
+threads resumes the item, as for any ended item; bots and checks do not. An item triage started ends this way when its
+own check of the issue fails.
+
+### A person's hold
+
+When a person asks the agent to wait, as for product design or their confirmation, the worker records it with
+`work_item_hold` and the release condition in their words, and its turn posts nothing. The hold is stored on the item
+with the person and where they asked, so it outlasts follow-ups, restarts and the item's end, and every later prompt
+of the worker names it. Questions and new technical clues do not lift it: only the person who set it does, by a
+message the worker reads as lifting it (`work_item_hold` without a condition); the harness refuses anyone else's lift.
+While it stands, bot reviews are recorded but not delivered, a failing check waits silently in the item's queue and
+reaches the worker once the hold lifts, after the person's message, and the agent merges nothing under `merge: auto`:
+the verification waits, and once the last hold lifts it goes on to the merge, even when the lifting turn pushes
+nothing new, unless that turn finds the change unproven: then the pull request goes back to a draft. The merge is
+announced as its own result. In the chat, the main agent passes a request to wait on to the worker, and `work_items`
+shows each hold. The web app's row says who asked to wait ("On hold for ada"), and the work item's detail line adds
+what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
+workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
 
 ## Starting work
 
@@ -292,9 +320,17 @@ machine (`denguinho-vm`) and only then; the deploy itself runs in the CI image. 
 A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version
 for the session list, which names the tag it runs (`version`), and opens the repository's session. When either
 fails, it rolls back to the version that was live before and the job fails, so the agent stays reachable. The
-check uses the repository secret `ADMIN_TOKEN`, the same value as the Worker's. Durable Objects take the new code
-at once (`--durable-objects-code-update-mode immediate`), so open chats reconnect on a deploy. Cloudflare refuses a
-rollback across a Durable Object class change, and a rollback leaves the sandbox image where the deploy put it.
+check uses the repository secret `ADMIN_TOKEN`, the same value as the Worker's. A Durable Object that is working
+keeps its old code until it goes idle, for up to an hour (`code_update_strategy` in `wrangler.jsonc`), so a deploy
+does not cut off a turn, a build or a push; an idle one starts on the new code. A work item whose sandbox is reset
+anyway, past that hour or on a rollback, starts its step over by itself. A rollback takes effect at once
+(`--durable-objects-code-update-mode immediate`). Cloudflare refuses a rollback across a Durable Object class change,
+and a rollback leaves the sandbox image where the deploy put it.
+
+`pnpm deploy:watch [commit]` (default `origin/main`) follows a commit there: it waits for the commit's CI run and
+the deploy that run triggers, printing a line when either changes state, then reads which versions Cloudflare
+serves and exits 0 only when one is tagged with the commit. It needs `gh` and a Wrangler login. `pnpm logs` tails
+the production Worker's log.
 
 Nimbus caches npm packages and its runtimes in three R2 buckets that every instance in the account shares:
 `nimbus-npm-cache`, `nimbus-npm-packument-cache` and `nimbus-runtime-cache-public`. A new account creates them
@@ -343,7 +379,10 @@ Put Cloudflare Access in front of the agent Worker:
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
    webhook secret, and the events Issue comments, Issues, Pull requests, Pull request reviews and Pull request
    review comments; with `merge: auto`, Workflow runs too.
-4. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
+4. Optionally, add `.pi/AGENTS.md` to say how the agent's worker runs, tests and proves a change in this
+   repository. Without it the worker reads the root `AGENTS.md` or the README, which also serve coding agents
+   working from a checkout.
+5. Deploy with `GITHUB_REPO` and `GITHUB_BOT_LOGIN` set and the two GitHub secrets uploaded. Cloudflare Access must
    let `/api/github/webhook` through; the signature is its authentication.
 
 ### The session
@@ -368,8 +407,8 @@ the prompt never waits for it. Until the session has a title of its own, the lis
 which `repo` carries whatever the title says. Search finds messages of the main conversation.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
-failed, so automatic feedback waits for a person) and when its pull request is `prReady` (the worker finished and
-the pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions
+failed, so automatic feedback waits for a person), its `holds` (each person who asked to wait, with what lifts it)
+and when its pull request is `prReady` (the worker finished and the pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions
 waiting to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
 
 ## Slack
@@ -408,7 +447,7 @@ through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, 
 
 | Name                               | Kind   | Purpose                                                                                                        |
 | ---------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
-| `OPENDESIGN_API_KEY`               | secret | Model access through OpenDesign GO, for models named `opendesign/...`.                                         |
+| `OPENCODE_API_KEY`                 | secret | Model access through OpenCode Go, for models named `opencode-go/...`.                                          |
 | `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                            |
 | `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                    |
 | `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                               |

@@ -19,6 +19,8 @@ export interface GitHubPort {
   }): Promise<string>;
   /** Marks a draft pull request ready for review; one that is ready stays as it is. */
   markReady(number: number): Promise<void>;
+  /** Turns an open pull request back into a draft; a draft, or one closed or merged, stays as it is. */
+  markDraft(number: number): Promise<void>;
   /**
    * Merges an open pull request into its base as one commit and returns that commit; one already merged stays as it
    * is. `head` is the commit whose checks were read: GitHub refuses the merge when the branch has moved past it.
@@ -217,6 +219,17 @@ export function githubClient(options: {
         "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }",
         { id: pull.node_id },
         `mark pull request #${number} ready`,
+      );
+    },
+    markDraft: async (number) => {
+      const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
+      const pull = (await found.json()) as { node_id: string; draft?: boolean; state: string };
+      if (pull.draft === true || pull.state !== "open") return;
+      // REST cannot turn a pull request into a draft; GraphQL can.
+      await graphql(
+        "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { clientMutationId } }",
+        { id: pull.node_id },
+        `mark pull request #${number} a draft`,
       );
     },
     merge: async (number, head) => {

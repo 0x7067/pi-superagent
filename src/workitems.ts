@@ -5,6 +5,7 @@ import {
   type Conversation,
   type ConversationId,
   configure,
+  type Cursor,
   defineDoc,
   defineExtension,
   defineTask,
@@ -19,7 +20,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
-import { AUTOMATED_NOTICE, type GitHubPort } from "./github/client.ts";
+import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/client.ts";
 import {
   queuedWords,
   TASK_KIND,
@@ -35,7 +36,12 @@ import { stripMention, type Trigger } from "./github/decide.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import type { Grant } from "./grant.ts";
 import { guardExtension } from "./guard.ts";
-import type { SandboxKind, SandboxPort, SandboxProvider } from "./sandbox/port.ts";
+import {
+  isObjectReset,
+  type SandboxKind,
+  type SandboxPort,
+  type SandboxProvider,
+} from "./sandbox/port.ts";
 import {
   Anchor,
   BACKGROUND,
@@ -284,6 +290,14 @@ export type WorkItem = {
    * person writes again; stored on the item, so a restart keeps it.
    */
   held?: boolean;
+  /**
+   * Holds people set by asking the agent to wait, as for product design or their confirmation: the work does not resume
+   * until the person who set one lifts it. Unlike `held`, another person's message, a question or a new clue lifts
+   * none. While one stands, a bot's review is recorded but not delivered, a failing check waits in `pending` for the
+   * lift, and the agent merges nothing (`paused`). Stored on the item, so it outlasts follow-ups, restarts and the
+   * item's end.
+   */
+  holds?: Hold[];
   /** The worker finished and its pull request is ready for review, not a draft; set with the answer. */
   prReady?: boolean;
   /** A person was told of the pull request; later answers say it was updated. */
@@ -345,6 +359,12 @@ export type WorkItem = {
    */
   interrupted?: Extract<RunState, { phase: "checks" }>;
   /**
+   * The verification a person's hold paused before the agent's own merge under `merge: auto`, its request answered as
+   * ready. Once the last hold lifts, a turn that pushes nothing goes on with it, so the merge needs no new commit; a push
+   * starts a new verification instead.
+   */
+  paused?: Extract<RunState, { phase: "checks" }>;
+  /**
    * Threads that are not the item's own (its issue, its pull requests, the Slack thread of its request) and that it
    * subscribes to all the same: a Slack thread whose mention named its issue, or the thread of a handed-back message
    * the main agent passed to it. Its worker detaches one that is not about the work with `work_item_unrelated`. A
@@ -374,8 +394,40 @@ export type Deciding = {
   job: Job;
   to: QuestionTarget;
   acked?: true;
-  outcome?: "handed back" | "detached";
+  outcome?: "handed back" | "detached" | "held";
 };
+
+/**
+ * A person's request to wait, as DeepSeek's explicit human hold: `by` is the person (their GitHub login, or their name
+ * in the chat), `until` the release condition in their words, `to` where they asked. Only `by` lifts it.
+ */
+export type Hold = { by: string; until: string; to: QuestionTarget };
+
+/** Who wrote a job, as a hold names them: the GitHub login when known, compared without case. */
+const personOf = (job: Job): string => job.login ?? job.author;
+const samePerson = (left: string, right: string): boolean =>
+  left.toLowerCase() === right.toLowerCase();
+
+/**
+ * Whether automatic feedback waits for a person: the worker gave up (`held`), or a person asked to wait (`holds`).
+ * Bots and checks resume neither.
+ */
+const holding = (item: WorkItem): boolean => item.held === true || (item.holds?.length ?? 0) > 0;
+
+/**
+ * The next request a worker takes. While a person's hold stands, automatic feedback (a failing check) waits in the queue,
+ * silently, and reaches the worker once the hold lifts; people's messages go ahead of it. Automatic feedback that queued
+ * before the worker gave up is recorded, not delivered.
+ */
+function nextJob(item: WorkItem): Job | undefined {
+  if ((item.holds?.length ?? 0) > 0) {
+    const index = item.pending.findIndex((pending) => pending.auto !== true);
+    return index === -1 ? undefined : item.pending.splice(index, 1)[0];
+  }
+  let job = item.pending.shift();
+  while (item.held === true && job?.auto === true) job = item.pending.shift();
+  return job;
+}
 
 /**
  * A person's message a worker returned as beyond its work item, as DeepSeek's `orchestrator_trigger_handback`: the main
@@ -611,6 +663,9 @@ export const workItemSummaries = (
       status: item.status,
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.held === true ? { held: true as const } : {}),
+      ...((item.holds?.length ?? 0) > 0
+        ? { holds: item.holds!.map(({ by, until }) => ({ by, until })) }
+        : {}),
       // Only a finished item: a later request starts the worker again, and the pull request waits no more.
       ...(stageOf(item) === "review" ? { prReady: true as const } : {}),
       ...(item.pending.length === 0 ? {} : { waiting: waitingOf(item) }),
@@ -666,9 +721,17 @@ const ACK_RETRY_MS = 5_000;
 const ACK_RETRY_MAX_MS = 60_000;
 /** How long the reply phase waits for an acknowledgement post in flight before it looks again. */
 const ACK_WAIT_MS = 1_000;
+/** Wait before a phase a sandbox reset cut off starts again. */
+const RESET_RERUN_MS = 5_000;
 const REPO_DIR = "repo";
+/** Written in the clone's `.git` once the harness has prepared it: cloned, on its branch, configured. */
+const READY_MARK = "superagent-ready";
 /** The worker's way out when it cannot go on: one line the harness turns into the single message people read. */
 const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you and no other work can go on meanwhile, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
+/** The line that closes a work item quietly when its work ends with nothing for a person to do. */
+const DROPPED = "DROPPED";
+/** How a worker ends work that leaves a person nothing to do, as DeepSeek's workers report `dropped`. */
+const DROPPED_RULE = `When the work ends with nothing for a person to do (not reproduced, not a defect, a decision already tracked elsewhere, no request), commit nothing more and end your answer with \`${DROPPED}: <why>\`: it closes the work item without a message, and a person's later message on its threads resumes it.`;
 const SUMMARY_MAX_CHARS = 3000;
 
 const tail = (text: string, max = SUMMARY_MAX_CHARS): string =>
@@ -735,6 +798,23 @@ const HANDBACK_TOOL = "work_item_handback";
 const HANDBACK_RULE = `Decide every person's message on this work item's threads yourself: do a request within this work item's scope; hand a request beyond it or for other work back with ${HANDBACK_TOOL} and a one-sentence reason, without acknowledging it, then end your turn, and the main agent decides it; never drop a request silently.`;
 /** The worker's tool for detaching a thread that joined its work item and is not about it. */
 const UNRELATED_TOOL = "work_item_unrelated";
+/** The worker's tool for recording a person's request to wait, and for lifting it when that person says so. */
+const HOLD_TOOL = "work_item_hold";
+/** How a worker keeps a person's request to wait, as DeepSeek's workers preserve an explicit human hold. */
+const HOLD_RULE = `A person's explicit request to stop or to wait for confirmation, such as to wait for product design, is a hold: call ${HOLD_TOOL} with its release condition in their words, commit nothing more and end your turn; nothing is posted. Do not resume that work until that person clearly lifts it: the harness preserves the hold, its source and release condition across follow-ups, workers and restarts; questions or new technical clues do not lift it, and automated CI or bot feedback cannot resume it. When that person's message clearly lifts it, call ${HOLD_TOOL} without a condition and go on.`;
+
+/** What a worker hears while people's holds stand: the work waits for each of them. */
+const holdLine = (item: WorkItem): string =>
+  (item.holds ?? []).length === 0
+    ? ""
+    : `This work item is on hold: ${item
+        .holds!.map(
+          (hold) =>
+            `${hold.by} asked ${placeWords(hold.to)} to wait (release condition: ${hold.until})`,
+        )
+        .join(
+          "; ",
+        )}. Do not resume that work until that person clearly lifts it; a pure status question may get a brief answer without resuming it.`;
 
 /** What a worker hears of a message on a thread that joined its item after it started: it may not be about the item. */
 const joinedLine = (item: WorkItem, job: Job): string => {
@@ -797,6 +877,13 @@ export function nothingToDo(answer: string): string | undefined {
   return match === null ? undefined : match[1]!.trim() || "ordinary discussion";
 }
 
+/** Why the worker closed the work item quietly, from its `DROPPED: <why>` last line. */
+export function droppedOf(answer: string): string | undefined {
+  const last = answer.trim().split("\n").at(-1)?.trim() ?? "";
+  const match = /^\W*DROPPED\b\W*(.*)$/i.exec(last);
+  return match === null ? undefined : clipWords(match[1]!.trim()) || "nothing for a person to do";
+}
+
 /** Text on one line, cut to `max` words: what a person reads, never a report. */
 export function clipWords(text: string, max = SENTENCE_MAX_WORDS): string {
   const words = text.split(/\s+/).filter((word) => word !== "");
@@ -834,7 +921,7 @@ export function dispositionsOf(answer: string): Disposition[] {
 
 /** The lines the harness reads at the end of a worker's answer, which are not part of its technical summary. */
 const CLOSING_LINE =
-  /^[\s*_]*(OUTCOME|FIXED|DECLINED|VERIFIED|UNVERIFIED|BLOCKED|FAILED|NOTHING TO DO)\b/;
+  /^[\s*_]*(OUTCOME|FIXED|DECLINED|VERIFIED|UNVERIFIED|BLOCKED|FAILED|NOTHING TO DO|DROPPED)\b/;
 
 /** The worker's technical summary: its answer up to the closing lines, for the pull request's description. */
 export function technicalOf(answer: string): string {
@@ -847,15 +934,44 @@ const SUMMARY_START = "<!-- superagent:summary -->";
 const SUMMARY_END = "<!-- /superagent:summary -->";
 
 /** The pull request's account of the change, between markers, so a later push can replace it. */
-const summarySection = (summary: string): string =>
-  `${SUMMARY_START}\n${technicalOf(summary)}\n${SUMMARY_END}`;
+const summarySection = (summary: string): string => accountSection(technicalOf(summary));
+const accountSection = (account: string): string => `${SUMMARY_START}\n${account}\n${SUMMARY_END}`;
 
 /** A description with its summary section replaced, or added when a description from before the markers lacks one. */
 export function withSummary(body: string, summary: string): string {
+  return withAccount(body, technicalOf(summary));
+}
+
+function withAccount(body: string, account: string): string {
   const start = body.indexOf(SUMMARY_START);
   const end = body.indexOf(SUMMARY_END);
-  if (start === -1 || end < start) return `${body}\n\n${summarySection(summary)}`;
-  return body.slice(0, start) + summarySection(summary) + body.slice(end + SUMMARY_END.length);
+  if (start === -1 || end < start) return `${body}\n\n${accountSection(account)}`;
+  return body.slice(0, start) + accountSection(account) + body.slice(end + SUMMARY_END.length);
+}
+
+/**
+ * The account of work its worker dropped while its pull request was open, as DeepSeek's "explicitly incomplete draft PR
+ * with actual checks and remaining issues": that it is unfinished, what remains (the worker's reason), the checks that
+ * ran on its head, then the worker's own account.
+ */
+export function incompleteAccount(
+  summary: string,
+  remaining: string,
+  head: string,
+  checks: PullRequest["checks"],
+): string {
+  return [
+    `**Incomplete: this work stopped and is not ready for review.** Remaining: ${remaining}`,
+    checks.length === 0
+      ? `No check ran on ${head.slice(0, 7)}.`
+      : [
+          `Checks on ${head.slice(0, 7)}:`,
+          ...checks.map((check) => `- ${check.name}: ${check.result}`),
+        ].join("\n"),
+    technicalOf(summary),
+  ]
+    .filter((part) => part !== "")
+    .join("\n\n");
 }
 
 /** What a container's worker is asked once its pull request exists: attach the proof to it. */
@@ -956,7 +1072,7 @@ export function workerPrompt(item: WorkItem, job: Job): string {
     "- Locating a visual element or changing a few CSS lines proves neither a settled design nor a small visual impact. A visual preference the request leaves open is not permission to redesign.",
     ...(triaged
       ? [
-          "- Nobody asked for this item: triage started it under the team's rule, and that acceptance is not proof. Check for yourself that the issue asks for a change, that its target is specified or follows an established standard, and that no design decision remains. If any of these fails, make no commits and end with `BLOCKED: <which one fails>`, without widening the scope.",
+          `- Nobody asked for this item: triage started it under the team's rule, and that acceptance is not proof. Check for yourself that the issue asks for a change, that its target is specified or follows an established standard, and that no design decision remains. If any of these fails, or the change would stop by impact, make no commits and end with \`${DROPPED}: <which one fails>\`, without widening the scope or asking an unsolicited question.`,
         ]
       : []),
     ...(item.sandbox === "linux"
@@ -964,20 +1080,22 @@ export function workerPrompt(item: WorkItem, job: Job): string {
           "- Your sandbox is a Linux container with root and internet access. Node, Python, Go, pnpm, bun and uv are installed; `mise install` in the repository installs the versions it declares, and `mise use <tool>` or `apt-get update && apt-get install -y <package>` installs anything else. Install the project's dependencies before running its tests.",
         ]
       : []),
-    "- Prove your work. Read AGENTS.md or the README for how to run and test the project; when they do not say, work it out. Run the tests and typecheck, and the application itself when the change shows in it.",
+    "- Prove your work. Read .pi/AGENTS.md for how to run and test the project, or AGENTS.md or the README when it has none; when they do not say, work it out. Run the tests and typecheck, and the application itself when the change shows in it.",
     "- A change with nothing to run, such as documentation, is proven by a written check of what you read. A change to what a user sees is proven by a passing test of the interface and a Before and After pair of real screenshots: the same scenario, viewport and theme, Before from the base revision (the commit your branch started from) and After from your change, each labelled with its revision. After-only evidence is incomplete: when you cannot capture a real Before, say so and give the verdict UNVERIFIED. Size the proof to the change: one build, one pair.",
     ...(item.sandbox === "linux"
       ? [
-          `- Keep evidence outside the repository, in ${EVIDENCE_DIR}: command output in files, and screenshots. When AGENTS.md names a screenshot command, use it; otherwise one call takes one: \`agent-browser batch --bail "open <url>" "wait '<selector>'" "screenshot --full <file>.png" "close"\`, with \`click\` and \`wait --text\` steps before the screenshot as needed, and \`record start <file>.mp4\` and \`record stop\` around them for a video. Take the Before from a checkout of the base revision beside the repository (\`git worktree add ../base <base commit>\`, then install and run it there). You attach it to the pull request in a later turn.`,
+          `- Keep evidence outside the repository, in ${EVIDENCE_DIR}: command output in files, and screenshots. When those instructions name a screenshot command, use it; otherwise one call takes one: \`agent-browser batch --bail "open <url>" "wait '<selector>'" "screenshot --full <file>.png" "close"\`, with \`click\` and \`wait --text\` steps before the screenshot as needed, and \`record start <file>.mp4\` and \`record stop\` around them for a video. Take the Before from a checkout of the base revision beside the repository (\`git worktree add ../base <base commit>\`, then install and run it there). You attach it to the pull request in a later turn.`,
         ]
       : []),
     "- Commit your work with clear messages (git add + git commit), then push the branch yourself: `git push origin <branch>`. You work as the agent's GitHub account, so git and gh are signed in. Never force-push. If a push is rejected or anything else fails, work out why and fix it (fetch, rebase or merge what is on origin, resolve conflicts keeping both changes' intent, push again) and keep going until it works. The harness opens the pull request as a draft once your branch is pushed.",
     "- Never touch credentials, never use sudo.",
     `- ${ASK_RULE}`,
+    `- ${HOLD_RULE}`,
     "- End with a 2-5 line summary of what you changed and how you verified it. That summary is posted to the PR, which the harness opens after you finish: leave the PR out of it.",
     "- Then one line `OUTCOME: <one sentence>`: what the person who asked can now see, use or decide, in plain words and in the language of the request. Leave out file paths, library names, technology choices, commit hashes, test counts and commands, and how you got there. People read only this sentence and the pull request link; the summary stays on the pull request.",
     `- The last line of your answer is your verdict: \`${VERIFIED}\` when the evidence proves the change, or \`${UNVERIFIED}: <what is missing>\` when it does not. Never claim more than you ran.`,
     `- ${GIVE_UP_RULE}`,
+    `- ${DROPPED_RULE}`,
   ].join("\n");
 }
 
@@ -1210,7 +1328,8 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     "",
     ...(joinedLine(item, job) === "" ? [] : [joinedLine(item, job)]),
     ...(messagesLine(item, job) === "" ? [] : [messagesLine(item, job)]),
-    `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${NOTHING_RULE} ${HANDBACK_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE}`,
+    ...(holdLine(item) === "" ? [] : [holdLine(item)]),
+    `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${NOTHING_RULE} ${HANDBACK_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} ${HOLD_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${CLOSING_RULE} ${GIVE_UP_RULE} ${DROPPED_RULE}`,
   ].join("\n");
 
 /** The most messages an item keeps as context for its worker's next prompt; the newest stay. */
@@ -1285,12 +1404,21 @@ type RunState =
       asked?: true;
       /** The worker found nothing to do for the message: nothing is posted, and the item goes back to where it stood. */
       quiet?: true;
+      /** With `quiet`: the worker found the work leaves a person nothing to do, so the item ends without a message. */
+      dropped?: true;
       /** What the run goes on with after this answer: the message whose turn found this request's verification interrupted. */
       then?: RunState;
       /** The only question a ready answer settles, when set: the one its own request opened (`null` for none). */
       settles?: string | null;
+      /**
+       * A second answer to a request that was answered already, such as its merge after a hold let it wait as ready:
+       * posted and reported under the request's key with this added, so it is given once and never taken for the first.
+       */
+      occasion?: string;
     }
   | { phase: "report"; commentId?: number; key?: string; report: string }
+  /** Work the worker dropped while its pull request was open: the pull request becomes an incomplete draft first. */
+  | { phase: "incomplete"; job: Job; summary: string; reason: string }
   /** An item that went back to ended releases the sandbox its resume made. */
   | { phase: "release"; sandboxId: string; sandbox?: SandboxKind; name: string };
 
@@ -1298,6 +1426,9 @@ type RunState =
 export type RunInput = { issue?: number; id?: string };
 /** The key of the work item a run task works on. */
 export const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
+
+/** Statuses of a task that has not ended. */
+const LIVE_TASK_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
 
 type WorkItemState = { maxConcurrent: number; items: Record<string, WorkItem> };
 
@@ -1312,6 +1443,8 @@ export type WorkItemExtension = {
   readonly worker: WorkerAgent;
   /** Starts queued work items while slots are free. */
   promote(tx: Tx, state: WorkItemState): Promise<void>;
+  /** Gives each running work item whose run ended without finishing it a new run. */
+  restartStalledRuns(tx: Tx): Promise<void>;
   /** Has a new issue assessed, once; `false` when it already was. */
   triage(tx: Tx, issue: NewIssue, start?: Placement): Promise<boolean>;
   /** Has a Slack message assessed, once; `false` when it already was. */
@@ -1932,6 +2065,79 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   };
 
   /**
+   * DeepSeek's explicit human hold, which its orchestrator forwards as a routing fact and its workers preserve: the
+   * worker records a person's request to wait, with its release condition, and only that person's message lifts it. A
+   * turn that sets one posts nothing, and the item goes back to where it stood. A bot's or a check's turn sets and lifts
+   * none.
+   */
+  const holdTool: ToolRegistration = {
+    name: HOLD_TOOL,
+    description:
+      "Record that the person whose message you are on asked to wait, as for product design or their confirmation, " +
+      "with the release condition in their words; then commit nothing more and end your turn, and nothing is posted. " +
+      "Without a condition, lift the hold that person set, once their message clearly lifts it. Only the person who " +
+      "set a hold lifts it.",
+    parameters: obj({
+      until: opt(
+        str({
+          description:
+            "The release condition, in the person's words, such as: the product design is settled. Leave it out to lift the hold.",
+        }),
+      ),
+    }),
+    // Recording the same hold again, or lifting a lifted one, changes nothing.
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const until = clipWords((args as { until?: string }).until ?? "");
+      const outcome = await api.commit(async (tx) => {
+        const own = ownItem(await tx.doc(WorkItems), api.conversationId);
+        const deciding = own?.item.deciding;
+        if (own === undefined || deciding === undefined) return { kind: "no person" } as const;
+        const { item } = own;
+        const person = personOf(deciding.job);
+        const holds = item.holds ?? [];
+        const others = holds.filter((hold) => !samePerson(hold.by, person));
+        if (until !== "") {
+          item.holds = [...others, { by: person, until, to: { ...deciding.to } }];
+          deciding.outcome ??= "held";
+          // Nothing is posted for a hold: no acknowledgement is owed for it any more.
+          if (item.owedAck?.key === jobKey(deciding.job) && item.owedAck.text === undefined) {
+            delete item.owedAck;
+          }
+          return { kind: "held", person } as const;
+        }
+        if (others.length === holds.length) {
+          return { kind: "not theirs", person, by: holds.map((hold) => hold.by) } as const;
+        }
+        if (others.length === 0) delete item.holds;
+        else item.holds = others;
+        if (deciding.outcome === "held") delete deciding.outcome;
+        return { kind: "lifted", by: others.map((hold) => hold.by) } as const;
+      }, context);
+      switch (outcome.kind) {
+        case "no person":
+          return text("Nothing to hold: your turn is not on a person's message.");
+        case "held":
+          return text(
+            `Recorded: the work waits until ${outcome.person} lifts the hold. Commit nothing more and end your turn; nothing is posted.`,
+          );
+        case "not theirs":
+          return text(
+            outcome.by.length === 0
+              ? "This work item is not on hold."
+              : `Not lifted: only ${outcome.by.join(" or ")}, who asked to wait, lifts that hold, and ${outcome.person} set none. Do not resume that work.`,
+          );
+        case "lifted":
+          return text(
+            outcome.by.length === 0
+              ? "Lifted: the work goes on."
+              : `Lifted your hold; ${outcome.by.join(" and ")} still asked to wait. Do not resume that work until they lift theirs.`,
+          );
+      }
+    },
+  };
+
+  /**
    * Works through an issue's pending requests, one at a time: prepare the sandbox, run the worker, push
    * and open or update the pull request, reply. Every phase ends in a checkpoint and every outside effect is looked up
    * before it is made, so a rerun after a restart converges on one comment, one branch and one pull request.
@@ -1945,10 +2151,13 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const item = state.items[keyOf(task.input)];
-          let job = item?.status === "running" ? item.pending.shift() : undefined;
-          // Automatic feedback that queued before the item gave up is recorded, not delivered.
-          while (item?.held === true && job?.auto === true) job = item.pending.shift();
+          const job = item?.status === "running" ? nextJob(item) : undefined;
           if (item === undefined || job === undefined) {
+            // Only automatic feedback waits, for a person who asked to wait: the item waits for them, silently.
+            if (item?.status === "running" && item.pending.length > 0) {
+              item.status = "needs-human";
+              delete item.resting;
+            }
             await promote(tx, state);
             return done;
           }
@@ -2011,8 +2220,12 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             const cwd = `${box.root}/${REPO_DIR}`;
             // A branch left by earlier work (a resumed item) is continued, so a push stays a fast-forward.
             const continued = await need().github.branchExists(branch);
-            // A rerun finds the clone and the branch it already made.
-            if ((await box.stat(`${cwd}/.git`)) === null) {
+            // The clone is ready once all of this preparation has run, and the mark it writes last says so. A rerun finds
+            // it ready. Short of the mark, as a reset can leave a clone or a checkout half done, with its index lock,
+            // the directory goes and the preparation starts over: no work has been done in it yet.
+            const ready = `${cwd}/.git/${READY_MARK}`;
+            if ((await box.stat(ready)) === null) {
+              await must(box, `rm -rf ${REPO_DIR}`);
               if (box.git === undefined) {
                 await must(box, `git clone https://github.com/${item.repo}.git ${REPO_DIR}`, {
                   credentials: true,
@@ -2025,26 +2238,38 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   dir: cwd,
                 });
               }
-            }
-            const current = (await must(box, "git rev-parse --abbrev-ref HEAD", { cwd })).trim();
-            if (current !== branch && continued) {
-              await must(box, `git fetch origin ${branch}`, { cwd, credentials: true });
-              await must(box, `git checkout -B ${branch} FETCH_HEAD`, { cwd });
-            } else if (current !== branch) {
-              if (current !== item.baseBranch) {
-                await must(box, `git fetch origin ${item.baseBranch}`, { cwd, credentials: true });
-                await must(box, `git checkout ${item.baseBranch}`, { cwd });
+              const current = (await must(box, "git rev-parse --abbrev-ref HEAD", { cwd })).trim();
+              if (current !== branch && continued) {
+                await must(box, `git fetch origin ${branch}`, { cwd, credentials: true });
+                await must(box, `git checkout -B ${branch} FETCH_HEAD`, { cwd });
+              } else if (current !== branch) {
+                if (current !== item.baseBranch) {
+                  await must(box, `git fetch origin ${item.baseBranch}`, {
+                    cwd,
+                    credentials: true,
+                  });
+                  await must(box, `git checkout ${item.baseBranch}`, { cwd });
+                }
+                await must(box, `git checkout -b ${branch}`, { cwd });
               }
-              await must(box, `git checkout -b ${branch}`, { cwd });
+              await must(box, `git config user.name "${need().git.username}"`, { cwd });
+              await must(
+                box,
+                `git config user.email "${need().git.username}@users.noreply.github.com"`,
+                { cwd },
+              );
+              await box.write(ready, "");
             }
-            await must(box, `git config user.name "${need().git.username}"`, { cwd });
-            await must(
-              box,
-              `git config user.email "${need().git.username}@users.noreply.github.com"`,
-              { cwd },
-            );
             baseSha ??= (await must(box, "git rev-parse HEAD", { cwd })).trim();
           } catch (error) {
+            // A deploy reset the sandbox under the call: the phase starts again, as after the session's own restart.
+            if (isObjectReset(error)) {
+              return runtime.sleepUntil(
+                runtime.now() + RESET_RERUN_MS,
+                task.state.checkpoint,
+                context,
+              );
+            }
             await runtime.commit(
               () => failed(job, "I could not set up the repository in my sandbox", error),
               context,
@@ -2144,23 +2369,41 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           const summary = tail(textOf(answer?.model?.[0] as AssistantMessage | undefined).trim());
           // Ordinary discussion, left unanswered: the turn changes nothing on the item. Nothing is posted or pushed, and
           // the item goes back to where it stood. Only a person's later message can be that, never the opening request.
-          // So is a message the worker handed back, which the main agent decides, or one on a thread it detached.
+          // So is a message the worker handed back, which the main agent decides, one on a thread it detached, and a
+          // person's request to wait. An opening request that asked to wait leaves the item waiting for that person.
           if (
             job.auto !== true &&
             (letGo !== undefined || (!first && nothingToDo(summary) !== undefined))
           ) {
             return {
               status: "running",
-              checkpoint: { phase: "reply", job, status: "done", message: "", quiet: true },
+              checkpoint: {
+                phase: "reply",
+                job,
+                status: letGo === "held" && first ? "needs-human" : "done",
+                message: "",
+                quiet: true,
+              },
             };
           }
           // A person asked for something: the automatic rounds start over, and a hold the worker set is lifted, so the
           // automatic feedback of this request's own checks reaches the worker.
+          // Automatic feedback a person's hold kept waiting is still to come, and counts as its rounds.
           if (current !== undefined && job.auto !== true) {
-            current.autoRounds = 0;
+            current.autoRounds = current.pending.filter((pending) => pending.auto === true).length;
             delete current.held;
           }
           const next = nextAfterTurn(current, summary);
+          // Dropped work closes without a message: the verification this message interrupted ends unanswered, and the
+          // incomplete draft is its only trace.
+          if (
+            current !== undefined &&
+            (next.phase === "incomplete" || (next.phase === "reply" && next.dropped === true))
+          ) {
+            delete current.interrupted;
+            delete current.paused;
+            return { status: "running", checkpoint: next };
+          }
           // A request whose verification this message interrupted is answered first, as it was before the turn ran.
           const interrupted = current?.interrupted;
           if (current === undefined || interrupted === undefined) {
@@ -2187,6 +2430,28 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
         /** Where the run goes once the worker's turn asked for something: give up, wait for its answer, or publish. */
         function nextAfterTurn(current: WorkItem | undefined, summary: string): RunState {
+          // Nothing for a person to do: the item ends without a message, as DeepSeek's `dropped` report closes a ticket.
+          // An open pull request stays as an explicitly incomplete draft.
+          const dropped = droppedOf(summary);
+          if (
+            dropped !== undefined &&
+            current !== undefined &&
+            current.newBranch === undefined &&
+            pullNumberOf(current) !== undefined
+          ) {
+            return { phase: "incomplete", job, summary, reason: dropped };
+          }
+          if (dropped !== undefined) {
+            return {
+              phase: "reply",
+              job,
+              status: "closed",
+              message: "",
+              summary: dropped,
+              quiet: true,
+              dropped: true,
+            };
+          }
           const gaveUp = giveUpOf(summary);
           if (gaveUp !== undefined) {
             return {
@@ -2260,6 +2525,36 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }, context);
             return;
           }
+          // No new commit after the last hold lifted: the verification the hold paused goes on, up to the merge.
+          const paused = item.paused;
+          if (
+            head === (pushedSha ?? baseSha) &&
+            fresh === undefined &&
+            paused !== undefined &&
+            (item.holds?.length ?? 0) === 0
+          ) {
+            // The lifting turn's verdict on the same commit replaces the paused one: an unproven change is not merged.
+            const { unverified: _paused, ...verification } = paused;
+            const missing = unverified(summary);
+            await runtime.commit(async (tx) => {
+              const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+              if (current !== undefined) {
+                delete current.paused;
+                recordProof(current, head, missing);
+              }
+              return {
+                status: "running",
+                checkpoint: {
+                  ...verification,
+                  job,
+                  summary,
+                  since: runtime.now(),
+                  ...(missing === undefined ? {} : { unverified: missing }),
+                },
+              };
+            }, context);
+            return;
+          }
           // No new commit: the worker has a question, or nothing to change.
           if (head === (pushedSha ?? baseSha)) {
             await runtime.commit(
@@ -2320,6 +2615,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 "_Opened by pi-superagent._",
             }));
         } catch (error) {
+          // A deploy reset the sandbox under the call: pushing and finding the pull request are safe to repeat.
+          if (isObjectReset(error)) {
+            return runtime.sleepUntil(
+              runtime.now() + RESET_RERUN_MS,
+              task.state.checkpoint,
+              context,
+            );
+          }
           await runtime.commit(
             () => failed(job, "I could not push the branch or open its pull request", error),
             context,
@@ -2345,6 +2648,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               delete current.mergedSha;
             }
             current.pushedSha = head;
+            // A new commit has a verification of its own.
+            delete current.paused;
             // Read before the new address replaces it: an item stored before `pulls` has its pull request only there.
             current.pulls = pullsOf(current);
             current.prUrl = prUrl;
@@ -2435,10 +2740,19 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const missing = waiting.unverified;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
-        const answer = (status: WorkStatus, message: string, prReady?: true) =>
-          runtime.commit(
-            () => ({
-              status: "running",
+        const answer = (
+          status: WorkStatus,
+          message: string,
+          prReady?: true,
+          note?: (current: WorkItem) => void,
+        ) =>
+          runtime.commit(async (tx) => {
+            if (note !== undefined) {
+              const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+              if (current !== undefined) note(current);
+            }
+            return {
+              status: "running" as const,
               checkpoint: {
                 phase: "reply",
                 job,
@@ -2448,11 +2762,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 ...(prReady === undefined ? {} : { prReady }),
                 ...(waiting.question === undefined ? {} : { settles: waiting.question }),
               },
-            }),
-            context,
-          );
-        const ready = (prReady?: true) =>
-          answer("done", delivered(item, summary, updated ? "Updated" : undefined), prReady);
+            };
+          }, context);
+        const ready = (prReady?: true, note?: (current: WorkItem) => void) =>
+          answer("done", delivered(item, summary, updated ? "Updated" : undefined), prReady, note);
         const number = pullNumberOf(item);
         if (number === undefined) return ready();
         // A person's message comes before the checks. The verification waits with its request: it goes on where it
@@ -2484,6 +2797,8 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                   status: "done",
                   message: delivered(item, summary, "Merged"),
                   summary,
+                  // Its own answer, whatever the request was answered with before, as when a hold kept it ready.
+                  occasion: `merged-${mergedSha.slice(0, 12)}`,
                   ...(waiting.question === undefined ? {} : { settles: waiting.question }),
                 },
               };
@@ -2510,8 +2825,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
                 `⏳ The checks did not finish in ${CHECKS_MAX_MS / 60_000} minutes, so ${prLink(item)} stays a draft.`,
               );
             }
-            // Opening a pull request is not readiness: without proof it stays a draft and a person decides.
+            // Opening a pull request is not readiness: without proof it stays a draft and a person decides. One a hold let
+            // wait as ready goes back to a draft when the turn that lifted the hold finds its proof missing.
             if (missing !== undefined) {
+              if (pull.state === "open") await github.markDraft(number);
               return runtime.commit(
                 () => ({
                   status: "running",
@@ -2548,6 +2865,14 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }
             if (pull.state === "draft") await github.markReady(number);
             if (item.merge !== "auto") return ready(true);
+            // A person who asked to wait decides when the work goes on: the agent merges nothing meanwhile. The
+            // verification waits for the hold to lift, and goes on then even when nothing new is pushed.
+            if ((item.holds?.length ?? 0) > 0) {
+              return ready(true, (current) => {
+                const { merging: _merging, question: _question, ...paused } = waiting;
+                current.paused = paused;
+              });
+            }
             // The rule is green checks and the worker's verdict: a pull request no check ran on has only the verdict.
             if (pull.checks.length === 0) {
               return answer(
@@ -2631,6 +2956,9 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
       reply: async (task, runtime, context) => {
         const reply = task.state.checkpoint as Extract<RunState, { phase: "reply" }>;
+        /** What this answer is posted and reported under: its request's key, and its occasion when it has one. */
+        const answerKey = (key: string): string =>
+          reply.occasion === undefined ? key : `${key}:${reply.occasion}`;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         // The answer goes where the request was made: a request from the chat gets none on GitHub, and a
         // review's fix needs none, because the push is the answer.
@@ -2699,7 +3027,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             ? `${key}@${itemKey(item)}`
             : key;
         if (slackThread !== undefined) {
-          const key = own(reply.job.replyKey ?? jobKey(reply.job));
+          const key = own(answerKey(reply.job.replyKey ?? jobKey(reply.job)));
           const slack = deps?.slack;
           if (
             slack !== undefined &&
@@ -2765,7 +3093,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
           try {
             await postNotice(
               "result",
-              own(String(commentId)),
+              own(answerKey(String(commentId))),
               to,
               reply.message,
               item,
@@ -2790,7 +3118,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               status: "running",
               checkpoint: {
                 phase: "report",
-                key: jobKey(reply.job),
+                key: answerKey(jobKey(reply.job)),
                 report: withOutcome(
                   `[work item ${itemName(current)} "${current.title}"] is merged: ${current.prUrl ?? "no pull request"}`,
                   current,
@@ -2798,8 +3126,20 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               },
             };
           }
-          // Nothing to do for the message: the item goes back to where it stood, an ended one to ended.
+          // Nothing to do for the message: the item goes back to where it stood, an ended one to ended. Work that left a
+          // person nothing to do ends the item; a person's later message on its threads resumes it.
           if (reply.quiet === true) {
+            if (reply.dropped === true) {
+              current.resting = { status: "closed" };
+              if (reply.summary !== undefined) current.summary = reply.summary;
+              delete current.error;
+              delete current.held;
+              delete current.prReady;
+              delete current.question;
+              delete current.interrupted;
+              // Bots and checks wake no ended item.
+              current.pending = current.pending.filter((pending) => pending.auto !== true);
+            }
             if (current.pending.length > 0) {
               return { status: "running", checkpoint: { phase: "take" } };
             }
@@ -2809,7 +3149,13 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               delete current.interrupted;
               return { status: "running", checkpoint: interrupted };
             }
-            const resting = current.resting ?? { status: "done" };
+            // So does one a person's hold paused, once the last hold lifted.
+            const paused = current.paused;
+            if (paused !== undefined && (current.holds?.length ?? 0) === 0) {
+              delete current.paused;
+              return { status: "running", checkpoint: { ...paused, since: runtime.now() } };
+            }
+            const resting = current.resting ?? { status: reply.status };
             delete current.resting;
             current.status = resting.status;
             if (resting.held === true) current.held = true;
@@ -2867,11 +3213,51 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             status: "running",
             checkpoint: {
               phase: "report",
-              key: jobKey(reply.job),
+              key: answerKey(jobKey(reply.job)),
               report: outcomeReport(current),
             },
           };
         }, context);
+      },
+
+      incomplete: async (task, runtime, context) => {
+        const { job, summary, reason } = task.state.checkpoint as Extract<
+          RunState,
+          { phase: "incomplete" }
+        >;
+        const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
+        const number = item === undefined ? undefined : pullNumberOf(item);
+        // Marking a draft a draft, and writing the same description again, change nothing: a rerun converges.
+        if (number !== undefined) {
+          try {
+            const { github } = need();
+            const pull = await github.pullRequest(number);
+            if (pull !== null && (pull.state === "open" || pull.state === "draft")) {
+              if (pull.state === "open") await github.markDraft(number);
+              await github.editPullRequestBody(number, (body) =>
+                withAccount(body, incompleteAccount(summary, reason, pull.head, pull.checks)),
+              );
+            }
+          } catch (error) {
+            // The item still ends; the pull request misses its incomplete account.
+            runtime.report(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
+        await runtime.commit(
+          () => ({
+            status: "running",
+            checkpoint: {
+              phase: "reply",
+              job,
+              status: "closed",
+              message: "",
+              summary: reason,
+              quiet: true,
+              dropped: true,
+            },
+          }),
+          context,
+        );
       },
 
       release: async (task, runtime, context) => {
@@ -3084,14 +3470,46 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   const extension = defineExtension({
     name: "work-items",
     tasks: [WorkItemRun, Triage, AckDelivery, QuestionDelivery, HandbackExpiry],
-    tools: [ackTool, askTool, handbackTool, unrelatedTool],
+    tools: [ackTool, askTool, handbackTool, unrelatedTool, holdTool],
   });
   const worker: WorkerAgent = {
     extensions: [codingExtension, guardExtension, extension],
-    tools: [...codingTools, ackTool, askTool, handbackTool, unrelatedTool],
+    tools: [...codingTools, ackTool, askTool, handbackTool, unrelatedTool, holdTool],
   };
 
-  return { extension, worker, promote, triage, triageSlack };
+  /**
+   * A running item's run can end without moving the item on: the harness faults a task it cut off too often without
+   * progress, as a worker's long turn is by every restart of the session, and an aborted run leaves the item as it was.
+   * Such an item stays running with nothing to run it. Its interrupted request is lost; a queued one starts a new run,
+   * and without one the item goes back to where it rested, or waits for a person, with the worker's last words.
+   */
+  async function restartStalledRuns(tx: Tx): Promise<void> {
+    const state = await tx.doc(WorkItems);
+    const running = Object.values(state.items).filter((item) => item.status === "running");
+    if (running.length === 0) return;
+    const live = new Set<string>();
+    for (const status of LIVE_TASK_STATUSES) {
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
+        for (const task of page.items) live.add(keyOf(task.input as RunInput));
+        cursor = page.next;
+      } while (cursor !== undefined);
+    }
+    for (const item of running) {
+      if (live.has(itemKey(item))) continue;
+      if (item.pending.length > 0) {
+        item.status = "queued";
+        continue;
+      }
+      item.status = item.resting?.status ?? "needs-human";
+      if (item.resting?.held === true) item.held = true;
+      delete item.resting;
+    }
+    await promote(tx, state);
+  }
+
+  return { extension, worker, promote, restartStalledRuns, triage, triageSlack };
 }
 
 export type DispatchResult = "opened" | "continued" | "resumed" | "duplicate" | "dry-run";
@@ -3510,7 +3928,8 @@ export async function dispatchFeedback(
       else {
         item.handledIds = [...(item.handledIds ?? []), feedback.id];
         // A worker that gave up takes no automatic input: the feedback is recorded, and a person's words end the hold.
-        if (feedback.bot && item.held === true) taken = "held";
+        // Neither does an item a person asked to wait: only that person lifts it.
+        if (feedback.bot && holding(item)) taken = "held";
         else if (feedback.bot && (item.autoRounds ?? 0) >= MAX_AUTO_ROUNDS) taken = "round limit";
         else {
           if (feedback.bot) item.autoRounds = (item.autoRounds ?? 0) + 1;
@@ -3874,6 +4293,7 @@ async function markClosed(
   delete current.owedAck;
   delete current.question;
   delete current.interrupted;
+  delete current.paused;
   delete current.deciding;
   return { ...current };
 }
@@ -3907,6 +4327,7 @@ const describeItem = (item: WorkItem): string =>
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [queuedWords(item.pending.length)]),
     ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
+    ...(item.holds ?? []).map((hold) => `on hold for ${hold.by} until ${hold.until}`),
   ].join(" · ");
 
 const ITEM_ID = str({
@@ -4533,7 +4954,11 @@ export function createRepositoryExtension(options: {
           "proposal is started with work_item_start's proposal argument, the reference work_items shows.\n" +
           "- When a person asks for work, start it with work_item_start and confirm once, in one sentence that " +
           "names what will be made. When they answer a worker's question or want running work changed, pass " +
-          "their words on with work_item_message. When they want work stopped, use work_item_drop. Act only on " +
+          "their words on with work_item_message. When they want work stopped, use work_item_drop. When they ask " +
+          "to wait, as for product design or their confirmation, pass their words on with work_item_message: its " +
+          "worker records the hold. Preserve explicit human stops and requests to wait for confirmation: pass " +
+          "discussion on, but do not authorize that work until the person lifts the hold; work_items shows each " +
+          "hold. Act only on " +
           "what a person in this chat asked or a worker handed back; never start or stop work on your own.\n" +
           "- Work that needs the repository's files or history is a work item, or a look of your own with " +
           "repository_file and work_item_changes. A subagent has no access to the repository, so never give it " +
