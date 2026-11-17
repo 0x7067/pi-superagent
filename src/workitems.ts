@@ -344,7 +344,6 @@ export type WorkItem = {
 };
 
 export type WorkItemsState = {
-  maxConcurrent: number;
   items: Record<string, WorkItem>;
   /** Numbers the chat's work items and requests. */
   chatSequence?: number;
@@ -414,13 +413,16 @@ export const WorkItems = defineDoc<WorkItemsState>({
   kind: WORK_ITEMS_KIND,
   version: 2,
   scope: "session",
-  initial: () => ({ maxConcurrent: 1, items: {} }),
-  // Version 2 says where a proposal came from in one field.
+  initial: () => ({ items: {} }),
+  // Version 2 says where a proposal came from in one field. How many items run is not kept here at all: the file
+  // decides, read at each promotion, so a document an earlier version stored with the limit loses it on migration.
   migrate: (value, fromVersion): WorkItemsState => {
     // The stored value is untyped JSON; version 1 differs from WorkItemsState only in its proposals.
     const stored = value as unknown as Omit<WorkItemsState, "proposals"> & {
       proposals?: Record<string, StoredProposalV1>;
+      maxConcurrent?: number;
     };
+    delete stored.maxConcurrent;
     if (fromVersion >= 2 || stored.proposals === undefined) return stored as WorkItemsState;
     const proposals = Object.fromEntries(
       Object.entries(stored.proposals).map(([key, proposal]) => [key, proposalFromV1(proposal)]),
@@ -1102,7 +1104,7 @@ export type RunInput = { issue?: number; id?: string };
 /** The key of the work item a run task works on. */
 export const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
 
-type WorkItemState = { maxConcurrent: number; items: Record<string, WorkItem> };
+type WorkItemState = { items: Record<string, WorkItem> };
 
 /** What a worker conversation runs with: the coding tools, the guard, and its acknowledgement tool. */
 export type WorkerAgent = {
@@ -1120,8 +1122,8 @@ export type WorkItemExtension = {
   readonly extension: Extension;
   readonly worker: WorkerAgent;
   /**
-   * Starts queued work items while slots are free. `config`, the file read now, decides how many run at once; without
-   * it the limit the state last recorded holds.
+   * Starts queued work items while slots are free. `config` is the file read at this decision: without one, or with one
+   * that only records work, nothing starts.
    */
   promote(tx: Tx, state: WorkItemState, config?: Promotion): Promise<void>;
   /**
@@ -2665,18 +2667,16 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
   }
 
   /**
-   * Starts queued items while slots are free. A raised `maxConcurrent` in the file read now starts the waiting items at
-   * once, and a lowered one only means fewer new ones start: an item already running is never stopped by it.
+   * Starts queued items while slots are free, judged by the file read now: a raised `maxConcurrent` starts the waiting
+   * items at once, and a lowered one only means fewer new ones start, since an item already running is never stopped.
+   * A file that cannot be read, or that only records work, starts nothing: no stored copy decides in its place.
    */
   async function promote(tx: Tx, state: WorkItemState, config?: Promotion): Promise<void> {
-    // A file that only records work starts nothing, whichever promotion runs.
-    if (config?.dryRun === true) return;
-    // The limit in force is the file's, kept in the state for a file that cannot be read later.
-    if (config !== undefined) state.maxConcurrent = config.maxConcurrent;
+    if (config === undefined || config.dryRun) return;
     const items = Object.values(state.items);
     let running = items.filter((item) => item.status === "running").length;
     for (const item of items) {
-      if (running >= state.maxConcurrent) return;
+      if (running >= config.maxConcurrent) return;
       if (item.status !== "queued" || item.pending.length === 0) continue;
       item.status = "running";
       running++;
@@ -2703,18 +2703,18 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
 
 export type DispatchResult = "opened" | "continued" | "resumed" | "duplicate" | "dry-run";
 
-/** Where and how a new work item runs: the part of `.pi/superagent.yml` an item keeps. */
-export type Placement = Pick<
-  SuperagentConfig,
-  "repo" | "baseBranch" | "sandbox" | "maxConcurrent" | "merge"
->;
+/**
+ * Where and how a new work item runs: the part of `.pi/superagent.yml` an item keeps as its own, written once as it
+ * opens. Its repository, base branch, sandbox kind and merge rule are then facts of that item, so an edit to the file
+ * changes the items that open next and never the work already running; everything else is read at each decision.
+ */
+export type Placement = Pick<SuperagentConfig, "repo" | "baseBranch" | "sandbox" | "merge">;
 
-/** The placement alone, as a task keeps it: the rest of the file is read again on every delivery. */
+/** The placement alone, as a task keeps it: the rest of the file is read again at every decision. */
 export const placementOf = (config: SuperagentConfig): Placement => ({
   repo: config.repo,
   baseBranch: config.baseBranch,
   sandbox: config.sandbox,
-  maxConcurrent: config.maxConcurrent,
   merge: config.merge,
 });
 
@@ -2749,7 +2749,6 @@ async function openItem(
   placement: Placement,
   spec: { key: string; issue?: number; title: string; branch: string; grant?: Grant },
 ): Promise<{ item: WorkItem; opened: boolean; resumed?: true }> {
-  state.maxConcurrent = placement.maxConcurrent;
   // Work on the issue has been asked for: it is no longer only proposed.
   if (state.proposals?.[spec.key] !== undefined) delete state.proposals[spec.key];
   const existing = state.items[spec.key];
@@ -3455,7 +3454,10 @@ type CallContext = Parameters<ToolRegistration["execute"]>[2];
 const describeItem = (item: WorkItem): string =>
   [
     `${itemName(item)} "${item.title}": ${STAGE_WORDS[stageOf(item)]}`,
-    `branch ${item.branch}`,
+    // What the item was opened with: an edit to the file changes the items that open next, not this one.
+    `branch ${item.branch} from ${item.baseBranch}`,
+    `sandbox ${item.sandbox}`,
+    `merge ${item.merge ?? "person"}`,
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [`${item.pending.length} request(s) waiting`]),
     ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
