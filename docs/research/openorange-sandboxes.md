@@ -61,15 +61,13 @@ Hosting is limited to Railway, Render or a Hetzner Cloud VPS. gVisor-level isola
   `destroy`, plus an optional `git` with `clone` and `push`. With no `git`, the harness clones and pushes through
   commands that get the credentials in their environment. `SandboxProvider = (id, kind) => SandboxPort`, and
   `src/session.ts:239-250` picks `linux` or `nimbus` per call. Any backend reachable over HTTP from Node can implement
-  this interface.
-- **nimbus** (`src/sandbox/nimbus.ts`, `nimbus/`): `@nimbus-sh/sdk` `Nimbus.connect({endpoint, token, fetch?})`. Today
-  `fetch` is the `NIMBUS` service binding (`src/session.ts:242`), with the endpoint `https://nimbus.internal`. The
-  Nimbus Worker (`nimbus/wrangler.jsonc`) declares:
-  - two SQLite Durable Object classes
-  - a `worker_loaders` binding
-  - three R2 buckets
-  - `limits.cpu_ms: 300000`
-  - `enable_request_signal`
+  this interface. The current providers also implement `runs.start(key, command, options)` and `runs.result(key)`:
+  replacements must preserve keyed commands and recover results after session restarts rather than silently falling
+  back to attached execution. Include that persistence and recovery work in provider estimates.
+- **nimbus** (`src/sandbox/nimbus.ts`, `src/sandboxes.ts`, `wrangler.sandboxes.jsonc`): the current provider takes a
+  `Nimbus` instance created with `Nimbus.fromEnv`, backed by the separate sandbox Worker's Durable Objects, Worker
+  Loader and R2 bindings. The earlier standalone `nimbus/` project and endpoint-based factory were removed. The
+  current sandbox Worker's HTTP entrypoint returns 404; its existing RPC bindings are not a remote HTTPS API.
 - **linux** (`src/sandbox/linux.ts`, `src/sandbox/linux-core.ts`, `sandbox/Dockerfile`):
   - **Runtime and files:** `@cloudflare/computer` `ContainerBackend` on a `standard-2` instance. Workspace files live
     in the Durable Object's storage, and the container mounts them over FUSE.
@@ -649,7 +647,7 @@ and secrets differ.
     ([migrate source doc](https://github.com/rivet-dev/open-orange/blob/main/docs/migrate.mdx)).
   - Remove `containers`, because OpenOrange runs no container images.
   - Keep `LINUX_SANDBOX` as a plain Durable Object binding: it holds the idle alarm.
-  - Remove the `NIMBUS` service binding.
+  - Replace the current cross-Worker sandbox Durable Object bindings with the chosen provider integration.
   - Review `observability` and the Cloudflare `ACCESS_*` vars.
 - **`src/sandbox/linux.ts`:** keep `LinuxSandbox` as a Durable Object and `LinuxSandboxCore` unchanged. Replace the
   `@cloudflare/computer` adapter with one over the OpenSandbox TS SDK (`@alibaba-group/opensandbox`):
@@ -663,9 +661,10 @@ and secrets differ.
   `PORT/MOUNT_POINT/FUSE_MOUNT`. Build the image on the VPS, or push it to a registry the VPS pulls from. CI builds this
   image instead of Wrangler.
 - **`src/session.ts:239-250`:**
-  - nimbus: either the same OpenSandbox provider with a slim image and small limits, or
-    `nimbusSandboxes({ endpoint: "https://<nimbus-worker-host>", token })` with no `fetch`, which keeps Nimbus on
-    Cloudflare.
+  - nimbus: either the same OpenSandbox provider with a slim image and small limits, or a new authenticated HTTP
+    adapter in the Cloudflare sandbox Worker plus a remote `SandboxPort` client in the agent. The current
+    `nimbusSandboxes(nimbus)` factory cannot take an endpoint/token. Implement and verify exec, files, lifecycle and
+    keyed durable runs across that adapter before removing local bindings; this remote path is **UNVERIFIED**.
   - New secrets: the OpenSandbox server URL and API key.
 - **The VPS (outside the repo):**
   - `runsc install`, then OpenSandbox server with `secure_runtime = "gvisor"`.
