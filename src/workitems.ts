@@ -1303,9 +1303,6 @@ function afterAwaiting(
   );
 }
 
-/** A worker's question as people read it: its one question, not the turn that led to it. */
-const question = (summary: string): string => `❓ ${outcomeOf(summary) ?? clipWords(summary)}`;
-
 /** First line of a pull request: who asked for the work, and where. */
 const requestLine = (item: WorkItem, job: Job): string =>
   job.run !== undefined
@@ -1480,6 +1477,8 @@ type RunState =
       asked?: true;
       /** The worker found nothing to do for the message: nothing is posted, and the item goes back to where it stood. */
       quiet?: true;
+      /** The worker answered the message without changing the work: the answer is posted, and the item goes back to where it stood. */
+      answered?: true;
       /** With `quiet`: the worker found the work leaves a person nothing to do, so the item ends without a message. */
       dropped?: true;
       /** What the run goes on with after this answer: the result of the verification this request's result waited for. */
@@ -2666,21 +2665,23 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             }, context);
             return;
           }
-          // No new commit: the worker has a question, or nothing to change.
+          // No new commit and no open question, which the worker asks only with its tool: the turn answered the
+          // message, as DeepSeek's report with `reply_to_trigger_id`. The answer is posted, and the item goes back to
+          // where it stood, a person's hold included; a verification the message interrupted goes on.
           if (head === (pushedSha ?? baseSha)) {
-            await runtime.commit(async (tx) => {
-              await owing(tx);
-              return {
+            await runtime.commit(
+              () => ({
                 status: "running",
                 checkpoint: {
                   phase: "reply",
                   job,
-                  status: "needs-human",
-                  message: question(summary),
-                  summary,
+                  status: "done",
+                  message: outcomeOf(summary) ?? clipWords(summary),
+                  answered: true,
                 },
-              };
-            }, context);
+              }),
+              context,
+            );
             return;
           }
           // Pushing a pushed branch and finding an open pull request are both safe to repeat.
@@ -3087,6 +3088,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const thread = reply.job.replyOn ?? item?.issue;
         // A fix pushed to a pull request asked on another one, as after a merge, is answered where it was asked.
         const silent =
+          reply.answered !== true &&
           reply.job.replyOn !== undefined &&
           reply.status === "done" &&
           (item === undefined || reply.job.replyOn === pullNumberOf(item));
@@ -3218,6 +3220,17 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
             runtime.report(error instanceof Error ? error : new Error(String(error)));
           }
         }
+        // The main conversation hears the answer before the item goes back to where it stood, which may be ended: the
+        // chat gets its answer only this way.
+        if (reply.answered === true && item !== undefined && owed) {
+          await wake(
+            runtime,
+            ROOT_CONVERSATION_ID,
+            `[work item ${itemName(item)} "${item.title}"] answered: ${reply.message}`,
+            `${HOST_REQUEST_PREFIX.workItemReport}${answerKey(jobKey(reply.job))}`,
+            context,
+          );
+        }
         await runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const current = state.items[keyOf(task.input)];
@@ -3239,9 +3252,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
               },
             };
           }
-          // Nothing to do for the message: the item goes back to where it stood, an ended one to ended. Work that left a
-          // person nothing to do ends the item; a person's later message on its threads resumes it.
-          if (reply.quiet === true) {
+          // Nothing to do for the message, or only an answer to it: the item goes back to where it stood, an ended one to
+          // ended. Work that left a person nothing to do ends the item; a person's later message on its threads resumes
+          // it.
+          if (reply.quiet === true || reply.answered === true) {
             if (reply.dropped === true) {
               current.resting = { status: "closed" };
               if (reply.summary !== undefined) current.summary = reply.summary;

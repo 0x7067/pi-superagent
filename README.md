@@ -74,7 +74,9 @@ settings page's “Save changes” button to “Save”." The harness posts it o
 written: on the issue or pull request, in the line comment's review thread, or in the Slack thread. A post that
 fails is retried in the background until it goes through; one still pending when the result is due is posted just
 before it. Bots, failing checks, failed runs and triage get none, and neither does the chat, where the main agent
-confirms a request itself. A quick question is answered directly instead.
+confirms a request itself. A quick question is answered directly instead: a turn that changes nothing and asks
+nothing posts the worker's outcome sentence as the answer, where the person wrote, and the item goes back to where it
+stood, a person's hold included, as DeepSeek's report with `reply_to_trigger_id`.
 
 ### One question at a time
 
@@ -99,8 +101,9 @@ for when no work can go on until a person acts.
 A pull request opens as a draft. The work item then waits for the checks of its head commit, asleep between looks:
 green marks it ready for review and only then tells the person; red sends the failure back to the worker. A
 repository with no checks is ready after 90 seconds without one. A person's message or a bot's review comes before
-the checks: when it asks for nothing the verification goes on where it stopped, and otherwise the request it
-interrupted gets its result with the next result that finds the pull request ready, just before that one.
+the checks: when it asks for nothing, or only asks something the worker answers, the verification goes on where it
+stopped, and otherwise the request it interrupted gets its result with the next result that finds the pull request
+ready, just before that one.
 
 A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
 missing>`. It reads the repository's `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it
@@ -223,8 +226,9 @@ workers preserve; unlike a worker's give-up hold, another person's message does 
 
 - **On GitHub.** A signed `issue_comment` webhook reaches the session of the served repository, and the repo's own
   `.pi/superagent.yml` (allow list, label rules) decides whether the comment opens work. The worker replies with
-  the pull request's link, or with one question when it commits nothing. A teammate with write access who mentions
-  the agent without being on the allow list is told once why nothing happened; anyone else gets nothing.
+  the pull request's link, or with its answer when the comment only asked something. A teammate with write access
+  who mentions the agent without being on the allow list is told once why nothing happened; anyone else gets
+  nothing.
 - **From triage.** With `triage: true`, each new issue is assessed once by a conversation with no tools: could the
   agent resolve it alone with one small pull request? A yes is recorded as a proposal with a one-sentence plan and
   shown under "Needs you" in the web UI. Nothing starts and nothing is written on GitHub; a person starts one with
