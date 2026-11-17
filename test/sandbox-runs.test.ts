@@ -23,9 +23,8 @@ function fakeSandbox() {
       started.push(command);
       const handle = String(started.length);
       alive.add(handle);
-      const attempt = command.match(/'([^']+)'$/)?.[1];
-      const owner = `${command.match(/'([^']+)\/run'/)?.[1]}/owner`;
-      if (!files.has(owner)) files.set(owner, attempt!);
+      const pid = `${command.match(/'([^']+)\/run'/)?.[1]}/pid`;
+      if (!files.has(pid)) files.set(pid, handle);
       return handle;
     },
     running: async (handle: string) => alive.has(handle),
@@ -57,17 +56,14 @@ describe("runs kept in the sandbox's files", () => {
   it("reattaches to the lock owner's process when a restart loses the start response", async () => {
     const sandbox = fakeSandbox();
     await sandbox.runs.start("conv-call_1-0", "sleep 120");
-    const owner = sandbox.files.get(`${dir}/owner`)!;
-    const handlePath = `${dir}/handles/${owner}`;
-    const handle = sandbox.files.get(handlePath)!;
-    sandbox.files.delete(handlePath);
-    // The first launcher took the lock; the caller restarted before persisting its handle.
+    // The process persists its own identity; the caller never needs to save a start response.
     expect(await sandbox.runs.start("conv-call_1-0", "sleep 120")).toBe(false);
     expect(await sandbox.runs.result("conv-call_1-0")).toEqual({
       status: "running",
       startedAt: 42,
     });
-    sandbox.files.set(handlePath, handle);
+    sandbox.alive.clear();
+    expect(await sandbox.runs.result("conv-call_1-0")).toEqual({ status: "lost", startedAt: 42 });
     expect(sandbox.started).toHaveLength(1);
   });
 
