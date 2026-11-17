@@ -83,6 +83,12 @@ One chat per repository, and what waits for a person comes first. Everything els
 - The tab bar is the platform's: Chats, Activity and Search, each a symbol and a label, every tab keeping its stack and
   its scroll. No tab carries a badge: running work is healthy and waits for nobody. A conversation pushed on the phone
   covers the tab bar. On a wide window pressing Chats again keeps the open conversation.
+- The wide window's web sidebar folds: a plain fold control at the leading edge of the screen beside it (the first thing
+  in the bar of every wide screen, a sidebar symbol saying which way the sidebar goes, 44 points) turns the platform's
+  240-point sidebar into a 52-point strip of the three tab symbols alone, and back. The tab shown keeps its symbol and
+  its meaning for assistive technology, the list and the conversation take the room in one reflow with nothing lost, and
+  the fold is kept across visits as the device token is. A phone has no sidebar, and the Mac and the iPad keep the
+  platform's sidebar and its own controls.
 - A lost connection is the first row of the visible tab's list ("Offline. Reconnecting…" with Retry), and the first
   row of an open conversation's content. Connecting says nothing. While the first
   snapshot loads, the list shows as many placeholder rows under Needs you as the last visit had (kept on the
