@@ -92,15 +92,10 @@ const commit = spawnSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, e
 const build = process.env.APP_BUILD ?? (commit.status === 0 ? commit.stdout.trim() : "unnamed");
 
 const env = { ...process.env, EXACT: exact, EXACT_FEEDBACK: "0", APP_BUILD: build };
-delete env.FIXTURE_URL;
-delete env.FIXTURE_SOCKET_URL;
-if (fixture) {
-  delete env.EXACT_BACKEND_ORIGIN;
-  env.FIXTURE_URL = origin;
-  env.FIXTURE_SOCKET_URL = origin.replace(/^http/, "ws");
-} else if (origin) {
-  env.EXACT_BACKEND_ORIGIN = origin;
-}
+// A non-loopback origin also masks stale fixture settings in a developer's .env.local.
+env.FIXTURE_URL = fixture ? origin : "https://backend.invalid";
+env.FIXTURE_SOCKET_URL = env.FIXTURE_URL.replace(/^http/, "ws");
+if (origin) env.EXACT_BACKEND_ORIGIN = origin;
 if (name !== "shot") delete env.SUPERAGENT_FIXTURE_SCENARIO;
 
 const result = spawnSync("bun", ["exact.mjs", ...exactVerb, ...rest], {
