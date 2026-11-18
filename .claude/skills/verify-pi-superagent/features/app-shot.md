@@ -1,11 +1,11 @@
 # A screenshot of the app
 
 `pnpm app:shot` takes each picture of the Before and After pair a change to what a person sees needs (AGENTS.md,
-`.pi/AGENTS.md`). It starts the fixed backend (`app/server/fixture.ts`), has it hold a scenario, opens the app as
-Exact's agent does, waits for the session to be live and writes the picture. Needs nothing from the local Worker.
+`.pi/AGENTS.md`). Exact's agent starts the fixed backend (`app/server/fixture.ts`) with the requested scenario and
+stops it after the drive. The drive waits for the live session before taking the picture. It needs no local Worker.
 
 ```sh
-pnpm app:shot s-work shot.png 2>&1 | grep -E 'AGENT_URL =|did not answer|^op 1|^screenshot'
+pnpm app:shot s-work shot.png 2>&1 | grep -E '^agent: started|^op |^screenshot'
 pnpm app:shot s-alpha chat.png "tap row-title-1" 2>&1 | grep -E '^op |^screenshot'
 ```
 

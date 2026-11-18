@@ -17,7 +17,8 @@ if (!base) throw new Error("usage: node scripts/app-changed.mjs <base-commit>");
 const ALWAYS = [
   /^app\//,
   /^scripts\/exact-[a-z]+\.mjs$/,
-  /^scripts\/app-changed\.mjs$/,
+  /^scripts\/app-(?:changed|shot)\.mjs$/,
+  /^sandbox\/EXACT_(?:LEGACY_)?COMMIT$/,
   /^package\.json$/,
   /^pnpm-(lock|workspace)\.yaml$/,
   /^\.github\/workflows\/ci\.yml$/,
@@ -25,17 +26,14 @@ const ALWAYS = [
 ];
 
 const root = resolve(import.meta.dirname, "..");
-const shared = join(
-  root,
-  "app",
-  JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources.shared,
-);
+const manifest = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8"));
+const shared = join(root, "app", manifest.typescript.sources.shared);
 const appDir = join(root, "app") + sep;
 const entries = [
   "app/app.ts",
-  "app/server/fixture.ts",
+  join("app", manifest.commands.server[1]),
   "scripts/exact-build.mjs",
-  "scripts/exact-setup.mjs",
+  "sandbox/exact-setup.mjs",
 ].map((path) => join(root, path));
 
 const sources = new Set();

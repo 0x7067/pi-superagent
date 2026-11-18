@@ -2,7 +2,7 @@
 
 test "the open conversation shows its heading and tucks model, thinking and usage inside the info popover"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
+  request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.loaded == true within 15000
@@ -15,7 +15,7 @@ test "the open conversation shows its heading and tucks model, thinking and usag
 
 test "Enter on desktop sends the message, Shift+Enter adds a newline, and Cmd+Enter also sends"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
+  request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000

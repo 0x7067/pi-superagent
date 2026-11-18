@@ -1,12 +1,7 @@
-import { sameText } from "../github/webhook.ts";
-
-const encoder = new TextEncoder();
+import { hmacSha256Hex, sameSecret } from "../signatures.ts";
 
 /** Slack accepts a signed request only when its timestamp is this close to the present. */
 const MAX_SKEW_SECONDS = 300;
-
-const hex = (bytes: ArrayBuffer): string =>
-  [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -23,15 +18,7 @@ export async function verifySlackSignature(args: {
   if (secret === "" || timestamp === null || signature === null) return false;
   if (!/^\d+$/.test(timestamp)) return false;
   if (Math.abs(nowSeconds - Number(timestamp)) > MAX_SKEW_SECONDS) return false;
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = await crypto.subtle.sign("HMAC", key, encoder.encode(`v0:${timestamp}:${body}`));
-  return sameText(`v0=${hex(mac)}`, signature);
+  return sameSecret(`v0=${await hmacSha256Hex(secret, `v0:${timestamp}:${body}`)}`, signature);
 }
 
 export type SlackEvent =

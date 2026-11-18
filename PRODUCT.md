@@ -26,7 +26,7 @@ austerity.
 
 ## Operating Context
 
-- One [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the views, `app.tamber` the visual
+- One [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the views, `app.forma` the visual
   tokens, and `app.ts` the data logic.
 - The same contract builds for the web (served by the Worker behind Cloudflare Access), macOS and iOS.
 - A session is shared: several people may be in it at once, each under a display name.

@@ -3,10 +3,9 @@
 // the scenario names a set of entries and work items below (s-alpha, s-work, ...), and a socket opened after the test set
 // it holds that one. The tests steer the fixture through /test/*:
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
-//                    "sessions": string, "socket": string, "scenario": string, "served": bool, "reset": bool}
+//                    "sessions": string, "socket": string, "scenario": string, "served": bool}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
 //        served: false serves no repository: GET /api/sessions lists none and its socket answers 404.
-//        reset: back to the defaults, and forget what clients sent.
 //        auth: demand a device token, as the Worker does when Cloudflare Access is absent.
 //        cookie: behind Cloudflare Access: demand the cookie "CF_Authorization" on every API request and socket, and refuse a
 //          bearer token or ?token= (the Worker never reads one there). The Exact web test harness serves the page from
@@ -18,17 +17,17 @@
 //        identity: the name GET /api/identity answers with, "kim" at first ("" answers 404).
 //        offline: close every socket and refuse new ones until it is false.
 //        deaf: ignore every command a client sends (a drop before the server read it) until it is false.
-//        tokens: what POST /api/tokens answers: "ok" (a token, "pst_minted_<n>" for the nth since the reset), "forbidden" (403) or "disabled" (404), as the Worker does,
+//        tokens: what POST /api/tokens answers: "ok" (a token, "pst_minted_<n>" for the nth in this test), "forbidden" (403) or "disabled" (404), as the Worker does,
 //          or "broken" (500 with no JSON body).
 //   POST /test/typing {"usernames": [...]}  another person's typing, to every open socket.
 //   POST /test/finish                       the streamed answer of session s-stream is committed.
 //   GET  /test/sockets/<n>                  200 only while exactly n sockets are open, else 409.
 //   GET  /test/typing/<true|false>          200 only when the last presence.typing frame a client sent says so.
 //   GET  /test/username/<name>              200 only when a socket was opened with ?username=<name>.
-//   GET  /test/received/<type>/<n>          200 only when exactly n commands of that type were read since the reset; the type
+//   GET  /test/received/<type>/<n>          200 only when exactly n commands of that type were read; the type
 //                                           "identity" counts the GET /api/identity requests.
 //   GET  /test/credentials/<n>              200 only when exactly n API requests or sockets carried a bearer token (an
-//                                           Authorization header or ?token=) since the reset.
+//                                           Authorization header or ?token=).
 // Scenarios with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
@@ -61,7 +60,7 @@
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
-const defaults = {
+const mode = {
   auth: false,
   cookie: false,
   identity: "kim",
@@ -76,7 +75,6 @@ const defaults = {
 /** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */
 const SESSION_TITLE = "Fix the deploy's rollback";
 
-const mode = { ...defaults };
 let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
 let lastPrompt: string | undefined;
@@ -84,7 +82,7 @@ let lastPromptImages = 0;
 let lastOpened: number | undefined;
 const received = new Map<string, number>();
 let credentials = 0;
-// How many device tokens were minted since the reset: each answer is another token, so a test tells an old one from a new one.
+// Each mint returns a distinct token so a test can tell an old one from a new one.
 let minted = 0;
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
 const connections = new Map<string, number>();
@@ -115,6 +113,11 @@ const stamp = (id: number): number => 1_700_000_000_000 + id * 60_000;
 const CHART =
   "iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAAAwUlEQVR42u3csQ2AIBRFUbYgcQKHdUoaWzaQDaQgfEg4N68lxBMrC1MprwUsfQoJNGjQAg0aNALQoAUaNGiBBi3QoEHreOicr+5AgwYNGjRo0KBBgwa9B/SMe0GDBg0aNGjQpz0waNCgQYMGDRo0aNCgQYMGDRr0yMWrzoIGDRo0aNCgQcecrc/dHWjQoEGDBg0aNGjQoEGDBg0aNGjQoEGDXg/tH+b/m/JGazzQoEELNGjQCECDFmjQoBUD7fNQzBr6k2DFSriMAgAAAABJRU5ErkJggg==";
 let personReplyCommitted = false;
+function selectScenario(scenario: string) {
+  personReplyCommitted = scenario === "s-person-committed";
+  mode.scenario = personReplyCommitted ? "s-waiting-many" : scenario;
+}
+selectScenario(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
 const personReplyEntry = () => ({
   id: 111,
   conversationId: 2,
@@ -1271,33 +1274,13 @@ const server = Bun.serve<Data>({
             tokens?: string;
             scenario?: string;
             served?: boolean;
-            reset?: boolean;
           }) => {
-            if (body.reset === true) {
-              Object.assign(mode, defaults);
-              lastTyping = undefined;
-              sendStage = 0;
-              usernames.clear();
-              received.clear();
-              blockedQuestion = 1;
-              personReplyCommitted = false;
-              lastPrompt = undefined;
-              lastPromptImages = 0;
-              lastOpened = undefined;
-              connections.clear();
-              credentials = 0;
-              minted = 0;
-            }
             if (body.cookie !== undefined) mode.cookie = body.cookie;
             if (body.sessions !== undefined) mode.sessions = body.sessions;
             if (body.socket !== undefined) mode.socket = body.socket;
             if (body.deaf !== undefined) mode.deaf = body.deaf;
             if (body.tokens !== undefined) mode.tokens = body.tokens;
-            if (body.scenario !== undefined) mode.scenario = body.scenario;
-            if (body.scenario === "s-person-committed") {
-              mode.scenario = "s-waiting-many";
-              personReplyCommitted = true;
-            }
+            if (body.scenario !== undefined) selectScenario(body.scenario);
             if (body.served !== undefined) mode.served = body.served;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;

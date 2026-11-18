@@ -455,27 +455,35 @@ export type ClientCommand =
       readonly images?: readonly PromptImage[];
     }
   | {
-      /** The messages of the main conversation that contain `term`, ignoring case. */
+      /** Search main-chat and work-item messages for `term`, ignoring case. */
       readonly type: "session.search";
       readonly requestId: string;
       readonly term: string;
     };
 export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing" | "client.report">;
 
+type EntriesPage = { readonly items: readonly EntryRecord[]; readonly next?: Cursor };
+type CommandReceipt = {
+  readonly type: "command.result";
+  readonly requestId: string;
+  readonly ok: true;
+  readonly conversationId?: number;
+  readonly submissionId?: number;
+};
+
 export type CommandResult =
-  | {
-      readonly type: "command.result";
-      readonly command: ClientCommandType;
-      readonly requestId: string;
-      readonly ok: true;
-      readonly conversationId?: number;
-      readonly submissionId?: number;
-      /** For `conversation.entries`. */
-      readonly page?: { readonly items: readonly EntryRecord[]; readonly next?: Cursor };
-      /** For `session.search`: the matches, and whether more exist than were returned. */
-      readonly matches?: readonly SearchMatch[];
-      readonly truncated?: boolean;
-    }
+  | (CommandReceipt &
+      (
+        | { readonly command: "conversation.entries"; readonly page: EntriesPage }
+        | {
+            readonly command: "session.search";
+            readonly matches: readonly SearchMatch[];
+            readonly truncated?: boolean;
+          }
+        | {
+            readonly command: Exclude<ClientCommandType, "conversation.entries" | "session.search">;
+          }
+      ))
   | {
       readonly type: "command.result";
       readonly command: ClientCommandType;
@@ -1126,31 +1134,35 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
       if (value.ok === true) {
         const conversationId = optionalId(value.conversationId, "conversationId");
         const submissionId = optionalId(value.submissionId, "submissionId");
-        if (
-          value.page !== undefined &&
-          (!isRecord(value.page) ||
-            !Array.isArray(value.page.items) ||
-            !value.page.items.every(isRecord) ||
-            (value.page.next !== undefined && !isRecord(value.page.next)))
-        ) {
-          throw new Error("Entries page is invalid");
-        }
-        if (value.matches !== undefined && !isSearchMatches(value.matches)) {
-          throw new Error("Search matches are invalid");
-        }
-        return {
+        const receipt: CommandReceipt = {
           type: value.type,
-          command,
           requestId,
-          ok: true,
+          ok: value.ok,
           ...(conversationId === undefined ? {} : { conversationId }),
           ...(submissionId === undefined ? {} : { submissionId }),
-          ...(value.page === undefined
-            ? {}
-            : { page: value.page as unknown as { items: EntryRecord[]; next?: Cursor } }),
-          ...(value.matches === undefined ? {} : { matches: value.matches }),
-          ...(value.truncated === true ? { truncated: true } : {}),
         };
+        if (command === "conversation.entries") {
+          if (
+            !isRecord(value.page) ||
+            !Array.isArray(value.page.items) ||
+            !value.page.items.every(isRecord) ||
+            (value.page.next !== undefined && !isRecord(value.page.next))
+          ) {
+            throw new Error("Entries page is invalid");
+          }
+          // Entry records and cursors belong to pi-durable; only validate their envelope here.
+          return { ...receipt, command, page: value.page as unknown as EntriesPage };
+        }
+        if (command === "session.search") {
+          if (!isSearchMatches(value.matches)) throw new Error("Search matches are invalid");
+          return {
+            ...receipt,
+            command,
+            matches: value.matches,
+            ...(value.truncated === true ? { truncated: true } : {}),
+          };
+        }
+        return { ...receipt, command };
       }
       if (value.ok === false) {
         return {

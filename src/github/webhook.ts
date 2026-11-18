@@ -1,3 +1,4 @@
+import { hmacSha256Hex, sameSecret, sha256Hex } from "../signatures.ts";
 import type { Closed, FailedRun, Feedback, NewIssue } from "../workitems.ts";
 import type { Trigger } from "./decide.ts";
 
@@ -14,24 +15,8 @@ export type GitHubEvent =
   | { readonly kind: "run-failed"; readonly repo: string; readonly run: FailedRun }
   | { readonly kind: "ignored"; readonly reason: string };
 
-const encoder = new TextEncoder();
-
-const hex = (bytes: ArrayBuffer): string =>
-  [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-
 /** Identifies a verified close by its signed payload, independent of mutable delivery headers. */
-export async function closeFingerprint(body: string): Promise<string> {
-  return hex(await crypto.subtle.digest("SHA-256", encoder.encode(body)));
-}
-
-/** Whether two strings are equal; hashing both sides keeps the comparison's time independent of where they differ. */
-export async function sameText(expected: string, received: string): Promise<boolean> {
-  const left = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(expected)));
-  const right = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(received)));
-  let difference = 0;
-  for (let index = 0; index < left.length; index++) difference |= left[index]! ^ right[index]!;
-  return difference === 0;
-}
+export const closeFingerprint = sha256Hex;
 
 /** Checks `X-Hub-Signature-256` against the delivery's raw body. */
 export async function verifySignature(
@@ -40,15 +25,7 @@ export async function verifySignature(
   secret: string,
 ): Promise<boolean> {
   if (signature === null || secret === "") return false;
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const expected = `sha256=${hex(await crypto.subtle.sign("HMAC", key, encoder.encode(body)))}`;
-  return sameText(expected, signature);
+  return sameSecret(`sha256=${await hmacSha256Hex(secret, body)}`, signature);
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

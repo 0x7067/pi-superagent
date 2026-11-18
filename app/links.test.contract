@@ -1,7 +1,7 @@
 // An address from the server is linked only when it is GitHub's; else its text shows, with no link.
 test "an issue of a repository that is no owner/name and a pull request that is not on GitHub show as text, with no link"
   at "/chat/7"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock settle
   clock until state live.active == 7 within 15000
@@ -13,7 +13,7 @@ test "an issue of a repository that is no owner/name and a pull request that is 
 // The Worker once published /sessions/repo, with ?conversation=<id> for a conversation: both still land on /chat/:id.
 test "the old session address lands on the main chat"
   at "/sessions/repo"
-  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
+  request POST "/test/mode" {"scenario": "s-multi"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
@@ -25,7 +25,7 @@ test "the old session address lands on the main chat"
 
 test "the old session address with a conversation lands on that conversation"
   at "/sessions/repo?conversation=2"
-  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
+  request POST "/test/mode" {"scenario": "s-multi"}
   reload
   clock settle
   clock until state live.active == 2 within 15000
@@ -39,7 +39,7 @@ test "the old session address with a conversation lands on that conversation"
 // the link to a conversation the app does not have.
 test "a work item's own address opens the item's conversation"
   at "/w/14"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock settle
   clock until state live.active == 4 within 15000
@@ -50,7 +50,7 @@ test "a work item's own address opens the item's conversation"
 
 test "work asked for in the chat has an address by its own key"
   at "/w/c6"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock settle
   clock until state live.active == 6 within 15000
@@ -60,7 +60,7 @@ test "work asked for in the chat has an address by its own key"
 
 test "an address no work item of the session answers opens the main chat, as any conversation the app has not opens it"
   at "/w/99"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
@@ -71,7 +71,7 @@ test "an address no work item of the session answers opens the main chat, as any
 
 test "a work item's first row copies its address, and says Copied until it offers it again"
   at "/chat/2"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock settle
   clock until state live.active == 2 within 15000

@@ -257,7 +257,11 @@ describe("session state", () => {
     expect(state.snapshots[1]?.entries).toEqual([
       expect.objectContaining({ role: "compaction", text: "Earlier work." }),
       expect.objectContaining({ role: "reset", text: "Context reset" }),
-      expect.objectContaining({ role: "tool", text: "Sunny" }),
+      expect.objectContaining({
+        role: "tool",
+        text: "Sunny",
+        toolResult: { callId: "call-1", name: "get_weather", isError: false },
+      }),
     ]);
   });
 
@@ -758,24 +762,30 @@ describe("session state", () => {
   });
 
   it("validates entry pages in command results", () => {
+    const reply = {
+      type: "command.result",
+      command: "conversation.entries",
+      requestId: "page-1",
+      ok: true,
+    };
     expect(
-      event({
-        type: "command.result",
-        command: "conversation.entries",
-        requestId: "page-1",
-        ok: true,
-        conversationId: 1,
-        page: { items: [user(2, "Hi")], next: { id: 1 } },
-      }),
-    ).toMatchObject({ page: { items: [{ id: 2 }], next: { id: 1 } } });
-    expect(() =>
-      event({
-        type: "command.result",
-        command: "conversation.entries",
-        requestId: "page-1",
-        ok: true,
-        page: { items: "nope" },
-      }),
-    ).toThrow("Entries page is invalid");
+      event({ ...reply, conversationId: 1, page: { items: [user(2, "Hi")], next: { id: 1 } } }),
+    ).toMatchObject({
+      page: { items: [{ id: 2 }], next: { id: 1 } },
+    });
+    expect(event({ ...reply, page: { items: [] } })).toMatchObject({ page: { items: [] } });
+    expect(() => event({ ...reply, page: { items: "nope" } })).toThrow("Entries page is invalid");
+    expect(() => event(reply)).toThrow("Entries page is invalid");
+  });
+
+  it("requires search matches rather than mistaking a malformed reply for no hits", () => {
+    const reply = {
+      type: "command.result",
+      command: "session.search",
+      requestId: "search-1",
+      ok: true,
+    };
+    expect(event({ ...reply, matches: [] })).toMatchObject({ matches: [] });
+    expect(() => event(reply)).toThrow("Search matches are invalid");
   });
 });
