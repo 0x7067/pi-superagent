@@ -97,6 +97,10 @@ everything else stays quiet and legible without competing for attention.
 - **Stable conversations list**: `Main chat` leads, followed by active `Work items` ordered by waiting on a person,
   failed, then running or queued, with completed and closed items folded under `Done · N`. Work items keep their row
   in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
+  `Done` keeps the room its rows take while it is folded, so opening or closing it changes only what is inside it:
+  the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
+  downward from the toggle. The list also keeps the scrollbar's room whether or not it scrolls, so a list that grows
+  — a section opening, a message arriving — never narrows and never reflows its rows sideways.
 - **Background pulse and Activity sheet**: When session-level `Triage` or a background `Subagent` runs, a quiet
   1-line pulse appears at the foot of the sidebar and taps into the `Activity & Schedules` sheet; when idle, it takes
   no space. The `Activity & Schedules` sheet lists `Stuck`, `Working`, `Waiting` (with next-look time), and
