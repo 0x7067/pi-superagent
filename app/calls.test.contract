@@ -213,7 +213,7 @@ test "a tool result's diagnostics list its severity and message"
   expect state live.entries.1.tools.1.diagnostics.0.severity == "Warn"
   expect state live.entries.1.tools.1.diagnostics.0.message == "Quota exceeded"
 
-test "editorial thread: people sit in speaker cards (You or teammate name), and agent prose stays open and unboxed"
+test "editorial thread: You sits in a speaker card on the right, teammates on the left, and agent prose stays open and unboxed"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-people"}
   reload

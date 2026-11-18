@@ -110,15 +110,15 @@ everything else stays quiet and legible without competing for attention.
 - **Secondary status strip**: Appears beneath the header only when the item is on hold (`On hold for …`), was
   replaced (`Corrected from message …`), or forked from another item (`From #N`).
 - **Editorial Thread (`48rem` measure)**:
-  - People's turns sit in snug rounded speaker blocks along the left reading spine (`surface.mine` soft cobalt wash
-    for the viewer, `surface.well` for teammates), headed by a 22pt monogram, display name (`You` or teammate's
-    name), and quiet inline timestamp.
-  - Queued human messages and waiting worker requests appear in place in their speaker block at `68%` opacity with a
-    `Queued` pill.
+  - The viewer's own turns (`You`) sit on the right in snug rounded speaker blocks (`surface.mine` soft cobalt wash),
+    while teammates sit on the left along the reading spine (`surface.well`), each headed by a 22pt monogram, display
+    name, and quiet inline timestamp.
+  - Queued human messages and waiting worker requests appear in place in their speaker block (`You` on the right,
+    teammates and automated feedback on the left) at `68%` opacity with a `Queued` pill.
   - Attached images render uncropped in natural proportions inside the speaker card; tapping any image opens a
     full-screen glass lightbox (`dialog`).
   - The agent writes open, spacious markdown prose directly on the page aligned to the exact same left reading spine
-    as speaker card text, with no box, no repeated author header, and a quiet 1-click `Copy` control beneath each
+    as teammate card text, with no box, no repeated author header, and a quiet 1-click `Copy` control beneath each
     completed reply. Centered time dividers appear across day changes or gaps over 15 minutes on turns that do not
     already carry an inline header timestamp.
   - Reports from the agent's own background work render as one-line milestone callouts (linking a ready pull request,

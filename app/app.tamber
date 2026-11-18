@@ -26,4 +26,5 @@ theme
   fill.ink = light-dark(#14161a, #eef0f4)
   ink.on-fill = light-dark(#ffffff, #14161a)  pair=fill.ink
   line.hair = light-dark(#e5e8ef, #252932)
+  line.mine = light-dark(#d5e5ff, #243854)
   line.strong = light-dark(#cfd4de, #363b47)
