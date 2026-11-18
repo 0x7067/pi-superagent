@@ -1134,8 +1134,8 @@ component App
                           row justify-content="center" font-size=12 color="text.tertiary" padding="2px 0" testId=`divider-${m.id}`
                             Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`divider-date-${m.id}`, timeId=`divider-time-${m.id}`, seconds=false)
                         if m.role == "user"
-                          // Editorial speaker card: soft cobalt tint for you, neutral well for teammates, sized cleanly along the left spine.
-                          column gap=6 align-self="flex-start" box-sizing="border-box" min-width=(phone ? "13rem" : "15.5rem") max-width="100%" background-color=(m.mine ? "surface.mine" : "surface.well") border-width=1 border-style="solid" border-color="line.hair" border-radius=14 padding="10px 14px" testId=`bubble-${m.id}`
+                          // Speaker card: You anchored on the right in soft cobalt tint, teammates anchored on the left in neutral well.
+                          column gap=6 align-self=(m.mine ? "flex-end" : "flex-start") box-sizing="border-box" min-width=(phone ? "12rem" : "14.5rem") max-width=(phone ? "88%" : "80%") background-color=(m.mine ? "surface.mine" : "surface.well") border-width=1 border-style="solid" border-color=(m.mine ? "line.mine" : "line.hair") border-radius=(m.mine ? "16px 16px 6px 16px" : "16px 16px 16px 6px") padding="10px 14px" testId=`bubble-${m.id}`
                             row gap=8 align-items="center"
                               Monogram(initial=(m.mine ? initialOf(who) : m.initial), mine=m.mine)
                               if m.mine
@@ -1195,9 +1195,9 @@ component App
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`
                         text "Load missing messages"
-                    // Queued human messages and waiting worker requests in their speaker card at 68% opacity.
+                    // Queued human messages and waiting worker requests in their speaker card at 68% opacity (You on right, teammates/feedback on left).
                     for q in live.queued key=q.key
-                      column gap=6 align-self="flex-start" box-sizing="border-box" min-width=(phone ? "13rem" : "15.5rem") max-width="100%" background-color=(q.mine ? "surface.mine" : "surface.well") border-width=1 border-style="solid" border-color="line.hair" border-radius=14 padding="10px 14px" opacity=0.68 transition="opacity 140ms ease" aria-label="Queued" testId=`queued-${q.key}`
+                      column gap=6 align-self=(q.mine ? "flex-end" : "flex-start") box-sizing="border-box" min-width=(phone ? "12rem" : "14.5rem") max-width=(phone ? "88%" : "80%") background-color=(q.mine ? "surface.mine" : "surface.well") border-width=1 border-style="solid" border-color=(q.mine ? "line.mine" : "line.hair") border-radius=(q.mine ? "16px 16px 6px 16px" : "16px 16px 16px 6px") padding="10px 14px" opacity=0.68 transition="opacity 140ms ease" aria-label="Queued" testId=`queued-${q.key}`
                         row gap=8 align-items="center"
                           Monogram(initial=(q.mine ? initialOf(who) : q.initial), mine=q.mine)
                           if q.mine
