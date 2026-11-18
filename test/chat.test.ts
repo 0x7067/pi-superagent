@@ -29,6 +29,7 @@ import { alarmOnceSettled } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
+import { namesAnotherRepository } from "../src/session-index.ts";
 import {
   IMAGE_REFUSALS,
   InvalidClientCommand,
@@ -168,7 +169,7 @@ async function seedSession<T>(
 /** Forgets the title the shared index gave `repo`, so a test that names the session leaves nothing for the next. */
 const forgetRepoTitle = (): Promise<void> =>
   runInDurableObject(env.SESSION_INDEX.getByName("index"), (_instance, state) => {
-    state.storage.sql.exec(`UPDATE sessions SET title = NULL WHERE id = 'repo'`);
+    state.storage.sql.exec(`UPDATE sessions SET title = NULL, named = 0 WHERE id = 'repo'`);
   });
 
 const configureOfflineModel = (sessionId: string, conversationId: number = 1): Promise<void> =>
@@ -680,16 +681,17 @@ describe("chat application", () => {
 
   it("keeps the title an indexed session was given, and a title given again replaces it", async () => {
     const index = env.SESSION_INDEX.getByName(uniqueName("index"));
+    const repo = "acme/widgets";
     await index.touch("a", 1_000, "Plan the release");
     await index.touch("a", 2_000, "A later title");
     await index.setTitle("a", 2_000, "Add retry to deploy");
     await index.touch("b", 1_500);
 
-    expect(await index.title("a")).toBe("Add retry to deploy");
-    expect(await index.title("b")).toBeUndefined();
-    expect(await index.title("missing")).toBeUndefined();
+    expect(await index.title("a", repo)).toBe("Add retry to deploy");
+    expect(await index.title("b", repo)).toBeUndefined();
+    expect(await index.title("missing", repo)).toBeUndefined();
 
-    const listed = await index.list();
+    const listed = await index.list(repo);
     expect(listed.map(({ id }) => id)).toEqual(["a", "b"]);
     expect(listed[0]).toMatchObject({
       title: "Add retry to deploy",
@@ -697,6 +699,66 @@ describe("chat application", () => {
       activeAt: 2_000,
     });
     expect(listed[1]).not.toHaveProperty("title");
+  });
+
+  it("keeps the title the agent gave a session, though it names another repository again", async () => {
+    const index = env.SESSION_INDEX.getByName(uniqueName("index-foreign-named"));
+    await index.touch("repo", 1_000, "GitHub work on 0x7067/pi-superagent-playground");
+    await index.setTitle("repo", 2_000, "GitHub work on acme/other-repo");
+
+    // Naming the session again would replace a title the model was told the served repository for, on every request.
+    expect(await index.title("repo", "0x7067/pi-superagent")).toBe(
+      "GitHub work on acme/other-repo",
+    );
+  });
+
+  it("keeps the served repository's own name as a title once the agent gave it", async () => {
+    const index = env.SESSION_INDEX.getByName(uniqueName("index-own-name"));
+    await index.touch("repo", 1_000);
+    await index.setTitle("repo", 2_000, "0x7067/pi-superagent");
+
+    expect(await index.title("repo", "0x7067/pi-superagent")).toBe("0x7067/pi-superagent");
+  });
+
+  it("counts a row carrying only the repository's name as no title of its own, as before it named sessions", async () => {
+    const index = env.SESSION_INDEX.getByName(uniqueName("index-repo-name"));
+    await index.touch("repo", 1_000, "0x7067/pi-superagent");
+
+    expect(await index.title("repo", "0x7067/pi-superagent")).toBeUndefined();
+  });
+
+  it("keeps a title naming a repository while the deployment serves none", async () => {
+    const index = env.SESSION_INDEX.getByName(uniqueName("index-no-repo"));
+    await index.touch("repo", 1_000, "GitHub work on acme/widgets");
+
+    expect(await index.title("repo", "")).toBe("GitHub work on acme/widgets");
+    expect((await index.list(""))[0]?.title).toBe("GitHub work on acme/widgets");
+  });
+
+  it("gives a row an earlier version kept the column that says the agent did not name its title", async () => {
+    const index = env.SESSION_INDEX.getByName(uniqueName("index-before-named"));
+    // The sessions table as the version before this one made it, and the row of the served session it kept.
+    await runInDurableObject(index, (_instance, state) => {
+      state.storage.sql.exec(`DROP TABLE sessions`);
+      state.storage.sql.exec(
+        `CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          title TEXT,
+          created_at INTEGER NOT NULL,
+          active_at INTEGER NOT NULL
+        )`,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO sessions (id, title, created_at, active_at)
+         VALUES ('repo', 'GitHub work on 0x7067/pi-superagent-playground', 1000, 1000)`,
+      );
+    });
+    await evictDurableObject(index);
+
+    // Opened again it adds the column, and the title that row kept is not one the agent named.
+    expect(await index.title("repo", "0x7067/pi-superagent")).toBeUndefined();
+    await index.setTitle("repo", 2_000, "Add retry to the deploy");
+    expect(await index.title("repo", "0x7067/pi-superagent")).toBe("Add retry to the deploy");
   });
 
   it("lists nothing the index kept of earlier chats, and names the session by its repository until it has a title", async () => {
@@ -725,6 +787,63 @@ describe("chat application", () => {
     } finally {
       await forgetRepoTitle();
     }
+  });
+
+  it("shows the repository's name instead of a title that names another repository, and keeps the one it has", async () => {
+    const sessionId = uniqueName("session-list-foreign");
+    await env.SESSION_INDEX.getByName("index").touch(
+      "repo",
+      1_000,
+      "GitHub work on 0x7067/pi-superagent-playground",
+    );
+    try {
+      const response = await fetchSession(sessionId, "https://example.com/api/sessions");
+      const { sessions } = await response.json<{
+        sessions: Array<{ id: string; title: string; repo: string }>;
+      }>();
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0]?.title).toBe(repoOf(sessionId));
+
+      // A title naming the repository the deployment serves is the session's own, and the list shows it.
+      await env.SESSION_INDEX.getByName("index").setTitle(
+        "repo",
+        2_000,
+        `Work on ${repoOf(sessionId)}`,
+      );
+      const kept = await fetchSession(sessionId, "https://example.com/api/sessions");
+      const listed = await kept.json<{ sessions: Array<{ title: string }> }>();
+      expect(listed.sessions[0]?.title).toBe(`Work on ${repoOf(sessionId)}`);
+    } finally {
+      await forgetRepoTitle();
+    }
+  });
+
+  it("recognises a repository by its two-part name in GitHub's characters, and by nothing else", () => {
+    const repo = "0x7067/pi-superagent";
+    for (const title of [
+      "GitHub work on 0x7067/pi-superagent-playground",
+      "(0x7067/pi-superagent-playground).",
+      "0x7067/pi-superagent-playground: add retry",
+      "Read deepseek-ai/DeepSeek-V3 first",
+    ]) {
+      expect(namesAnotherRepository(title, repo)).toBe(true);
+    }
+    for (const title of [
+      // The served repository itself, in any case GitHub ignores.
+      "Work on 0x7067/pi-superagent",
+      "0x7067/Pi-SuperAgent",
+      // A path, a file, an issue, and words with no repository in them.
+      "Fix the /api/sessions listing",
+      "Read docs/guide/setup.md before the change",
+      "Read src/session-title.ts before the change",
+      "Issue #12 blocks the release",
+      "Add retry and backoff to the deploy",
+      "Ship the release with the team",
+    ]) {
+      expect(namesAnotherRepository(title, repo)).toBe(false);
+    }
+    // A deployment that serves no repository names none.
+    expect(namesAnotherRepository("GitHub work on acme/widgets", "")).toBe(false);
   });
 
   it("lists no session while no repository is served", async () => {
