@@ -498,6 +498,7 @@ test "Done folds in place: the folded rows keep their room, so opening and closi
   // Folded, the section keeps the room its two rows take: the room is below the toggle, where they open, so the
   // list's height, the toggle row and every row above it are the same open and closed.
   expect state live.doneCount == 2
+  expect state doneRoom == 97
   expect tree has "done-room"
   expect tree missing "conversation-7"
   expect tree missing "conversation-8"
