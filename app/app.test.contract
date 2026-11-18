@@ -2,7 +2,7 @@
 // tactile Needs you cards (horizontal strip on phones, 1-click actions), Editorial Thread + lightbox,
 // merged glassGroup Decision Card + single-row Pill Composer, 1.5s offline grace delay, and modal workspace sheets.
 
-test "the app opens on the repository: its name, the session's title, its main chat, and zero Needs you space when clear"
+test "the app opens on the repository: its name alone, its main chat, and zero Needs you space when clear"
   at "/"
   size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
@@ -10,11 +10,17 @@ test "the app opens on the repository: its name, the session's title, its main c
   clock settle
   clock until state live.status == "live" within 15000
   expect text "repo-name" == "web"
-  expect text "session-title" == "Fix the deploy's rollback"
+  expect tree missing "session-title"
   expect text "row-title-1" == "Main chat"
   expect tree missing "attention"
   expect tree missing "token-screen"
   expect tree missing "connection"
+  // A wide window names the whole repository, and still nothing sits under it.
+  resize 1280x840
+  clock +10
+  expect text "repo-name" == "acme/web"
+  expect tree missing "session-title"
+  resize 390x844
 
 test "a session shows its editorial transcript from a snapshot and streamed event, with 1-click Copy on agent replies"
   at "/chat/1"
