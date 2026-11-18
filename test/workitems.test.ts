@@ -4226,6 +4226,53 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("a redelivered close finishes releasing the old sandbox without dropping a new request", async () => {
+    const w = world();
+    const { harness, dispatch, chatPrompt, promoteWaiting } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const original = (await item(harness))!;
+      const closed = { issue: 7, delivery: "the-signed-close" };
+      const temporarilyUnavailable: typeof w.sandboxes.provider = (id, kind) => ({
+        ...w.sandboxes.provider(id, kind),
+        destroy: async () => {
+          throw new Error("sandbox temporarily unavailable");
+        },
+      });
+      await expect(closeWorkItem(harness, temporarilyUnavailable, closed, context)).rejects.toThrow(
+        "sandbox temporarily unavailable",
+      );
+      wroteConfig(w, "dryRun: true\n");
+      expect(await chatPrompt(original.conversationId, "Check the footer", "after-close")).toBe(
+        "enqueued",
+      );
+
+      expect(await closeWorkItem(harness, w.sandboxes.provider, closed, context)).toBe("duplicate");
+      expect(await closeWorkItem(harness, w.sandboxes.provider, closed, context)).toBe("duplicate");
+      expect(w.sandboxes.destroyed).toEqual([original.sandboxId]);
+      expect(await item(harness)).toMatchObject({
+        status: "queued",
+        conversationId: original.conversationId,
+        pending: [expect.objectContaining({ request: "Check the footer" })],
+      });
+      wroteConfig(w, "dryRun: false\n");
+      await promoteWaiting();
+      await settle(harness);
+      const resumed = (await item(harness))!;
+      const ended = await closeWorkItem(
+        harness,
+        w.sandboxes.provider,
+        { issue: 7, delivery: "a-new-close" },
+        context,
+      );
+      expect(ended).toMatchObject({ status: "closed", conversationId: original.conversationId });
+      expect(w.sandboxes.destroyed).toEqual([original.sandboxId, resumed.sandboxId]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("finishes with one reply and one pull request after the process restarts mid-run", async () => {
     const w = world();
     const holding = Promise.withResolvers<ExecCall>();

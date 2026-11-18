@@ -19,6 +19,7 @@ import {
   configure,
   type Cursor,
   defineDoc,
+  defineDocFamily,
   defineExtension,
   defineTask,
   type EntryId,
@@ -84,6 +85,7 @@ import { postOnce, type SlackPort } from "./slack/client.ts";
 import { type SlackNote, slackProposalKey, slackProposalTitle } from "./slack/triage.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { settledOrWait } from "./settle.ts";
+import { KeyedSerialQueue } from "./serial.ts";
 
 export type { WorkStatus };
 
@@ -5747,6 +5749,26 @@ export type Closed = (
   | { readonly branch: string; readonly merged?: { readonly sha: string; readonly by: string } }
 ) & { readonly delivery?: string };
 
+type SandboxRelease = {
+  key: string;
+  name: string;
+  conversationId: ConversationId;
+  sandboxId: string;
+  sandbox?: SandboxKind;
+};
+
+/** A verified close can be replayed to finish releasing its original sandbox, never to close the item again. */
+const CloseDeliveries = defineDocFamily<{ cleanup?: SandboxRelease; done?: true }, null>({
+  kind: "app.github-close",
+  family: true,
+  version: 1,
+  scope: "session",
+  initial: () => ({}),
+  checkpointWhen: () => false,
+});
+
+const closeQueues = new WeakMap<Harness, KeyedSerialQueue<string>>();
+
 /**
  * Marks a work item closed and empties its queue; the caller then stops its worker and releases its sandbox. An item a
  * person `stopped` stays ended; any other resumes for a person's message on its threads.
@@ -5775,11 +5797,6 @@ async function markClosed(
                   samePerson(closed.merged.by, candidate.mergeAccount))),
           );
   if (current === undefined) return undefined;
-  if ("delivery" in closed && closed.delivery !== undefined) {
-    const id = `github-close:${closed.delivery}`;
-    if (current.handledIds?.includes(id)) return undefined;
-    current.handledIds = [...(current.handledIds ?? []), id];
-  }
   if (
     "branch" in closed &&
     closed.merged !== undefined &&
@@ -5809,20 +5826,59 @@ export async function closeWorkItem(
   context: Context,
   /** The items waiting in the slot this one frees, which start at the limit the file sets now. */
   workItems?: WorkItemExtension,
-): Promise<WorkItem | undefined> {
-  const config = await workItems?.currentConfig();
-  const item = await harness.commit(async (tx) => {
-    const marked = await markClosed(tx, closed);
-    // A closed item holds no slot: the work waiting starts there, judged by the file as it is now.
-    if (marked !== undefined && workItems !== undefined) {
-      await workItems.promote(tx, await tx.doc(WorkItems), config);
-    }
-    return marked;
-  }, context);
-  if (item === undefined) return undefined;
-  await (await harness.conversation(item.conversationId, context))?.abort(context);
-  await sandboxes?.(item.sandboxId, item.sandbox).destroy(`work item ${itemName(item)} closed`);
-  return item;
+): Promise<WorkItem | "duplicate" | undefined> {
+  const delivery = closed.delivery;
+  async function finish(): Promise<WorkItem | "duplicate" | undefined> {
+    const config = await workItems?.currentConfig();
+    const change = await harness.commit(async (tx) => {
+      const receipt =
+        delivery === undefined ? undefined : await tx.doc(CloseDeliveries, delivery, null);
+      if (receipt?.done === true) return { kind: "duplicate" } as const;
+      if (receipt?.cleanup !== undefined)
+        return { kind: "release", cleanup: { ...receipt.cleanup } } as const;
+      const item = await markClosed(tx, closed);
+      if (item === undefined) return { kind: "missing" } as const;
+      const cleanup: SandboxRelease = {
+        key: itemKey(item),
+        name: itemName(item),
+        conversationId: item.conversationId,
+        sandboxId: item.sandboxId,
+        ...(item.sandbox === undefined ? {} : { sandbox: item.sandbox }),
+      };
+      if (receipt !== undefined) receipt.cleanup = cleanup;
+      // A closed item holds no slot: the work waiting starts there, judged by the file as it is now.
+      await workItems?.promote(tx, await tx.doc(WorkItems), config);
+      return { kind: "closed", cleanup, item } as const;
+    }, context);
+    if (change.kind === "duplicate") return "duplicate";
+    if (change.kind === "missing") return undefined;
+    const { cleanup } = change;
+    const current = (await harness.snapshot(WorkItems, context))?.items[cleanup.key];
+    // A retry must never abort a resumed worker. The original sandbox is still safe to release.
+    if (
+      current?.status === "closed" &&
+      current.conversationId === cleanup.conversationId &&
+      current.sandboxId === cleanup.sandboxId
+    )
+      await (await harness.conversation(cleanup.conversationId, context))?.abort(context);
+    await sandboxes?.(cleanup.sandboxId, cleanup.sandbox).destroy(
+      `work item ${cleanup.name} closed`,
+    );
+    if (delivery !== undefined)
+      await harness.commit(async (tx) => {
+        const receipt = await tx.doc(CloseDeliveries, delivery, null);
+        receipt.done = true;
+        delete receipt.cleanup;
+      }, context);
+    return change.kind === "closed" ? change.item : "duplicate";
+  }
+  if (delivery === undefined) return finish();
+  let queue = closeQueues.get(harness);
+  if (queue === undefined) {
+    queue = new KeyedSerialQueue();
+    closeQueues.set(harness, queue);
+  }
+  return queue.run(delivery, finish);
 }
 
 const LOG_DEFAULT_CHARS = 4000;

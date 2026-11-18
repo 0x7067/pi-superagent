@@ -20,6 +20,7 @@ test "a taken request and its setup failure stay in the work item's transcript a
   expect tree missing "empty"
   expect text "text-41-0" == "Please tidy the chat."
   expect text "note-source-42" == "Work stopped"
+
   expect text "text-42-0" == "I could not set up the repository in my sandbox."
   expect text "text-42-1" == "The sandbox ran out of disk before the branch was pushed."
   expect tree missing "failure"
@@ -30,3 +31,15 @@ test "a taken request and its setup failure stay in the work item's transcript a
   clock until state live.loaded == true within 15000
   expect text "text-41-0" == "Please tidy the chat."
   expect text "note-source-42" == "Work stopped"
+
+test "a new request in setup does not show an older model failure"
+  at "/chat/6"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work-preparing"}
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 6 within 15000
+  clock until state live.loaded == true within 15000
+  expect text "text-41-0" == "Please tidy the chat."
+  expect tree missing "empty"
+  expect tree missing "failure"

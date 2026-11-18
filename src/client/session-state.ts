@@ -261,9 +261,12 @@ export function conversationSnapshot(
 ): ConversationSnapshot {
   const live = (view.docs["pi.live"] ?? {}) as unknown as LiveState;
   const partial = live.generation?.message as AssistantMessage | undefined;
-  const latestRequest = view.items.findLast(
-    (item) => item.kind === "entry" && item.entry.kind === PERSON_INPUT_KIND,
-  );
+  const latestRequest =
+    live.runFailure?.first === undefined
+      ? undefined
+      : view.items.findLast(
+          (item) => item.kind === "entry" && item.entry.kind === PERSON_INPUT_KIND,
+        );
   const failure = conversationFailure(
     live,
     latestRequest?.kind === "entry" ? latestRequest.entry.id : undefined,

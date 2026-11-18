@@ -7,6 +7,7 @@ import {
   ROOT_CONVERSATION_ID,
   type TaskGraph,
   type TaskGraphNode,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -124,7 +125,7 @@ const lostReport = (item: WorkItem, delivery: boolean): string =>
   `[work item ${itemName(item)} "${item.title}"] ${
     delivery
       ? "stopped while applying the pull request's delivery policy."
-      : "stopped before it answered the last request, so it waits for you."
+      : "stopped before it answered the last request"
   }`;
 
 /** What a person hears when a worker has held its request for far longer than a turn takes. */
@@ -177,11 +178,18 @@ async function sayOnce(
   context: Context,
 ): Promise<boolean> {
   if (conversation === undefined) return false;
-  return harness.commit(async (tx) => {
-    if ((await tx.submissionByRequest(conversation.id, requestId)) !== undefined) return false;
-    await conversation.submit(tx, { type: "input", content, whenBusy: "followUp", requestId });
-    return true;
-  }, context);
+  return harness.commit((tx) => submitOnce(tx, conversation, content, requestId), context);
+}
+
+async function submitOnce(
+  tx: Tx,
+  conversation: Conversation,
+  content: string,
+  requestId: string,
+): Promise<boolean> {
+  if ((await tx.submissionByRequest(conversation.id, requestId)) !== undefined) return false;
+  await conversation.submit(tx, { type: "input", content, whenBusy: "followUp", requestId });
+  return true;
 }
 
 /** The statuses of a run task that has not ended, as the work item extension counts them. */
@@ -241,7 +249,13 @@ async function repairEndedRuns(
     // session's own repair did when it opened or the harness faulted the run before this look.
     const after = await tx.doc(WorkItems);
     const repaired: string[] = [];
-    const stranded: Array<{ key: string; job: string; since: number; content: string }> = [];
+    const stranded: Array<{
+      key: string;
+      job: string;
+      since: number;
+      delivery: boolean;
+      content: string;
+    }> = [];
     for (const item of Object.values(after.items)) {
       const key = itemKey(item);
       if (item.status === "queued" || item.status === "running") {
@@ -254,6 +268,7 @@ async function repairEndedRuns(
           key,
           job: jobKey(item.active.job),
           since: item.active.since,
+          delivery: item.active.job.delivery === true,
           content: lostReport(item, item.active.job.delivery === true),
         });
     }
@@ -272,21 +287,17 @@ async function repairEndedRuns(
         request?.since === entry.since &&
         jobKey(request.job) === entry.job;
       const requestId = lostReportId(entry.key, entry.since);
-      if (main === undefined || (await tx.submissionByRequest(main.id, requestId)) !== undefined) {
-        if (clear) delete item.active;
-        return { cleared: clear };
-      }
-      await main.submit(tx, {
-        type: "input",
-        content: entry.content,
-        whenBusy: "followUp",
-        requestId,
-      });
+      const content = entry.delivery
+        ? entry.content
+        : clear
+          ? `${entry.content}, so it waits for you.`
+          : `${entry.content}.`;
+      const sent = main !== undefined && (await submitOnce(tx, main, content, requestId));
       if (clear) delete item.active;
-      return { cleared: true, requestId };
+      return { cleared: clear, sent, requestId };
     }, context);
     if (report.cleared) lost.push(entry.key);
-    if (report.requestId !== undefined) told.push(report.requestId);
+    if (report.sent) told.push(report.requestId);
   }
   return { ended, repaired, lost, told };
 }
