@@ -238,9 +238,14 @@ test "a message handed to a worker is one quiet line, and a refused relay shows 
   expect state live.entries.2.relays.0.text == "worker · Bump deps"
   expect tree has "relay-4-0"
   expect state live.entries.2.tools.length == 1
+  expect state live.entries.2.toolsLabel == "Messaged subagent · 1 failed"
   expect tree missing "relay-6-0"
-  expect text "tool-name-4-0" == "subagent_message"
+  // Closed capsule shows the humanized verb without raw snake_case; opening reveals the tool identifier.
+  expect text "tool-verb-4-0" == "Messaged subagent"
+  expect tree missing "tool-name-4-0"
   expect text "tool-out-4-0-0" == "No running subagent named gone"
+  tap "fold-4"
+  expect text "tool-name-4-0" == "subagent_message"
 
 test "every kind of entry carries its label and its words, with blank lines splitting paragraphs"
   at "/chat/1"
@@ -275,7 +280,8 @@ test "human speaker cards and special entries carry inline timestamps when prese
   clock until state live.entries.8.id == 10 within 15000
   expect state live.entries.0.timeIso == "2023-11-14T22:15:20.000Z"
   expect state live.entries.2.timeIso == "2023-11-14T22:17:20.000Z"
-  expect tree has "divider-2"
+  // Speaker cards carry their inline timestamp without a duplicate centered divider right above them.
+  expect tree missing "divider-2"
   expect tree has "time-2"
   expect tree has "time-4"
   expect state live.entries.5.timeIso == ""

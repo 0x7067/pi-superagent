@@ -8,13 +8,12 @@ test "a speaker card's inline time and thread dividers are told in the viewer's 
   reload
   clock settle
   clock until state live.entries.2.id == 4 within 15000
-  expect text "divider-time-2" == "1:00 PM"
-  expect text "divider-date-2" == "Nov 4, 2023"
-  expect text "divider-time-3" == "2:15 PM"
-  expect tree missing "divider-date-3"
-  // Human speaker cards show their timestamp inline in the header; agent turns stay unboxed without a repeated header.
+  // Human speaker cards show their timestamp inline in the header with no duplicate divider above; agent turns use a centered divider across gaps.
+  expect tree missing "divider-2"
   expect text "time-2" == "1:00 PM"
   expect text "date-2" == "Nov 4, 2023"
+  expect text "divider-time-3" == "2:15 PM"
+  expect tree missing "divider-date-3"
   expect tree missing "time-3"
 
 test "a message made after the app launched is of today once the clock passes midnight"
@@ -26,11 +25,9 @@ test "a message made after the app launched is of today once the clock passes mi
   reload
   clock settle
   clock until state live.entries.2.id == 4 within 15000
-  expect text "divider-date-4" == "Nov 15, 2023"
+  expect tree missing "divider-4"
   expect text "date-4" == "Nov 15, 2023"
   clock +1200000
-  expect text "divider-time-4" == "12:10 AM"
-  expect tree missing "divider-date-4"
   expect text "time-4" == "12:10 AM"
   expect tree missing "date-4"
 

@@ -16,7 +16,7 @@ test "the app opens on the repository: its name, the session's title, its main c
   expect tree missing "token-screen"
   expect tree missing "connection"
 
-test "a session shows its editorial transcript from a snapshot and streamed event"
+test "a session shows its editorial transcript from a snapshot and streamed event, with 1-click Copy on agent replies"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
@@ -27,6 +27,11 @@ test "a session shows its editorial transcript from a snapshot and streamed even
   expect tree missing "role-2"
   expect text "text-3-0" == "Hello, I am here."
   expect text "text-4-0" == "Streamed reply."
+  expect text "copy-reply-label-4" == "Copy"
+  tap "copy-reply-4"
+  expect text "copy-reply-label-4" == "Copied"
+  clock +2100
+  expect text "copy-reply-label-4" == "Copy"
   expect tree missing "connection-chat"
 
 test "offline waits a 1.5s grace period so brief blips stay quiet, then shows a single Reconnecting pill with Retry"
@@ -501,20 +506,27 @@ test "Needs you cards offer 1-click Start and PR links on wide sidebars, and for
   request GET "/test/prompt/1/Start%20work%20on%20issue%20%2317."
   request POST "/test/mode" {"reset": true}
 
-test "multiple proposals in Main chat show a 1 of N stepper on the Decision Card, and Not now shows a 3s Undo pill"
-  at "/chat/1"
+test "multiple proposals in Main chat show a 1 of N stepper on the Decision Card, step after Needs you card navigation, and Not now shows a 3s Undo pill"
+  at "/"
   size 1280x840
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
   clock until state live.decisions.length == 2 within 15000
+  clock +5
+  expect tree has "search-shortcut"
   expect text "decision-step-count" == "1 of 2"
-  expect text "decision-title" == "\"Add a limiter to the API.\""
+  expect text "decision-title" == "Add a limiter to the API."
+  // Tapping the second proposal card in Needs you pins it at 1 of 2 via ?decision=, and the stepper still advances across both.
+  tap "need-p-s-1"
+  clock +10
+  expect text "decision-step-count" == "1 of 2"
+  expect text "decision-title" == "Look into the report."
   tap "decision-next"
   expect text "decision-step-count" == "2 of 2"
-  expect text "decision-title" == "\"Look into the report.\""
+  expect text "decision-title" == "Add a limiter to the API."
   tap "decision-prev"
-  expect text "decision-title" == "\"Add a limiter to the API.\""
+  expect text "decision-title" == "Look into the report."
   tap "decision-later"
   expect tree has "decision-passed"
   expect enabled "decision-undo"
@@ -522,17 +534,18 @@ test "multiple proposals in Main chat show a 1 of N stepper on the Decision Card
   expect state isPassed == false
   tap "decision-later"
   clock +3100
-  expect text "decision-title" == "\"Look into the report.\""
+  expect text "decision-title" == "Add a limiter to the API."
   request POST "/test/mode" {"reset": true}
 
-test "a worker's question displays cleanly on the Decision Card with no duplicate input, and replies directly from the main composer"
+test "a worker's question displays cleanly on the Decision Card with inline Not now, no duplicate input, and replies directly from the main composer"
   at "/chat/2"
   request POST "/test/mode" {"reset": true, "scenario": "s-blocked"}
   reload
   clock settle
   clock until state live.decisions.0.kind == "answer" within 15000
-  expect text "decision-title" == "\"Should the retry apply to the deploy step only, or to every step in the workflow?\""
-  expect text "decision-sub" == "Add the retry · Issue #22"
+  expect text "decision-title" == "Should the retry apply to the deploy step only, or to every step in the workflow?"
+  expect tree missing "decision-sub"
+  expect tree has "decision-later"
   expect tree missing "decision-answer"
   expect state composerPlaceholder == "Answer Add the retry…"
   type "composer" "Every step."
@@ -722,6 +735,7 @@ test "a scheduled check that held its silence leaves its run and no message; the
   tap "fold-3"
   expect text "tool-name-3-0" == "work_items"
   expect text "tool-name-3-1" == "nothing_to_report"
+  expect state live.entries.1.toolsLabel == "Checked work items, completed quiet check"
   expect text "tool-out-3-1-0" == "The scheduled instruction is complete; the person is told nothing."
   expect tree missing "text-5-0"
   expect tree missing "message-6"
@@ -736,3 +750,58 @@ test "a scheduled check that held its silence leaves its run and no message; the
   expect text "text-8-0" == "Nothing to report."
   tap "fold-3"
   expect text "tool-name-3-1" == "nothing_to_report"
+
+test "search jumps page across multiple 50-entry history windows until the target entry mounts, and stop cleanly if absent"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"reset": true, "scenario": "s-deep-history"}
+  reload
+  clock settle
+  clock until state live.earlier == true within 15000
+  expect state live.entries.length == 2
+  type "search-input" "ancient"
+  clock +300
+  clock data
+  tap "hit-1-10"
+  // Paging through 123->74, 73->24, 23->2 (>2 pages of 50) resolves entry 10 and highlights it.
+  clock +5
+  clock until state live.entries.length == 124 within 15000
+  clock +30
+  expect state highlighted == 10
+  expect text "text-10-0" == "Question 10"
+  expect state targetEntry == 0
+  // Searching an entry absent from every page stops paging once history is exhausted.
+  type "search-input" "ghost"
+  clock +300
+  clock data
+  tap "hit-1-1"
+  clock +10
+  clock data
+  expect state targetEntry == 0
+  request POST "/test/mode" {"reset": true}
+
+test "grouped tool-turn search matches highlight immediately even when earlier history and an unrelated gap remain"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"reset": true, "scenario": "s-grouped-partial"}
+  reload
+  clock settle
+  clock until state live.entries.0.id == 10 within 15000
+  clock +5
+  // Reconnect leaves both earlier history (before 9) and a gap (between 11 and 20), plus grouped tool entries 21..24 in row 21.
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +2000
+  clock until state live.gaps == 1 within 15000
+  expect state live.earlier == true
+  type "search-input" "needle"
+  clock +300
+  clock data
+  tap "hit-1-23"
+  clock +30
+  expect state highlighted == 21
+  expect state targetEntry == 0
+  expect state live.earlier == true
+  expect state live.gaps == 1
+  request POST "/test/mode" {"reset": true}

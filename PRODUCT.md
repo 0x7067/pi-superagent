@@ -76,22 +76,24 @@ everything else stays quiet and legible without competing for attention.
   phones), the session's title underneath when named, and a trailing `⋯` menu. The menu shows the signed-in display
   name, opens `Activity & Schedules`, `Connect another device` (which mints a one-time token in a sheet with a 1-tap
   Copy button), and `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
-- **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere; `Esc`
-  clears it). Typing immediately filters sidebar rows and `Needs you` cards by title, issue or pull request number.
-  Once the term has two characters, `250ms` after the last keystroke, full-text search runs across both the main
-  conversation and every work item's conversation. Message matches render inline in the sidebar with bolded snippets;
-  tapping a match opens its conversation and scrolls directly to the matched message, highlighting it briefly.
+- **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
+  quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters sidebar rows and `Needs you` cards by
+  title, issue or pull request number. Once the term has two characters, `250ms` after the last keystroke, full-text
+  search runs across both the main conversation and every work item's conversation. Message matches render inline in
+  the sidebar with bolded snippets; tapping a match opens its conversation, pages through history if needed, and
+  scrolls directly to the matched message, highlighting it briefly.
 - **Connection resilience**: Connecting says nothing. When an open connection drops, a single calm status pill
   (`Reconnecting…` with `Retry`) appears in the workspace header after a `1.5s` grace period so momentary network
   blips never flash; a terminal failure shows immediately. It appears once per window, never duplicated across panes.
 - **Stuck and Needs you**: Tasks that cannot continue (`Stuck`) surface first in crimson. `Needs you` follows when
-  non-empty and takes zero space when clear. Each card leads with a warm amber dot and quotes the worker's question
-  or the proposal's plan (or `"Review pull request #N"`), with the item's name beneath it:
-  - Proposal cards include a 1-click `Start` pill right on the card alongside tapping the card to inspect in `Main chat`.
-  - Review cards include a direct `PR #N ↗` link pill right on the card.
+  non-empty (headed by a warm amber dot) and takes zero space when clear. Each compact card leads with the worker's
+  question or the proposal's plan in plain unquoted prose (or `Review pull request #N`), with the item's context and
+  primary action inline on the second line:
+  - Proposal cards place a 1-click `Start` pill inline beside the subtitle alongside tapping the card to inspect in `Main chat`.
+  - Review cards place a direct `PR #N ↗` link pill inline beside the subtitle.
   - Worker-question cards open the item's conversation and focus the composer to reply.
   - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
-    multiple cards form a horizontal peekable strip so `Main chat` and `Work items` stay visible above the fold.
+    multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
 - **Stable conversations list**: `Main chat` leads, followed by active `Work items` ordered by waiting on a person,
   failed, then running or queued, with completed and closed items folded under `Done · N`. Work items keep their row
   in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
@@ -108,38 +110,42 @@ everything else stays quiet and legible without competing for attention.
 - **Secondary status strip**: Appears beneath the header only when the item is on hold (`On hold for …`), was
   replaced (`Corrected from message …`), or forked from another item (`From #N`).
 - **Editorial Thread (`48rem` measure)**:
-  - People's turns sit in soft rounded speaker blocks along the left reading axis (`surface.mine` soft cobalt wash
+  - People's turns sit in snug rounded speaker blocks along the left reading spine (`surface.mine` soft cobalt wash
     for the viewer, `surface.well` for teammates), headed by a 22pt monogram, display name (`You` or teammate's
     name), and quiet inline timestamp.
-  - Queued human messages and waiting worker requests appear in place in their speaker block at `65%` opacity with a
+  - Queued human messages and waiting worker requests appear in place in their speaker block at `68%` opacity with a
     `Queued` pill.
   - Attached images render uncropped in natural proportions inside the speaker card; tapping any image opens a
     full-screen glass lightbox (`dialog`).
-  - The agent writes open, spacious markdown prose directly on the page with no box and no repeated author header.
-    Quiet centered time dividers appear before the first turn and across day changes or gaps over 15 minutes.
+  - The agent writes open, spacious markdown prose directly on the page aligned to the exact same left reading spine
+    as speaker card text, with no box, no repeated author header, and a quiet 1-click `Copy` control beneath each
+    completed reply. Centered time dividers appear across day changes or gaps over 15 minutes on turns that do not
+    already carry an inline header timestamp.
   - Reports from the agent's own background work render as one-line milestone callouts (linking a ready pull request,
     or showing a failure in crimson), and model-only time notes stay hidden.
-- **Inline Work Capsules**: Consecutive tool calls fold into one tactile capsule:
+- **Inline Work Capsules**: Consecutive tool calls fold into one tactile neutral capsule on the reading spine:
   - While running, the capsule morphs live with a spinner and the active step (`Running pnpm test… · step 4`).
-  - Once settled, it summarizes what happened in human words (`Read 3 files, edited 2, ran tests`).
+  - Once settled, it summarizes what happened in plain human words (`Read 3 files, edited 2, ran tests`, or
+    `Checked work items, completed quiet check` for internal orchestration tools).
   - Expanded, it opens a vertical hairline timeline of verb steps (showing the first six with `"Show all N calls"` on
-    long groups); tapping a step reveals its monospace arguments, output, details and nested calls. Failed steps stay
-    visible in a soft crimson callout even while the capsule is closed. Worker/subagent message relays appear as
-    quiet delivery lines unless they failed.
+    long groups); tapping a step reveals its monospace arguments, output, details and nested calls. Failed capsules
+    mark the pill with a crimson `×` and keep the failed step visible in a soft crimson callout below even while
+    closed. Worker/subagent message relays appear as quiet delivery lines unless they failed.
 - **Smart auto-scroll**: A conversation opens at its latest turn. Streaming text and new turns keep the bottom in
   view only when the reader is already near the end; scrolling up or jumping to a search match holds the reader's
   place and shows a floating glass `↓ Latest` pill.
 
 ### Floating Decision Card and Pill Composer
 
-- Floating at the foot of the conversation inside a shared `glassGroup`:
+- Floating at the foot of the conversation inside a shared `glassGroup` over a soft bottom fade scrim:
   - **Decision Card**: Appears above the composer when the conversation holds an active decision. In `Main chat`,
     when multiple proposals wait, a compact `1 of N` with `‹` `›` steppers lets the person browse them alongside
     `Start` (filled cobalt) and `Not now`. For pull requests ready for review, `Open pull request` links out beside
-    `Not now`. For a worker's question, the card shows the question (up to three lines), the item's name, and
-    `Not now` — with no second text box: typing in the main composer right below answers the worker directly (and
-    supports image attachments). Pressing `Not now` condenses the card into a `3s` Undo pill before advancing or
-    hiding while keeping the item under `Needs you`.
+    `Not now`. For a worker's question, the card places `Not now` inline in its top header row and shows the
+    question in plain unquoted prose (up to three lines) — with no redundant item subtitle and no second text box:
+    typing in the main composer right below answers the worker directly (and supports image attachments). Pressing
+    `Not now` condenses the card into a `3s` Undo pill before advancing or hiding while keeping the item under
+    `Needs you`.
   - **Single-row Pill Composer**: One rounded Liquid Glass capsule holding `+` (image attach), an auto-growing
     textarea, and `↑` Send, with removable thumbnail previews above the input row when images are attached. Images
     can be picked, pasted from the clipboard, or dragged and dropped. On desktop pointers `Enter` sends and

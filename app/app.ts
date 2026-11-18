@@ -553,10 +553,9 @@ const initialChar = (name: string): string => {
 const linesOf = (prefix: string, paragraphs: readonly string[]) =>
   paragraphs.map((text, idx) => ({ key: `${prefix}-${idx}`, idx, text }));
 
-const quoted = (words: string, limit = 120): string => {
+const clipped = (words: string, limit = 120): string => {
   const line = words.replace(/\s+/g, " ").trim();
-  const short = line.length > limit ? `${line.slice(0, limit).trimEnd()}…` : line;
-  return `"${short}"`;
+  return line.length > limit ? `${line.slice(0, limit).trimEnd()}…` : line;
 };
 
 const named = (item: WorkItemSummary): string =>
@@ -564,11 +563,11 @@ const named = (item: WorkItemSummary): string =>
 
 const asked = (item: WorkItemSummary): string => {
   const words = item.question ?? item.wait ?? item.summary;
-  return words === undefined || words.trim() === "" ? `Answer "${item.title}"` : quoted(words);
+  return words === undefined || words.trim() === "" ? `Answer ${item.title}` : clipped(words);
 };
 
 const planned = (proposal: ProposalSummary): string =>
-  proposal.plan.trim() === "" ? `Start "${proposal.title}"?` : quoted(proposal.plan);
+  proposal.plan.trim() === "" ? `Start ${proposal.title}?` : clipped(proposal.plan);
 
 // ---- Image preparation (picker, paste, and drag-and-drop).
 
@@ -891,6 +890,7 @@ const messagesOf = (
     if (row.at !== 0) before = row.at;
     messages.push({
       id: row.id,
+      entryIds: [...row.entryIds],
       role,
       label,
       detail,
@@ -1491,10 +1491,15 @@ const sources: Sources = {
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   ensureEntry: ([id, conversationId, entryId]) => {
+    const done = (ok: boolean, exhausted: boolean, error = ""): Result<"ensureEntry"> => ({
+      ok,
+      exhausted,
+      error,
+    });
     const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
+    if (runtime === undefined) return done(false, true, "The session is not connected");
     const snapshot = runtime.state.snapshots[conversationId];
-    if (snapshot?.entries.some((entry) => entry.id === entryId)) return ack(true);
+    if (snapshot?.entries.some((entry) => entry.id === entryId)) return done(true, false);
     const window = runtime.windows.get(conversationId);
     const gap = window?.gaps.find((each) => each.after < entryId && entryId < each.upTo);
     if (gap !== undefined) {
@@ -1505,19 +1510,22 @@ const sources: Sources = {
           { kind: "gap", conversationId, gap: step.gap },
           step.request,
         );
-        return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+        return done(sent, false, sent ? "" : (runtime.state.error ?? ""));
       }
     }
     const earlier = window?.earlierRequest();
-    if (earlier !== undefined) {
+    if (
+      earlier !== undefined &&
+      (earlier.maxEntryId === undefined || entryId <= earlier.maxEntryId)
+    ) {
       const sent = requestPage(
         runtime,
         { kind: "earlier", conversationId, request: earlier },
         earlier,
       );
-      return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+      return done(sent, false, sent ? "" : (runtime.state.error ?? ""));
     }
-    return ack(true);
+    return done(true, true);
   },
   createToken: () => createToken(),
   searchSession: ([id, term]) => {

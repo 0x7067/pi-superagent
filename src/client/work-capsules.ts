@@ -41,7 +41,101 @@ const TEST_CMD =
 const CHECK_CMD =
   /\b(?:oxlint|eslint|tsc|oxfmt|prettier|pnpm\s+(?:lint|check|format|build)|cargo\s+check)\b/i;
 
-type Category = "read" | "edit" | "test" | "check" | "command" | "search" | "other";
+/** Known internal superagent / session orchestration tools mapped to plain human phrases. */
+const INTERNAL_TOOL_PHRASE: Readonly<
+  Record<string, { readonly past: string; readonly active: string; readonly summary: string }>
+> = {
+  work_item_message: {
+    past: "Messaged worker",
+    active: "Messaging worker",
+    summary: "messaged worker",
+  },
+  subagent_message: {
+    past: "Messaged subagent",
+    active: "Messaging subagent",
+    summary: "messaged subagent",
+  },
+  work_item_start: { past: "Started work", active: "Starting work", summary: "started work" },
+  work_item_fork: { past: "Forked work", active: "Forking work", summary: "forked work" },
+  work_items: {
+    past: "Checked work",
+    active: "Checking work",
+    summary: "checked work items",
+  },
+  work_item_result: {
+    past: "Read result",
+    active: "Reading result",
+    summary: "checked work items",
+  },
+  work_item_changes: {
+    past: "Inspected diff",
+    active: "Inspecting diff",
+    summary: "inspected changes",
+  },
+  work_item_eval: {
+    past: "Evaluated work",
+    active: "Evaluating work",
+    summary: "evaluated work",
+  },
+  work_item_eval_read: {
+    past: "Read evaluation",
+    active: "Reading evaluation",
+    summary: "evaluated work",
+  },
+  work_item_eval_decide: {
+    past: "Decided evaluation",
+    active: "Deciding evaluation",
+    summary: "evaluated work",
+  },
+  work_item_ignore: { past: "Ignored item", active: "Ignoring item", summary: "updated work" },
+  work_item_unsubscribe: {
+    past: "Unsubscribed",
+    active: "Unsubscribing",
+    summary: "updated work",
+  },
+  work_item_drop: { past: "Dropped item", active: "Dropping item", summary: "updated work" },
+  subagent_spawn: {
+    past: "Started subagent",
+    active: "Starting subagent",
+    summary: "started subagent",
+  },
+  subagent_list: {
+    past: "Listed subagents",
+    active: "Listing subagents",
+    summary: "checked subagents",
+  },
+  subagent_status: {
+    past: "Checked subagent",
+    active: "Checking subagent",
+    summary: "checked subagents",
+  },
+  subagent_result: {
+    past: "Read subagent",
+    active: "Reading subagent",
+    summary: "checked subagents",
+  },
+  subagent_stop: {
+    past: "Stopped subagent",
+    active: "Stopping subagent",
+    summary: "stopped subagent",
+  },
+  nothing_to_report: {
+    past: "Quiet check",
+    active: "Completing check",
+    summary: "completed quiet check",
+  },
+  schedule: { past: "Scheduled", active: "Scheduling", summary: "updated schedule" },
+  deployed_version: {
+    past: "Checked version",
+    active: "Checking version",
+    summary: "checked version",
+  },
+  fetch_url: { past: "Fetched URL", active: "Fetching URL", summary: "fetched URL" },
+};
+
+const humanizeIdentifier = (name: string): string => name.replace(/_/g, " ").trim();
+
+type Category = "read" | "edit" | "test" | "check" | "command" | "search" | "internal" | "other";
 
 const classify = (name: string, target: string): Category => {
   if (name === "read" || name === "repository_file") return "read";
@@ -53,12 +147,15 @@ const classify = (name: string, target: string): Category => {
     if (CHECK_CMD.test(target)) return "check";
     return "command";
   }
+  if (name in INTERNAL_TOOL_PHRASE) return "internal";
   return "other";
 };
 
 /** Human-readable verb for one step in an expanded Work Capsule timeline. */
 export function stepVerb(name: string, status: ToolDisplayStatus, target = ""): string {
   const active = status === "running" || status === "waiting";
+  const internal = INTERNAL_TOOL_PHRASE[name];
+  if (internal !== undefined) return active ? internal.active : internal.past;
   switch (classify(name, target)) {
     case "read":
       return active ? "Reading" : "Read";
@@ -72,8 +169,9 @@ export function stepVerb(name: string, status: ToolDisplayStatus, target = ""): 
       return active ? "Running" : "Ran";
     case "search":
       return active ? "Searching" : "Searched";
+    case "internal":
     case "other":
-      return name;
+      return name.includes("_") ? capitalize(humanizeIdentifier(name)) : name;
   }
 }
 
@@ -81,6 +179,10 @@ const capitalize = (text: string): string =>
   text.length === 0 ? text : `${text[0]!.toUpperCase()}${text.slice(1)}`;
 
 const activePhrase = (tool: CapsuleToolInput, target: string): string => {
+  const internal = INTERNAL_TOOL_PHRASE[tool.name];
+  if (internal !== undefined) {
+    return target === "" ? `${internal.active}…` : `${internal.active} ${firstLine(target, 32)}…`;
+  }
   const category = classify(tool.name, target);
   switch (category) {
     case "read":
@@ -95,10 +197,13 @@ const activePhrase = (tool: CapsuleToolInput, target: string): string => {
       return target === "" ? "Running command…" : `Running ${firstLine(target, 42)}…`;
     case "search":
       return target === "" ? "Searching history…" : `Searching "${firstLine(target, 32)}"…`;
-    case "other":
+    case "internal":
+    case "other": {
+      const cleanName = humanizeIdentifier(tool.name);
       return target === ""
-        ? `Running ${tool.name}…`
-        : `Running ${tool.name} ${firstLine(target, 32)}…`;
+        ? `Running ${cleanName}…`
+        : `Running ${cleanName} ${firstLine(target, 32)}…`;
+    }
   }
 };
 
@@ -124,6 +229,7 @@ export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string
   let checks = 0;
   let commands = 0;
   let searches = 0;
+  const internals: string[] = [];
   const others: string[] = [];
 
   for (const tool of tools) {
@@ -147,8 +253,11 @@ export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string
       case "search":
         searches += 1;
         break;
+      case "internal":
+        internals.push(INTERNAL_TOOL_PHRASE[tool.name]!.summary);
+        break;
       case "other":
-        others.push(tool.name);
+        others.push(humanizeIdentifier(tool.name));
         break;
     }
   }
@@ -161,6 +270,9 @@ export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string
   if (checks > 0) parts.push("ran checks");
   if (commands > 0) parts.push(`ran ${commands} ${commands === 1 ? "command" : "commands"}`);
   if (searches > 0) parts.push("searched history");
+  for (const phrase of new Set(internals)) {
+    parts.push(phrase);
+  }
   if (others.length > 0) {
     const unique = [...new Set(others)];
     if (unique.length === 1 && parts.length < 3) {
@@ -172,7 +284,7 @@ export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string
 
   const summary =
     parts.length === 0
-      ? `Used ${tools.length} ${tools.length === 1 ? "tool" : "tools"}`
+      ? `Completed ${tools.length} ${tools.length === 1 ? "step" : "steps"}`
       : capitalize(parts.slice(0, 3).join(", ")) +
         (parts.length > 3 ? ` +${parts.length - 3}` : "");
 

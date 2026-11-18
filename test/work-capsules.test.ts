@@ -43,11 +43,21 @@ describe("work capsules", () => {
     ).toBe("Reading src/auth.ts…");
   });
 
-  it("formats step verbs and targets cleanly", () => {
+  it("formats step verbs and internal orchestration tools cleanly without raw snake_case", () => {
     expect(stepVerb("read", "completed", "src/auth.ts")).toBe("Read");
     expect(stepVerb("edit", "running", "src/auth.ts")).toBe("Editing");
     expect(stepVerb("bash", "completed", "pnpm vitest run")).toBe("Ran tests");
     expect(stepVerb("bash", "completed", "git status")).toBe("Ran");
+    expect(stepVerb("subagent_message", "failed", "gone")).toBe("Messaged subagent");
+    expect(
+      summarizeWorkCapsule([{ name: "subagent_message", status: "failed", args: { id: "gone" } }]),
+    ).toBe("Messaged subagent · 1 failed");
+    expect(
+      summarizeWorkCapsule([
+        { name: "work_items", status: "completed", args: {} },
+        { name: "nothing_to_report", status: "completed", args: {} },
+      ]),
+    ).toBe("Checked work items, completed quiet check");
     expect(toolTarget({ command: "pnpm lint\n--fix" })).toBe("pnpm lint");
   });
 });

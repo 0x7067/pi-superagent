@@ -5,10 +5,14 @@ theme
   surface.page = light-dark(#ffffff, #16181d)
   surface.sidebar = light-dark(#f5f6f8, #101216)
   surface.card = light-dark(#ffffff, #1c1f26)
+  surface.card-hover = light-dark(#f8f9fc, #222630)
   surface.well = light-dark(#f2f4f7, #1e2128)
+  surface.hover = light-dark(#e9ecf2, #1b1f27)
   surface.mine = light-dark(#eef5ff, #19263a)
   surface.chip = light-dark(#e9ecf1, #262a33)
   surface.highlight = light-dark(#fff6db, #2e2815)
+  scrim.clear = light-dark(rgba(255, 255, 255, 0), rgba(22, 24, 29, 0))
+  scrim.fade = light-dark(rgba(255, 255, 255, 0.92), rgba(22, 24, 29, 0.92))
   text.primary = light-dark(#14161a, #eef0f4)  pair=surface.page
   text.secondary = light-dark(#4e5564, #a7b0be)  pair=surface.page
   text.tertiary = light-dark(#666d7d, #8f98a7)  pair=surface.page
