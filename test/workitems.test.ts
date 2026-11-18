@@ -10,6 +10,8 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
+import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
+import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   Harness,
   MemoryStorage,
@@ -451,6 +453,7 @@ async function open(
     workerModel: model,
     sessionKey: "test",
     sandboxes: world.sandboxes.provider,
+    codemodeSandbox: world.codemodeSandbox,
     workItems: {
       github: world.github,
       slack: world.slack,
@@ -584,6 +587,7 @@ type World = {
   github: FakeGitHub;
   git: FakeGit;
   slack: FakeSlack;
+  codemodeSandbox?: CodemodeSandboxBase;
 };
 const world = (): World => {
   const sandboxes = new MemorySandboxes();
@@ -1321,6 +1325,41 @@ describe("a person's request to wait", () => {
 });
 
 describe("GitHub work items", () => {
+  it("runs coding tools through Code Mode and keeps work-item controls direct", async () => {
+    const codemodeSandbox = createInlineCodemodeSandbox();
+    const w = { ...world(), codemodeSandbox };
+    const script = `
+      const result = await tools.bash({ command: "cd repo && git add -A && git commit -m 'fix: typo'" });
+      if (result.exitCode !== 0) throw Error(result.output);
+      return ALL_TOOLS.map(tool => tool.name).sort();
+    `;
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user")
+        return isReport(text) ? say("Noted.") : call("codemode", { code: script });
+      expect(text).toContain('["bash","edit","read","write"]');
+      return say("Fixed the typo; no tests exist.");
+    }, w);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await settle(harness);
+      const work = (await item(harness))!;
+      const worker = await harness.conversation(work.conversationId, context);
+      expect((await worker?.agent(context))?.tools.map(({ name }) => name).sort()).toEqual([
+        "codemode",
+        "work_item_ack",
+        "work_item_ask",
+        "work_item_handback",
+        "work_item_hold",
+        "work_item_unrelated",
+      ]);
+      expect(work.status).toBe("done");
+      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+    } finally {
+      await harness.close(context);
+      await codemodeSandbox.close();
+    }
+  });
+
   it("tags the task that runs a work item with the item's conversation, though the engine files it under the main one", async () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);

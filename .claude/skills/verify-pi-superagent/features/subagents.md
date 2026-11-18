@@ -17,5 +17,6 @@ Pass, in the `[main]` lines, in this order:
    `Full log: subagent_result id=sa1 log=true`.
 4. A final `assistant:` line summarizes it: the report woke the main agent.
 
-Under `--- subagent conversation <n>`, the `[sub <n>]` lines show the subagent's own tool calls (`bash` with
-`git clone`); none of them appear under `[main]`.
+Under `--- subagent conversation <n>`, the `[sub <n>]` lines show a `codemode` call with `tools.bash` to run
+`git clone` and a successful script result. Neither appears under `[main]`. A direct `report_to_parent`, if the
+subagent sends one, remains a separate tool call.

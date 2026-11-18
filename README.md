@@ -66,6 +66,12 @@ request. Where requests come from, and the kinds without an issue, are under [St
   force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary. A work item's
   worker may force-push once, only in the turn that credits a reviewer, and only as
   `git push --force-with-lease=<its branch>:<the remote head it was given> origin <its branch>`.
+- **Worker Code Mode.** Work-item workers and background subagents use `codemode` to call `tools.read`,
+  `tools.edit`, `tools.write`, and `tools.bash`, and return just the results they need. The script runs in a
+  stateless QuickJS object in the sandbox Worker; the session still authorizes and records each tool call, and
+  the tools still use the assigned Nimbus or Linux workspace. Reporting, work-item controls and the main
+  conversation's tools stay direct. For text files, `tools.read` returns `text` and `diagnostics` separately,
+  including any continuation notice. Image results still go straight to `image()`.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its
   SQLite storage and continues; request IDs keep each task and each report delivered once.
 

@@ -8,6 +8,7 @@ import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go"
 import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
 import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/opencode-headers";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
+import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   configure,
   createRegistry,
@@ -18,12 +19,12 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
+import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { DeliverScheduledInstruction } from "./schedule.ts";
 import { conversationSearchExtension, searchHistoryTool } from "./search.ts";
 import {
-  codingExtension,
   createSubagentExtensions,
   type ModelRef,
   SandboxAssignment,
@@ -102,6 +103,8 @@ export type AgentConfig = {
   readonly sessionKey: string;
   /** Where subagent tools run; without it subagents have no files or shell. */
   readonly sandboxes: SandboxProvider | undefined;
+  /** Where worker scripts run, separate from the coding tools' workspace. */
+  readonly codemodeSandbox?: CodemodeSandboxBase;
   /** Minimum time between progress reports delivered per subagent. */
   readonly progressThrottleMs?: number;
   /** The GitHub side of work items; without it the session opens none. */
@@ -127,6 +130,7 @@ export type Agent = {
   readonly mainTools: readonly string[];
   /** The thinking level a new main conversation of this session gets. */
   readonly mainThinking: string;
+  readonly upgradeIdleWorker: WorkerCoding["upgradeIdle"];
   /** Gives the main conversation the agent this session's new conversations start with. */
   configureMain(tx: Tx): Promise<void>;
   /** Names the session after its first request, once. */
@@ -146,19 +150,23 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     config.workItems === undefined || sandboxes === undefined
       ? undefined
       : { ...config.workItems, sandboxes, workerModel, sessionKey };
-  const workItems = createWorkItemExtension(workItemDeps);
+  const coding = createWorkerCoding(config.codemodeSandbox);
+  const workItems = createWorkItemExtension(workItemDeps, coding);
   const sessionTitles = createSessionTitleExtension(
     config.sessionTitles ?? { title: async () => undefined, store: async () => undefined },
   );
-  const subagents = createSubagentExtensions({
-    workerModel,
-    maxConcurrent: config.maxSubagents ?? DEFAULT_MAX_SUBAGENTS,
-    sessionKey,
-    sandboxes,
-    ...(config.progressThrottleMs === undefined
-      ? {}
-      : { progressThrottleMs: config.progressThrottleMs }),
-  });
+  const subagents = createSubagentExtensions(
+    {
+      workerModel,
+      maxConcurrent: config.maxSubagents ?? DEFAULT_MAX_SUBAGENTS,
+      sessionKey,
+      sandboxes,
+      ...(config.progressThrottleMs === undefined
+        ? {}
+        : { progressThrottleMs: config.progressThrottleMs }),
+    },
+    coding,
+  );
   const versionTool = deployedVersionTool(config.version ?? "");
   const deployedVersionExtension = defineExtension({
     name: "deployed-version",
@@ -210,7 +218,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(deployedVersionExtension);
   registry.install(conversationSearchExtension);
   registry.install(subagents.parent);
-  registry.install(codingExtension);
+  for (const extension of coding.extensions) registry.install(extension);
   registry.install(subagents.worker);
   registry.install(subagents.guard);
   registry.install(workItems.extension);
@@ -284,6 +292,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     workerModel,
     mainTools: defaultAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
+    upgradeIdleWorker: coding.upgradeIdle,
     configureMain: (tx) => configure(tx, ROOT_CONVERSATION_ID, defaultAgent),
   };
 }

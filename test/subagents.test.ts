@@ -10,6 +10,8 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
+import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   type Conversation,
   Harness,
@@ -20,7 +22,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
-import { createChatHarnessOptions } from "../src/chat.ts";
+import { createAgent } from "../src/chat.ts";
 import { PROGRESS_THROTTLE_MS, Subagents } from "../src/subagents.ts";
 import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
 import { TASK_KIND } from "../src/protocol.ts";
@@ -56,6 +58,7 @@ async function open(
     maxSubagents?: number;
     storage?: Storage;
     sandboxes?: MemorySandboxes;
+    codemodeSandbox?: CodemodeSandboxBase;
     /** The harness clock; the wall clock when absent. */
     now?: () => number;
     existing?: boolean;
@@ -70,16 +73,18 @@ async function open(
   const models = createModels();
   models.setProvider(faux.provider);
   const sandboxes = options.sandboxes ?? new MemorySandboxes();
+  const agent = createAgent({
+    mainModel: model,
+    workerModel: model,
+    sessionKey: "test",
+    sandboxes: sandboxes.provider,
+    codemodeSandbox: options.codemodeSandbox,
+    ...(options.maxSubagents === undefined ? {} : { maxSubagents: options.maxSubagents }),
+  });
   const harness = await Harness.open(
     options.storage ?? new MemoryStorage(),
     {
-      ...createChatHarnessOptions({
-        mainModel: model,
-        workerModel: model,
-        sessionKey: "test",
-        sandboxes: sandboxes.provider,
-        ...(options.maxSubagents === undefined ? {} : { maxSubagents: options.maxSubagents }),
-      }),
+      ...agent.options,
       models,
       ...(options.now === undefined ? {} : { now: options.now }),
     },
@@ -93,7 +98,7 @@ async function open(
           context,
         ))!
       : await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
-  return { harness, main, sandboxes };
+  return { harness, main, sandboxes, agent };
 }
 
 async function ask(conversation: Conversation, content: string): Promise<void> {
@@ -216,6 +221,171 @@ describe("background subagents", () => {
     } finally {
       await harness.close(context);
     }
+  });
+
+  it("offers a worker Code Mode and its direct reporting tool, while nested calls keep the shell guard", async () => {
+    const codemodeSandbox = createInlineCodemodeSandbox();
+    const results: string[] = [];
+    const { harness, main, sandboxes } = await open(
+      ({ role, text }) => {
+        if (text === "Start the probe") return call("subagent_spawn", { task: "Run the probe" });
+        if (text === "Run the probe")
+          return call("codemode", {
+            code: `
+        const names = ALL_TOOLS.map(tool => tool.name).sort();
+        await tools.write({ path: "probe.txt", content: "probe" });
+        const { text: content } = await tools.read({ path: "probe.txt" });
+        const blocked = await tools.bash({ command: "git push --force origin main" })
+          .then(() => "EXECUTED", error => error.message);
+        return { names, content, blocked };
+      `,
+          });
+        if (text.startsWith("Script completed")) {
+          results.push(text);
+          return call("report_to_parent", {
+            status: "progress",
+            summary: "Probe results received",
+          });
+        }
+        if (role === "toolResult" && text.startsWith("Reported to main"))
+          return say("Probe complete");
+        return say("Noted");
+      },
+      { codemodeSandbox },
+    );
+    try {
+      await ask(main, "Start the probe");
+      await settle(harness, main, ["sa1"]);
+      const worker = (await agents(harness, main)).sa1!;
+      const child = await harness.conversation(worker.conversationId, context);
+      expect((await child?.agent(context))?.tools.map(({ name }) => name).sort()).toEqual([
+        "codemode",
+        "report_to_parent",
+      ]);
+      expect((await main.agent(context)).tools.map(({ name }) => name)).not.toContain("codemode");
+      expect(results).toHaveLength(1);
+      expect(results[0]).toContain('"names":["bash","edit","read","write"]');
+      expect(results[0]).toContain('"content":"probe"');
+      expect(results[0]).toContain("superagent guard: force or delete push");
+      expect(sandboxes.calls).toEqual([]);
+      expect(worker.reports.map(({ summary }) => summary)).toContain("Probe results received");
+    } finally {
+      await harness.close(context);
+      await codemodeSandbox.close();
+    }
+  });
+
+  it("keeps read continuation notices separate from file text and returns images as image blocks", async () => {
+    const codemodeSandbox = createInlineCodemodeSandbox();
+    const sandboxes = new MemorySandboxes();
+    const gif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    sandboxes.run = ({ sandboxId }) => {
+      const pixel = Uint8Array.from(atob(gif), (character) => character.charCodeAt(0));
+      sandboxes.files.get(sandboxId)?.set("/home/user/pixel.gif", pixel);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    let result = "";
+    const { harness, main } = await open(
+      ({ text }) => {
+        if (text === "Start read probe")
+          return call("subagent_spawn", { task: "Read a large file" });
+        if (text === "Read a large file")
+          return call("codemode", {
+            code: String.raw`
+        await tools.write({ path: "large.txt", content: "line\n".repeat(2000) + "tail" });
+        await tools.bash({ command: "prepare image fixture" });
+        const page = await tools.read({ path: "large.txt" });
+        const tail = await tools.read({ path: "large.txt", offset: 2001 });
+        const limited = await tools.read({ path: "large.txt", limit: 1 });
+        const pixel = await tools.read({ path: "pixel.gif" });
+        return {
+          continuation: page.diagnostics ?? [],
+          lastLine: page.text?.trimEnd().split("\n").at(-1),
+          tail,
+          limited,
+          pixel: { type: pixel.type, mimeType: pixel.mimeType, data: pixel.data },
+        };
+      `,
+          });
+        if (text.startsWith("Script completed")) result = text;
+        return say("Noted");
+      },
+      { codemodeSandbox, sandboxes },
+    );
+    try {
+      await ask(main, "Start read probe");
+      await settle(harness, main, ["sa1"]);
+      const output = result.slice(result.indexOf("{", result.indexOf("Output:")));
+      expect(JSON.parse(output)).toEqual({
+        continuation: [expect.stringContaining("offset=2001")],
+        lastLine: "line",
+        tail: { type: "text", text: "tail", diagnostics: [] },
+        limited: { type: "text", text: "line", diagnostics: [expect.stringContaining("offset=2")] },
+        pixel: { type: "image", mimeType: "image/gif", data: gif },
+      });
+    } finally {
+      await harness.close(context);
+      await codemodeSandbox.close();
+    }
+  });
+
+  it("upgrades an existing idle worker without removing its tools on rollback", async () => {
+    await runInDurableObject(
+      env.SESSIONS.getByName(uniqueName("codemode-migration")),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const storage = () => openDurableObjectSqliteStorage(state.storage);
+        const route = ({ text }: { text: string }) =>
+          text === "Spawn a worker"
+            ? call("subagent_spawn", { task: "Finish immediately" })
+            : say("Done");
+        const original = await open(route, { storage: await storage() });
+        let workerId;
+        try {
+          await ask(original.main, "Spawn a worker");
+          await settle(original.harness, original.main, ["sa1"]);
+          workerId = (await agents(original.harness, original.main)).sa1!.conversationId;
+        } finally {
+          await original.harness.close(context);
+        }
+
+        const toolNames = async (harness: Harness) => {
+          const child = await harness.conversation(workerId, context);
+          return (await child?.agent(context))?.tools.map(({ name }) => name).sort();
+        };
+        const codemodeSandbox = createInlineCodemodeSandbox();
+        const upgraded = await open(route, {
+          storage: await storage(),
+          codemodeSandbox,
+          existing: true,
+        });
+        try {
+          for (let pass = 0; pass < 2; pass++) {
+            await upgraded.harness.commit(
+              (tx) => upgraded.agent.upgradeIdleWorker(tx, workerId),
+              context,
+            );
+            expect(await toolNames(upgraded.harness)).toEqual(["codemode", "report_to_parent"]);
+          }
+        } finally {
+          await upgraded.harness.close(context);
+          await codemodeSandbox.close();
+        }
+
+        const rolledBack = await open(route, { storage: await storage(), existing: true });
+        try {
+          expect(await toolNames(rolledBack.harness)).toEqual([
+            "bash",
+            "edit",
+            "read",
+            "report_to_parent",
+            "write",
+          ]);
+        } finally {
+          await rolledBack.harness.close(context);
+        }
+      },
+    );
   });
 
   it("delivers a blocked report as a question that wakes the main agent, and steers the subagent with the answer", async () => {
@@ -538,65 +708,90 @@ describe("background subagents", () => {
     }
   });
 
-  it("finishes a subagent and reports it once after the process restarts mid-run", async () => {
-    const sandboxes = new MemorySandboxes();
-    const holding = Promise.withResolvers<void>();
-    // The sandbox outlives the process: the command runs on, and finishes after the restart.
-    const finishing = Promise.withResolvers<SandboxExecResult>();
-    sandboxes.run = () => {
-      holding.resolve();
-      return finishing.promise;
-    };
-    const route = ({ role, text }: { role: string; text: string }) => {
-      if (text.includes("Fix the test"))
-        return call("subagent_spawn", { task: "Repair the flaky test", label: "fixer" });
-      if (role === "toolResult" && text.startsWith("Spawned")) return say("Dispatched.");
-      if (text.startsWith("[subagent")) return say("The fixer is done.");
-      if (text === "Repair the flaky test") return call("bash", { command: "npm test" });
-      // After the restart the call waits for the same command and gets its output.
-      if (role === "toolResult") return say(`Repaired: ${text.trim()}`);
-      return say("noted");
-    };
-    // A Durable Object's SQLite outlives the harness that wrote it, as it outlives an evicted instance.
-    await runInDurableObject(
-      env.SESSIONS.getByName(uniqueName("subagent-restart")),
-      async (_instance, state) => {
-        // Let the Session finish opening its own harness before writing beside it.
-        await state.blockConcurrencyWhile(async () => {});
-        const first = await open(route, {
-          storage: await openDurableObjectSqliteStorage(state.storage),
-          sandboxes,
-        });
-        await ask(first.main, "Fix the test in the background");
-        await holding.promise;
-        // The process dies while the subagent's command runs.
-        await first.harness.close(context);
-
-        finishing.resolve({ exitCode: 0, stdout: "all tests passed\n", stderr: "" });
-        const second = await open(route, {
-          storage: await openDurableObjectSqliteStorage(state.storage),
-          sandboxes,
-          existing: true,
-        });
-        try {
-          second.harness.resume();
-          await settle(second.harness, second.main, ["sa1"]);
-
-          expect((await agents(second.harness, second.main)).sa1).toMatchObject({
-            state: "done",
-            result: "Repaired: all tests passed",
+  it.each(["direct tool", "codemode"])(
+    "resumes a subagent with a %s call in flight and reports once",
+    async (mode) => {
+      const sandboxes = new MemorySandboxes();
+      const holding = Promise.withResolvers<void>();
+      // The sandbox outlives the process: the command runs on, and finishes after the restart.
+      const finishing = Promise.withResolvers<SandboxExecResult>();
+      sandboxes.run = ({ command }) => {
+        if (command === "printf start") return { exitCode: 0, stdout: "start", stderr: "" };
+        holding.resolve();
+        return finishing.promise;
+      };
+      const openSandbox = () => (mode === "codemode" ? createInlineCodemodeSandbox() : undefined);
+      const route = ({ role, text }: { role: string; text: string }) => {
+        if (text.includes("Fix the test"))
+          return call("subagent_spawn", { task: "Repair the flaky test", label: "fixer" });
+        if (role === "toolResult" && text.startsWith("Spawned")) return say("Dispatched.");
+        if (text.startsWith("[subagent")) return say("The fixer is done.");
+        if (text === "Repair the flaky test") {
+          if (mode === "direct tool") return call("bash", { command: "npm test" });
+          return call("codemode", {
+            code: `
+          const before = await tools.bash({ command: "printf start" });
+          const after = await tools.bash({ command: "npm test" });
+          return before.output.trim() + ": " + after.output.trim();
+        `,
           });
-          // Started once: the call run again found the running command instead of starting another.
-          expect(sandboxes.starts.map(({ command }) => command)).toEqual(["npm test"]);
-          const reports = (await mainTranscript(second.harness, second.main)).filter((line) =>
-            line.startsWith("user: [subagent sa1 · fixer] done"),
-          );
-          expect(reports).toHaveLength(1);
-          expect(Object.keys(await agents(second.harness, second.main))).toEqual(["sa1"]);
-        } finally {
-          await second.harness.close(context);
         }
-      },
-    );
-  });
+        // After the restart the call waits for the same command and gets its output.
+        if (role === "toolResult") return say(`Repaired: ${text.trim().split("\n").at(-1)}`);
+        return say("noted");
+      };
+      // A Durable Object's SQLite outlives the harness that wrote it, as it outlives an evicted instance.
+      await runInDurableObject(
+        env.SESSIONS.getByName(uniqueName("subagent-restart")),
+        async (_instance, state) => {
+          // Let the Session finish opening its own harness before writing beside it.
+          await state.blockConcurrencyWhile(async () => {});
+          const firstSandbox = openSandbox();
+          const first = await open(route, {
+            storage: await openDurableObjectSqliteStorage(state.storage),
+            sandboxes,
+            codemodeSandbox: firstSandbox,
+          });
+          await ask(first.main, "Fix the test in the background");
+          await holding.promise;
+          // The process dies while the subagent's command runs.
+          await first.harness.close(context);
+          await firstSandbox?.close();
+
+          finishing.resolve({ exitCode: 0, stdout: "all tests passed\n", stderr: "" });
+          const secondSandbox = openSandbox();
+          const second = await open(route, {
+            storage: await openDurableObjectSqliteStorage(state.storage),
+            sandboxes,
+            existing: true,
+            codemodeSandbox: secondSandbox,
+          });
+          try {
+            second.harness.resume();
+            await settle(second.harness, second.main, ["sa1"]);
+
+            expect((await agents(second.harness, second.main)).sa1).toMatchObject({
+              state: "done",
+              result:
+                mode === "codemode"
+                  ? "Repaired: start: all tests passed"
+                  : "Repaired: all tests passed",
+            });
+            // Started once: the call run again found the running command instead of starting another.
+            expect(sandboxes.starts.map(({ command }) => command)).toEqual(
+              mode === "codemode" ? ["printf start", "npm test"] : ["npm test"],
+            );
+            const reports = (await mainTranscript(second.harness, second.main)).filter((line) =>
+              line.startsWith("user: [subagent sa1 · fixer] done"),
+            );
+            expect(reports).toHaveLength(1);
+            expect(Object.keys(await agents(second.harness, second.main))).toEqual(["sa1"]);
+          } finally {
+            await second.harness.close(context);
+            await secondSandbox?.close();
+          }
+        },
+      );
+    },
+  );
 });

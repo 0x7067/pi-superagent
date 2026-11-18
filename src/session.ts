@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
+import type { CodemodeSandboxDurableObject } from "@earendil-works/pi-codemode/cloudflare";
 import {
   AgentDoc,
   configure,
@@ -184,11 +186,11 @@ const conversationSummary = (conversation: ConversationRecord): ConversationSumm
 });
 
 /**
- * The agent's environment, with the Linux sandbox's binding typed by its class: `wrangler types` cannot see a class in
- * the sandbox Worker (wrangler.sandboxes.jsonc), which is the one src/sandbox/linux.ts defines.
+ * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
  */
-type SessionEnv = Omit<Env, "LINUX_SANDBOX"> & {
+type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX"> & {
   readonly LINUX_SANDBOX: DurableObjectNamespace<LinuxSandbox>;
+  readonly CODEMODE_SANDBOX: DurableObjectNamespace<CodemodeSandboxDurableObject>;
 };
 
 export class Session extends DurableObject<SessionEnv> {
@@ -236,6 +238,7 @@ export class Session extends DurableObject<SessionEnv> {
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
     const github = this.#github();
     const slack = this.#slack();
+    const codeNamespace = this.env.CODEMODE_SANDBOX;
     const agent = createAgent({
       repo: this.env.GITHUB_REPO,
       // The session list keeps the title; a row made before the agent named sessions carries the repository's name,
@@ -256,6 +259,10 @@ export class Session extends DurableObject<SessionEnv> {
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
       sandboxes,
+      codemodeSandbox: new RemoteCodemodeSandbox({
+        // One stateless isolate per script, so a worker doing JS computation does not stall another worker.
+        remote: () => codeNamespace.get(codeNamespace.newUniqueId()),
+      }),
       ...(github === undefined
         ? {}
         : {
@@ -299,6 +306,7 @@ export class Session extends DurableObject<SessionEnv> {
         const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
         for (const { id } of page.items) {
           if (id === ROOT_CONVERSATION_ID) continue;
+          await agent.upgradeIdleWorker(tx, id);
           const { model } = await tx.doc(AgentDoc, id);
           if (model !== undefined && model.provider !== agent.workerModel.provider) {
             await configure(tx, id, { model: agent.workerModel });

@@ -45,13 +45,18 @@ export default defineConfig({
         durableObjects: {
           NIMBUS_SESSION: { className: "NimbusSession", scriptName: "nimbus-unavailable" },
           LINUX_SANDBOX: { className: "LinuxSandbox", scriptName: "nimbus-unavailable" },
+          CODEMODE_SANDBOX: { className: "CodemodeSandbox", scriptName: "nimbus-unavailable" },
         },
         workers: [
           {
             name: "nimbus-unavailable",
             modules: true,
             compatibilityDate: "2026-09-23",
-            durableObjects: { NIMBUS_SESSION: "NimbusSession", LINUX_SANDBOX: "LinuxSandbox" },
+            durableObjects: {
+              NIMBUS_SESSION: "NimbusSession",
+              LINUX_SANDBOX: "LinuxSandbox",
+              CODEMODE_SANDBOX: "CodemodeSandbox",
+            },
             script: `
               import { DurableObject } from "cloudflare:workers";
               export class NimbusSession extends DurableObject {
@@ -63,6 +68,9 @@ export default defineConfig({
                 fetch() {
                   return new Response("The Linux sandbox is not available in tests", { status: 503 });
                 }
+              }
+              export class CodemodeSandbox extends DurableObject {
+                execute() { throw new Error("The remote Code Mode sandbox is not available in tests"); }
               }
               export default { fetch: () => new Response(null, { status: 404 }) };
             `,
