@@ -44,6 +44,7 @@ export const unreachableConversations = (storage: DurableObjectStorage): number[
 export const deleteConversations = (
   storage: DurableObjectStorage,
   requested: readonly number[],
+  options: { readonly onlyRequested?: true } = {},
 ): ConversationDeletion =>
   storage.transactionSync(() => {
     const { sql } = storage;
@@ -54,6 +55,33 @@ export const deleteConversations = (
       if (id === ROOT_CONVERSATION_ID) {
         kept.push({ id, reason: "it is the main conversation" });
         continue;
+      }
+      if (options.onlyRequested === true) {
+        const dependent = sql
+          .exec<{ id: number }>(
+            `SELECT id FROM conversations
+          WHERE owner_conversation_id = ? OR json_extract(record, '$.parent.conversationId') = ?
+          ORDER BY id LIMIT 1`,
+            id,
+            id,
+          )
+          .toArray()[0];
+        if (dependent !== undefined) {
+          kept.push({ id, reason: `conversation ${dependent.id} depends on it` });
+          continue;
+        }
+        const active = sql
+          .exec<{ id: number }>(
+            `SELECT id FROM tasks WHERE status != 'terminal'
+          AND (conversation_id = ? OR id = (SELECT json_extract(record, '$.owner.taskId') FROM conversations WHERE id = ?)) LIMIT 1`,
+            id,
+            id,
+          )
+          .toArray()[0];
+        if (active !== undefined) {
+          kept.push({ id, reason: "it still has active work" });
+          continue;
+        }
       }
       const tree = sql
         .exec<{ id: number }>(

@@ -298,6 +298,10 @@ export type WorkItem = {
   mergeAccount?: string;
   /** The commit on the base branch the agent's own merge of this item made. A workflow that fails on it comes back. */
   mergedSha?: string;
+  /** The current PR has merged, regardless of who merged it. */
+  merged?: true;
+  /** Its work record survives an explicitly deleted transcript. */
+  transcriptDeleted?: true;
   /** A signed close that still needs to stop the old turn before a follow-up can start. */
   closing?: string;
   /** On an item opened by a failed run: how many fixes in a row this is. Past `MAX_AUTO_ROUNDS` a person takes over. */
@@ -547,6 +551,10 @@ function owe(item: WorkItem): void {
  */
 function bindPull(item: WorkItem, url: string, branch: string): void {
   item.pulls = pullsOf(item);
+  if (item.prUrl !== url) {
+    delete item.merged;
+    delete item.mergedSha;
+  }
   item.prUrl = url;
   item.pulls = pullsOf(item);
   if (item.branch !== branch || item.newBranch !== undefined) {
@@ -782,7 +790,10 @@ export async function admitPrompt(
  * The person whose message the calling turn is processing: the identity bound to every submission of the conversation's
  * current run. None when the run has no submission, any of them is not a person's, or they are different people.
  */
-async function personOfTurn(tx: Tx, conversationId: ConversationId): Promise<string | undefined> {
+export async function personOfTurn(
+  tx: Tx,
+  conversationId: ConversationId,
+): Promise<string | undefined> {
   const inputs = (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? [];
   if (inputs.length === 0) return undefined;
   const { entries } = await tx.doc(PromptIdentitiesDoc);
@@ -831,6 +842,7 @@ export const workItemSummaries = (
   state: Pick<WorkItemsState, "items"> | undefined,
 ): WorkItemSummary[] =>
   Object.values(state?.items ?? {})
+    .filter((item) => item.transcriptDeleted !== true)
     .map((item) => ({
       id: itemKey(item),
       conversationId: item.conversationId,
@@ -1837,7 +1849,13 @@ type RunState =
   /** Work the worker dropped while its pull request was open: the pull request becomes an incomplete draft first. */
   | { phase: "incomplete"; job: Job; summary: string; reason: string }
   /** An item that went back to ended releases the sandbox its resume made. */
-  | { phase: "release"; sandboxId: string; sandbox?: SandboxKind; name: string };
+  | {
+      phase: "release";
+      sandboxId: string;
+      sandbox?: SandboxKind;
+      name: string;
+      notify?: { key: string; message: string };
+    };
 
 /** What a run task works on: `id`, or `issue` on tasks started before items had ids. */
 export type RunInput = { issue?: number; id?: string; sandboxId?: string };
@@ -3425,6 +3443,7 @@ export function createWorkItemExtension(
               delete current.unproven;
               delete current.settledThreads;
               delete current.mergedSha;
+              delete current.merged;
             }
             current.pushedSha = head;
             // A new commit has a verification of its own, which answers the requests the interrupted one owed.
@@ -3611,7 +3630,37 @@ export function createWorkItemExtension(
             // A stop between GitHub's merge and its record here returns to this phase: the merge is read again, not
             // repeated, so its commit is still recorded and its answer still given.
             // A merge with no attempt recorded is a person's: its commit is not the agent's to repair.
-            if (waiting.merging === undefined || item.mergedSha !== undefined) return ready();
+            if (item.mergedSha !== undefined) return ready();
+            if (waiting.merging === undefined) {
+              const config = await currentConfig();
+              return runtime.commit(async (tx) => {
+                const state = await tx.doc(WorkItems);
+                const current = state.items[keyOf(task.input)];
+                if (
+                  current === undefined ||
+                  pullNumberOf(current) !== number ||
+                  current.status === "closed"
+                )
+                  return done;
+                const closed = await markClosed(tx, { key: keyOf(task.input) });
+                if (closed === undefined) return done;
+                current.merged = true;
+                await promote(tx, state, config);
+                return {
+                  status: "running",
+                  checkpoint: {
+                    phase: "release",
+                    sandboxId: closed.sandboxId,
+                    name: itemName(closed),
+                    notify: {
+                      key: jobKey(job),
+                      message: `[work item ${itemName(closed)} "${closed.title}"] is merged: ${closed.prUrl ?? `PR #${number}`}`,
+                    },
+                    ...(closed.sandbox === undefined ? {} : { sandbox: closed.sandbox }),
+                  },
+                };
+              }, context);
+            }
             return pull.mergedSha === undefined ? ready() : mergedByAgent(pull.mergedSha);
           }
           const now = runtime.now();
@@ -4098,7 +4147,7 @@ export function createWorkItemExtension(
       },
 
       release: async (task, runtime, context) => {
-        const { sandboxId, sandbox, name } = task.state.checkpoint as Extract<
+        const { sandboxId, sandbox, name, notify } = task.state.checkpoint as Extract<
           RunState,
           { phase: "release" }
         >;
@@ -4107,7 +4156,16 @@ export function createWorkItemExtension(
         } catch (error) {
           runtime.report(error instanceof Error ? error : new Error(String(error)));
         }
-        await runtime.commit(() => done, context);
+        await runtime.commit(
+          () =>
+            notify === undefined
+              ? done
+              : {
+                  status: "running",
+                  checkpoint: { phase: "report", key: notify.key, report: notify.message },
+                },
+          context,
+        );
       },
 
       // The main conversation hears of an outcome once: a person can use the result or must act.
@@ -4143,6 +4201,8 @@ export function createWorkItemExtension(
     async (task, runtime, context) => {
       const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
       if (item?.correctedFrom?.stopping?.includes(runtime.taskId))
+        return runtime.commit(() => done, context);
+      if (item?.stopped === true && task.state.checkpoint.phase !== "release")
         return runtime.commit(() => done, context);
       if (
         task.state.checkpoint.phase !== "release" &&
@@ -4901,6 +4961,10 @@ export async function forkWorkItemInTx(
   if (parent === undefined) {
     throw new Error("no work item owns that conversation");
   }
+  if (kind === "correct" && parent.stopped === true)
+    throw new Error(
+      "This work item was stopped by a person. Start separate work only if the person asks.",
+    );
   const atEntry = await tx.entry(input.entryId);
   const request = atEntry?.model === undefined ? personInput(atEntry) : undefined;
   const stopping: TaskId[] = [];
@@ -5793,7 +5857,12 @@ export async function explainEnded(
 /** Which work item a GitHub close ends: the one of an issue, or the one whose pull request came from a branch. */
 export type Closed = (
   | { readonly issue: number }
-  | { readonly branch: string; readonly merged?: { readonly sha: string; readonly by: string } }
+  | {
+      readonly branch: string;
+      readonly pull?: number;
+      readonly merged?: { readonly sha?: string; readonly by?: string };
+    }
+  | { readonly conversationId: ConversationId }
 ) & { readonly delivery?: string };
 
 type SandboxRelease = {
@@ -5802,6 +5871,7 @@ type SandboxRelease = {
   conversationId: ConversationId;
   sandboxId: string;
   sandbox?: SandboxKind;
+  tasks?: TaskId[];
 };
 
 /** Once stored here, a close can be replayed to release its original sandbox without closing the item again. */
@@ -5835,23 +5905,35 @@ async function markClosed(
       ? items[closed.key]
       : "issue" in closed
         ? items[closed.issue]
-        : Object.values(items).find(
-            (candidate) =>
-              candidate.branch === closed.branch &&
-              (candidate.status !== "closed" ||
-                (closed.merged !== undefined &&
-                  candidate.mergeAccount !== undefined &&
-                  samePerson(closed.merged.by, candidate.mergeAccount))),
-          );
+        : "conversationId" in closed
+          ? Object.values(items).find(
+              (candidate) => candidate.conversationId === closed.conversationId,
+            )
+          : Object.values(items).find(
+              (candidate) =>
+                candidate.branch === closed.branch &&
+                candidate.newBranch === undefined &&
+                (closed.pull === undefined ||
+                  pullNumberOf(candidate) === undefined ||
+                  pullNumberOf(candidate) === closed.pull) &&
+                (candidate.status !== "closed" || closed.merged !== undefined),
+            );
   if (current === undefined) return undefined;
+  const knownMerge = current.merged === true;
+  if ("branch" in closed && closed.merged !== undefined) current.merged = true;
   if (
     "branch" in closed &&
     closed.merged !== undefined &&
+    closed.merged.sha !== undefined &&
+    closed.merged.by !== undefined &&
     current.mergeAccount !== undefined &&
     samePerson(closed.merged.by, current.mergeAccount)
   )
     current.mergedSha = closed.merged.sha;
+  // A second observation of the old merge is not authority to end work that resumed afterwards.
+  if (knownMerge && "branch" in closed && closed.merged !== undefined) return undefined;
   current.status = "closed";
+  delete current.prReady;
   delete current.wait;
   if (stopped === true) current.stopped = true;
   current.pending = [];
@@ -5873,6 +5955,7 @@ export async function closeWorkItem(
   context: Context,
   /** The items waiting in the slot this one frees, which start at the limit the file sets now. */
   workItems?: WorkItemExtension,
+  stop?: true,
 ): Promise<WorkItem | "duplicate" | undefined> {
   const delivery = closed.delivery;
   async function finish(): Promise<WorkItem | "duplicate" | undefined> {
@@ -5888,7 +5971,7 @@ export async function closeWorkItem(
       if (receipt?.release === "done") return { kind: "duplicate" } as const;
       if (receipt?.release !== undefined)
         return { kind: "release", cleanup: { ...receipt.release } } as const;
-      const item = await markClosed(tx, closed);
+      const item = await markClosed(tx, closed, stop);
       if (item === undefined) {
         if (receipt !== undefined) receipt.release = "done";
         return { kind: "missing" } as const;
@@ -5900,6 +5983,25 @@ export async function closeWorkItem(
         sandboxId: item.sandboxId,
         ...(item.sandbox === undefined ? {} : { sandbox: item.sandbox }),
       };
+      if (stop === true) {
+        const tasks: TaskId[] = [];
+        for (const status of LIVE_TASK_STATUSES) {
+          let cursor: Cursor | undefined;
+          do {
+            const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
+            for (const run of page.items) {
+              const input = run.input as RunInput;
+              if (
+                keyOf(input) === cleanup.key &&
+                (input.sandboxId === undefined || input.sandboxId === cleanup.sandboxId)
+              )
+                tasks.push(run.id);
+            }
+            cursor = page.next;
+          } while (cursor !== undefined);
+        }
+        if (tasks.length > 0) cleanup.tasks = tasks;
+      }
       const state = await tx.doc(WorkItems);
       if (receipt !== undefined && delivery !== undefined) {
         receipt.release = cleanup;
@@ -5915,7 +6017,9 @@ export async function closeWorkItem(
     const current = (await harness.snapshot(WorkItems, context))?.items[cleanup.key];
     if (delivery === undefined || current?.closing === delivery) {
       // Promotion cannot start a new turn while the close owns this marker, even if a follow-up is already queued.
+      for (const task of cleanup.tasks ?? []) await harness.abortTask(task, context);
       await (await harness.conversation(cleanup.conversationId, context))?.abort(context);
+      for (const task of cleanup.tasks ?? []) await harness.waitForTask(task, context);
       if (delivery !== undefined) {
         const latestConfig = await workItems?.currentConfig();
         await harness.commit(async (tx) => {
@@ -5979,6 +6083,10 @@ const describeItem = (item: WorkItem): string =>
   [
     `${itemName(item)} "${item.title}": ${STAGE_WORDS[stageOf(item)]}`,
     ...(item.status === "closed" && item.stopped === true ? ["stopped by a person"] : []),
+    ...(item.merged === true ? ["PR merged"] : []),
+    ...(item.transcriptDeleted === true
+      ? ["transcript deleted"]
+      : [`chat /chat/${item.conversationId}`]),
     // What the item was opened with: an edit to the file changes the items that open next, not this one.
     `branch ${item.branch} from ${item.baseBranch}`,
     `sandbox ${item.sandbox}`,
@@ -6065,6 +6173,12 @@ export function createRepositoryExtension(options: {
   readonly currentConfig: WorkItemExtension["currentConfig"];
   readonly worker: WorkerAgent;
   readonly decideAdmission: WorkItemExtension["decideAdmission"];
+  readonly reconcileMerged?: (
+    pull: number,
+    branch: string,
+    sha: string | undefined,
+    context: CallContext,
+  ) => Promise<void>;
 }): {
   readonly extension: Extension;
   readonly tools: readonly ToolRegistration[];
@@ -6337,7 +6451,10 @@ export function createRepositoryExtension(options: {
       const { id, log, maxChars } = args as { id: string; log?: boolean; maxChars?: number };
       const item = await itemOf(api, id, context);
       const max = Math.min(LOG_MAX_CHARS, maxChars ?? LOG_DEFAULT_CHARS);
-      if (log === true) return text(await transcriptTail(api, item.conversationId, max, context));
+      if (log === true)
+        return item.transcriptDeleted === true
+          ? text("This work item's transcript was deleted.")
+          : text(await transcriptTail(api, item.conversationId, max, context));
       return text(
         [
           describeItem(item),
@@ -6366,6 +6483,8 @@ export function createRepositoryExtension(options: {
       if (number === undefined) return text(`${describeItem(item)}\n\nIt has no pull request.`);
       const pull = await hub().pullRequest(number);
       if (pull === null) return text(`${describeItem(item)}\n\nIts pull request no longer exists.`);
+      if (pull.state === "merged")
+        await options.reconcileMerged?.(number, pull.branch, pull.mergedSha, context);
       const max = Math.min(LOG_MAX_CHARS, maxChars ?? LOG_DEFAULT_CHARS);
       const diff = await hub().pullRequestDiff(number);
       const checks =
@@ -6874,7 +6993,16 @@ export function createRepositoryExtension(options: {
         ?.sandboxes(item.sandboxId, item.sandbox)
         .destroy(`work item ${itemName(item)} dropped`);
       const number = pullNumber(item);
-      if (number !== undefined) await hub().closePullRequest(number, reason);
+      if (number !== undefined) {
+        const remote = await hub().closePullRequest(number, reason);
+        if (remote === "merged") {
+          await api.commit(async (tx) => {
+            const current = (await tx.doc(WorkItems)).items[keyFrom(id)];
+            if (current?.conversationId === item.conversationId) current.merged = true;
+          }, context);
+          return text(`Stopped ${itemName(item)}. Pull request #${number} was already merged.`);
+        }
+      }
       return text(
         `Dropped ${itemName(item)}${number === undefined ? "" : ` and closed pull request #${number}`}.`,
       );

@@ -578,7 +578,11 @@ describe("GitHub deliveries", () => {
         repository,
         pull_request: { number: 12, head: { ref: "superagent/7" } },
       }),
-    ).toEqual({ kind: "closed", repo: "acme/widgets", closed: { branch: "superagent/7" } });
+    ).toEqual({
+      kind: "closed",
+      repo: "acme/widgets",
+      closed: { branch: "superagent/7", pull: 12 },
+    });
   });
 
   it("ignores edits, other events and malformed payloads", () => {

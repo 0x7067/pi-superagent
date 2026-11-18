@@ -145,7 +145,10 @@ export async function searchConversations(
   const needle = term.trim().toLowerCase();
   if (needle.length === 0) throw new Error("Search term must contain text");
   const itemConversationIds = await api.commit(
-    async (tx) => Object.values((await tx.doc(WorkItems)).items).map((item) => item.conversationId),
+    async (tx) =>
+      Object.values((await tx.doc(WorkItems)).items)
+        .filter((item) => item.transcriptDeleted !== true)
+        .map((item) => item.conversationId),
     context,
   );
   const conversationIds = [

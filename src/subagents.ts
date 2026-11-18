@@ -190,7 +190,7 @@ const heading = (record: Pick<SubagentRecord, "id" | "label">): string =>
 const describe = (record: SubagentRecord): string => {
   const last = record.reports.at(-1);
   return (
-    `${record.id} [${record.state}] ${record.label}` +
+    `${record.id} [${record.state}] ${record.label} · chat /chat/${record.conversationId}` +
     (last === undefined ? "" : ` · last report ${last.status}: ${last.summary}`)
   );
 };

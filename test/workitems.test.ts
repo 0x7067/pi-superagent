@@ -223,7 +223,9 @@ class FakeGitHub implements GitHubPort {
   issueTitle = async (number: number) => this.issues.get(number) ?? null;
   readonly closed: Array<{ number: number; reason: string }> = [];
   closePullRequest = async (number: number, reason: string) => {
+    if (this.merged.has(number)) return "merged" as const;
     this.closed.push({ number, reason });
+    return "closed" as const;
   };
   pullRequestDiff = async () => "--- a/README.md\n+++ b/README.md\n-colour\n+color\n";
   /** Descriptions written after a pull request opened, in order. */
@@ -1708,9 +1710,10 @@ describe("GitHub work items", () => {
       ]) {
         await (await main.submit({ type: "input", content, requestId }, context)).wait(context);
       }
+      const chat = (await item(harness))!.conversationId;
       expect(toolResults).toEqual([
-        '#7 "Typo in README": ready for review · branch superagent/7 from main · sandbox nimbus · merge person · PR https://github.com/acme/widgets/pull/1',
-        '#7 "Typo in README": ready for review · branch superagent/7 from main · sandbox nimbus · merge person · PR https://github.com/acme/widgets/pull/1\n\nSwitched to color everywhere.',
+        `#7 "Typo in README": ready for review · chat /chat/${chat} · branch superagent/7 from main · sandbox nimbus · merge person · PR https://github.com/acme/widgets/pull/1`,
+        `#7 "Typo in README": ready for review · chat /chat/${chat} · branch superagent/7 from main · sandbox nimbus · merge person · PR https://github.com/acme/widgets/pull/1\n\nSwitched to color everywhere.`,
       ]);
 
       // It looks at the work itself: the pull request with its checks and diff, and a file on the branch.
@@ -2555,6 +2558,7 @@ describe("GitHub work items", () => {
       harness.resume();
       await settle(harness);
 
+      expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
       expect((await item(harness))!.mergedSha).toBeUndefined();
       expect(
         await runFailed({
@@ -2565,6 +2569,46 @@ describe("GitHub work items", () => {
           url: "https://github.com/acme/widgets/actions/runs/901",
         }),
       ).toBe("no work item");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("updates the linked work item when a different actor merges the PR, not another PR on the same branch", async () => {
+    const w = world();
+    const { harness, dispatch, close, runFailed, chatPrompt } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const before = (await item(harness))!;
+      const merged = { sha: "merge-from-another-client", by: "someone-else" };
+      expect(await close({ branch: before.branch, pull: 2, merged })).toBeUndefined();
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      await close({ branch: before.branch, pull: 1, merged });
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        merged: true,
+        conversationId: before.conversationId,
+      });
+      expect((await listed(harness))?.prReady).toBeUndefined();
+      expect(
+        await runFailed({
+          id: 1,
+          workflow: "deploy",
+          branch: "main",
+          sha: merged.sha,
+          url: "https://github.com/acme/widgets/actions/runs/1",
+        }),
+      ).toBe("no work item");
+      wroteConfig(w, "dryRun: true\n");
+      expect(
+        await chatPrompt(before.conversationId, "New change after the merge", "after-merge"),
+      ).toBe("enqueued");
+      await close({ branch: before.branch, pull: 1, merged, delivery: "a different observer" });
+      expect(await item(harness)).toMatchObject({
+        status: "queued",
+        pending: [{ request: "New change after the merge" }],
+      });
     } finally {
       await harness.close(context);
     }
@@ -2989,12 +3033,12 @@ describe("GitHub work items", () => {
       await dispatch(trigger());
       await settle(harness);
       expect(reports).toEqual([
-        '[work item #7 "Typo in README"] finished, its pull request no longer open: https://github.com/acme/widgets/pull/1',
+        '[work item #7 "Typo in README"] is merged: https://github.com/acme/widgets/pull/1',
       ]);
       const summary = workItemSummaries(await harness.snapshot(WorkItems, context))[0]!;
-      expect(summary).toMatchObject({ status: "done" });
+      expect(summary).toMatchObject({ status: "closed" });
       expect(summary.prReady).toBeUndefined();
-      expect(workStage(summary)).toBe("finished");
+      expect(workStage(summary)).toBe("closed");
     } finally {
       await harness.close(context);
     }
@@ -3203,16 +3247,20 @@ describe("GitHub work items", () => {
   it("binds a pull request the worker opened on a branch of its own, reported or found by its branch", async () => {
     for (const reports of [true, false]) {
       const w = world();
+      let follow = false;
       // As the e2e worker on #26 did: a branch of its own, a commit, and `gh pr create` for it.
-      const { harness, dispatch, githubEvent } = await open(async ({ role, text }) => {
+      const { harness, dispatch, githubEvent, close } = await open(async ({ role, text }) => {
         if (role === "user" && isReport(text)) return say("Noted.");
         if (role === "user" && text.includes("Thanks!"))
           return say("Only thanks.\nNOTHING TO DO: the message asks for nothing");
-        if (role === "user" && text.startsWith("Follow-up"))
+        if (role === "user" && text.includes("fix Sum too")) {
+          follow = true;
           return call("bash", { command: "cd repo && git checkout -b superagent/7-sum" });
+        }
         if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
         if (text === "") return call("bash", { command: "cd repo && git commit -am 'fix: sum'" });
-        if (text.includes("commit2")) {
+        if (text.includes("commit") && follow) {
+          follow = false;
           await w.github.createPullRequest({
             branch: "superagent/7-sum",
             base: "main",
@@ -3229,6 +3277,14 @@ describe("GitHub work items", () => {
         await dispatch(trigger());
         await settle(harness);
         const first = w.github.pulls.get("superagent/7")!.body;
+        if (reports) {
+          w.github.merged.add(1);
+          await close({
+            branch: "superagent/7",
+            pull: 1,
+            merged: { sha: "first-merge", by: "alice" },
+          });
+        }
         await dispatch(
           trigger({ commentId: 101, body: "@widget-bot fix Sum too, in its own pull request" }),
         );
@@ -3269,6 +3325,16 @@ describe("GitHub work items", () => {
         expect((await item(harness))!.messages?.map((message) => message.key)).toContain(
           "comment-300",
         );
+        await close({
+          branch: "superagent/7-sum",
+          pull: 2,
+          merged: { sha: "second-merge", by: "bob" },
+        });
+        expect(await item(harness)).toMatchObject({
+          status: "closed",
+          merged: true,
+          prUrl: "https://github.com/acme/widgets/pull/2",
+        });
       } finally {
         await harness.close(context);
       }
@@ -3541,8 +3607,9 @@ describe("GitHub work items", () => {
         status: "running",
         waiting: [{ author: "alice", text: "also fix the footer" }],
       });
+      const chat = (await item(harness))!.conversationId;
       expect(await asked("open-one")).toBe(
-        '#7 "Typo in README": running · branch superagent/7 from main · sandbox nimbus · merge person · 1 request queued',
+        `#7 "Typo in README": running · chat /chat/${chat} · branch superagent/7 from main · sandbox nimbus · merge person · 1 request queued`,
       );
       // Several, in the order they arrived.
       await dispatch(trigger({ commentId: 201, body: "@widget-bot and the changelog" }));
@@ -3551,7 +3618,7 @@ describe("GitHub work items", () => {
         "and the changelog",
       ]);
       expect(await asked("open-two")).toBe(
-        '#7 "Typo in README": running · branch superagent/7 from main · sandbox nimbus · merge person · 2 requests queued',
+        `#7 "Typo in README": running · chat /chat/${chat} · branch superagent/7 from main · sandbox nimbus · merge person · 2 requests queued`,
       );
 
       // Nothing waiting says nothing about requests.
@@ -3559,7 +3626,7 @@ describe("GitHub work items", () => {
       await settle(harness);
       expect((await listed(harness))!.waiting).toBeUndefined();
       expect(await asked("open-none")).toBe(
-        '#7 "Typo in README": ready for review · branch superagent/7 from main · sandbox nimbus · merge person · PR https://github.com/acme/widgets/pull/1',
+        `#7 "Typo in README": ready for review · chat /chat/${chat} · branch superagent/7 from main · sandbox nimbus · merge person · PR https://github.com/acme/widgets/pull/1`,
       );
     } finally {
       await release.resolve();

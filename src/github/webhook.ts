@@ -170,17 +170,25 @@ export function parseEvent(name: string | null, payload: unknown): GitHubEvent {
     // A work item's pull request is known by the branch it came from.
     const branch = field(payload, "pull_request", "head", "ref");
     if (typeof branch !== "string") return { kind: "ignored", reason: "malformed pull_request" };
+    const headRepo = field(payload, "pull_request", "head", "repo", "full_name");
+    if (typeof headRepo === "string" && headRepo.toLowerCase() !== repo.toLowerCase())
+      return { kind: "ignored", reason: "pull request from another repository" };
     const sha = field(payload, "pull_request", "merge_commit_sha");
     const by = field(payload, "pull_request", "merged_by", "login");
+    const pull = field(payload, "pull_request", "number");
     return {
       kind: "closed",
       repo,
       closed: {
         branch,
-        ...(field(payload, "pull_request", "merged") === true &&
-        typeof sha === "string" &&
-        typeof by === "string"
-          ? { merged: { sha, by } }
+        ...(typeof pull === "number" ? { pull } : {}),
+        ...(field(payload, "pull_request", "merged") === true
+          ? {
+              merged: {
+                ...(typeof sha === "string" ? { sha } : {}),
+                ...(typeof by === "string" ? { by } : {}),
+              },
+            }
           : {}),
       },
     };

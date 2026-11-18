@@ -31,7 +31,7 @@ export interface GitHubPort {
   /** An issue or pull request as a mention names it; `null` when the number does not exist. */
   issue(number: number): Promise<IssueInfo | null>;
   /** Closes a pull request, leaving the reason as a comment. Closing a closed one changes nothing. */
-  closePullRequest(number: number, reason: string): Promise<void>;
+  closePullRequest(number: number, reason: string): Promise<"closed" | "merged">;
   /**
    * Reopens a closed pull request; `false` when GitHub refuses, as it does when its branch is gone or another open pull
    * request has the same branch.
@@ -325,7 +325,9 @@ export function githubClient(options: {
     },
     closePullRequest: async (number, reason) => {
       const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
-      if (((await found.json()) as { state: string }).state !== "open") return;
+      const pull = (await found.json()) as { state: string; merged?: boolean };
+      if (pull.merged === true) return "merged";
+      if (pull.state !== "open") return "closed";
       await ok(
         await call(`/issues/${number}/comments`, {
           method: "POST",
@@ -333,13 +335,14 @@ export function githubClient(options: {
         }),
         `comment on #${number}`,
       );
-      await ok(
+      const updated = await ok(
         await call(`/pulls/${number}`, {
           method: "PATCH",
           body: JSON.stringify({ state: "closed" }),
         }),
         `close pull request #${number}`,
       );
+      return ((await updated.json()) as { merged?: boolean }).merged === true ? "merged" : "closed";
     },
     reopenPullRequest: async (number) => {
       const response = await call(`/pulls/${number}`, {

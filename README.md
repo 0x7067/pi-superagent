@@ -316,6 +316,18 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
 The work item's transcript shows the request as soon as the worker takes it. Setup, publishing and other harness
 failures appear there too, even if the worker never reached the model.
 
+### Closing or deleting a chat
+
+Ask the main chat to close a specific chat, for example “Close chat 123.” Closing a work chat stops its worker and
+preserves the transcript, issue, and pull request. To stop work **and** close its pull request, ask for both explicitly.
+A merged pull request stays merged, regardless of who merged it; the linked work item closes without assigning
+ownership of that merge to the agent.
+
+“Delete chat 123” permanently removes that inactive transcript from the session's live storage when the session
+can restart without interrupting work. Explicitly close a chat before deleting it, even if its work has ended. The main chat and conversations with dependent
+forks or owned conversations are protected. Deleting a work chat keeps the closed work item's record and PR; it
+does not remove copies of messages already sent elsewhere.
+
 ### A second try
 
 A person who wants the work done differently at a point in an item's conversation can fork that message two ways,
