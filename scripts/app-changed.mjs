@@ -21,6 +21,7 @@ const ALWAYS = [
   /^package\.json$/,
   /^pnpm-(lock|workspace)\.yaml$/,
   /^\.github\/workflows\/ci\.yml$/,
+  /^ci\/runner\//,
 ];
 
 const root = resolve(import.meta.dirname, "..");
@@ -69,11 +70,15 @@ while (pending.length > 0) {
 }
 const appSources = new Set([...sources].map((file) => relative(root, file)));
 
-const changed = execFileSync("git", ["diff", "--name-only", base, "HEAD"], {
-  cwd: root,
-  encoding: "utf8",
-})
-  .split("\n")
+const changed = execFileSync(
+  "git",
+  ["diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"],
+  {
+    cwd: root,
+    encoding: "utf8",
+  },
+)
+  .split("\0")
   .filter(Boolean);
 const hits = changed.filter(
   (path) => appSources.has(path) || ALWAYS.some((pattern) => pattern.test(path)),
