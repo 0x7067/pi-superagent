@@ -15,7 +15,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { formatScheduledInstruction } from "../src/protocol.ts";
 import { DeliverScheduledInstruction, ScheduleDeliveries, ScheduledList } from "../src/schedule.ts";
-import { scheduleTool } from "../src/tools.ts";
+import { nothingToReportTool, scheduleTool } from "../src/tools.ts";
 
 const context = BACKGROUND_CONTEXT;
 /** The instant the harness clock reads unless a test names another. */
@@ -84,6 +84,205 @@ describe("scheduled instructions", () => {
           }),
         ]),
       );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("ends a silent check with no chat message, keeps its run as the record, and refuses to end what is not scheduled", async () => {
+    const now = NOW;
+    const faux = fauxProvider();
+    // The whole silent check: one round that reads nothing to report and ends the run, leaving no answer text.
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("nothing_to_report", {}, { id: "quiet" })], {
+        stopReason: "toolUse",
+      }),
+      // A recurring silent check: the successor first, then the end of the run.
+      fauxAssistantMessage(
+        [
+          fauxToolCall(
+            "schedule",
+            { instruction: "Check the oven", sourceScheduleId: "schedule:recurring-quiet" },
+            { id: "next" },
+          ),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxToolCall("nothing_to_report", {}, { id: "quiet-2" })], {
+        stopReason: "toolUse",
+      }),
+      // A scheduled check with something to say still answers in the conversation.
+      fauxAssistantMessage([fauxText("The oven is off; nothing is baking.")]),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const registry = createRegistry();
+    registry.install(
+      defineExtension({
+        name: "schedule",
+        tasks: [DeliverScheduledInstruction],
+        tools: [scheduleTool, nothingToReportTool],
+      }),
+    );
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models, registry, now: () => NOW },
+      context,
+    );
+    try {
+      const root = await harness.root(context);
+      await root.configure(
+        {
+          model: { provider: "faux", modelId: "faux-1" },
+          tools: [scheduleTool, nothingToReportTool],
+        },
+        context,
+      );
+      const deliver = (scheduled: {
+        readonly id: string;
+        readonly instruction: string;
+        readonly recurrence?: {
+          readonly cadence: { readonly unit: "minute"; readonly interval: number };
+          readonly timezone: string;
+        };
+      }) =>
+        root.commit(
+          (tx) =>
+            tx.createTask(
+              DeliverScheduledInstruction,
+              { conversationId: root.id, runAt: now - 1, ...scheduled },
+              { ownership: { kind: "conversation" }, background: true },
+            ),
+          context,
+        );
+
+      const quiet = await deliver({ id: "schedule:quiet", instruction: "Check the oven" });
+      await harness.waitForTask(quiet, context);
+      const recurring = await deliver({
+        id: "schedule:recurring-quiet",
+        instruction: "Check the oven",
+        recurrence: { cadence: { unit: "minute", interval: 1 }, timezone: "Europe/Vienna" },
+      });
+      await harness.waitForTask(recurring, context);
+      const reporting = await deliver({ id: "schedule:reporting", instruction: "Check the oven" });
+      await harness.waitForTask(reporting, context);
+
+      expect(await harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+      const entries = (
+        await root.commit((tx) => tx.scanEntries({ conversationId: root.id }, 50), context)
+      ).items;
+      const textOf = (entry: (typeof entries)[number]): string => {
+        const message = entry.model?.[0];
+        return message !== undefined && message.role === "assistant"
+          ? message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
+          : "";
+      };
+      const answers = entries.filter(
+        (entry) => entry.kind === "pi.assistant" && textOf(entry) !== "",
+      );
+      // One message in the whole conversation: the reporting check's answer. The two silent checks left none.
+      expect(answers).toHaveLength(1);
+      expect(textOf(answers[0]!)).toBe("The oven is off; nothing is baking.");
+      // A silent check's own rows are the record that it ran: its tool call and result stay in the transcript.
+      const callsOf = (entry: (typeof entries)[number]): string[] => {
+        const message = entry.model?.[0];
+        if (message === undefined || typeof message.content === "string") return [];
+        return message.content.flatMap((part) => (part.type === "toolCall" ? [part.name] : []));
+      };
+      const quietRounds = entries.filter(
+        (entry) => entry.kind === "pi.assistant" && callsOf(entry).includes("nothing_to_report"),
+      );
+      expect(quietRounds).toHaveLength(2);
+      const results = entries.filter((entry) => entry.kind === "pi.tool-result");
+      expect(
+        results.some(
+          (entry) => (entry.model?.[0] as { isError?: boolean } | undefined)?.isError === true,
+        ),
+      ).toBe(false);
+
+      // The recurring silent check still scheduled its successor before it ended.
+      const deliveries = (
+        await root.commit(
+          (tx) => tx.scanTasks({ kind: DeliverScheduledInstruction.definition.name }, 10),
+          context,
+        )
+      ).items.map((task) => (task.input as { id?: string }).id);
+      expect(deliveries).toEqual(
+        expect.arrayContaining([
+          "schedule:quiet",
+          "schedule:recurring-quiet",
+          "schedule:reporting",
+        ]),
+      );
+      expect(deliveries).toHaveLength(4);
+      expect(
+        deliveries.find(
+          (id) =>
+            id !== undefined &&
+            !id.startsWith("schedule:quiet") &&
+            id !== "schedule:quiet" &&
+            id !== "schedule:recurring-quiet" &&
+            id !== "schedule:reporting",
+        ),
+      ).toBeDefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("refuses to end a turn that is not a scheduled instruction's, so a person's request keeps its answer", async () => {
+    const faux = fauxProvider();
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("nothing_to_report", {}, { id: "stray" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Here is your answer.")]),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const registry = createRegistry();
+    registry.install(
+      defineExtension({ name: "schedule", tasks: [], tools: [nothingToReportTool] }),
+    );
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models, registry, now: () => NOW },
+      context,
+    );
+    try {
+      const root = await harness.root(context);
+      await root.configure(
+        { model: { provider: "faux", modelId: "faux-1" }, tools: [nothingToReportTool] },
+        context,
+      );
+      const submission = await root.submit(
+        { type: "input", content: "What is the answer?" },
+        context,
+      );
+      const settled = await submission.wait(context);
+      expect(settled.status).toBe("done");
+      const entries = (
+        await root.commit((tx) => tx.scanEntries({ conversationId: root.id }, 10), context)
+      ).items;
+      const wordsOf = (entry: (typeof entries)[number]): string => {
+        const message = entry.model?.[0];
+        if (message === undefined || typeof message.content === "string") return "";
+        return message.content
+          .flatMap((part) => (part.type === "text" ? [String(part.text)] : []))
+          .join("");
+      };
+      const stray = entries.find(
+        (entry) =>
+          entry.kind === "pi.tool-result" && wordsOf(entry).includes("no scheduled instruction"),
+      );
+      expect(stray?.model?.[0] as { isError?: boolean } | undefined).toMatchObject({
+        isError: true,
+      });
+      expect(
+        entries.some(
+          (entry) => entry.kind === "pi.assistant" && wordsOf(entry) === "Here is your answer.",
+        ),
+      ).toBe(true);
     } finally {
       await harness.close(context);
     }

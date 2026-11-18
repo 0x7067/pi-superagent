@@ -473,6 +473,36 @@ test "opening a conversation switches the transcript"
   clock data
   expect tree missing "new-conversation"
 
+test "a scheduled check that held its silence leaves its run and no message; the same words to a person stay one"
+  at "/chat/1"
+  request POST "/test/mode" {"reset": true, "scenario": "s-silent"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "text-2-0" == "Check whether item c1 finished or failed"
+  expect tree has "role-2"
+  // The run's own rows are the record that the check ran: its reading and its quiet end are one group of tool calls.
+  expect tree has "fold-3"
+  tap "fold-3"
+  expect text "tool-name-3-0" == "work_items"
+  expect text "tool-name-3-1" == "nothing_to_report"
+  expect text "tool-out-3-1-0" == "The scheduled instruction is complete; the person is told nothing."
+  // The run wrote no words: no chat message row carries its conclusion, not even an empty one.
+  expect tree missing "text-5-0"
+  expect tree missing "message-6"
+  expect text "text-7-0" == "What did the last check say?"
+  expect text "text-8-0" == "Nothing to report."
+  // A late joiner reads the same conversation: nothing appears on reload that the live view did not show.
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "text-2-0" == "Check whether item c1 finished or failed"
+  expect tree has "fold-3"
+  expect tree missing "text-5-0"
+  expect text "text-8-0" == "Nothing to report."
+  tap "fold-3"
+  expect text "tool-name-3-1" == "nothing_to_report"
+
 test "a link to a conversation opens it"
   at "/chat/2"
   request POST "/test/mode" {"reset": true, "scenario": "s-multi"}

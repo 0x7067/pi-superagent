@@ -261,6 +261,46 @@ export const scheduleTool: ToolRegistration = {
 
 export const DEPLOYED_VERSION_TOOL_NAME = "deployed_version";
 
+export const NOTHING_TO_REPORT_TOOL_NAME = "nothing_to_report";
+
+/**
+ * Ends the run of a scheduled instruction whose condition to speak did not hold: the check is complete, and no
+ * message reaches the conversation — not even briefly. A run ends without a chat answer only through a tool round
+ * whose every call asks to terminate, so the silence is structural: the transcript keeps the check's own rows, the
+ * history and search keep the run, and a person is never shown a sentence about nothing.
+ */
+export const nothingToReportTool: ToolRegistration = {
+  name: NOTHING_TO_REPORT_TOOL_NAME,
+  description:
+    "End the current scheduled instruction's run when its condition to speak does not hold: the check is complete, " +
+    "and the person is told nothing. Call it on its own, as the whole of your reply, with no words of your own before " +
+    "or after — any text you write is a message a person receives. Use it only while a scheduled instruction " +
+    "('Scheduled instruction due now: …') is being carried out, after any work it asked for — such as scheduling a " +
+    "recurring successor — is already done.",
+  parameters: obj({}),
+  replay: "safe",
+  execute: async (_args: Record<string, never>, api, context) => {
+    const deliveries = await api.snapshot(ScheduleDeliveries, context);
+    if (
+      deliveries?.active.some(({ conversationId }) => conversationId === api.conversationId) !==
+      true
+    ) {
+      throw new Error(
+        "nothing_to_report ends a scheduled instruction's run; no scheduled instruction is being delivered here",
+      );
+    }
+    return {
+      output: [
+        {
+          type: "text" as const,
+          text: "The scheduled instruction is complete; the person is told nothing.",
+        },
+      ],
+      control: { terminate: true },
+    };
+  },
+};
+
 /**
  * Reports the commit the deployed Worker runs: the same tag `/api/sessions` answers with. A build deployed another way
  * has none, and the tool says so rather than inventing one.
