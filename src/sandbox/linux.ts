@@ -5,6 +5,39 @@ import { createGitClient } from "@cloudflare/computer/git";
 import { LINUX_ROOT, LinuxSandboxCore, type LinuxWorkspace } from "./linux-core.ts";
 import type { SandboxExecOptions, SandboxExecResult, SandboxPort, SandboxStat } from "./port.ts";
 import { fileRuns } from "./runs.ts";
+import {
+  gitHttpTemporary,
+  httpTemporary,
+  temporaryFailure,
+  TemporaryTransportError,
+  type TemporaryFailure,
+} from "./transport-failure.ts";
+
+/** RPC exceptions lose custom properties. Older callers still expect any failure to throw. */
+async function gitRpc(
+  operation: () => Promise<void>,
+  reportTemporary: boolean,
+): Promise<TemporaryFailure | undefined> {
+  try {
+    await operation();
+  } catch (error) {
+    const failure = temporaryFailure(error);
+    if (reportTemporary && failure !== undefined) return failure;
+    throw error;
+  }
+}
+
+async function gitCall(operation: () => Promise<TemporaryFailure | undefined>): Promise<void> {
+  try {
+    const failure = await operation();
+    if (failure !== undefined) throw new TemporaryTransportError(failure);
+  } catch (error) {
+    // The agent and sandbox deploy separately. An older sandbox still sends Git's HTTP diagnostic as an exception.
+    if (error instanceof Error && !(error instanceof TemporaryTransportError))
+      throw gitHttpTemporary(error.message) ?? error;
+    throw error;
+  }
+}
 
 /** Dependency folders stay on the container's own disk: full-speed installs, redone after the container stops. */
 const UNSYNCED = ["**/node_modules", "**/.venv", "**/target", "**/.pnpm-store"];
@@ -42,7 +75,13 @@ export class LinuxSandbox extends LinuxSandboxBase {
     // A redirect is not followed with the token attached.
     const authed = new Request(request, { redirect: "manual" });
     authed.headers.set("Authorization", `Basic ${btoa(`x-access-token:${this.env.GITHUB_TOKEN}`)}`);
-    return fetch(authed);
+    const response = await fetch(authed);
+    const failure = httpTemporary(response, Date.now());
+    if (failure !== undefined) {
+      await response.body?.cancel();
+      throw new TemporaryTransportError(failure);
+    }
+    return response;
   };
 
   readonly #workspace = new Workspace({
@@ -144,11 +183,20 @@ export class LinuxSandbox extends LinuxSandboxBase {
   stat(path: string): Promise<SandboxStat | null> {
     return this.#core.stat(path);
   }
-  clone(options: { repo: string; branch: string; dir: string }): Promise<void> {
-    return this.#core.clone(options);
+  clone(options: {
+    repo: string;
+    branch: string;
+    dir: string;
+    reportTemporary?: true;
+  }): Promise<TemporaryFailure | undefined> {
+    return gitRpc(() => this.#core.clone(options), options.reportTemporary === true);
   }
-  push(options: { dir: string; branch: string }): Promise<void> {
-    return this.#core.push(options);
+  push(options: {
+    dir: string;
+    branch: string;
+    reportTemporary?: true;
+  }): Promise<TemporaryFailure | undefined> {
+    return gitRpc(() => this.#core.push(options), options.reportTemporary === true);
   }
   destroy(reason: string): Promise<void> {
     return this.#core.destroy(reason);
@@ -176,8 +224,8 @@ export function linuxSandboxes(
       exec: async (command, options) => stub.exec(command, options),
       destroy: async (reason) => stub.destroy(reason),
       git: {
-        clone: async (options) => stub.clone(options),
-        push: async (options) => stub.push(options),
+        clone: (options) => gitCall(() => stub.clone({ ...options, reportTemporary: true })),
+        push: (options) => gitCall(() => stub.push({ ...options, reportTemporary: true })),
       },
       runs: fileRuns(files, {
         shell: "bash",

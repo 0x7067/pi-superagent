@@ -74,6 +74,10 @@ request. Where requests come from, and the kinds without an issue, are under [St
   including any continuation notice. Image results still go straight to `image()`.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its
   SQLite storage and continues; request IDs keep each task and each report delivered once.
+- **Temporary failures.** Sandbox setup, publishing and verification wait and retry the same authorized request
+  on a rate limit, a temporary service failure or a sandbox reset. A phase gets up to three retries, respects the
+  service's retry deadline within a 15-minute window, and resumes after a restart. Publishing checks what already
+  reached GitHub before writing again. The agent reports an unrecoverable failure instead of asking permission to retry.
 
 ## How the agent behaves
 
