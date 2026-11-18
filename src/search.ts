@@ -71,7 +71,7 @@ function match(entry: EntryRecord, term: string): ConversationMatch | undefined 
       role: "user",
       ...(person.author === "" ? {} : { author: person.author }),
       snippet: snippet(person.text, index, term.length),
-      at: entry.model?.[0]?.timestamp ?? 0,
+      at: person.at ?? entry.model?.[0]?.timestamp ?? 0,
     };
   }
   const role = UserEntry.is(entry) ? "user" : AssistantEntry.is(entry) ? "assistant" : undefined;

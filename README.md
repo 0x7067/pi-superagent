@@ -307,9 +307,14 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
 - **From the chat.** Anyone who can open the chat, which is the repository's session, can ask the main agent for
   work. `work_item_start` works on an existing issue, or on a request of the person's own, which becomes a branch
   and a pull request without an issue and is named `c1`, `c2`, and so on. `work_item_message` passes an instruction
-  or an answer to a worker, and `work_item_drop` stops an item and closes its pull request with the reason.
+  or an answer to a worker. A follow-up from the main chat or the item's own chat resumes a closed item in the same
+  conversation. If its pull request merged, new changes start on a fresh branch. `work_item_drop` stops an item and
+  closes its pull request with the reason; an item a person stopped does not resume.
   Requests made in the chat are answered in the chat: nothing is written on an issue. The agent asks a person's
   GitHub login once, to name them on the pull request.
+
+The work item's transcript shows the request as soon as the worker takes it. Setup, publishing and other harness
+failures appear there too, even if the worker never reached the model.
 
 ### A second try
 

@@ -40,6 +40,8 @@
 // Work items: s-work holds a main conversation and eight work items (running, queued, done with a pull request ready, needs-human,
 // failed, closed, done and on a person's hold), two proposals and a grant, in session.snapshot. POST /test/work {"phase": "later"} sends
 // session.work-items in which the needs-human item runs and the proposals are gone ("first" sends the first list again).
+// s-work-history adds the failed item's original request and setup failure to its durable conversation view.
+// s-work-preparing has the request before setup finishes; an earlier model failure is still in pi.live.
 // s-many holds twelve proposals, more than a phone's first screen shows.
 // s-quiet holds a main conversation and one running work item, so nothing waits for a person. s-people adds to it two
 // people's prompts, the speaker named in front as the host writes it, and a message handed to the work item's worker.
@@ -239,6 +241,35 @@ const view = (socket: Socket, conversationId: number): unknown => {
     docs["pi.live"] = {
       runFailure: { taskId: 5, reason: "model_error", detail: "quota exceeded" },
     };
+  }
+  if (isWorkHistory(socket.data.id) && conversationId === 6) {
+    docs["pi.live"] = {
+      runFailure: {
+        taskId: 40,
+        first: 39,
+        reason: "model_error",
+        detail: "an older model failure",
+      },
+    };
+    entries = [
+      {
+        id: 41,
+        conversationId,
+        kind: "app.person-input",
+        data: { author: "lena", text: "Please tidy the chat.", images: [], at: stamp(41) },
+      },
+    ];
+    if (socket.data.id === "s-work-history")
+      entries.push({
+        id: 42,
+        conversationId,
+        kind: "app.work-item-failure",
+        data: {
+          message: "I could not set up the repository in my sandbox.",
+          error: failedWorkError,
+          at: stamp(42),
+        },
+      });
   }
   if (socket.data.id === "s-tools" && conversationId === 1) {
     entries = [
@@ -635,7 +666,7 @@ const range = (from: number, to: number): unknown[] =>
  */
 const conversationsOf = (id: string): { id: number; owner?: { conversationId: number } }[] => {
   const ids =
-    id === "s-work" || id === "s-shot"
+    id === "s-work" || isWorkHistory(id) || id === "s-shot"
       ? [1, 2, 3, 4, 5, 6, 7, 8, 9]
       : id === "s-activity"
         ? [1, 5, 6, 7, 8, 9]
@@ -650,7 +681,9 @@ const conversationsOf = (id: string): { id: number; owner?: { conversationId: nu
 };
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
-const workItems = (phase: "first" | "later"): unknown[] => [
+const failedWorkError = "The sandbox ran out of disk before the branch was pushed.";
+const isWorkHistory = (id: string): boolean => id === "s-work-history" || id === "s-work-preparing";
+const workItems = (phase: "first" | "later", preparing = false): unknown[] => [
   {
     id: "12",
     conversationId: 2,
@@ -710,10 +743,14 @@ const workItems = (phase: "first" | "later"): unknown[] => [
     conversationId: 6,
     title: "Tidy the chat",
     repo: "acme/web",
-    status: "failed",
-    held: true,
-    summary: "I could not finish: the sandbox ran out of disk.",
-    error: "The sandbox ran out of disk before the branch was pushed.",
+    ...(preparing
+      ? { status: "running" }
+      : {
+          status: "failed",
+          held: true,
+          summary: "I could not finish: the sandbox ran out of disk.",
+          error: failedWorkError,
+        }),
   },
   // A repository and a pull request address the view must not link: the server's strings are not trusted to be addresses.
   {
@@ -1025,8 +1062,11 @@ const connect = (socket: Socket): void => {
     type: "session.snapshot",
     session: {
       conversations: conversationsOf(socket.data.id),
-      ...(socket.data.id === "s-work"
-        ? { workItems: workItems("first"), proposals: workProposals("first") }
+      ...(socket.data.id === "s-work" || isWorkHistory(socket.data.id)
+        ? {
+            workItems: workItems("first", socket.data.id === "s-work-preparing"),
+            proposals: workProposals("first"),
+          }
         : {}),
       ...(socket.data.id === "s-shot"
         ? {

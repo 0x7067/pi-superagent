@@ -1,12 +1,12 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
   type Conversation,
-  type Cursor,
   defineDoc,
   type Harness,
   ROOT_CONVERSATION_ID,
   type TaskGraph,
   type TaskGraphNode,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -14,6 +14,7 @@ import { type SubagentRecord, Subagents } from "./subagents.ts";
 import {
   itemKey,
   itemName,
+  jobKey,
   keyOf,
   type RunInput,
   type WorkItem,
@@ -119,8 +120,12 @@ const lostReportId = (key: string, since: number): string =>
   `${HOST_REQUEST_PREFIX.monitorReport}${key}:lost:${since}`;
 
 /** What a person hears when a run ended without answering the request it held: one sentence, and they can act. */
-const lostReport = (item: WorkItem): string =>
-  `[work item ${itemName(item)} "${item.title}"] stopped before it answered the last request, so it waits for you.`;
+const lostReport = (label: string, delivery: boolean, waiting: boolean): string =>
+  `${label} ${
+    delivery
+      ? "stopped while applying the pull request's delivery policy."
+      : `stopped before it answered the last request${waiting ? ", so it waits for you" : ""}.`
+  }`;
 
 /** What a person hears when a worker has held its request for far longer than a turn takes. */
 const stalledReport = (item: WorkItem, elapsed: number): string =>
@@ -172,15 +177,19 @@ async function sayOnce(
   context: Context,
 ): Promise<boolean> {
   if (conversation === undefined) return false;
-  return harness.commit(async (tx) => {
-    if ((await tx.submissionByRequest(conversation.id, requestId)) !== undefined) return false;
-    await conversation.submit(tx, { type: "input", content, whenBusy: "followUp", requestId });
-    return true;
-  }, context);
+  return harness.commit((tx) => submitOnce(tx, conversation, content, requestId), context);
 }
 
-/** The statuses of a run task that has not ended, as the work item extension counts them. */
-const LIVE_TASK_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
+async function submitOnce(
+  tx: Tx,
+  conversation: Conversation,
+  content: string,
+  requestId: string,
+): Promise<boolean> {
+  if ((await tx.submissionByRequest(conversation.id, requestId)) !== undefined) return false;
+  await conversation.submit(tx, { type: "input", content, whenBusy: "followUp", requestId });
+  return true;
+}
 
 /** What a repair found: the items whose run had ended, and what became of each. */
 type Repair = {
@@ -190,7 +199,7 @@ type Repair = {
   repaired: readonly string[];
   /** Those left waiting for a person, with the request the ended run never answered. */
   lost: readonly string[];
-  /** The request ids of the reports the repair sent, one per item left to a person. */
+  /** The request ids of the reports sent, including interrupted requests whose items already resumed. */
   told: readonly string[];
 };
 
@@ -200,43 +209,34 @@ type Repair = {
  * holding a request nobody will answer, whoever found it first.
  *
  * The repair is the work item's own, which the session also calls when it opens and when the harness faults a run; a
- * look that finds nothing to repair changes nothing. It runs in one commit, and each report is delivered under a request
- * id built from the request the ended run held, so no two looks can start the same run or report one stall twice.
+ * look that finds nothing to repair changes nothing. Each report is admitted atomically with clearing the request the
+ * ended run held, so no two looks can start the same run or report one stall twice.
  */
 async function repairEndedRuns(
   harness: Harness,
   workItems: WorkItemExtension,
   main: Conversation | undefined,
+  now: number,
   context: Context,
 ): Promise<Repair> {
   const before = await harness.snapshot(WorkItems, context);
   const config = Object.values(before?.items ?? {}).some((item) => item.status === "running")
     ? await workItems.currentConfig()
     : undefined;
-  return harness.commit(async (tx) => {
-    const state = await tx.doc(WorkItems);
-    const running = Object.values(state.items).filter((item) => item.status === "running");
-    // The live tasks, read here rather than from the session's graph, which a commit just made may not have reached.
-    const live = new Set<string>();
-    for (const status of LIVE_TASK_STATUSES) {
-      let cursor: Cursor | undefined;
-      do {
-        const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
-        for (const task of page.items) live.add(keyOf(task.input as RunInput));
-        cursor = page.next;
-      } while (cursor !== undefined);
-    }
-    const ended = new Set(
-      running.filter((item) => !live.has(itemKey(item))).map((item) => itemKey(item)),
-    );
-    if (ended.size > 0) await workItems.restartStalledRuns(tx, config);
+  const { ended, repaired, stranded } = await harness.commit(async (tx) => {
+    const ended = await workItems.restartStalledRuns(tx, now, config);
 
     // Every item that holds a request nothing runs will never have it taken: whether this look ended its run, or the
     // session's own repair did when it opened or the harness faulted the run before this look.
     const after = await tx.doc(WorkItems);
     const repaired: string[] = [];
-    const lost: string[] = [];
-    const told: string[] = [];
+    const stranded: Array<{
+      key: string;
+      job: string;
+      since: number;
+      delivery: boolean;
+      label: string;
+    }> = [];
     for (const item of Object.values(after.items)) {
       const key = itemKey(item);
       if (item.status === "queued" || item.status === "running") {
@@ -244,24 +244,39 @@ async function repairEndedRuns(
         if (ended.has(key)) repaired.push(key);
         continue;
       }
-      const request = item.active;
-      if (request === undefined) continue;
-      // The item waits for a person, who hears once about the request the ended run never answered.
-      delete item.active;
-      lost.push(key);
-      if (main !== undefined) {
-        const requestId = lostReportId(key, request.since);
-        await main.submit(tx, {
-          type: "input",
-          content: lostReport(item),
-          whenBusy: "followUp",
-          requestId,
+      if (item.active !== undefined)
+        stranded.push({
+          key,
+          job: jobKey(item.active.job),
+          since: item.active.since,
+          delivery: item.active.job.delivery === true,
+          label: `[work item ${itemName(item)} "${item.title}"]`,
         });
-        told.push(requestId);
-      }
     }
-    return { ended, repaired, lost, told };
+    return { ended, repaired, stranded };
   }, context);
+  const lost: string[] = [];
+  const told: string[] = [];
+  for (const entry of stranded) {
+    const report = await harness.commit(async (tx) => {
+      const item = (await tx.doc(WorkItems)).items[entry.key];
+      const request = item?.active;
+      // A follow-up may have arrived after repair. Report the old request without touching the new one.
+      const clear =
+        item !== undefined &&
+        !isLiveItem(item) &&
+        request?.since === entry.since &&
+        jobKey(request.job) === entry.job;
+      const requestId = lostReportId(entry.key, entry.since);
+      const content = lostReport(entry.label, entry.delivery, clear);
+      const sent = main !== undefined && (await submitOnce(tx, main, content, requestId));
+      if (clear) delete item.active;
+      return { cleared: clear, sent, requestId };
+    }, context);
+    if (report.cleared) lost.push(entry.key);
+    if (report.sent) told.push(report.requestId);
+  }
+  return { ended, repaired, lost, told };
 }
 
 /**
@@ -304,7 +319,7 @@ export async function lookAtSession({
   const repair = Object.values(state?.items ?? {}).some(
     (item) => item.status === "running" || item.active !== undefined,
   )
-    ? await repairEndedRuns(harness, workItems, main, context)
+    ? await repairEndedRuns(harness, workItems, main, now, context)
     : { ended: new Set<string>(), repaired: [], lost: [], told: [] };
 
   const nudged: string[] = [];

@@ -19,6 +19,9 @@ import {
   parseScheduledInstruction,
   queuedInputs,
   personInput,
+  PERSON_INPUT_KIND,
+  WORKER_INPUT_KIND,
+  workItemFailure,
   type ConversationSummary,
   type ScheduledSummary,
   type ProposalSummary,
@@ -69,6 +72,7 @@ export interface TranscriptEntry {
     | "scheduled"
     | "compaction"
     | "reset"
+    | "failure"
     | "event";
   readonly text: string;
   /** The images the message carries, drawn after its words; absent when it has none. */
@@ -257,13 +261,24 @@ export function conversationSnapshot(
 ): ConversationSnapshot {
   const live = (view.docs["pi.live"] ?? {}) as unknown as LiveState;
   const partial = live.generation?.message as AssistantMessage | undefined;
-  const failure = conversationFailure(live);
+  const latestRequest =
+    live.runFailure?.first === undefined
+      ? undefined
+      : view.items.findLast(
+          (item) => item.kind === "entry" && item.entry.kind === PERSON_INPUT_KIND,
+        );
+  const failure = conversationFailure(
+    live,
+    latestRequest?.kind === "entry" ? latestRequest.entry.id : undefined,
+  );
   const agent = view.docs["pi.agent"] as AgentState | undefined;
   const usage = view.docs["pi.usage"] as unknown as UsageState | undefined;
   return {
     id,
     entries: view.items.flatMap((item) =>
-      item.kind === "entry" ? [transcriptEntry(item.entry)] : [],
+      item.kind === "entry" && item.entry.kind !== WORKER_INPUT_KIND
+        ? [transcriptEntry(item.entry)]
+        : [],
     ),
     earlier: view.items[0]?.kind === "earlier",
     gaps: view.items.filter((item): item is TranscriptGap => item.kind === "gap"),
@@ -303,9 +318,15 @@ const RUN_FAILURE_REASONS: Record<RunFailure["reason"], string> = {
   turn_limit: "The run reached its tool round limit",
 };
 
-function conversationFailure(live: LiveState): ConversationSnapshot["failure"] {
+function conversationFailure(
+  live: LiveState,
+  latestRequest?: number,
+): ConversationSnapshot["failure"] {
   const run = live.runFailure;
-  if (run !== undefined) {
+  if (
+    run !== undefined &&
+    (run.first === undefined || latestRequest === undefined || run.first >= latestRequest)
+  ) {
     const reason = RUN_FAILURE_REASONS[run.reason] ?? run.reason;
     return {
       taskId: run.taskId,
@@ -346,9 +367,18 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
   if (person !== undefined)
     return {
       ...base,
-      role: "user",
-      text: `[${person.author}]\n${person.text}`,
+      role: person.author === "" ? "system" : "user",
+      text: person.author === "" ? person.text : `[${person.author}]\n${person.text}`,
       images: person.images,
+      ...(person.at === undefined ? {} : { timestamp: person.at }),
+    };
+  const failure = workItemFailure(entry);
+  if (failure !== undefined)
+    return {
+      ...base,
+      role: "failure",
+      text: failure.error ? `${failure.message}\n\n${failure.error}` : failure.message,
+      timestamp: failure.at,
     };
   if (isCompactionEntry(entry)) {
     const text = first === undefined ? "" : messageText(first);

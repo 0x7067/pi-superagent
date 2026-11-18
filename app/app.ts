@@ -836,6 +836,10 @@ const messagesOf = (
     let label = row.label;
     let detail = row.detail;
     let url = "";
+    if (row.role === "failure") {
+      role = "note";
+      detail = "failed";
+    }
     if (row.role === "user" && paragraphs[0] !== undefined) {
       const spoken = SPEAKER.exec(paragraphs[0]);
       const reported = spoken === null ? HOST_REPORT.exec(paragraphs[0]) : null;
@@ -1211,6 +1215,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const { messages, gapEnd } = messagesOf(active, runtime.username, state.workItems);
   const items = itemsByConversation(state.workItems);
   const activeItem = items.get(activeId);
+  const newestIsFailure = active?.entries.at(-1)?.role === "failure";
   const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
   const activity = buildActivity(state.activity);
   const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
@@ -1245,10 +1250,13 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
     retrying: active?.live?.retry?.error ?? "",
     compacting: compactionLabel(active?.compactions ?? []),
-    failure:
-      active?.failure === undefined
-        ? ""
-        : `${active.failure.kind} failed: ${active.failure.message}`,
+    failure: newestIsFailure
+      ? ""
+      : active?.failure !== undefined
+        ? `${active.failure.kind} failed: ${active.failure.message}`
+        : active !== undefined && activeItem?.status === "failed" && activeItem.error
+          ? `Work stopped: ${activeItem.error}`
+          : "",
     typing: typingLabel(active?.typing ?? []),
     needs: needsOf(state.workItems, state.proposals),
     rows,

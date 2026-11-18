@@ -1,5 +1,11 @@
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
-import { parseEvent, REPO_SESSION_ID, repoSessionName, verifySignature } from "./github/webhook.ts";
+import {
+  closeFingerprint,
+  parseEvent,
+  REPO_SESSION_ID,
+  repoSessionName,
+  verifySignature,
+} from "./github/webhook.ts";
 import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
 import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
@@ -43,7 +49,11 @@ export default {
       if (event.kind === "ignored") return json({ result: `ignored: ${event.reason}` }, 200);
       // One session per repository holds its work items.
       const session = env.SESSIONS.getByName(repoSessionName(event.repo));
-      return json(await session.github(event), 200);
+      const verified =
+        event.kind === "closed"
+          ? { ...event, closed: { ...event.closed, delivery: await closeFingerprint(body) } }
+          : event;
+      return json(await session.github(verified), 200);
     }
 
     // Slack signs its events too; the same Access bypass applies to this path.

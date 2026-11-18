@@ -19,6 +19,11 @@ const encoder = new TextEncoder();
 const hex = (bytes: ArrayBuffer): string =>
   [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 
+/** Identifies a verified close by its signed payload, independent of mutable delivery headers. */
+export async function closeFingerprint(body: string): Promise<string> {
+  return hex(await crypto.subtle.digest("SHA-256", encoder.encode(body)));
+}
+
 /** Whether two strings are equal; hashing both sides keeps the comparison's time independent of where they differ. */
 export async function sameText(expected: string, received: string): Promise<boolean> {
   const left = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(expected)));

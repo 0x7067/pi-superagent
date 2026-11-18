@@ -157,9 +157,12 @@ function userInputImages(content: unknown): ImagePart[] {
 
 /** The person's original message, separate from the worker-only instructions in model context. */
 export const PERSON_INPUT_KIND = "app.person-input";
+/** The model input for a request already recorded in the transcript. */
+export const WORKER_INPUT_KIND = "app.worker-input";
+export const WORK_ITEM_FAILURE_KIND = "app.work-item-failure";
 export function personInput(
   entry: { readonly kind: string; readonly data?: unknown } | undefined,
-): { author: string; text: string; images: PromptImage[] } | undefined {
+): { author: string; text: string; images: PromptImage[]; at?: number } | undefined {
   if (
     entry?.kind !== PERSON_INPUT_KIND ||
     !isRecord(entry.data) ||
@@ -171,6 +174,25 @@ export function personInput(
     author: entry.data.author,
     text: entry.data.text,
     images: parsePromptImages(entry.data.images),
+    ...(typeof entry.data.at === "number" ? { at: entry.data.at } : {}),
+  };
+}
+
+export function workItemFailure(entry: {
+  readonly kind: string;
+  readonly data?: unknown;
+}): { message: string; error?: string; at: number } | undefined {
+  if (
+    entry.kind !== WORK_ITEM_FAILURE_KIND ||
+    !isRecord(entry.data) ||
+    typeof entry.data.message !== "string" ||
+    typeof entry.data.at !== "number"
+  )
+    return undefined;
+  return {
+    message: entry.data.message,
+    ...(typeof entry.data.error === "string" ? { error: entry.data.error } : {}),
+    at: entry.data.at,
   };
 }
 
@@ -186,7 +208,7 @@ export interface QueuedInput {
 export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInput[] {
   const items: QueuedInput[] = [];
   for (const item of inbox?.items ?? []) {
-    if (item.mode === "write") continue;
+    if (item.mode === "write" || item.entry?.kind === WORKER_INPUT_KIND) continue;
     const person = personInput(item.entry);
     const content =
       person === undefined
