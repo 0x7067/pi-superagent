@@ -1,7 +1,6 @@
-// What the React client showed beside the transcript: the conversation's heading and runtime
-// information, the keyboard's send and the location that names the open conversation.
+// Conversation heading, quiet runtime popover ("ⓘ"), and desktop keyboard composer shortcuts.
 
-test "the open conversation has its heading and its model and thinking level in the composer"
+test "the open conversation shows its heading and tucks model, thinking and usage inside the info popover"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
@@ -9,15 +8,22 @@ test "the open conversation has its heading and its model and thinking level in 
   clock until state live.loaded == true within 15000
   expect text "conversation-heading" == "Main chat"
   expect state live.activeLabel == "Main conversation (id: 1)"
+  tap "info-toggle"
   expect text "runtime-model" == "Provider default"
   expect text "runtime-thinking" == "off"
+  expect text "runtime-usage" == "0 tokens · $0.00"
 
-test "Cmd+Enter in the composer sends the message"
+test "Enter on desktop sends the message, Shift+Enter adds a newline, and Cmd+Enter also sends"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
+  type "composer" "Line one"
+  type "composer" key "Shift+Enter"
+  expect state message == "Line one\n"
+  type "composer" key "Enter"
+  clock until state message == "" within 15000
   type "composer" "Please review the change"
   type "composer" key "Meta+Enter"
   clock until state message == "" within 15000

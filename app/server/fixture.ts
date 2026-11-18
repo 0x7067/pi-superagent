@@ -582,6 +582,27 @@ const view = (socket: Socket, conversationId: number): unknown => {
     entries = range(20, 21);
     before = 19;
   }
+  if (socket.data.id === "s-deep-history" && conversationId === 1) {
+    entries = range(124, 125);
+    before = 123;
+  }
+  if (socket.data.id === "s-grouped-partial" && conversationId === 1) {
+    entries =
+      socket.data.connection === 1
+        ? range(10, 11)
+        : [
+            user(20, 1, "Check everything"),
+            requesting(21, "Inspecting first.", [
+              { id: "c1", name: "read", arguments: { path: "x.ts" } },
+            ]),
+            resulting(22, { id: "c1", name: "read" }, "ok"),
+            requesting(23, "Found the needle.", [
+              { id: "c2", name: "read", arguments: { path: "y.ts" } },
+            ]),
+            resulting(24, { id: "c2", name: "read" }, "done"),
+          ];
+    before = socket.data.connection === 1 ? 9 : 19;
+  }
   if (socket.data.id === "s-gap" && conversationId === 1) {
     entries = socket.data.connection === 1 ? range(2, 3) : range(20, 21);
     before = socket.data.connection === 1 ? undefined : 19;
@@ -1070,7 +1091,39 @@ const handle = (socket: Socket, raw: string): void => {
                 at: 1_699_900_000_000,
               },
             ]
-          : [];
+          : term === "ancient"
+            ? [
+                {
+                  conversationId: 1,
+                  entryId: 10,
+                  role: "user",
+                  author: "kim",
+                  snippet: "Question 10 (ancient)",
+                  at: stamp(10),
+                },
+              ]
+            : term === "ghost"
+              ? [
+                  {
+                    conversationId: 1,
+                    entryId: 1,
+                    role: "user",
+                    author: "kim",
+                    snippet: "Vanished ghost entry",
+                    at: stamp(1),
+                  },
+                ]
+              : term === "needle"
+                ? [
+                    {
+                      conversationId: 1,
+                      entryId: 23,
+                      role: "assistant",
+                      snippet: "Found the needle.",
+                      at: stamp(23),
+                    },
+                  ]
+                : [];
       send(socket, {
         ...result,
         ok: true,
@@ -1081,9 +1134,10 @@ const handle = (socket: Socket, raw: string): void => {
     return;
   }
   if (command.type === "conversation.entries") {
-    // A page of the stored entries 2 to 21 in the range asked for, as many as the limit allows.
+    // A page of the stored entries in the range asked for, as many as the limit allows.
+    const maxStored = socket.data.id === "s-deep-history" ? 125 : 21;
     const from = Math.max(2, command.minEntryId ?? 2);
-    const to = Math.min(21, command.maxEntryId ?? 21);
+    const to = Math.min(maxStored, command.maxEntryId ?? maxStored);
     const all = from > to ? [] : range(from, to);
     const ordered = command.order === "ascending" ? all : all.reverse();
     const items = ordered.slice(0, command.limit);

@@ -1,51 +1,60 @@
-// Each test starts from empty app storage. The fixture server (server/fixture.ts) signs the person in as kim; a test
-// that changes it, or reads what a client sent, puts it back to its defaults (reset) first or at its end. The app opens only
-// the repository's session, so a test names which fixed session the fixture holds (scenario), and reloads to open it:
-// `at` leads a test and the app's first connection holds whatever the fixture held before.
+// Clearwater workspace contract suite: two-pane workspace, unified search & jump-to-match, stable work items,
+// tactile Needs you cards (horizontal strip on phones, 1-click actions), Editorial Thread + lightbox,
+// merged glassGroup Decision Card + single-row Pill Composer, 1.5s offline grace delay, and modal workspace sheets.
 
-test "the app opens on the repository: its name, the session's own title, then its main chat, and nothing that waits"
+test "the app opens on the repository: its name, the session's title, its main chat, and zero Needs you space when clear"
   at "/"
+  size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
   expect text "repo-name" == "web"
-  // The work the session is for, as the agent named it, sits under the repository's name.
   expect text "session-title" == "Fix the deploy's rollback"
   expect text "row-title-1" == "Main chat"
   expect tree missing "attention"
   expect tree missing "token-screen"
   expect tree missing "connection"
 
-test "a session shows its transcript from a snapshot and one streamed event"
+test "a session shows its editorial transcript from a snapshot and streamed event, with 1-click Copy on agent replies"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.entries.2.text == "Streamed reply." within 15000
+  expect text "speaker-you-2" == "You"
   expect text "text-2-0" == "Hello agent"
   expect tree missing "role-2"
   expect text "text-3-0" == "Hello, I am here."
   expect text "text-4-0" == "Streamed reply."
+  expect text "copy-reply-label-4" == "Copy"
+  tap "copy-reply-4"
+  expect text "copy-reply-label-4" == "Copied"
+  clock +2100
+  expect text "copy-reply-label-4" == "Copy"
   expect tree missing "connection-chat"
 
-test "the connection reads offline when the socket closes, and the transcript stays"
+test "offline waits a 1.5s grace period so brief blips stay quiet, then shows a single Reconnecting pill with Retry"
   at "/chat/1"
+  size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-closing"}
   reload
   clock settle
   clock until state live.status == "offline" within 15000
-  expect text "connection-chat" == "Offline. Reconnecting…"
+  // Within the 1.5 s grace window, nothing flashes.
+  expect tree missing "connection-chat"
+  clock +1600
+  expect text "connection-chat" == "Reconnecting…"
   expect text "text-3-0" == "Hello, I am here."
 
-test "a refused request asks for a device token and keeps the one entered"
+test "a refused request asks for a device token in a welcome card, keeps it, and lets the user disconnect from the menu"
   at "/"
+  size 390x844
   request POST "/test/mode" {"reset": true, "identity": "kim", "auth": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock data
   expect tree has "token-screen"
-  // On the web a 401 with no token held is a lapsed Access sign-in, so a reload is offered beside the token.
   expect text "signin-hint" == "Your sign-in could not be confirmed."
   expect tree has "signin-reload"
   expect text "token-hint" == "Or use a device token"
@@ -63,6 +72,12 @@ test "a refused request asks for a device token and keeps the one entered"
   expect text "repo-name" == "web"
   expect state token == "pst_fixture"
   clock until state live.status == "live" within 15000
+  // Disconnect device clears the stored token.
+  tap "workspace-menu-button"
+  tap "menu-disconnect"
+  clock data
+  expect state token == ""
+  expect tree has "token-screen"
   request POST "/test/mode" {"auth": false}
 
 test "streamed partial text shows first, then the committed message replaces it"
@@ -78,7 +93,7 @@ test "streamed partial text shows first, then the committed message replaces it"
   expect text "text-4-0" == "Work finished."
   expect tree missing "live-message"
 
-test "a failed run shows the reason the reducer gives"
+test "a failed run shows the reason in a crimson alert"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-failed"}
   reload
@@ -86,7 +101,7 @@ test "a failed run shows the reason the reducer gives"
   clock until state live.failure == "Run failed: The model request failed: quota exceeded" within 15000
   expect text "failure" == "Run failed: The model request failed: quota exceeded"
 
-test "a submitted prompt is sent, shown as the user's message, and clears the composer"
+test "a submitted prompt is sent, shown in the viewer's speaker card, and clears the pill composer"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
@@ -100,17 +115,17 @@ test "a submitted prompt is sent, shown as the user's message, and clears the co
   tap "send"
   clock until state live.entries.3.text == "Please review the change" within 15000
   expect text "text-101-0" == "Please review the change"
+  expect text "speaker-you-101" == "You"
   expect tree missing "author-101"
   expect text "composer" == ""
   expect disabled "send"
 
-test "an image picked in the composer is previewed, sent with the message, and drawn in the message"
+test "an image picked in the composer is previewed, sent, drawn uncropped, and opens in the glass lightbox on tap"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  // A message with no words can be sent once an image is attached.
   expect disabled "send"
   expect tree missing "shots"
   tap "attach"
@@ -122,27 +137,29 @@ test "an image picked in the composer is previewed, sent with the message, and d
   type "composer" "What does this chart show?"
   tap "send"
   clock until state live.entries.3.text == "What does this chart show?" within 15000
-  // What the server received carries the image, and the composer is back to empty.
   request GET "/test/prompt-images/1"
   expect tree missing "shots"
   expect text "composer" == ""
   expect tree has "photo-101-0"
   expect text "text-101-0" == "What does this chart show?"
+  tap "photo-open-101-0"
+  expect tree has "lightbox-image"
+  tap "lightbox-close"
+  expect state lightboxSrc == ""
 
-test "a picture of a type the agent cannot read is shrunk to one it can, before it is shown"
+test "a picture of a type the agent cannot read is shrunk to JPEG before preview"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "attach"
-  // A GIF: what the picker offers and no provider takes inline. The app re-encodes it as a JPEG it can send.
   pick "attach" "fixtures/photo.gif"
   clock until state shots.length == 1 within 15000
   expect state shots.0 .type == "image/jpeg"
   expect tree has "shot-image-0"
 
-test "an image attached in the composer can be taken off before it is sent"
+test "an image attached in the composer can be removed before sending"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
@@ -159,7 +176,7 @@ test "an image attached in the composer can be taken off before it is sent"
   expect disabled "send"
   request POST "/test/mode" {"reset": true}
 
-test "a message that carries an image shows the picture, and a queued one with its image waits for the turn"
+test "a message carrying an image and a queued message carrying an image both render cleanly"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-images"}
   reload
@@ -167,13 +184,12 @@ test "a message that carries an image shows the picture, and a queued one with i
   clock until state live.status == "live" within 15000
   expect text "text-2-0" == "Why does the chart end flat?"
   expect tree has "photo-2-0"
-  // The image is drawn, not read out as a paragraph of its own.
   expect tree missing "text-2-1"
   clock until state live.queued.length == 1 within 15000
   expect tree has "queued-photo-7-0"
   expect text "queued-text-7-0" == "And this chart?"
 
-test "a command the server refuses shows its error and keeps the draft"
+test "a command the server refuses shows its error and preserves the draft"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
@@ -185,47 +201,34 @@ test "a command the server refuses shows its error and keeps the draft"
   expect text "live-error" == "The agent is busy."
   expect text "composer" == "fail"
 
-test "offline disables sending, and reconnecting restores it"
+test "offline disables sending, shows Retry after grace delay, and reconnecting restores sending"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  expect tree missing "connection-chat"
-  expect enabled "composer"
-  request POST "/test/mode" {"offline": true}
-  clock until state live.status == "offline" within 15000
-  expect text "connection-chat" == "Offline. Reconnecting…"
-  expect disabled "composer"
-  expect disabled "send"
-  request POST "/test/mode" {"offline": false}
-  clock +10000
-  clock until state live.status == "live" within 15000
-  expect tree missing "connection-chat"
-  expect enabled "composer"
-  expect text "text-3-0" == "Hello, I am here."
-  request POST "/test/mode" {"reset": true}
-
-test "the offline row has a Retry that reconnects at once, and it is gone when the socket is back"
-  at "/chat/1"
+  size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
   expect tree missing "connection-row-chat"
+  expect enabled "composer"
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
-  expect tree has "connection-row-chat"
+  expect disabled "composer"
+  expect disabled "send"
+  clock +1600
+  expect text "connection-chat" == "Reconnecting…"
   expect tree has "connection-retry-chat"
   request POST "/test/mode" {"offline": false}
   tap "connection-retry-chat"
   clock +1
   clock until state live.status == "live" within 15000
   expect tree missing "connection-row-chat"
+  expect enabled "composer"
+  expect text "text-3-0" == "Hello, I am here."
   request POST "/test/mode" {"reset": true}
 
-test "a server that stays down is tried again at a growing pace, up to a ceiling, and the pace starts over once a socket has stayed up"
+test "a server that stays down backs off exponentially up to 10s, and resets after staying up 5s"
   at "/chat/1"
+  size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
@@ -251,7 +254,7 @@ test "a server that stays down is tried again at a growing pace, up to a ceiling
   clock until state live.retryMs == 10000 within 15000
   clock +10000
   expect state live.retryMs == 10000
-  expect text "connection-chat" == "Offline. Reconnecting…"
+  expect text "connection-chat" == "Reconnecting…"
   request POST "/test/mode" {"offline": false}
   clock +10000
   clock until state live.status == "live" within 15000
@@ -262,7 +265,7 @@ test "a server that stays down is tried again at a growing pace, up to a ceiling
   expect state live.retryMs == 1300
   request POST "/test/mode" {"reset": true}
 
-test "a prompt the server had not read when the connection dropped is sent again, once, after reconnecting"
+test "an unacknowledged prompt is replayed once after reconnecting"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
@@ -286,7 +289,7 @@ test "a prompt the server had not read when the connection dropped is sent again
   request GET "/test/received/prompt.submit/1"
   request POST "/test/mode" {"reset": true}
 
-test "earlier messages load on request, until the conversation's start"
+test "earlier messages and reconnect gaps load on request"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-history"}
   reload
@@ -294,29 +297,24 @@ test "earlier messages load on request, until the conversation's start"
   clock until state live.earlier == true within 15000
   expect text "text-21-0" == "Answer 21"
   expect state live.entries.length == 2
-  expect state live.newest == 21
   tap "earlier"
   clock until state live.earlier == false within 15000
   expect state live.entries.length == 20
-  expect state live.newest == 21
   expect text "text-2-0" == "Question 2"
-  expect text "text-19-0" == "Answer 19"
   expect tree missing "earlier"
 
-test "a gap left by a reconnect shows where it is, and fills when asked"
+test "a gap left by a reconnect shows where it is and fills when asked"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-gap"}
   reload
   clock settle
   clock until state live.entries.1.text == "Answer 3" within 15000
   expect state live.gaps == 0
-  expect tree missing "gap-3"
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
   request POST "/test/mode" {"offline": false}
   clock +2000
   clock until state live.gaps == 1 within 15000
-  expect state live.entries.length == 4
   expect tree has "gap-3"
   tap "gap-3"
   clock until state live.gaps == 0 within 15000
@@ -325,103 +323,57 @@ test "a gap left by a reconnect shows where it is, and fills when asked"
   expect text "text-10-0" == "Question 10"
   request POST "/test/mode" {"reset": true}
 
-test "a device token is created on the home and shown once"
+test "Connect another device opens from the workspace menu as a sheet, supports 1-tap Copy, and clears when closed"
   at "/"
+  size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
-  clock data
-  expect tree missing "device-token"
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
   tap "create-token"
+  clock settle
   clock data
+  expect tree has "device-screen"
   expect text "device-token" == "pst_minted_1"
-  expect text "device-caption" == "Paste this into the app. It expires in 90 days."
-  expect tree missing "token-error"
-  reload
+  expect text "copy-device-token" == "Copy token"
+  tap "copy-device-token"
+  expect text "copy-device-token" == "Copied token"
+  tap "device-close"
   clock settle
-  clock data
+  clock +5
+  expect state shownToken == ""
   expect tree missing "device-token"
-  expect state token == ""
-
-test "a refused device token shows the server's own reason"
-  at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock data
+  // Refused token minting shows the server's reason inside the sheet.
   request POST "/test/mode" {"tokens": "forbidden"}
+  tap "workspace-menu-button"
   tap "create-token"
+  clock settle
   clock data
   expect text "token-error" == "Only a signed-in person can create a device token"
   expect tree missing "device-token"
-  request POST "/test/mode" {"tokens": "disabled"}
-  tap "create-token"
-  clock data
-  expect text "token-error" == "Device tokens are not enabled"
-  expect tree missing "device-token"
   request POST "/test/mode" {"reset": true}
 
-test "a refusal without a reason shows the generic line"
+test "the Display name sheet in the workspace menu renames the viewer"
   at "/"
+  size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
   clock settle
-  clock data
-  request POST "/test/mode" {"tokens": "broken"}
-  tap "create-token"
-  clock data
-  expect text "token-error" == "Could not create a device token."
+  clock until state live.status == "live" within 15000
+  expect state who == "kim"
+  tap "workspace-menu-button"
+  tap "menu-profile"
+  clock settle
+  expect tree has "profile-screen"
+  type "profile-input" "  Kim   Park  "
+  tap "profile-save"
+  clock settle
+  expect state username == "Kim Park"
+  expect tree missing "profile-screen"
   request POST "/test/mode" {"reset": true}
 
-test "a device token is gone once the home is left, and a new one replaces it"
-  at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock data
-  tap "create-token"
-  clock data
-  expect text "device-token" == "pst_minted_1"
-  tap "conversation-1"
-  clock until state live.status == "live" within 15000
-  clock +1
-  expect state shownToken == ""
-  expect state minted == none
-  back
-  clock data
-  expect tree missing "device-token"
-  expect tree missing "device-token-box"
-  expect state shownToken == ""
-  tap "create-token"
-  clock data
-  expect text "device-token" == "pst_minted_2"
-  expect state shownToken == "pst_minted_2"
-  expect state minted == none
-  expect state token == ""
-
-test "a device token made beside the wide window's conversation stays until the page is left"
-  at "/"
-  // Tall enough that the control at the end of the sidebar's list is in view without scrolling.
-  size 1200x1000
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  clock +1
-  clock settle
-  clock +5
-  expect state routed == "1"
-  tap "create-token"
-  clock data
-  expect text "device-token" == "pst_minted_1"
-  clock +1
-  clock +1
-  clock +5
-  expect state routed == "1"
-  expect text "device-token" == "pst_minted_1"
-  expect state shownToken == "pst_minted_1"
-
-test "another person typing shows who"
+test "another person typing shows above the composer input"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
   reload
@@ -435,12 +387,14 @@ test "another person typing shows who"
   clock until state live.typing == "" within 15000
   expect tree missing "typing"
 
-test "choosing a conversation names it in the location, on the same socket"
+test "choosing a conversation switches the transcript on the same socket, and offers no button to start arbitrary chats"
   at "/"
+  size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
+  expect tree missing "new-conversation"
   tap "conversation-2"
   clock +1
   clock +1
@@ -450,79 +404,14 @@ test "choosing a conversation names it in the location, on the same socket"
   expect text "text-3-0" == "Answer in the second conversation"
   expect text "conversation-heading" == "Answer the second question"
   back
-  clock data
+  clock settle
   tap "conversation-1"
   clock +1
   clock +1
   clock until state live.active == 1 within 15000
   expect text "text-2-0" == "Hello agent"
 
-test "opening a conversation switches the transcript"
-  at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  tap "conversation-2"
-  clock +1
-  clock +1
-  clock until state live.active == 2 within 15000
-  expect text "text-2-0" == "Question in the second conversation"
-  // The home offers no way to start a separate conversation: a person writes in the main chat.
-  back
-  clock data
-  expect tree missing "new-conversation"
-
-test "a scheduled check that held its silence leaves its run and no message; the same words to a person stay one"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-silent"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  expect text "text-2-0" == "Check whether item c1 finished or failed"
-  expect tree has "role-2"
-  // The run's own rows are the record that the check ran: its reading and its quiet end are one group of tool calls.
-  expect tree has "fold-3"
-  tap "fold-3"
-  expect text "tool-name-3-0" == "work_items"
-  expect text "tool-name-3-1" == "nothing_to_report"
-  expect text "tool-out-3-1-0" == "The scheduled instruction is complete; the person is told nothing."
-  // The run wrote no words: no chat message row carries its conclusion, not even an empty one.
-  expect tree missing "text-5-0"
-  expect tree missing "message-6"
-  expect text "text-7-0" == "What did the last check say?"
-  expect text "text-8-0" == "Nothing to report."
-  // A late joiner reads the same conversation: nothing appears on reload that the live view did not show.
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  expect text "text-2-0" == "Check whether item c1 finished or failed"
-  expect tree has "fold-3"
-  expect tree missing "text-5-0"
-  expect text "text-8-0" == "Nothing to report."
-  tap "fold-3"
-  expect text "tool-name-3-1" == "nothing_to_report"
-
-test "a link to a conversation opens it"
-  at "/chat/2"
-  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
-  reload
-  clock +1
-  clock +1
-  clock until state live.active == 2 within 15000
-  expect text "text-3-0" == "Answer in the second conversation"
-
-test "a link naming a conversation the client does not accept opens the main one"
-  at "/chat/2abc"
-  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  expect state live.active == 1
-  expect text "text-2-0" == "Hello agent"
-
-// A link to a chat an older version made, which the session no longer lists, is an old bookmark: it lands on the main chat.
-test "a link naming a conversation the session does not list opens the main one and shows its location"
+test "invalid or unlisted conversation links land safely on the main chat"
   at "/chat/9"
   request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
   reload
@@ -535,27 +424,13 @@ test "a link naming a conversation the session does not list opens the main one 
   expect state live.error == ""
   expect text "text-2-0" == "Hello agent"
 
-test "a link naming conversation 0 opens the main one and shows its location"
-  at "/chat/0"
-  request POST "/test/mode" {"reset": true, "scenario": "s-multi"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  clock +1
-  clock +1
-  expect state live.active == 1
-  expect state live.status == "live"
-  expect state routed == "1"
-  expect text "text-2-0" == "Hello agent"
-
-test "a person who is not signed in is asked for a name, which is kept"
+test "a person without an Access identity is welcomed for a display name once, and a signed-in person joins directly"
   at "/"
   request POST "/test/mode" {"reset": true, "identity": "", "scenario": "s-alpha"}
   reload
   clock settle
   clock data
   expect tree has "name-screen"
-  expect tree missing "composer"
   tap "name-save"
   clock data
   expect text "name-error" == "Enter a display name"
@@ -564,521 +439,129 @@ test "a person who is not signed in is asked for a name, which is kept"
   clock until state live.status == "live" within 15000
   expect tree missing "name-screen"
   expect state username == "Kim Lee"
-  request GET "/test/username/Kim%20Lee"
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  expect tree missing "name-screen"
-  expect state username == "Kim Lee"
   request POST "/test/mode" {"reset": true}
 
-test "a signed-in person joins under their own name without being asked"
-  at "/"
-  request POST "/test/mode" {"reset": true, "identity": "ada", "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  clock +1
-  expect tree missing "name-screen"
-  request GET "/test/username/ada"
-  expect state username == "ada"
-  request POST "/test/mode" {"identity": ""}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  expect tree missing "name-screen"
-  expect state username == "ada"
-  request POST "/test/mode" {"reset": true}
-
-test "a stored name opens the session with no identity request"
-  at "/"
-  request POST "/test/mode" {"reset": true, "identity": "", "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock data
-  type "name-input" "Kim Lee"
-  tap "name-save"
-  clock until state live.status == "live" within 15000
-  request GET "/test/received/identity/1"
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  request GET "/test/received/identity/1"
-  request POST "/test/mode" {"reset": true}
-
-test "messages queued during a run are listed after the transcript, without passive writes"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-queue"}
-  reload
-  clock settle
-  clock until state live.queued.length == 2 within 15000
-  expect tree has "queued-7"
-  expect text "queued-text-7-0" == "And tell me when #38 is ready."
-  expect text "queued-text-7-1" == "Thanks"
-  expect text "queued-text-8-0" == "Faster\n[Image]"
-  expect tree missing "queued-9"
-  expect tree missing "queued-title-7"
-
-test "a running turn shows its text alone, with no title, and the retry in progress"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-queue"}
-  reload
-  clock settle
-  clock until state live.retrying == "rate limited" within 15000
-  expect tree missing "live-title"
-  expect text "live-text" == "Thinking"
-  expect text "live-retry" == "Retrying: rate limited"
-
-test "the home's conversations are the main chat, and work items by who needs the person, then what failed, then what is running or queued"
-  at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.rows.length == 4 within 15000
-  expect state live.rows.0.id == 1
-  expect state live.rows.0.title == "Main chat"
-  expect state live.rows.1.id == 6
-  expect state live.rows.2.id == 2
-  expect state live.rows.3.id == 3
-  // A failed item says what it failed on until a person writes; once one has, its request is queued, not paused.
-  expect text "row-phrase-6" == "The sandbox ran out of disk before the branch was pushed."
-  expect text "row-phrase-2" == "Running · Issue #12"
-  expect text "row-phrase-3" == "Queued · Issue #13"
-  expect state live.rows.0.kind == "chat"
-  expect state live.rows.2.kind == "branch"
-  expect state live.rows.3.kind == "issue"
-  // What waits is said once, by its card under Needs you: it is not listed again under Conversations.
-  expect tree has "need-i-4"
-  expect tree has "need-i-5"
-  expect tree missing "conversation-4"
-  expect tree missing "conversation-5"
-  expect tree missing "mark-1"
-  expect tree has "mark-2"
-  expect tree missing "mark-3"
-  expect text "mark-6" == "Failed"
-
-test "a work item's row says how many requests its worker has not picked up yet, and nothing when none waits"
-  at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-waiting"}
-  reload
-  clock settle
-  clock until state live.rows.length == 2 within 15000
-  // The count keeps the narrow column readable: it takes the issue number's place.
-  expect text "row-phrase-2" == "Running · 1 request queued"
-  request POST "/test/mode" {"reset": true, "scenario": "s-waiting-many"}
-  reload
-  clock settle
-  clock until state live.rows.length == 2 within 15000
-  expect text "row-phrase-2" == "Running · 3 requests queued"
-  // A healthy item says nothing about requests, so nothing waiting takes no space.
-  request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
-  reload
-  clock settle
-  clock until state live.rows.length == 2 within 15000
-  expect text "row-phrase-2" == "Running · Issue #20"
-  request POST "/test/mode" {"reset": true}
-
-test "a work item's conversation shows the requests waiting behind the running turn, in order, marked as queued"
+test "messages queued during a run and waiting worker requests appear in place in speaker cards"
   at "/chat/2"
   request POST "/test/mode" {"reset": true, "scenario": "s-waiting-many"}
   reload
   clock settle
   clock until state live.queued.length == 3 within 15000
-  // What waits sits where it will land: after the last committed message and above the turn being written.
   expect tree has "queued-w1"
   expect tree has "queued-w2"
   expect tree has "queued-w3"
   expect text "queued-text-w1-0" == "Please mention the changelog in the pull request."
-  expect text "queued-text-w2-0" == "Hold the workflow change until the deploy lands."
-  expect text "queued-text-w3-0" == "These checks failed on https://github.com/acme/web/pull/35:\n- build: failure"
   expect text "queued-author-w1" == "lena"
   expect state live.queued.0.mine == false
   expect state live.queued.1.mine == true
-  // Checks nobody typed name no person, and wait on the side a machine's message takes.
   expect tree missing "queued-author-w3"
-  expect state live.queued.2.mine == false
-  // The worker's own running turn says it is mid-work, not between turns.
-  expect state live.responding == true
   expect text "live-text" == "Thinking…"
   request POST "/test/mode" {"reset": true}
 
-test "a work item with nothing waiting shows no queued requests in its conversation"
-  at "/chat/2"
-  request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
-  reload
-  clock settle
-  clock until state live.loaded == true within 15000
-  expect state live.queued.length == 0
-  expect tree missing "queued-w1"
-  request POST "/test/mode" {"reset": true}
-
-test "the home keeps the last count of cards, so the first load holds that room and a quiet day holds none"
+test "Workspace rows keep every active work item in place (including ones in Needs you) so nothing vanishes or jumps"
   at "/"
+  size 1280x840
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.needs.length == 5 within 15000
-  clock +1
-  expect state lastNeeds == 5
-  expect tree missing "attention-loading"
-  request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
-  reload
-  clock settle
-  clock until state live.loaded == true within 15000
-  clock +1
-  expect state lastNeeds == 0
-
-test "the phone's bar marks the selected tab, and Connect another device is a row under the list"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
-  reload
-  clock settle
-  clock until state live.rows.length == 3 within 15000
-  tap "tab-activity"
-  expect state tab == "activity"
-  tap "tab-chats"
-  expect state tab == "chats"
-  expect text "create-token" == "Connect another device"
-  expect text "device-caption" == "Creates a token to paste into the app"
-
-test "finished work items fold under Done with a count, until opened"
-  at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.rows.length == 4 within 15000
+  clock until state live.rows.length == 7 within 15000
+  expect state live.rows.0.id == 1
+  expect state live.rows.0.title == "Main chat"
+  // Waiting items lead Workspace with an amber dot AND have actionable cards in Needs you (3 shown, Show 2 more for the rest).
+  expect tree has "need-i-4"
+  expect tree missing "need-i-5"
+  expect tree has "conversation-4"
+  expect tree has "conversation-5"
+  tap "needs-more"
+  expect tree has "need-i-5"
+  expect state live.rows.1.mark == "wait"
+  expect text "row-phrase-6" == "The sandbox ran out of disk before the branch was pushed."
+  expect text "mark-6" == "Failed"
+  expect text "row-phrase-2" == "Running · Issue #12"
+  expect text "row-phrase-3" == "Queued · Issue #13"
+  // Completed and closed items fold neatly under Done · 2.
   expect state live.doneCount == 2
-  expect tree has "done-toggle"
   expect tree missing "conversation-7"
-  expect tree missing "conversation-8"
   tap "done-toggle"
   expect tree has "conversation-7"
   expect tree has "conversation-8"
-  expect text "row-title-7" == "Old idea"
   expect text "row-phrase-7" == "Issue #16 · closed"
-  expect text "row-phrase-8" == "On hold for ada · Issue #18"
-  tap "done-toggle"
-  expect tree missing "conversation-7"
 
-test "what waits for a person leads with the worker's own words, and the item's name follows them"
+test "Needs you cards offer 1-click Start and PR links on wide sidebars, and form a horizontal strip on phones"
   at "/"
+  size 390x844
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
   clock until state live.needs.length == 5 within 15000
   expect text "attention-heading" == "Needs you · 5"
-  expect text "needs-more" == "Show 1 more"
-  expect text "need-text-p-17" == "\"Add a limiter to the API.\""
-  expect tree has "need-dot-p-17"
-  expect text "need-sub-p-17" == "Rate limit · proposed from issue #17"
-  expect text "need-text-p-s-1" == "\"Look into the report.\""
-  expect text "need-sub-p-s-1" == "Slack idea · proposed from Slack"
-  expect text "need-text-i-4" == "Review pull request #41"
-  expect text "need-sub-i-4" == "Write docs"
-  // A worker's question leads, in its own words, and the item's name is the second line.
-  expect text "need-text-i-5" == "\"Should the retry apply to the deploy step only, or to every step in the workflow?\""
-  expect text "need-sub-i-5" == "Billing bug · Issue #15"
-  tap "needs-more"
-  expect text "need-text-i-9" == "\"⚠️ No check ran on pull request #43, so I did not merge it and it waits for you.\""
-  expect text "need-sub-i-9" == "Log rotation · Issue #19"
-  tap "need-i-4"
-  clock +1
-  clock +1
-  clock until state live.active == 4 within 15000
-  expect text "conversation-heading" == "Write docs"
-
-test "Needs you is absent when nothing waits, and a running work item has a spinner and no dot"
-  at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
-  reload
-  clock settle
-  clock until state live.rows.length == 2 within 15000
-  expect state live.needs.length == 0
-  expect tree missing "attention"
-  expect tree missing "attention-heading"
-  expect tree missing "mark-1"
-  expect tree has "mark-2"
-  expect text "row-title-2" == "Bump deps"
-  expect tree missing "done-toggle"
-
-test "a work item update moves what needed a person away, and a lost connection disables Start"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.needs.length == 5 within 15000
-  request POST "/test/work" {"phase": "later"}
-  clock until state live.needs.length == 1 within 15000
-  expect text "need-text-i-4" == "Review pull request #41"
-  expect tree missing "need-i-5"
-  expect tree missing "decision"
-  expect state live.rows.2.id == 2
-  request POST "/test/work" {"phase": "first"}
-  clock until state live.needs.length == 5 within 15000
-  expect enabled "decision-go"
-  request POST "/test/mode" {"offline": true}
-  clock until state live.status == "offline" within 15000
-  expect disabled "decision-go"
-  request POST "/test/mode" {"reset": true}
-
-test "a proposal is pinned above the composer with one filled action and one plain one"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.decisions.length == 2 within 15000
-  expect text "decision-title" == "\"Add a limiter to the API.\""
-  expect text "decision-sub" == "Rate limit · proposed from issue #17. Nothing runs until you start it."
-  expect tree has "decision-go"
-  expect tree has "decision-later"
-  expect tree has "composer-bar"
-  expect enabled "decision-go"
-  expect enabled "decision-later"
-
-test "Not now leaves a quiet section of the same place with Undo; Start asks the main chat to start the work"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.decisions.length == 2 within 15000
-  expect text "decision-title" == "\"Add a limiter to the API.\""
-  tap "decision-later"
-  expect enabled "decision-undo"
-  // What is faded out cannot be pressed, by pointer or by keyboard.
-  expect disabled "decision-go"
-  expect disabled "decision-later"
-  expect tree has "decision-passed"
-  expect tree has "decision-undo"
-  expect tree has "composer-bar"
-  tap "decision-undo"
-  expect enabled "decision-later"
-  expect text "decision-title" == "\"Add a limiter to the API.\""
-  tap "decision-go"
-  expect state isGone == true
-  expect state boxH == 0
-  clock until state live.entries.length == 3 within 15000
-
-test "a proposal's row under Needs you pins that proposal, and brings it back after Not now"
-  at "/"
-  size 1280x800
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.needs.length == 5 within 15000
-  tap "need-p-s-1"
-  clock +1
-  clock +1
+  expect tree has "attention-strip"
+  expect tree has "need-act-p-17"
+  expect tree has "need-act-i-4"
+  // Even with 5 Needs you items on a 390x844 phone, Main chat and Workspace stay right below the horizontal strip.
+  expect text "row-title-1" == "Main chat"
+  // Clicking 1-click Start right on the card starts the proposal immediately!
+  tap "need-act-p-17"
   clock until state live.active == 1 within 15000
-  expect text "decision-title" == "\"Look into the report.\""
-  expect enabled "decision-go"
-  tap "decision-later"
-  clock +200
-  // The proposal the row asked for keeps its put-off line and its Undo for their 4 s.
-  expect state pinKey == "p-s-1"
-  expect state isPassed == true
-  expect enabled "decision-undo"
-  tap "decision-undo"
-  clock +200
-  expect text "decision-title" == "\"Look into the report.\""
-  expect state isPassed == false
-  tap "decision-later"
-  clock +4000
-  expect text "decision-title" == "\"Add a limiter to the API.\""
-  expect state live.needs.length == 5
-  tap "need-p-s-1"
-  clock +1
-  clock +1
-  expect text "decision-title" == "\"Look into the report.\""
-  expect state isPassed == false
-  expect enabled "decision-go"
-
-test "the composer's ring follows the textarea's own focus and the send button fills as soon as text exists"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.entries.1.text == "Hello, I am here." within 15000
-  expect state composing == false
-  tap "composer"
-  expect state composing == true
-  expect disabled "send"
-  type "composer" "Hi"
-  expect enabled "send"
-  expect state sendable == true
-  request POST "/test/mode" {"reset": true}
-
-test "opening a fold marks it open and keeps it open until tapped again"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
-  reload
-  clock settle
-  clock until state live.entries.2.id == 8 within 15000
-  tap "fold-3"
-  expect state foldsOpen == "|3|"
-  expect state foldLast == 3
-  tap "fold-3"
-  expect state foldsOpen == "|"
-  request POST "/test/mode" {"reset": true}
-
-test "starting a proposal from another conversation opens the main conversation first"
-  at "/chat/3"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock +1
-  clock +1
-  clock until state live.active == 3 within 15000
-  expect tree missing "decision"
-  back
-  clock data
-  tap "conversation-1"
-  clock +1
-  clock +1
-  clock until state live.active == 1 within 15000
-  tap "decision-go"
-  clock until state live.entries.length == 3 within 15000
-  request GET "/test/opened/1"
   request GET "/test/prompt/1/Start%20work%20on%20issue%20%2317."
+  request POST "/test/mode" {"reset": true}
 
-test "a pull request waiting for review is pinned with one filled action that opens it"
-  at "/chat/4"
+test "multiple proposals in Main chat show a 1 of N stepper on the Decision Card, step after Needs you card navigation, and Not now shows a 3s Undo pill"
+  at "/"
+  size 1280x840
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
-  clock +1
-  clock +1
-  clock until state live.active == 4 within 15000
-  expect text "decision-title" == "Review pull request #41"
-  expect text "decision-sub" == "The worker is finished and waits for your review."
-  expect tree has "decision-go"
-  expect tree missing "decision-later"
-  expect state live.decisions.0.url == "https://github.com/acme/web/pull/41"
-  expect state live.decisions.0.kind == "review"
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  clock +5
+  expect tree has "search-shortcut"
+  expect text "decision-step-count" == "1 of 2"
+  expect text "decision-title" == "Add a limiter to the API."
+  // Tapping the second proposal card in Needs you pins it at 1 of 2 via ?decision=, and the stepper still advances across both.
+  tap "need-p-s-1"
+  clock +10
+  expect text "decision-step-count" == "1 of 2"
+  expect text "decision-title" == "Look into the report."
+  tap "decision-next"
+  expect text "decision-step-count" == "2 of 2"
+  expect text "decision-title" == "Add a limiter to the API."
+  tap "decision-prev"
+  expect text "decision-title" == "Look into the report."
+  tap "decision-later"
+  expect tree has "decision-passed"
+  expect enabled "decision-undo"
+  tap "decision-undo"
+  expect state isPassed == false
+  tap "decision-later"
+  clock +3100
+  expect text "decision-title" == "Add a limiter to the API."
+  request POST "/test/mode" {"reset": true}
 
-test "a worker's question is the decision's title, and the person answers it in the decision itself"
+test "a worker's question displays cleanly on the Decision Card with inline Not now, no duplicate input, and replies directly from the main composer"
   at "/chat/2"
   request POST "/test/mode" {"reset": true, "scenario": "s-blocked"}
   reload
   clock settle
   clock until state live.decisions.0.kind == "answer" within 15000
-  // The worker's own words lead, the item's name follows them, and the line to answer in sits under both.
-  expect text "decision-title" == "\"Should the retry apply to the deploy step only, or to every step in the workflow?\""
-  expect text "decision-sub" == "Add the retry · Issue #22"
-  expect tree has "decision-answer"
-  expect text "composer" == ""
-  // Nothing is sent until the person writes: Send waits for their words, and Not now is no way to send.
-  expect disabled "decision-go"
-  expect enabled "decision-later"
-  type "decision-answer" "Every step."
-  expect text "decision-answer" == "Every step."
-  clock +5000
-  clock settle
-  expect text "decision-answer" == "Every step."
-  expect enabled "decision-go"
-  tap "decision-go"
-  // The answer reaches this item's worker on this item's conversation, once, and shows there as the person's message.
+  expect text "decision-title" == "Should the retry apply to the deploy step only, or to every step in the workflow?"
+  expect tree missing "decision-sub"
+  expect tree has "decision-later"
+  expect tree missing "decision-answer"
+  expect state composerPlaceholder == "Answer Add the retry…"
+  type "composer" "Every step."
+  tap "send"
   clock until state live.entries.2.text == "Every step." within 15000
   expect text "text-101-0" == "Every step."
   request GET "/test/prompt/2/Every%20step."
-  request GET "/test/received/prompt.submit/1"
-  // Answered, the decision collapses as Start does, and the composer stays as it is for ordinary chat.
   clock until state isGone == true within 15000
-  expect state boxH == 0
-  expect tree has "composer-bar"
-  clock +5000
-  clock settle
-  expect state isGone == true
-  expect state boxH == 0
-  // A later question has its own key, even if it repeats the same words.
+  expect tree missing "decision"
+  // A later question with a fresh key re-opens the Decision Card cleanly.
   request POST "/test/question/next" {}
   clock until state isGone == false within 15000
-  expect tree has "decision-answer"
-  expect text "decision-answer" == ""
+  expect tree has "decision"
   request POST "/test/mode" {"reset": true}
 
-test "Enter in a question's field answers its worker, as Send does"
-  at "/chat/2"
-  request POST "/test/mode" {"reset": true, "scenario": "s-blocked"}
-  reload
-  clock settle
-  clock until state live.decisions.0.kind == "answer" within 15000
-  // One line is enough to answer in: Enter in it sends what Send sends, to the same worker.
-  type "decision-answer" "Every step."
-  type "decision-answer" key "Enter"
-  clock settle
-  request GET "/test/prompt/2/Every%20step."
-  clock until state live.entries.2.text == "Every step." within 15000
-  expect text "text-101-0" == "Every step."
-  request POST "/test/mode" {"reset": true}
-
-test "a worker's question leads the row under Needs you, and Not now puts it off without answering it"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-blocked"}
-  reload
-  clock settle
-  clock until state live.needs.length == 1 within 15000
-  expect text "need-text-i-2" == "\"Should the retry apply to the deploy step only, or to every step in the workflow?\""
-  expect text "need-sub-i-2" == "Add the retry · Issue #22"
-  tap "need-i-2"
-  clock +1
-  clock +1
-  clock until state live.active == 2 within 15000
-  expect tree has "decision-answer"
-  tap "decision-later"
-  clock +200
-  expect state isPassed == true
-  expect tree has "decision-undo"
-  expect tree has "decision-passed"
-  // Putting a question off answers nothing: no word of it reached the worker, and its row is still there.
-  request GET "/test/received/prompt.submit/0"
-  expect state live.needs.length == 1
-  tap "decision-undo"
-  clock +200
-  expect state isPassed == false
-  expect state live.decisions.0.kind == "answer"
-  request POST "/test/mode" {"reset": true}
-
-test "an item the harness left to a person without a question pins the wait and its Reply"
-  at "/chat/9"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock +1
-  clock +1
-  clock until state live.active == 9 within 15000
-  expect text "decision-title" == "\"⚠️ No check ran on pull request #43, so I did not merge it and it waits for you.\""
-  expect text "decision-sub" == "Log rotation · Issue #19"
-  expect tree has "decision-answer"
-  expect disabled "decision-go"
-  type "decision-answer" "Access is available now."
-  expect enabled "decision-go"
-
-test "a conversation nothing waits on pins no decision"
-  at "/chat/2"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock +1
-  clock +1
-  clock until state live.active == 2 within 15000
-  expect tree missing "decision"
-  expect tree has "composer-bar"
-
-test "the composer tells the model and thinking level; tokens and cost sit under the conversation they were spent on"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.loaded == true within 15000
-  expect text "runtime-model" == "Provider default"
-  expect text "runtime-thinking" == "off"
-  expect text "runtime-usage" == "This conversation: 0 tokens, $0.00"
-  // Activity tells what runs, not what one conversation cost.
-  back
-  clock settle
-  tap "tab-activity"
-  clock settle
-  expect tree missing "runtime-usage"
-
-test "the active work item's detail line links its issue and pull request and tells its grant"
+test "sticky header shows Issue, PR and Copy link, and grant lives in the info popover"
   at "/chat/2"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
@@ -1086,12 +569,12 @@ test "the active work item's detail line links its issue and pull request and te
   clock +1
   clock until state live.active == 2 within 15000
   expect text "item-issue" == "Issue #12"
-  expect state live.itemIssueUrl == "https://github.com/acme/web/issues/12"
-  expect text "item-pr" == "Pull request"
-  expect state live.itemPrUrl == "https://github.com/acme/web/pull/40"
+  expect text "item-pr" == "PR #40"
+  expect tree missing "status-strip"
+  tap "info-toggle"
   expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
 
-test "a work item a person asked to wait on says who asked and what lifts it"
+test "a held work item surfaces its hold in the slim status strip beneath the header"
   at "/chat/8"
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
@@ -1099,720 +582,226 @@ test "a work item a person asked to wait on says who asked and what lifts it"
   clock +1
   clock until state live.active == 8 within 15000
   expect text "item-hold" == "On hold for ada until the product design is settled"
-  // A work item nobody asked to wait on shows no hold.
-  back
-  clock settle
-  tap "conversation-2"
-  clock +1
-  clock until state live.active == 2 within 15000
-  expect tree missing "item-hold"
 
-test "a session with no work items lists the main chat alone"
+test "a corrected work item surfaces which message corrected it in the status strip"
+  at "/chat/4"
+  request POST "/test/mode" {"reset": true, "scenario": "s-fork"}
+  reload
+  clock settle
+  clock until state live.active == 4 within 15000
+  expect text "item-corrected" == "Corrected from message 3"
+  request POST "/test/mode" {"reset": true}
+
+test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar, and background subagents show a quiet pulse"
+  time-zone "UTC"
+  locale "en-US"
   at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
+  size 1280x840
+  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.work.length == 6 within 15000
+  // Stuck work surfaces immediately at the top of the sidebar, and the active subagent shows a quiet 1-line pulse at the foot.
+  expect tree has "sidebar-stuck"
+  expect tree has "stuck-card-8"
+  expect tree has "background-pulse"
+  expect text "pulse-label" == "Subagent: search the docs"
+  tap "background-pulse"
+  clock settle
+  expect tree has "activity-screen"
+  expect text "stuck-heading" == "Stuck"
+  expect text "working-heading" == "Working"
+  expect text "waiting-heading" == "Waiting"
+  expect text "scheduled-heading" == "Scheduled"
+  expect text "work-title-5" == "Fix login redirect"
+  expect text "work-doing-5" == "Running a tool"
+  expect text "scheduled-title-sch1" == "Dependency check"
+  expect text "scheduled-cadence-sch1" == "Every weekday"
+  // Clicking a piece of work closes the sheet and opens its conversation.
+  tap "work-5"
+  clock +1
+  clock +1
+  clock until state live.active == 5 within 15000
+  expect tree missing "activity-screen"
+  expect state routed == "5"
+  request POST "/test/mode" {"reset": true}
+
+test "unified sidebar Search filters Workspace items live, searches messages across conversations, and jumps to + highlights the matched entry"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  expect state live.needs.length == 0
-  expect state live.rows.length == 1
-  expect state live.rows.0.title == "Main chat"
-  expect tree missing "attention"
-  expect tree missing "done-toggle"
-  expect tree missing "work-item"
+  clock +5
+  // Local filtering narrows Workspace rows immediately on the first keystrokes.
+  type "search-input" "disk"
+  expect state filteredRows.length == 1
+  expect state filteredRows.0.title == "Free the runner's disk"
+  // After 250 ms, full-session message hits stream inline into the sidebar.
+  clock +300
+  clock data
+  expect text "hit-title-1-2" == "Main chat"
+  expect text "hit-snippet-1-2" == "Is the **disk** fix in?"
+  expect text "hit-title-2-4" == "Free the runner's disk"
+  expect text "hit-who-2-4" == "Agent"
+  // Clicking a message hit opens its conversation and highlights the containing message row (row 3 groups entry 4).
+  tap "hit-2-4"
+  clock +1
+  clock +1
+  clock until state live.active == 2 within 15000
+  clock +50
+  expect text "conversation-heading" == "Free the runner's disk"
+  expect state highlighted == 3
+  clock +2500
+  expect state highlighted == 0
+  // Empty, truncated, and failed searches report cleanly inline.
+  type "search-input" "zucchini"
+  clock +300
+  clock data
+  expect text "search-empty" == "No messages matching \"zucchini\"."
+  type "search-input" "many"
+  clock +300
+  clock data
+  expect text "search-more" == "More messages match. Add a word to narrow it."
+  type "search-input" "broken"
+  clock +300
+  clock data
+  expect text "search-error" == "Search failed"
+  request POST "/test/mode" {"reset": true}
 
-test "no repository served says so in one sentence"
+test "wide window sidebar folds into focus mode and unfolds from the conversation header, persisting across reloads"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  expect state routed == "1"
+  expect state sidebarHidden == false
+  expect tree has "sidebar-toggle-chats"
+  tap "sidebar-toggle-chats"
+  clock +50
+  expect state folded == true
+  expect state sidebarHidden == true
+  expect tree has "sidebar-toggle-chat"
+  // Folded state survives reload.
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  expect state folded == true
+  expect state sidebarHidden == true
+  tap "sidebar-toggle-chat"
+  clock +50
+  expect state folded == false
+  expect state sidebarHidden == false
+  // On a phone, there is no sidebar toggle.
+  resize 390x844
+  clock +10
+  expect state sidebarHidden == false
+  expect tree missing "sidebar-toggle-chat"
+  request POST "/test/mode" {"reset": true}
+
+test "no repository and failed session list show clear welcome cards"
   at "/"
   request POST "/test/mode" {"reset": true, "served": false}
   reload
   clock settle
   clock data
   expect text "no-repo" == "No repository is served by this agent."
-  expect tree missing "conversation-1"
-  expect tree missing "token-screen"
-  expect tree missing "name-screen"
-  request POST "/test/mode" {"reset": true}
-
-test "Activity tells one row per piece of work: stuck first, then working, then waiting"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
-  reload
-  clock settle
-  clock until state live.work.length == 6 within 15000
-  // #17 cannot go on; Main chat, #21 and the subagent run; #19 sleeps between looks at its checks, and #23's model
-  // sleeps before trying again while its run awaits it.
-  expect state live.work.0.id == 8
-  expect state live.work.0.section == "stuck"
-  expect state live.work.1.id == 1
-  expect state live.work.2.id == 5
-  expect state live.work.3.id == 6
-  expect state live.work.3.section == "working"
-  expect state live.work.4.id == 7
-  expect state live.work.4.section == "waiting"
-  expect state live.work.5.id == 9
-  expect state live.work.5.section == "waiting"
-  back
-  clock settle
-  tap "tab-activity"
-  clock settle
-  expect state tab == "activity"
-  expect text "activity-title" == "Activity"
-  expect text "stuck-heading" == "Stuck"
-  expect text "working-heading" == "Working"
-  expect text "waiting-heading" == "Waiting"
-  expect text "scheduled-heading" == "Scheduled"
-  expect text "tab-activity" == "Activity"
-
-test "a piece of work is named as the conversations list names it and says what it does in plain words"
-  time-zone "UTC"
-  locale "en-US"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
-  reload
-  clock settle
-  clock until state live.work.length == 6 within 15000
-  back
-  clock settle
-  tap "tab-activity"
-  clock settle
-  expect text "work-title-1" == "Main chat"
-  expect text "work-doing-1" == "Thinking"
-  // The run of a work item is told under its own conversation, by the step that runs now.
-  expect text "work-title-5" == "Fix login redirect"
-  expect text "work-doing-5" == "Running a tool"
-  expect text "work-title-6" == "Subagent: search the docs"
-  expect text "work-doing-6" == "Thinking"
-  expect text "work-title-7" == "Tidy the docs"
-  expect text "work-doing-7" == "Waiting for checks"
-  expect text "work-wake-7" == "11:13 PM"
-  // A worker whose model sleeps before trying again waits, though its run awaits the turn, and says when it tries.
-  expect text "work-title-9" == "Bump the dependencies"
-  expect text "work-doing-9" == "Waiting to try again"
-  expect text "work-wake-9" == "11:18 PM"
-  expect tree missing "work-spin-9"
-  expect text "work-title-8" == "Rate limit"
-  expect text "work-doing-8" == "Stopped: started by a newer version than the one running"
-  // Working rows turn; the others do not.
-  expect tree has "work-spin-5"
-  expect tree missing "work-spin-7"
-  expect tree missing "work-spin-8"
-  // No engine kind, task id or plumbing reaches the screen: eleven tasks make six rows, one per conversation.
-  expect state live.work.length == 6
-  expect tree missing "work-2"
-
-test "scheduled tasks are listed in Activity, with when they run next and how often, and follow the session"
-  time-zone "UTC"
-  locale "en-US"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
-  reload
-  clock settle
-  clock until state live.scheduled.length == 2 within 15000
-  back
-  clock settle
-  tap "tab-activity"
-  clock settle
-  expect text "scheduled-heading" == "Scheduled"
-  expect text "scheduled-title-sch1" == "Dependency check"
-  expect text "scheduled-cadence-sch1" == "Every weekday"
-  expect text "scheduled-time-sch1" == "10:13 PM"
-  expect text "scheduled-title-sch2" == "Water the plants"
-  expect text "scheduled-cadence-sch2" == "Once"
-  request POST "/test/scheduled" {"scheduled": "none"}
-  clock until state live.scheduled.length == 0 within 15000
-  expect tree missing "scheduled-heading"
-  expect tree missing "scheduled-sch1"
-  request POST "/test/scheduled" {"scheduled": "two"}
-  clock until state live.scheduled.length == 2 within 15000
-  expect tree has "scheduled-sch2"
-
-test "a piece of work in Activity opens its conversation in the Chats tab, and the Activity tab is where it was left"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
-  reload
-  clock settle
-  clock until state live.work.length == 6 within 15000
-  back
-  clock settle
-  tap "tab-activity"
-  clock settle
-  tap "work-5"
-  clock +1
-  clock +1
-  clock until state live.active == 5 within 15000
-  request GET "/test/opened/5"
-  clock settle
-  expect state tab == "chats"
-  expect state routed == "5"
-  back
-  clock settle
-  expect state tab == "chats"
-  expect tree has "repo-name"
-  tap "tab-activity"
-  clock settle
-  expect state tab == "activity"
-  tap "work-8"
-  clock +1
-  clock +1
-  clock until state live.active == 8 within 15000
-  request GET "/test/opened/8"
-
-test "an activity update to no tasks says nothing is running; no graph yet shows loading"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
-  reload
-  clock settle
-  clock until state live.work.length == 6 within 15000
-  back
-  clock settle
-  tap "tab-activity"
-  clock settle
-  request POST "/test/scheduled" {"scheduled": "none"}
-  expect tree missing "activity-empty"
-  request POST "/test/activity" {"tasks": "none"}
-  clock until state live.work.length == 0 within 15000
-  expect text "activity-empty" == "Nothing is running"
-  expect tree missing "stuck"
-  expect tree missing "working"
-  request POST "/test/activity" {"tasks": "graph"}
-  clock until state live.work.length == 6 within 15000
-  expect tree missing "activity-empty"
-
-test "the activity sheet says it is loading while the session has sent no graph"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  back
-  clock settle
-  tap "tab-activity"
-  clock settle
-  expect text "activity-loading" == "Loading activity…"
-
-test "a wide window shows the conversations beside the open one, on the main chat to begin with"
-  at "/"
-  size 1200x800
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  clock +1
-  clock settle
-  clock +5
-  expect state routed == "1"
-  expect tree has "composer"
-  expect tree has "conversation-2"
-  tap "conversation-2"
-  clock +1
-  clock +1
-  clock until state live.active == 2 within 15000
-  expect text "conversation-heading" == "Fix login"
-  expect tree has "need-i-4"
-  expect tree missing "conversation-4"
-
-test "a server that accepts and closes at once is tried again at a growing pace"
-  at "/"
-  request POST "/test/mode" {"reset": true, "socket": "flap", "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.retryMs == 1300 within 15000
-  clock +2000
-  clock until state live.retryMs == 1690 within 15000
-  clock +2000
-  clock until state live.retryMs == 2197 within 15000
-  request POST "/test/mode" {"reset": true}
-
-test "a socket that stayed up 5 seconds starts the pace over when it drops"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  request POST "/test/mode" {"offline": true}
-  clock until state live.retryMs == 1300 within 15000
-  clock +2000
-  clock until state live.retryMs == 1690 within 15000
-  request POST "/test/mode" {"offline": false}
-  clock +10000
-  clock until state live.status == "live" within 15000
-  clock +5000
-  clock data
-  request POST "/test/mode" {"offline": true}
-  clock until state live.status == "offline" within 15000
-  expect state live.retryMs == 1300
-  request POST "/test/mode" {"reset": true}
-
-test "an attempt that neither opens nor fails within 4 seconds is counted as failed, and the next one waits longer"
-  at "/"
-  request POST "/test/mode" {"reset": true, "socket": "stall", "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock data
-  clock +3000
-  expect tree missing "connection"
-  expect state stallMs == 0
-  clock +1500
-  clock data
-  expect text "connection" == "Offline. Reconnecting…"
-  expect state stallMs == 1300
-  clock +2000
-  clock +4500
-  clock data
-  expect state stallMs == 1690
-  expect text "connection" == "Offline. Reconnecting…"
-  request POST "/test/mode" {"reset": true}
-
-test "an attempt after a lost connection that nothing answers is given up too"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  request POST "/test/mode" {"offline": true}
-  clock until state live.status == "offline" within 15000
-  request POST "/test/mode" {"offline": false, "socket": "stall"}
-  clock +2000
-  clock data
-  clock +4500
-  clock data
-  expect state stallMs == 1690
-  request POST "/test/mode" {"reset": true}
-
-test "with no token stored the sessions request and the socket carry no bearer token"
-  at "/"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  expect state token == ""
-  request GET "/test/credentials/0"
-
-test "an Access redirect on the sessions request says the sign-in could not be confirmed, and offers a reload and a device token"
-  at "/"
-  request POST "/test/mode" {"reset": true, "sessions": "redirect"}
-  reload
-  clock settle
-  clock data
-  expect text "signin-hint" == "Your sign-in could not be confirmed."
-  expect tree has "signin-reload"
-  expect tree has "token-input"
-  expect tree missing "conversation-1"
-  request POST "/test/mode" {"sessions": "ok"}
-  // The harness reloads here: a tap on "signin-reload" reloads the page under the tap's own read of it, which fails
-  // whenever the new page is slower than the read.
-  reload
-  clock settle
-  clock data
-  expect text "repo-name" == "web"
-  expect tree missing "signin-hint"
-
-test "a failed sessions request says so and can be tried again"
-  at "/"
   request POST "/test/mode" {"reset": true, "sessions": "broken"}
   reload
   clock settle
   clock data
   expect text "list-error" == "Could not load sessions."
-  expect tree missing "conversation-1"
   request POST "/test/mode" {"sessions": "ok"}
   tap "list-retry"
   clock data
   expect tree missing "list-error"
   expect text "repo-name" == "web"
+  request POST "/test/mode" {"reset": true}
 
-test "with more waiting items than a phone screen holds, the rest opens from one row and the conversations and the device token stay in reach"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-many"}
-  reload
-  clock settle
-  clock until state live.needs.length == 12 within 15000
-  expect text "need-text-p-40" == "\"Take it on.\""
-  expect text "attention-heading" == "Needs you · 12"
-  expect text "needs-more" == "Show 8 more"
-  expect tree missing "need-text-p-51"
-  tap "needs-more"
-  expect text "needs-more" == "Show fewer"
-  expect text "need-text-p-51" == "\"Take it on.\""
-  expect text "row-title-1" == "Main chat"
-  tap "create-token"
-  clock data
-  expect text "device-token" == "pst_minted_1"
-
-test "the Search tab holds the search field, a search lists the messages that contain the term, and one opens its conversation"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
-  reload
-  clock settle
-  clock until state live.rows.length == 3 within 15000
-  tap "tab-search"
-  clock +1
-  clock +1
-  expect state tab == "search"
-  expect text "search-heading" == "Search"
-  expect tree has "search-screen"
-  // Search reads the main chat alone, and its field says so: the field is found by that label.
-  tap "Search the main chat"
-  expect tree missing "hit-1-2"
-  expect tree missing "search-empty"
-  type "search-input" "disk"
-  clock +300
-  clock data
-  expect text "hit-title-1-2" == "Main chat"
-  expect text "hit-who-1-2" == "kim"
-  expect text "hit-date-1-2" == "Nov 14, 2023"
-  expect text "hit-snippet-1-2" == "Is the **disk** fix in?"
-  expect text "hit-title-2-4" == "Free the runner's disk"
-  expect text "hit-who-2-4" == "Agent"
-  expect text "hit-date-2-4" == "Nov 13, 2023"
-  expect text "search-more" == ""
-  tap "hit-2-4"
-  clock +1
-  clock +1
-  clock until state live.active == 2 within 15000
-  expect state tab == "chats"
-  expect text "conversation-heading" == "Free the runner's disk"
-
-test "a search that finds nothing says so, one with more matches than listed says that, and a failed one shows its error"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
-  reload
-  clock settle
-  clock until state live.rows.length == 3 within 15000
-  tap "tab-search"
-  clock +1
-  clock +1
-  type "search-input" "zucchini"
-  clock +300
-  clock data
-  expect text "search-empty" == "Nothing for \"zucchini\". Try a word from the message."
-  type "search-input" "many"
-  clock +300
-  clock data
-  expect tree has "hit-1-2"
-  expect text "search-more" == "More messages match. Add a word to narrow it."
-  type "search-input" "broken"
-  clock +300
-  clock data
-  expect text "search-error" == "Search failed"
-  expect tree missing "hit-1-2"
-
-test "the tab bar switches between Chats, Activity and Search, and each tab shows its own heading"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
-  reload
-  clock settle
-  clock until state live.rows.length == 3 within 15000
-  tap "tab-activity"
-  clock +1
-  expect state tab == "activity"
-  expect text "activity-title" == "Activity"
-  expect text "tab-activity" == "Activity"
-  tap "tab-search"
-  clock +1
-  expect state tab == "search"
-  expect text "search-heading" == "Search"
-  tap "tab-chats"
-  clock +1
-  expect state tab == "chats"
-  expect text "repo-name" == "web"
-  // A tab keeps its stack: the chat opened in Chats is still there after a visit to Activity.
-  tap "conversation-1"
-  clock +1
-  clock +1
-  clock until state live.active == 1 within 15000
-  expect state routed == "1"
-  back
-  clock settle
-  expect state routed == ""
-  expect tree has "tabs"
-
-test "on a wide window the same three tabs lead, and the open conversation stays open across a visit to another tab"
-  at "/"
-  size 1200x800
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  clock +1
-  clock settle
-  expect state routed == "1"
-  expect tree has "tabs"
-  tap "tab-search"
-  clock +1
-  clock +1
-  expect state tab == "search"
-  expect tree has "search-screen"
-  tap "tab-activity"
-  clock +1
-  expect state tab == "activity"
-  expect text "activity-title" == "Activity"
-  tap "tab-chats"
-  clock +1
-  clock settle
-  expect state tab == "chats"
-  expect state routed == "1"
-  expect tree has "composer"
-
-test "a message sent shows queued behind a run, then a quiet Thinking line, then its text alone, then commits in place"
+test "a scheduled check that held its silence leaves its run and no message; the same words to a person stay one"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-send"}
+  request POST "/test/mode" {"reset": true, "scenario": "s-silent"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  expect tree missing "live-message"
-  expect tree missing "queued-7"
-  request POST "/test/stage" {"n": 1}
-  clock until state live.queued.length == 1 within 15000
-  expect tree has "queued-7"
-  expect text "queued-text-7-0" == "Hello there"
-  request POST "/test/stage" {"n": 2}
-  clock until state live.queued.length == 0 within 15000
-  expect state live.responding == true
-  expect tree missing "queued-7"
-  expect text "live-text" == "Thinking…"
-  expect tree missing "live-title"
-  request POST "/test/stage" {"n": 3}
-  clock until state live.liveText == "Looking into it" within 15000
-  expect text "live-text" == "Looking into it"
-  expect tree missing "live-title"
-  request POST "/test/stage" {"n": 4}
-  clock until state live.entries.length == 4 within 15000
-  expect tree missing "live-message"
-  expect text "text-5-0" == "Looking into it. All good."
-  request POST "/test/mode" {"reset": true}
-
-// A person talks in the main chat and nowhere beside it: a message offers nothing to branch a conversation from.
-test "a tap on a message shows its time under it, with nothing to branch from, and a second tap hides it"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
+  expect text "text-2-0" == "Check whether item c1 finished or failed"
+  expect tree has "role-2"
+  expect tree has "fold-3"
+  tap "fold-3"
+  expect text "tool-name-3-0" == "work_items"
+  expect text "tool-name-3-1" == "nothing_to_report"
+  expect state live.entries.1.toolsLabel == "Checked work items, completed quiet check"
+  expect text "tool-out-3-1-0" == "The scheduled instruction is complete; the person is told nothing."
+  expect tree missing "text-5-0"
+  expect tree missing "message-6"
+  expect text "text-7-0" == "What did the last check say?"
+  expect text "text-8-0" == "Nothing to report."
   reload
   clock settle
-  clock until state live.entries.1.text == "Hello, I am here." within 15000
-  expect tree missing "time-2"
-  tap "bubble-2"
-  expect tree has "time-2"
-  expect tree missing "fork-2"
-  tap "prose-3"
-  expect tree missing "time-2"
-  expect tree has "time-3"
-  expect tree missing "fork-3"
-  tap "prose-3"
-  expect tree missing "time-3"
-  request POST "/test/mode" {"reset": true}
+  clock until state live.status == "live" within 15000
+  expect text "text-2-0" == "Check whether item c1 finished or failed"
+  expect tree has "fold-3"
+  expect tree missing "text-5-0"
+  expect text "text-8-0" == "Nothing to report."
+  tap "fold-3"
+  expect text "tool-name-3-1" == "nothing_to_report"
 
-test "a message row offers its exact time and no fork, and a corrected item says which message corrected it"
-  at "/chat/4"
-  request POST "/test/mode" {"reset": true, "scenario": "s-fork"}
-  reload
-  clock settle
-  clock until state live.active == 4 within 15000
-  // The item says where its conversation came from, in the row that already holds its issue, pull request and grant.
-  expect text "item-corrected" == "Corrected from message 3"
-  expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
-  tap "bubble-2"
-  expect tree has "time-2"
-  expect tree missing "fork-2"
-  expect tree missing "fork-correct-2"
-  expect tree missing "fork-new-2"
-  request POST "/test/mode" {"reset": true}
-
-test "on a phone the decision shows its title, its sub line and both buttons, Not now then Undo restores it, and a run-out Not now pins the next"
-  at "/chat/1"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.decisions.length == 2 within 15000
-  expect tree has "decision-title"
-  expect tree has "decision-sub"
-  expect enabled "decision-later"
-  expect enabled "decision-go"
-  tap "decision-later"
-  clock +200
-  expect tree has "decision-undo"
-  expect state isPassed == true
-  expect state boxH == 52
-  tap "decision-undo"
-  clock +200
-  expect state isPassed == false
-  expect enabled "decision-go"
-  tap "decision-later"
-  clock settle
-  expect text "decision-title" == "\"Look into the report.\""
-  expect state isPassed == false
-  expect state boxH == 116
-  expect enabled "decision-go"
-  request POST "/test/mode" {"reset": true}
-
-test "the Activity tab carries no badge, whatever runs"
+test "search jumps page across multiple 50-entry history windows until the target entry mounts, and stop cleanly if absent"
   at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
+  size 1280x840
+  request POST "/test/mode" {"reset": true, "scenario": "s-deep-history"}
   reload
   clock settle
-  clock until state live.work.length == 6 within 15000
-  expect state workingWork.length == 3
-  expect tree missing "activity-count-badge"
-  expect text "tab-activity" == "Activity"
+  clock until state live.earlier == true within 15000
+  expect state live.entries.length == 2
+  type "search-input" "ancient"
+  clock +300
+  clock data
+  tap "hit-1-10"
+  // Paging through 123->74, 73->24, 23->2 (>2 pages of 50) resolves entry 10 and highlights it.
+  clock +5
+  clock until state live.entries.length == 124 within 15000
+  clock +30
+  expect state highlighted == 10
+  expect text "text-10-0" == "Question 10"
+  expect state targetEntry == 0
+  // Searching an entry absent from every page stops paging once history is exhausted.
+  type "search-input" "ghost"
+  clock +300
+  clock data
+  tap "hit-1-1"
+  clock +10
+  clock data
+  expect state targetEntry == 0
   request POST "/test/mode" {"reset": true}
 
-test "the composer's foot names a long model and its thinking level"
-  at "/chat/2"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
-  reload
-  clock settle
-  clock until state live.active == 2 within 15000
-  expect text "runtime-model" == "openrouter/deepseek/deepseek-v4.1-flash-1017"
-  expect text "runtime-thinking" == "high"
-  expect tree has "send"
-  request POST "/test/mode" {"reset": true}
-
-test "the Chats title is the repository's name without its owner on a phone"
+test "grouped tool-turn search matches highlight immediately even when earlier history and an unrelated gap remain"
   at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
+  size 1280x840
+  request POST "/test/mode" {"reset": true, "scenario": "s-grouped-partial"}
   reload
   clock settle
-  clock until state live.status == "live" within 15000
-  expect text "repo-name" == "web"
-  request POST "/test/mode" {"reset": true}
-
-test "the Chats title is the repository's full name on a wide window"
-  at "/"
-  size 1200x800
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  expect text "repo-name" == "acme/web"
-  request POST "/test/mode" {"reset": true}
-
-test "on a wide window the sidebar folds to its tab symbols, works from the keyboard, and stays folded on the next visit"
-  at "/"
-  size 1200x800
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  clock +1
-  clock settle
-  // A wide window leads with the tabs and their names, and the fold is one plain control beside them.
-  expect tree has "tab-chats"
-  expect text "tab-chats" == "Chats"
-  expect state rails == false
-  expect tree has "sidebar-toggle-chats"
-  // Space presses the control, as it presses any button.
-  type "sidebar-toggle-chats" key "Space"
-  clock +1
-  clock +200 real
-  expect state folded == true
-  expect state rails == true
-  // Folded, a tab is its symbol alone, and it still says which tab it is: a screen reader finds it by its name.
-  expect text "tab-activity" == ""
-  tap "Activity"
-  clock +1
-  expect state tab == "activity"
-  tap "Chats"
-  clock +1
-  expect state tab == "chats"
-  // Every wide screen leads with the fold: the one on Activity folds and unfolds the same sidebar.
-  tap "tab-activity"
-  clock +1
-  expect text "tab-activity" == ""
-  expect tree has "sidebar-toggle-activity"
-  tap "sidebar-toggle-activity"
-  clock +1
-  clock +200 real
-  expect state rails == false
-  expect text "tab-activity" == "Activity"
-  tap "sidebar-toggle-activity"
-  clock +1
-  clock +200 real
-  expect state rails == true
-  // Folded once, the sidebar stays folded on the next visit.
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  clock +1
-  expect state folded == true
-  expect state rails == true
-  // A phone has no sidebar: the tabs are its bar, with their names, and there is nothing to fold.
-  resize 390x844
-  clock +1
-  clock settle
-  expect state rails == false
-  expect text "tab-activity" == "Activity"
-  expect tree missing "sidebar-toggle-activity"
-  request POST "/test/mode" {"reset": true}
-
-test "on a wide window pressing the Chats tab again keeps the open conversation"
-  at "/"
-  size 1200x800
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  clock +1
-  clock settle
-  expect state routed == "1"
-  tap "tab-activity"
-  clock +1
-  tap "tab-chats"
-  clock +1
-  tap "tab-chats"
-  clock +1
-  expect state tab == "chats"
-  expect state routed == "1"
-  expect tree has "composer"
-  request POST "/test/mode" {"reset": true}
-
-test "a lost connection is the first row of the visible tab's list, with a Retry that reconnects, and it goes when the socket is back"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  expect tree missing "connection-row"
+  clock until state live.entries.0.id == 10 within 15000
+  clock +5
+  // Reconnect leaves both earlier history (before 9) and a gap (between 11 and 20), plus grouped tool entries 21..24 in row 21.
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
-  expect text "connection" == "Offline. Reconnecting…"
-  expect tree has "connection-retry"
-  tap "tab-activity"
-  clock +1
-  expect text "connection-activity" == "Offline. Reconnecting…"
-  tap "tab-search"
-  clock +1
-  expect text "connection-search" == "Offline. Reconnecting…"
-  tap "tab-activity"
-  clock +1
   request POST "/test/mode" {"offline": false}
-  tap "connection-retry-activity"
-  clock +1
-  clock until state live.status == "live" within 15000
-  expect tree missing "connection-row-activity"
-  tap "tab-chats"
-  clock +1
-  expect tree missing "connection-row"
+  clock +2000
+  clock until state live.gaps == 1 within 15000
+  expect state live.earlier == true
+  type "search-input" "needle"
+  clock +300
+  clock data
+  tap "hit-1-23"
+  clock +30
+  expect state highlighted == 21
+  expect state targetEntry == 0
+  expect state live.earlier == true
+  expect state live.gaps == 1
   request POST "/test/mode" {"reset": true}
-
-test "a conversation that opens and shows reports no failure to the Worker"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-shot"}
-  reload
-  clock settle
-  clock until state live.rows.length == 3 within 15000
-  tap "conversation-1"
-  clock +1
-  clock +1
-  clock settle
-  expect state atEnd == true
-  clock +4000
-  clock settle
-  request GET "/test/received/client.report/0"

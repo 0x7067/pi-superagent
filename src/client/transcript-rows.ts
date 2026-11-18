@@ -63,6 +63,8 @@ export interface ExecutionRow {
 export interface TranscriptRow {
   /** The entry this row stands for, which a gap's position is told by. */
   readonly id: number;
+  /** Every raw entry ID represented in this row (including joined consecutive tool turns and correlated results). */
+  readonly entryIds: readonly number[];
   readonly role: TranscriptEntry["role"];
   /** The title; "" for a tool result without its request, which has no message of its own. */
   readonly label: string;
@@ -271,10 +273,12 @@ export function transcriptRows(
 
     if (entry.toolCalls !== undefined && entry.toolCalls.length > 0) {
       const results = resultsByRequest.get(entry.id);
+      const resultIds = results === undefined ? [] : [...results.values()].map((r) => r.id);
       const request = entry.text.length === 0;
       requests.add(entry.id);
       rows.push({
         ...base,
+        entryIds: [entry.id, ...resultIds],
         label: roleLabel(entry.role),
         detail: request ? "Tool request" : "",
         text: entry.text,
@@ -298,6 +302,7 @@ export function transcriptRows(
     if (entry.toolResult !== undefined) {
       rows.push({
         ...base,
+        entryIds: [entry.id],
         label: "",
         detail: "",
         // The result's own time is its execution's, not a message title's.
@@ -324,6 +329,7 @@ export function transcriptRows(
 
     rows.push({
       ...base,
+      entryIds: [entry.id],
       label: roleLabel(entry.role),
       detail: "",
       text: entry.text,
@@ -349,6 +355,7 @@ const joined = (group: TranscriptRow, row: TranscriptRow): TranscriptRow => {
     group.text === "" ? row.text : row.text === "" ? group.text : `${group.text}\n\n${row.text}`;
   return {
     ...group,
+    entryIds: [...group.entryIds, ...row.entryIds],
     // The group's time is its first call's, unless that one has none and a later call has one.
     ...(group.at === 0 ? { time: row.time, timeIso: row.timeIso, at: row.at } : {}),
     detail: text === "" ? "Tool request" : "",

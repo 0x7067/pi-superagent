@@ -13,8 +13,9 @@ import {
   type ToolRegistration,
   UserEntry,
 } from "@earendil-works/pi-durable";
-import type { SearchMatch } from "./protocol.ts";
+import { personInput, type SearchMatch } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
+import { WorkItems } from "./workitems.ts";
 
 export const SEARCH_CONVERSATIONS_TOOL_NAME = "search_conversations";
 export const SEARCH_HISTORY_TOOL_NAME = "search_history";
@@ -27,6 +28,9 @@ export type ConversationMatch = SearchMatch;
 
 /** The speaker the Session puts in front of a person's prompt: "[kim]\ncontent". */
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
+
+/** Internal delivery turns carry merge policy rather than conversation prose. */
+const INTERNAL_DELIVERY = /^(?:Current time: \S+\.?\n\n)?Delivery turn: /;
 
 function messageText(message: Message | undefined): string {
   if (message === undefined || message.role === "toolResult") return "";
@@ -53,10 +57,27 @@ function invokesHistorySearch(entry: EntryRecord): boolean {
   );
 }
 
+const startsTurn = (entry: EntryRecord): boolean =>
+  UserEntry.is(entry) || personInput(entry) !== undefined;
+
 function match(entry: EntryRecord, term: string): ConversationMatch | undefined {
+  const person = personInput(entry);
+  if (person !== undefined) {
+    const index = person.text.toLowerCase().indexOf(term);
+    if (index === -1) return undefined;
+    return {
+      conversationId: entry.conversationId,
+      entryId: entry.id,
+      role: "user",
+      ...(person.author === "" ? {} : { author: person.author }),
+      snippet: snippet(person.text, index, term.length),
+      at: entry.model?.[0]?.timestamp ?? 0,
+    };
+  }
   const role = UserEntry.is(entry) ? "user" : AssistantEntry.is(entry) ? "assistant" : undefined;
   if (role === undefined) return undefined;
   const whole = messageText(entry.model?.[0]);
+  if (role === "user" && INTERNAL_DELIVERY.test(whole)) return undefined;
   // A person's prompt is stored under their name; the name is told apart, so a snippet from deep in the message keeps it.
   const spoken = role === "user" ? SPEAKER.exec(whole) : null;
   const text = spoken === null ? whole : whole.slice(spoken[0].length);
@@ -72,18 +93,12 @@ function match(entry: EntryRecord, term: string): ConversationMatch | undefined 
   };
 }
 
-/**
- * Case-insensitive substring search over the ordinary turns of the main conversation, where people talk to the agent.
- * Every turn that invokes history search is skipped, so search questions and answers derived from earlier searches
- * never become evidence. Each page is read in its own commit so a scan never holds the Session's commit line for long.
- */
-export async function searchConversations(
+async function searchConversation(
   api: Pick<ToolExecutionApi, "commit">,
-  term: string,
+  conversationId: ConversationId,
+  needle: string,
   context: Context,
 ): Promise<{ readonly matches: readonly ConversationMatch[]; readonly truncated: boolean }> {
-  const needle = term.trim().toLowerCase();
-  if (needle.length === 0) throw new Error("Search term must contain text");
   const matches: ConversationMatch[] = [];
   const appendTurn = (turn: readonly EntryRecord[]): boolean => {
     if (turn.some(invokesHistorySearch)) return false;
@@ -99,13 +114,13 @@ export async function searchConversations(
   let entryCursor: Cursor | undefined;
   do {
     const entries = await api.commit(
-      (tx) => tx.scanEntries({ conversationId: ROOT_CONVERSATION_ID }, PAGE_SIZE, entryCursor),
+      (tx) => tx.scanEntries({ conversationId }, PAGE_SIZE, entryCursor),
       context,
     );
     for (const entry of entries.items) {
-      // Entries are newest-first. Reaching the user entry completes one whole turn.
+      // Entries are newest-first. Reaching the user or person-input entry completes one whole turn.
       turn.push(entry);
-      if (UserEntry.is(entry)) {
+      if (startsTurn(entry)) {
         if (appendTurn(turn)) return { matches, truncated: true };
         turn = [];
       }
@@ -116,10 +131,44 @@ export async function searchConversations(
   return { matches, truncated: false };
 }
 
+/**
+ * Case-insensitive substring search over the ordinary turns of the main conversation and every work item's
+ * conversation. Every turn that invokes history search is skipped, so search questions and answers derived from
+ * earlier searches never become evidence. Each page is read in its own commit so a scan never holds the Session's
+ * commit line for long.
+ */
+export async function searchConversations(
+  api: Pick<ToolExecutionApi, "commit">,
+  term: string,
+  context: Context,
+): Promise<{ readonly matches: readonly ConversationMatch[]; readonly truncated: boolean }> {
+  const needle = term.trim().toLowerCase();
+  if (needle.length === 0) throw new Error("Search term must contain text");
+  const itemConversationIds = await api.commit(
+    async (tx) => Object.values((await tx.doc(WorkItems)).items).map((item) => item.conversationId),
+    context,
+  );
+  const conversationIds = [
+    ...new Set<ConversationId>([ROOT_CONVERSATION_ID, ...itemConversationIds]),
+  ];
+  const collected: ConversationMatch[] = [];
+  let truncated = false;
+  for (const conversationId of conversationIds) {
+    const found = await searchConversation(api, conversationId, needle, context);
+    collected.push(...found.matches);
+    if (found.truncated) truncated = true;
+  }
+  collected.sort((a, b) => b.entryId - a.entryId);
+  if (collected.length > MAX_MATCHES) {
+    return { matches: collected.slice(0, MAX_MATCHES), truncated: true };
+  }
+  return { matches: collected, truncated };
+}
+
 export const searchConversationsTool: ToolRegistration = {
   name: SEARCH_CONVERSATIONS_TOOL_NAME,
   description:
-    "Find user and assistant messages containing a term in the main conversation's ordinary turns. " +
+    "Find user and assistant messages containing a term in the main conversation and work item conversations. " +
     `Case-insensitive substring match; returns at most ${MAX_MATCHES} matches with snippets.`,
   parameters: obj({
     term: str({ description: "Word or phrase to find, for example postgres" }),
