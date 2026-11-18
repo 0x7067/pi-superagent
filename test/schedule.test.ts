@@ -288,6 +288,134 @@ describe("scheduled instructions", () => {
     }
   });
 
+  it("does not end a person's turn that a scheduled input queues behind; it ends its own turn quietly", async () => {
+    const now = NOW;
+    const faux = fauxProvider();
+    faux.setResponses([
+      // The person's turn tries the quiet end early, while the scheduled instruction is only queued behind it.
+      fauxAssistantMessage([fauxToolCall("nothing_to_report", {}, { id: "early" })], {
+        stopReason: "toolUse",
+      }),
+      // Refused, the person's turn answers.
+      fauxAssistantMessage([fauxText("Here is your answer.")]),
+      // The scheduled instruction's own turn then ends quietly.
+      fauxAssistantMessage([fauxToolCall("nothing_to_report", {}, { id: "quiet" })], {
+        stopReason: "toolUse",
+      }),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const registry = createRegistry();
+    registry.install(
+      defineExtension({
+        name: "schedule",
+        tasks: [DeliverScheduledInstruction],
+        tools: [scheduleTool, nothingToReportTool],
+      }),
+    );
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models, registry, now: () => NOW },
+      context,
+    );
+    try {
+      const root = await harness.root(context);
+      await root.configure(
+        { model: { provider: "faux", modelId: "faux-1" }, tools: [nothingToReportTool] },
+        context,
+      );
+      // The committed state the queueing race produces: the delivery marked itself active before its input ran,
+      // and the conversation's running turn is a person's request. The guard must name whose turn it is ending.
+      await root.commit(async (tx) => {
+        const deliveries = await tx.doc(ScheduleDeliveries);
+        deliveries.active.push({
+          scheduleId: "schedule:due",
+          conversationId: root.id,
+          instruction: "Check the oven",
+          runAt: now - 1,
+        });
+      }, context);
+      const submission = await root.submit(
+        { type: "input", content: "What is the answer?" },
+        context,
+      );
+      const settled = await submission.wait(context);
+      if (settled.status !== "done" || settled.type !== "input")
+        throw new Error(`the person's turn did not answer (${settled.status})`);
+      const answer = await root.commit((tx) => tx.entry(settled.answer), context);
+      const message = answer?.model?.[0];
+      expect(
+        message !== undefined &&
+          typeof message.content !== "string" &&
+          message.content.some(
+            (part) => part.type === "text" && part.text === "Here is your answer.",
+          ),
+      ).toBe(true);
+      const entries = (
+        await root.commit((tx) => tx.scanEntries({ conversationId: root.id }, 20), context)
+      ).items;
+      const wordsOf = (entry: (typeof entries)[number]): string => {
+        const first = entry.model?.[0];
+        if (first === undefined || typeof first.content === "string") return "";
+        return first.content
+          .flatMap((part) => (part.type === "text" ? [part.text] : []))
+          .join("")
+          .trim();
+      };
+      const refusal = entries.find(
+        (entry) =>
+          entry.kind === "pi.tool-result" &&
+          wordsOf(entry).includes("the turn that called it is not one"),
+      );
+      expect(refusal?.model?.[0] as { isError?: boolean } | undefined).toMatchObject({
+        isError: true,
+      });
+
+      // The real delivery, created once the person's turn is over: its input is placed, its run ends quietly.
+      await root.commit(async (tx) => {
+        const deliveries = await tx.doc(ScheduleDeliveries);
+        const index = deliveries.active.findIndex(
+          ({ scheduleId }) => scheduleId === "schedule:due",
+        );
+        if (index !== -1) deliveries.active.splice(index, 1);
+      }, context);
+      const delivery = await root.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              id: "schedule:own",
+              conversationId: root.id,
+              instruction: "Check the oven",
+              runAt: now - 1,
+            },
+            { ownership: { kind: "conversation" }, background: true },
+          ),
+        context,
+      );
+      await harness.waitForTask(delivery, context);
+
+      expect(await harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+      const after = (
+        await root.commit((tx) => tx.scanEntries({ conversationId: root.id }, 20), context)
+      ).items;
+      // One chat message in the whole conversation: the person's answer. The scheduled instruction left none.
+      expect(
+        after.filter((entry) => entry.kind === "pi.assistant" && wordsOf(entry) !== ""),
+      ).toEqual([expect.objectContaining({ id: answer?.id })]);
+      const quiet = after.find(
+        (entry) =>
+          entry.kind === "pi.tool-result" &&
+          wordsOf(entry).includes("The scheduled instruction is complete"),
+      );
+      expect(quiet?.model?.[0] as { isError?: boolean } | undefined).toMatchObject({
+        isError: false,
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("stores recurrence policy and atomically creates one successor", async () => {
     const now = NOW;
     const faux = fauxProvider();

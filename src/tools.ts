@@ -1,5 +1,5 @@
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { defineDoc, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineDoc, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import {
   DeliverScheduledInstruction,
   nextRecurrenceRunAt,
@@ -268,6 +268,10 @@ export const NOTHING_TO_REPORT_TOOL_NAME = "nothing_to_report";
  * message reaches the conversation — not even briefly. A run ends without a chat answer only through a tool round
  * whose every call asks to terminate, so the silence is structural: the transcript keeps the check's own rows, the
  * history and search keep the run, and a person is never shown a sentence about nothing.
+ *
+ * The run it may end is the one that carries a scheduled instruction's input: a delivery marks itself active before
+ * its input runs, and a busy conversation queues that input behind the turn already running, so an active delivery
+ * alone would also end an unrelated person's turn. Every input of the current run must belong to an active delivery.
  */
 export const nothingToReportTool: ToolRegistration = {
   name: NOTHING_TO_REPORT_TOOL_NAME,
@@ -280,13 +284,29 @@ export const nothingToReportTool: ToolRegistration = {
   parameters: obj({}),
   replay: "safe",
   execute: async (_args: Record<string, never>, api, context) => {
-    const deliveries = await api.snapshot(ScheduleDeliveries, context);
-    if (
-      deliveries?.active.some(({ conversationId }) => conversationId === api.conversationId) !==
-      true
-    ) {
+    const active = (await api.snapshot(ScheduleDeliveries, context))?.active.filter(
+      ({ conversationId }) => conversationId === api.conversationId,
+    );
+    if (active === undefined || active.length === 0) {
       throw new Error(
         "nothing_to_report ends a scheduled instruction's run; no scheduled instruction is being delivered here",
+      );
+    }
+    const inputs = (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.inputs ?? [];
+    const scheduledRun =
+      inputs.length > 0 &&
+      (await api.commit(async (tx) => {
+        // The delivery submits its input under its schedule id, so the run that may end quietly is the one whose
+        // every placed input is a scheduled instruction's — never a turn a person's message started or joins.
+        for (const submissionId of inputs) {
+          const requestId = (await tx.submission(submissionId))?.requestId;
+          if (active.every(({ scheduleId }) => scheduleId !== requestId)) return false;
+        }
+        return true;
+      }, context));
+    if (scheduledRun !== true) {
+      throw new Error(
+        "nothing_to_report ends a scheduled instruction's run; the turn that called it is not one",
       );
     }
     return {
