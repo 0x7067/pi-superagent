@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -119,7 +120,25 @@ run("bun", ["install", "--frozen-lockfile"], { cwd: stage });
 console.error(
   "exact-setup: running Exact's setup (Rust, wasm tools, Chromium; minutes on a cold machine)",
 );
-run("bun", ["scripts/exact.mjs", "setup"], { cwd: stage, env: { EXACT: stage } });
+const tools = resolve(stage, ".tools");
+const toolBin = resolve(tools, "bin");
+mkdirSync(toolBin, { recursive: true });
+run("bun", ["scripts/exact.mjs", "setup"], {
+  cwd: stage,
+  env: { EXACT: stage, CARGO_INSTALL_ROOT: tools, PATH: [toolBin, toolPath].join(delimiter) },
+});
+// Exact skips installing wasm-bindgen when the same version is already on PATH.
+// Capture that binary too, so a later SDK install cannot change what this checkout runs.
+const bindgen = process.platform === "win32" ? "wasm-bindgen.exe" : "wasm-bindgen";
+const localBindgen = resolve(toolBin, bindgen);
+if (!existsSync(localBindgen)) {
+  const installed = toolPath
+    .split(delimiter)
+    .map((path) => resolve(path, bindgen))
+    .find(existsSync);
+  if (!installed) fail("Exact setup did not provide wasm-bindgen");
+  copyFileSync(installed, localBindgen);
+}
 writeFileSync(resolve(stage, marker), `${pin}\n`);
 try {
   renameSync(stage, dir);

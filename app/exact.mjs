@@ -1,5 +1,4 @@
-#!/bin/sh
-":"; //; exec bun "$0" "$@"
+#!/usr/bin/env bun
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
