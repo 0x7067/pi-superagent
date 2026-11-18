@@ -1,8 +1,8 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
 import type { GitHubPort } from "../github/client.ts";
-import { decide } from "../github/decide.ts";
 import { slackLogin, type SuperagentConfig } from "../github/config.ts";
+import { decideRequest } from "../request-policy.ts";
 import {
   dispatchSlack,
   explainSlack,
@@ -94,24 +94,10 @@ export async function handleSlack(
     await explain("unmapped");
     return asContext(author, "refused: user not mapped");
   }
-  // The decision a GitHub comment gets: the mapped login as author, the agent's mention as the body.
   const writer =
     config.allowWriters && !config.allow.includes(login.toLowerCase())
       ? await github.canWrite(login)
       : false;
-  const judge = (issue?: { number: number; title: string; labels: readonly string[] }) =>
-    decide(
-      {
-        issue: issue?.number ?? 0,
-        commentId: 0,
-        author: login,
-        body: config.mention,
-        title: issue?.title ?? "",
-        labels: issue?.labels ?? [],
-        writer,
-      },
-      config,
-    );
   const text = unowned ? event.text.trim() : withoutMentions(event.text);
   if (text === "") return "ignored: no request";
   // A thread an item owns takes the message as a follow-up, whatever issue it names.
@@ -119,11 +105,10 @@ export async function handleSlack(
   // Read before the decision, which needs the issue's labels; this read answers nobody.
   const found = number === undefined ? undefined : await github.issue(number);
   const existing = found ?? undefined;
-  // The one decision of this message, as a GitHub comment on the issue gets it.
-  const decision = judge(
-    number === undefined || existing === undefined
-      ? undefined
-      : { number, title: existing.title, labels: existing.labels },
+  // Slack has already classified the delivery. Even triage checks eligibility here; it decides whether to act later.
+  const decision = decideRequest(
+    { author: login, writer, labels: existing?.labels ?? [], addressed: true },
+    config,
   );
   if (!decision.act) {
     if (decision.why === "not allowed") {

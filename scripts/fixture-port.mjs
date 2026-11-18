@@ -1,7 +1,6 @@
 // The port this checkout's fixture backend (app/server/fixture.ts) answers on for the app's tests and screenshots.
-// It is Exact's own rule for a checkout's fixture (`fixtureBackendSelection` in .exact/js/bake/src/typescript.mjs):
-// 4790 plus a hash of the app directory's path. Two checkouts on one machine get two ports, so their runs never meet
-// on one fixture, and each checkout keeps one port, so its build stays cached between runs.
+// Keep the address stable per checkout for build caching. The server stays outside Exact's `fixtures/` directory:
+// fixture mode refuses to drive a local Worker whose listening process Exact does not own.
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve, toNamespacedPath } from "node:path";

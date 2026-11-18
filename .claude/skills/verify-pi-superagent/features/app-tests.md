@@ -14,8 +14,7 @@ kill %1
 ```
 
 Pass: each run says `test: bun server/fixture.ts at http://127.0.0.1:<port>`, the same port both times and not 4801,
-and every test file reports `<n> passed, 0 failed`; `pnpm app:shot` builds for `AGENT_URL = "http://127.0.0.1:<the same
-port>"` and does not stop with `the fixture did not answer`. A checkout with the shared port instead stops with
-`test: http://127.0.0.1:4801 already answers (pid …)`.
+and reports `<n> passed, 0 failed`. Exact starts the backend empty for each test. The screenshot drive starts the
+same backend on that port, stops it when done, and writes the requested image.
 
 Whether the picture is written is [app-shot.md](app-shot.md)'s check.

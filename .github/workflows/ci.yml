@@ -77,7 +77,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --prefer-offline
       - name: Use the image's Exact checkout if it is at the pinned commit
         run: |
-          if [ "$(git -C ~/ci/.exact rev-parse HEAD 2>/dev/null)" = "$(tr -d '[:space:]' < app/EXACT_COMMIT)" ]; then
+          if [ "$(git -C ~/ci/.exact rev-parse HEAD 2>/dev/null)" = "$(tr -d '[:space:]' < sandbox/EXACT_COMMIT)" ]; then
             echo "EXACT=$HOME/ci/.exact" >> "$GITHUB_ENV"
           fi
       - run: pnpm app:test --shard ${{ matrix.shard }}/3
@@ -94,7 +94,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --prefer-offline
       - name: Use the image's Exact checkout if it is at the pinned commit
         run: |
-          if [ "$(git -C ~/ci/.exact rev-parse HEAD 2>/dev/null)" = "$(tr -d '[:space:]' < app/EXACT_COMMIT)" ]; then
+          if [ "$(git -C ~/ci/.exact rev-parse HEAD 2>/dev/null)" = "$(tr -d '[:space:]' < sandbox/EXACT_COMMIT)" ]; then
             echo "EXACT=$HOME/ci/.exact" >> "$GITHUB_ENV"
           fi
       - run: pnpm app:build

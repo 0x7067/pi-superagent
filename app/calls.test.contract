@@ -2,7 +2,7 @@
 // opened, the capsule expands into a clean verb timeline.
 test "two calls with the same id in one entry both render"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-dupe"}
+  request POST "/test/mode" {"scenario": "s-dupe"}
   reload
   clock settle
   clock until state live.entries.1.id == 3 within 15000
@@ -18,7 +18,7 @@ test "two calls with the same id in one entry both render"
 
 test "consecutive requests draw as one Work Capsule for every call, which opens to each call with the result it answered"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
+  request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
   clock until state live.entries.2.id == 8 within 15000
@@ -49,7 +49,7 @@ test "consecutive requests draw as one Work Capsule for every call, which opens 
 
 test "a group of many calls opens its first six and offers the rest, so a long group stays readable"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-group"}
+  request POST "/test/mode" {"scenario": "s-group"}
   reload
   clock settle
   clock until state live.entries.1.id == 3 within 15000
@@ -80,7 +80,7 @@ test "a group of many calls opens its first six and offers the rest, so a long g
 
 test "the agent's own words between two calls keep each call at its own place"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-split"}
+  request POST "/test/mode" {"scenario": "s-split"}
   reload
   clock settle
   clock until state live.entries.3.id == 6 within 15000
@@ -101,7 +101,7 @@ test "the agent's own words between two calls keep each call at its own place"
 
 test "a step carries the time of its result and no fabricated duration"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
+  request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
   clock until state live.entries.2.id == 8 within 15000
@@ -111,7 +111,7 @@ test "a step carries the time of its result and no fabricated duration"
 
 test "a failed call names its tool and its error in crimson without opening anything"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
+  request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
   clock until state live.entries.2.id == 8 within 15000
@@ -128,7 +128,7 @@ test "a failed call names its tool and its error in crimson without opening anyt
 
 test "arguments, details and nested calls are collapsed until opened"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
+  request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
   clock until state live.entries.2.id == 8 within 15000
@@ -153,7 +153,7 @@ test "arguments, details and nested calls are collapsed until opened"
 
 test "a request without text says nothing of its own"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-split"}
+  request POST "/test/mode" {"scenario": "s-split"}
   reload
   clock settle
   clock until state live.entries.3.id == 6 within 15000
@@ -165,7 +165,7 @@ test "a request without text says nothing of its own"
 
 test "a call with no result and no run to answer it reads No result"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
+  request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
   clock until state live.entries.2.id == 8 within 15000
@@ -176,7 +176,7 @@ test "a call with no result and no run to answer it reads No result"
 
 test "a result without its request shows alone, with no arguments"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
+  request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
   clock until state live.entries.2.id == 8 within 15000
@@ -188,7 +188,7 @@ test "a result without its request shows alone, with no arguments"
 
 test "live tool progress morphs the Work Capsule and shows running, waiting and completed steps"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-toolrun"}
+  request POST "/test/mode" {"scenario": "s-toolrun"}
   reload
   clock settle
   clock until state live.responding == true within 15000
@@ -205,7 +205,7 @@ test "live tool progress morphs the Work Capsule and shows running, waiting and 
 
 test "a tool result's diagnostics list its severity and message"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
+  request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
   clock until state live.entries.2.id == 8 within 15000
@@ -215,7 +215,7 @@ test "a tool result's diagnostics list its severity and message"
 
 test "editorial thread: You sits in a speaker card on the right, teammates on the left, and agent prose stays open and unboxed"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-people"}
+  request POST "/test/mode" {"scenario": "s-people"}
   reload
   clock settle
   clock until state live.entries.length == 3 within 15000
@@ -231,7 +231,7 @@ test "editorial thread: You sits in a speaker card on the right, teammates on th
 
 test "a message handed to a worker is one quiet line, and a refused relay shows as a failed tool"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-people"}
+  request POST "/test/mode" {"scenario": "s-people"}
   reload
   clock settle
   clock until state live.entries.length == 3 within 15000
@@ -249,7 +249,7 @@ test "a message handed to a worker is one quiet line, and a refused relay shows 
 
 test "every kind of entry carries its label and its words, with blank lines splitting paragraphs"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-kinds"}
+  request POST "/test/mode" {"scenario": "s-kinds"}
   reload
   clock settle
   clock until state live.entries.8.id == 10 within 15000
@@ -274,7 +274,7 @@ test "every kind of entry carries its label and its words, with blank lines spli
 
 test "human speaker cards and special entries carry inline timestamps when present, and none when absent"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-kinds"}
+  request POST "/test/mode" {"scenario": "s-kinds"}
   reload
   clock settle
   clock until state live.entries.8.id == 10 within 15000
@@ -291,7 +291,7 @@ test "human speaker cards and special entries carry inline timestamps when prese
 
 test "a report from the agent's own work is a quiet callout line, and the model's time note is hidden"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-notes"}
+  request POST "/test/mode" {"scenario": "s-notes"}
   reload
   clock settle
   clock until state live.entries.length == 5 within 15000

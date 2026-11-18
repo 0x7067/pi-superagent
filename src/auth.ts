@@ -1,3 +1,5 @@
+import { sameSecret } from "./signatures.ts";
+
 /** What the Worker needs to decide who may use the chat API. */
 export type AuthEnv = {
   /** `"off"` disables the check; for tests and local development only. */
@@ -27,18 +29,6 @@ export type Authorization =
 type Jwk = JsonWebKey & { readonly kid?: string };
 
 const encoder = new TextEncoder();
-
-/** Compares two secrets in time that does not depend on where they differ. */
-async function sameSecret(left: string, right: string): Promise<boolean> {
-  const [a, b] = await Promise.all(
-    [left, right].map((value) => crypto.subtle.digest("SHA-256", encoder.encode(value))),
-  );
-  const x = new Uint8Array(a!);
-  const y = new Uint8Array(b!);
-  let difference = 0;
-  for (let index = 0; index < x.length; index++) difference |= x[index]! ^ y[index]!;
-  return difference === 0;
-}
 
 const base64Url = (value: string): Uint8Array<ArrayBuffer> => {
   const binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));

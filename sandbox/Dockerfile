@@ -51,13 +51,12 @@ RUN npm install -g agent-browser@0.43.0 && mise reshim
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium AGENT_BROWSER_NO_VERSION_CHECK=1
 
 # This repository's own web app builds with Exact, whose setup (Rust nightly, wasm tools) takes many minutes and fails
-# inside the mounted workspace. The image carries the checkout app/EXACT_COMMIT pins, set up, and scripts/exact-setup.mjs
-# uses it through EXACT. test/sandbox-image.test.ts keeps this commit equal to app/EXACT_COMMIT.
-ARG EXACT_COMMIT=c9019c14f8144c134ccaa8abe0714511dd45a943
+# inside the mounted workspace. Both the image and scripts/exact-setup.mjs read this pin.
+COPY EXACT_COMMIT /opt/exact-commit
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
     && git init --quiet /opt/exact && cd /opt/exact \
     && git remote add origin https://github.com/expo/exact \
-    && git fetch --quiet --depth 1 origin "$EXACT_COMMIT" \
+    && git fetch --quiet --depth 1 origin "$(cat /opt/exact-commit)" \
     && git -c advice.detachedHead=false checkout --quiet FETCH_HEAD \
     && EXACT_FEEDBACK=0 bun scripts/exact.mjs setup
 # A build without debug information keeps Exact's build directory near 1 GB where it would take 5 GB of the disk.

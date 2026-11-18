@@ -1,6 +1,6 @@
 test "a work item that failed before its first turn explains why even with no transcript entries"
   at "/chat/6"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock +1
   clock +1
@@ -11,7 +11,7 @@ test "a work item that failed before its first turn explains why even with no tr
 
 test "a taken request and its setup failure stay in the work item's transcript after reopening the page"
   at "/chat/6"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work-history"}
+  request POST "/test/mode" {"scenario": "s-work-history"}
   reload
   clock +1
   clock +1
@@ -34,7 +34,7 @@ test "a taken request and its setup failure stay in the work item's transcript a
 
 test "a new request in setup does not show an older model failure"
   at "/chat/6"
-  request POST "/test/mode" {"reset": true, "scenario": "s-work-preparing"}
+  request POST "/test/mode" {"scenario": "s-work-preparing"}
   reload
   clock +1
   clock +1

@@ -409,14 +409,13 @@ runs next to a rootful one:
 
 The interface is one [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the screens and
 `app.ts` the data logic, which reuses the session reducer in `src/client/`. The first `pnpm app:*` command fetches
-Exact at the commit in `app/EXACT_COMMIT` into `.exact/` and sets up its toolchain (Rust and Chromium), which
+Exact at the commit in `sandbox/EXACT_COMMIT` into `.exact/` and sets up its toolchain (Rust and Chromium), which
 takes several minutes once. The sandbox image carries that checkout already set up (`EXACT=/opt/exact`), so a
 worker on this repository builds and tests the app at once.
 
-- `pnpm app:test` runs the app's web tests in headless Chromium against a fixed backend (`app/server/fixture.ts`),
-  which holds every state a real session only reaches now and then. The backend answers on a port of the checkout's
-  own (`scripts/fixture-port.mjs`, Exact's rule), so checkouts on one machine test at once; `pnpm app:shot` uses it
-  too.
+- `pnpm app:test` runs the app's web tests in headless Chromium. Exact starts a fresh `app/server/fixture.ts`
+  process per case. `pnpm app:shot` lets Exact start that same server with the requested scenario. Both use a
+  stable checkout-local port so separate worktrees can run at the same time.
 - `AGENT_URL=<origin> pnpm app:build` writes the web build to `app/dist`, which the Worker serves. An Exact app
   calls absolute addresses only, so each deployment has its own build; `pnpm run deploy` sets the address itself.
 - `AGENT_URL=<origin> pnpm app:dev` runs the web app and rebuilds it on save.
@@ -709,13 +708,13 @@ Access, the deploy and the container platform. Follow
 CI (`.github/workflows/ci.yml`) runs on the owner's machine through
 [runner-up](https://github.com/kunchenguid/runner-up): each job asks for the pool `denguinho-ci` and gets a fresh
 container of the CI image, `pi-superagent-ci:latest`. The image (`ci/runner/Dockerfile`) is GitHub's runner image
-with Node, pnpm, bun, the system libraries, rustup and Exact at `app/EXACT_COMMIT` already installed, the lockfile's
+with Node, pnpm, bun, the system libraries, rustup and Exact at `sandbox/EXACT_COMMIT` already installed, the lockfile's
 packages in pnpm's store, and main's web app built once, so Exact's build caches are warm. A job spends seconds on
 setup instead of minutes.
 
 `ci/runner/build.sh` builds the image from `origin/main` into the machine's Docker, and only when main moved. A
 systemd user timer on the runner machine runs it every 30 minutes. An image behind main costs time, never
-correctness: a job installs what the lockfile added, and sets Exact up itself when `app/EXACT_COMMIT` names another
+correctness: a job installs what the lockfile added, and sets Exact up itself when `sandbox/EXACT_COMMIT` names another
 commit. To try a change to the Dockerfile before it merges, run `ci/runner/build.sh <commit>` on the runner machine;
 the timer's next run puts main's image back.
 

@@ -1,9 +1,8 @@
 // Bare reload() reloads the page on the web only, so the control shows where a viewport reports how the page was loaded.
 test "the Reload control shows on the web, where a page was loaded"
-  request POST "/test/mode" {"reset": true, "sessions": "redirect"}
+  request POST "/test/mode" {"sessions": "redirect"}
   reload
   clock data
   expect state page.navigationType in "navigate" "reload" "back_forward"
   expect tree has "signin-reload"
   expect tree has "token-input"
-  request POST "/test/mode" {"reset": true}

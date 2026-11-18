@@ -390,7 +390,7 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     if (asked === undefined) return;
     asked.settle(
       parsed.ok
-        ? foundOf(runtime, asked.term, parsed.matches ?? [], parsed.truncated === true)
+        ? foundOf(runtime, asked.term, parsed.matches, parsed.truncated === true)
         : { term: asked.term, error: parsed.error.message, truncated: false, results: [] },
     );
     return;
@@ -404,11 +404,10 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
       return;
     }
     const window = runtime.windows.get(pending.conversationId);
-    const page = parsed.page ?? { items: [] };
     const view =
       pending.kind === "earlier"
-        ? window?.addEarlier(page, pending.request)
-        : window?.addGap(pending.gap, page);
+        ? window?.addEarlier(parsed.page, pending.request)
+        : window?.addGap(pending.gap, parsed.page);
     if (view !== undefined)
       dispatch(runtime, { type: "view", conversationId: pending.conversationId, view });
     return;

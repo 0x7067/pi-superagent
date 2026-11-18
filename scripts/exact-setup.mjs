@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Finds or installs the Exact checkout that app/ builds with, and prints its path.
-//   EXACT unset: fetches only the commit in app/EXACT_COMMIT of github.com/expo/exact into .exact/ (no history), runs
+//   EXACT unset: fetches only the commit in sandbox/EXACT_COMMIT of github.com/expo/exact into .exact/ (no history), runs
 //                Exact's setup, writes .exact/.setup-complete last, and prints .exact/. A checkout at that commit with
 //                the marker is reused untouched; a partial or wrong-commit one is redone.
 //   EXACT set:   only verifies that the checkout's HEAD is that commit, and prints EXACT.
@@ -19,7 +19,8 @@ import { delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const pin = readFileSync(resolve(root, "app/EXACT_COMMIT"), "utf8").trim();
+const pinFile = "sandbox/EXACT_COMMIT";
+const pin = readFileSync(resolve(root, pinFile), "utf8").trim();
 const fail = (message) => {
   console.error(`exact-setup: ${message}`);
   process.exit(1);
@@ -50,7 +51,7 @@ const head = (dir) => {
   return result.status === 0 ? result.stdout.trim() : "";
 };
 
-if (!/^[0-9a-f]{40}$/.test(pin)) fail("app/EXACT_COMMIT must hold a full commit SHA");
+if (!/^[0-9a-f]{40}$/.test(pin)) fail(`${pinFile} must hold a full commit SHA`);
 
 const given = process.env.EXACT;
 if (given !== undefined && given !== "") {
@@ -58,7 +59,7 @@ if (given !== undefined && given !== "") {
   if (!existsSync(resolve(dir, "scripts/app-cli.mjs"))) fail(`EXACT=${dir} is no Exact checkout`);
   const actual = head(dir);
   if (actual !== pin)
-    fail(`EXACT=${dir} is at ${actual || "an unknown commit"}, app/EXACT_COMMIT pins ${pin}`);
+    fail(`EXACT=${dir} is at ${actual || "an unknown commit"}, ${pinFile} pins ${pin}`);
   console.log(dir);
   process.exit(0);
 }

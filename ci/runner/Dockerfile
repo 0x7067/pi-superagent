@@ -3,7 +3,7 @@
 # builds it from main on the runner machine; see README.md's "CI" section.
 #
 # Layers go from what changes least to what changes most, so a rebuild for a new commit on main redoes only the last.
-# What is baked is only a head start: a job whose lockfile or app/EXACT_COMMIT moved on fetches what is new itself.
+# What is baked is only a head start: a job whose lockfile or Exact pin moved on fetches what is new itself.
 FROM ghcr.io/actions/actions-runner:2.338.1
 
 ARG NODE_VERSION=24.22.3
@@ -27,10 +27,10 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-to
  && curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}"
 
 # Exact at the pinned commit, with the Rust toolchain, wasm tools and Chromium its setup installs, in ~/ci/.exact. A
-# job points EXACT at it when app/EXACT_COMMIT still names that commit, and otherwise sets Exact up itself. Every build
+# job points EXACT at it when sandbox/EXACT_COMMIT still names that commit, and otherwise sets Exact up itself. Every build
 # uses it at this one path, so cargo's build state, which records absolute paths, stays valid.
 WORKDIR /home/runner/ci
-COPY --chown=runner:runner app/EXACT_COMMIT app/EXACT_COMMIT
+COPY --chown=runner:runner sandbox/EXACT_COMMIT sandbox/EXACT_COMMIT
 COPY --chown=runner:runner scripts/exact-setup.mjs scripts/exact-setup.mjs
 RUN node scripts/exact-setup.mjs
 

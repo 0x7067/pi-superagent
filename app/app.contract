@@ -1,6 +1,3 @@
-// pi-superagent (Clearwater): two-pane workspace on wide windows and macOS, two-step push on phones,
-// tactile Liquid Glass layers, unified full-session search, an editorial conversation thread with Work Capsules,
-// and a merged glassGroup Decision Card + single-row Pill Composer.
 font "Geist"
   400 = "assets/Geist-Regular.ttf"
   500 = "assets/Geist-Medium.ttf"
@@ -418,7 +415,6 @@ component App
     after(4000, giveUp)
   task steady when live.status == "live" key=`${attempt}`
     after(5000, confirmOpen)
-  // 1.5 s grace delay before showing transient Reconnecting pill.
   task offlineGrace when connection == "offline" and not offlineShown key=`offline-${attempt}`
     after(1500, showOfflineNow)
   task offlineClear when connection != "offline" and offlineShown key="online"
@@ -431,7 +427,6 @@ component App
     after(2000, clearCopiedReply)
   task untokenCopying when tokenCopied key="tok-copy"
     after(2000, clearTokenCopied)
-  // Put-off Undo lasts 3 s, then advances.
   task dismissing when isPassed and not isGone key=`${pinKey} ${passed}`
     after(3000, dismissPassed)
   task recalling when wanted != "" key=`${top(nav).id}`
@@ -685,7 +680,7 @@ component App
           typingOn = true
           typingIn = live.active
   action post
-    if canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
+    if sendable
       if typingOn
         send typed = setTyping(openId, typingIn, false)
         typingOn = false
@@ -771,15 +766,7 @@ component App
   action composerKey(k: string, e: KeyboardEvent)
     if k == "Enter" and not e.isComposing and ((finePointer and not e.shiftKey) or e.metaKey or e.ctrlKey)
       preventDefault()
-      if canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
-        if typingOn
-          send typed = setTyping(openId, typingIn, false)
-          typingOn = false
-        nearEnd = true
-        sending = message
-        sendingAnswer = answerKind and not isPassed ? pinIdentity : ""
-        haptic("impact-light")
-        send submitted = submitPrompt(openId, live.active, message.trim(), shots)
+      post()
   action globalKey(k: string, e: KeyboardEvent)
     if (k == "k" or k == "K") and (e.metaKey or e.ctrlKey)
       preventDefault()

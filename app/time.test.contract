@@ -4,7 +4,7 @@ test "a speaker card's inline time and thread dividers are told in the viewer's 
   locale "en-US"
   epoch "2023-11-14T23:00:00Z"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-zone"}
+  request POST "/test/mode" {"scenario": "s-zone"}
   reload
   clock settle
   clock until state live.entries.2.id == 4 within 15000
@@ -21,7 +21,7 @@ test "a message made after the app launched is of today once the clock passes mi
   locale "en-US"
   epoch "2023-11-14T23:50:00Z"
   at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-zone"}
+  request POST "/test/mode" {"scenario": "s-zone"}
   reload
   clock settle
   clock until state live.entries.2.id == 4 within 15000
@@ -37,7 +37,7 @@ test "a sleeping task's wake time in the Activity sheet is told in the viewer's 
   epoch "2023-11-14T23:00:00Z"
   at "/"
   size 390x844
-  request POST "/test/mode" {"reset": true, "scenario": "s-activity"}
+  request POST "/test/mode" {"scenario": "s-activity"}
   reload
   clock settle
   clock until state live.work.length == 6 within 15000
