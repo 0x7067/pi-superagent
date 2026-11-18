@@ -547,8 +547,9 @@ start or fork are deleted, with what they own, when the session starts
 the session holds was forked from stays and is not listed, opened, prompted or searched.
 
 The first prompt in its chat titles it: a task of its own asks the session's model for at most six words about the
-work (`app.name-session`), and the title is kept in the session index and listed by `/api/sessions`; the answer to
-the prompt never waits for it. Until the session has a title of its own, the list shows the repository's name,
+work (`app.name-session`), told the repository the session serves so the title names the work and not another
+repository, and the title is kept in the session index and listed by `/api/sessions`; the answer to the prompt never
+waits for it. Until the session has a title of its own, the list shows the repository's name,
 which `repo` carries whatever the title says. Search finds messages across the main conversation and every work item's conversation.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
