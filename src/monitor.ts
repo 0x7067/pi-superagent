@@ -14,6 +14,7 @@ import { type SubagentRecord, Subagents } from "./subagents.ts";
 import {
   itemKey,
   itemName,
+  jobKey,
   keyOf,
   type RunInput,
   type WorkItem,
@@ -119,8 +120,12 @@ const lostReportId = (key: string, since: number): string =>
   `${HOST_REQUEST_PREFIX.monitorReport}${key}:lost:${since}`;
 
 /** What a person hears when a run ended without answering the request it held: one sentence, and they can act. */
-const lostReport = (item: WorkItem): string =>
-  `[work item ${itemName(item)} "${item.title}"] stopped before it answered the last request, so it waits for you.`;
+const lostReport = (item: WorkItem, delivery: boolean): string =>
+  `[work item ${itemName(item)} "${item.title}"] ${
+    delivery
+      ? "stopped while applying the pull request's delivery policy."
+      : "stopped before it answered the last request, so it waits for you."
+  }`;
 
 /** What a person hears when a worker has held its request for far longer than a turn takes. */
 const stalledReport = (item: WorkItem, elapsed: number): string =>
@@ -236,7 +241,7 @@ async function repairEndedRuns(
     // session's own repair did when it opened or the harness faulted the run before this look.
     const after = await tx.doc(WorkItems);
     const repaired: string[] = [];
-    const stranded: string[] = [];
+    const stranded: Array<{ key: string; job: string; since: number; content: string }> = [];
     for (const item of Object.values(after.items)) {
       const key = itemKey(item);
       if (item.status === "queued" || item.status === "running") {
@@ -244,31 +249,43 @@ async function repairEndedRuns(
         if (ended.has(key)) repaired.push(key);
         continue;
       }
-      if (item.active !== undefined) stranded.push(key);
+      if (item.active !== undefined)
+        stranded.push({
+          key,
+          job: jobKey(item.active.job),
+          since: item.active.since,
+          content: lostReport(item, item.active.job.delivery === true),
+        });
     }
     return { ended, repaired, stranded };
   }, context);
   const lost: string[] = [];
   const told: string[] = [];
-  for (const key of stranded) {
+  for (const entry of stranded) {
     const report = await harness.commit(async (tx) => {
-      const item = (await tx.doc(WorkItems)).items[key];
+      const item = (await tx.doc(WorkItems)).items[entry.key];
       const request = item?.active;
-      if (item === undefined || request === undefined || isLiveItem(item)) return undefined;
-      // The item waits for a person, who hears once about the request the ended run never answered.
-      delete item.active;
-      if (main === undefined) return { requestId: undefined };
-      const requestId = lostReportId(key, request.since);
+      // A follow-up may have arrived after repair. Report the old request without touching the new one.
+      const clear =
+        item !== undefined &&
+        !isLiveItem(item) &&
+        request?.since === entry.since &&
+        jobKey(request.job) === entry.job;
+      const requestId = lostReportId(entry.key, entry.since);
+      if (main === undefined || (await tx.submissionByRequest(main.id, requestId)) !== undefined) {
+        if (clear) delete item.active;
+        return { cleared: clear };
+      }
       await main.submit(tx, {
         type: "input",
-        content: lostReport(item),
+        content: entry.content,
         whenBusy: "followUp",
         requestId,
       });
-      return { requestId };
+      if (clear) delete item.active;
+      return { cleared: true, requestId };
     }, context);
-    if (report === undefined) continue;
-    lost.push(key);
+    if (report.cleared) lost.push(entry.key);
     if (report.requestId !== undefined) told.push(report.requestId);
   }
   return { ended, repaired, lost, told };

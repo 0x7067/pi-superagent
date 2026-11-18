@@ -45,6 +45,7 @@ import {
   queuedWords,
   promptContent,
   PERSON_INPUT_KIND,
+  personInput,
   WORKER_INPUT_KIND,
   WORK_ITEM_FAILURE_KIND,
   type PromptImage,
@@ -93,7 +94,7 @@ export type Job = {
   /** Set on a request from the chat, which has no comment to be known by. */
   id?: string;
   request: string;
-  /** A direct chat request from before work item requests were recorded when taken. */
+  /** Marks a direct chat request; older runs use it when the message was not recorded at pickup. */
   chat?: true;
   images?: PromptImage[];
   /** Private source context for the worker's independent admission check; never quoted into a pull request. */
@@ -810,11 +811,14 @@ export const stageOf = (item: WorkItem): WorkStage =>
 /** What the item's worker has not picked up: each request as it was sent, oldest first. */
 const waitingOf = (item: WorkItem): WaitingRequest[] =>
   item.pending.map((job) => ({
-    // Feedback nobody typed, such as a pull request's failed checks, names no person.
-    author: job.auto === true ? "" : job.author,
+    author: requestAuthor(job),
     text: job.request,
     ...(job.images === undefined ? {} : { images: job.images }),
   }));
+
+/** Generated check and workflow requests carry no person's name. */
+const requestAuthor = (job: Job): string =>
+  job.auto === true || job.run !== undefined ? "" : job.author;
 
 /** The work items as the chat lists them, by issue number. */
 export const workItemSummaries = (
@@ -2718,7 +2722,7 @@ export function createWorkItemExtension(
           // The request is visible even when setup fails. The later model input carries instructions, not another row.
           await tx.appendEntry(item.conversationId, {
             kind: PERSON_INPUT_KIND,
-            data: { author: job.author, text: job.request, images: job.images ?? [], at },
+            data: { author: requestAuthor(job), text: job.request, images: job.images ?? [], at },
           });
           return {
             status: "running",
@@ -3001,10 +3005,13 @@ export function createWorkItemExtension(
               : undefined;
           delete current?.deciding;
           if (settled.status !== "done" || settled.type !== "input") {
+            const runFailure = (await tx.doc(LiveDoc, conversationId)).runFailure;
             return failed(
               job,
               "the worker did not answer",
-              `the worker did not answer (${settled.status})`,
+              runFailure?.inputs.includes(submission.id) && runFailure.detail !== undefined
+                ? runFailure.detail
+                : `the worker did not answer (${settled.status})`,
             );
           }
           if (current !== undefined) {
@@ -4569,7 +4576,9 @@ export function createWorkItemExtension(
           tx,
           item.conversationId,
           at,
-          "The worker stopped before it answered the last request.",
+          item.active.job.delivery === true
+            ? "The worker stopped while applying the pull request's delivery policy."
+            : "The worker stopped before it answered the last request.",
         );
       if (item.pending.length > 0) {
         item.status = "queued";
@@ -4750,10 +4759,10 @@ async function followUpFromChat(
   config: Promotion | undefined,
   item: WorkItem,
   job: Job,
-): Promise<"continued" | "resumed" | "stopped" | "duplicate"> {
+): Promise<"continued" | "resumed" | "stopped"> {
   const id = jobKey(job);
   if (item.handledIds?.includes(id) || item.pending.some((pending) => jobKey(pending) === id))
-    return "duplicate";
+    return "continued";
   const ended = item.status === "closed";
   if (ended && item.stopped === true) return "stopped";
   if (ended) await reopen(tx, item);
@@ -4844,6 +4853,8 @@ export async function forkWorkItemInTx(
   if (parent === undefined) {
     throw new Error("no work item owns that conversation");
   }
+  const atEntry = await tx.entry(input.entryId);
+  const request = atEntry?.model === undefined ? personInput(atEntry) : undefined;
   const stopping: TaskId[] = [];
   for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
     let cursor: Cursor | undefined;
@@ -4865,6 +4876,19 @@ export async function forkWorkItemInTx(
   const fork = await tx.forkConversation(input.parentConversationId, input.entryId, {
     ownership: { kind: "task", taskId: anchor },
   });
+  // The visible request predates its model input. Carry its words, not the later branch-specific instructions or answer.
+  if (request !== undefined) {
+    await tx.appendEntry(fork.id, {
+      kind: WORKER_INPUT_KIND,
+      model: [
+        {
+          role: "user",
+          content: promptContent(request.text, request.images),
+          timestamp: request.at ?? 0,
+        },
+      ],
+    });
+  }
   const direction = input.direction?.trim() ?? "";
   const login = input.login ?? state.logins?.[input.by.toLowerCase()];
   if (kind === "correct") {
@@ -5718,9 +5742,10 @@ export async function explainEnded(
 }
 
 /** Which work item a GitHub close ends: the one of an issue, or the one whose pull request came from a branch. */
-export type Closed =
+export type Closed = (
   | { readonly issue: number }
-  | { readonly branch: string; readonly merged?: { readonly sha: string; readonly by: string } };
+  | { readonly branch: string; readonly merged?: { readonly sha: string; readonly by: string } }
+) & { readonly delivery?: string };
 
 /**
  * Marks a work item closed and empties its queue; the caller then stops its worker and releases its sandbox. An item a
@@ -5750,6 +5775,11 @@ async function markClosed(
                   samePerson(closed.merged.by, candidate.mergeAccount))),
           );
   if (current === undefined) return undefined;
+  if ("delivery" in closed && closed.delivery !== undefined) {
+    const id = `github-close:${closed.delivery}`;
+    if (current.handledIds?.includes(id)) return undefined;
+    current.handledIds = [...(current.handledIds ?? []), id];
+  }
   if (
     "branch" in closed &&
     closed.merged !== undefined &&

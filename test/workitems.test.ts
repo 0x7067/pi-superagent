@@ -943,8 +943,9 @@ describe("a worker that pushes for itself and gives up on its own", () => {
       expect(w.github.visible(7)[1]).toBe(
         "⚠️ The work stopped: I could not push the branch or open its pull request.",
       );
-      expect((await item(harness))!.error).toContain("Authentication failed");
-      const worker = (await harness.conversation((await item(harness))!.conversationId, context))!;
+      const failed = (await item(harness))!;
+      expect(failed.error).toContain("Authentication failed");
+      const worker = (await harness.conversation(failed.conversationId, context))!;
       const view = await worker.watch(context);
       try {
         expect(view.value.entries.at(-1)).toMatchObject({
@@ -2869,7 +2870,7 @@ describe("GitHub work items", () => {
       const w = world();
       const initial = "Add a --json flag.";
       const follow = "Also document the flag.";
-      const { harness, chatPrompt, close } = await open((last) => {
+      const { harness, chatPrompt, close, promoteWaiting } = await open((last) => {
         if (last.text === `[kim]\n${initial}`)
           return call("work_item_start", {
             title: "Add a flag",
@@ -2897,14 +2898,23 @@ describe("GitHub work items", () => {
         const before = await entries();
         expect(before).not.toHaveLength(0);
         w.github.merged.add(1);
-        await close({ branch: original.branch });
+        const closed = { branch: original.branch, delivery: "pr-one-closed" };
+        await close(closed);
         expect(await item(harness, "c1")).toMatchObject({ status: "closed" });
 
+        wroteConfig(w, "dryRun: true\n");
         const accepted =
           source === "main chat"
             ? (await tell(follow)).status
             : await chatPrompt(original.conversationId, follow, "follow-up");
         expect(accepted).toBe(source === "main chat" ? "done" : "enqueued");
+        await close(closed);
+        expect(await item(harness, "c1")).toMatchObject({
+          status: "queued",
+          pending: [expect.objectContaining({ request: follow })],
+        });
+        wroteConfig(w, "dryRun: false\n");
+        await promoteWaiting();
         await settle(harness, "c1");
         if (source === "work-item chat") {
           await chatPrompt(original.conversationId, follow, "follow-up");
@@ -6847,6 +6857,13 @@ describe("the threads a work item subscribes to", () => {
               ),
             ),
         ).toEqual(outcome === "failure" ? [true] : []);
+        const current = (await item(harness))!;
+        const conversation = (await harness.conversation(current.conversationId, context))!;
+        const entries = await conversation.entries({ order: "ascending" }, 100, undefined, context);
+        const retries = entries.items
+          .map(personInput)
+          .filter((entry) => entry?.text.startsWith("These checks failed on"));
+        expect(retries.map((entry) => entry?.author)).toEqual(outcome === "failure" ? [""] : []);
         expect(w.git.pushed).toHaveLength(outcome === "failure" ? 2 : 1);
         expect(w.github.drafts.size).toBe(0);
         expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
@@ -8345,6 +8362,30 @@ describe("forking a work item's message", () => {
       await drain(harness);
       expect(w.git.pushed).toHaveLength(pushes);
       expect((await item(harness))!.prepared).toBe(true);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps a visible request in a fork's model context without carrying the worker's later answer", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const original = (await item(harness))!;
+      const worker = (await harness.conversation(original.conversationId, context))!;
+      const page = await worker.entries({ order: "ascending" }, 100, undefined, context);
+      const request = page.items.find(
+        (entry) => personInput(entry)?.text === "fix the typo in the README",
+      );
+      expect(request).toBeDefined();
+      const forked = await fork(original.conversationId, request!.id, undefined, "kim", "new");
+      const child = (await harness.conversation(forked.conversationId, context))!;
+      const history = await child.entries({ order: "ascending" }, 100, undefined, context);
+      const messages = history.items.flatMap((entry) => entry.model ?? []);
+      expect(messages).toMatchObject([{ role: "user", content: "fix the typo in the README" }]);
+      expect(history.items.map(personInput).filter(Boolean)).toHaveLength(1);
     } finally {
       await harness.close(context);
     }

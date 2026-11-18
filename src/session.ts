@@ -498,7 +498,7 @@ export class Session extends DurableObject<SessionEnv> {
    * A verified GitHub delivery for this session's repository. The repository's own `.pi/superagent.yml` decides
    * whether the comment opens work: the allow list and the label rules are read on every delivery.
    */
-  async github(event: GitHubEvent): Promise<{ readonly result: string }> {
+  async github(event: GitHubEvent, delivery?: string): Promise<{ readonly result: string }> {
     const github = this.#github();
     const deps = this.#agent.workItemDeps;
     if (github === undefined || deps === undefined) return { result: "github not configured" };
@@ -512,7 +512,7 @@ export class Session extends DurableObject<SessionEnv> {
       const closed = await closeWorkItem(
         this.#harness,
         this.#sandboxes,
-        event.closed,
+        { ...event.closed, ...(delivery === undefined ? {} : { delivery }) },
         BACKGROUND_CONTEXT,
         this.#agent.workItems,
       );

@@ -242,6 +242,14 @@ const view = (socket: Socket, conversationId: number): unknown => {
     };
   }
   if (socket.data.id === "s-work-history" && conversationId === 6) {
+    docs["pi.live"] = {
+      runFailure: {
+        taskId: 40,
+        first: 39,
+        reason: "model_error",
+        detail: "an older model failure",
+      },
+    };
     entries = [
       {
         id: 41,

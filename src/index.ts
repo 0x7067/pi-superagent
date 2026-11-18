@@ -43,7 +43,10 @@ export default {
       if (event.kind === "ignored") return json({ result: `ignored: ${event.reason}` }, 200);
       // One session per repository holds its work items.
       const session = env.SESSIONS.getByName(repoSessionName(event.repo));
-      return json(await session.github(event), 200);
+      return json(
+        await session.github(event, request.headers.get("X-GitHub-Delivery") ?? undefined),
+        200,
+      );
     }
 
     // Slack signs its events too; the same Access bypass applies to this path.

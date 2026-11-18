@@ -1215,6 +1215,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const { messages, gapEnd } = messagesOf(active, runtime.username, state.workItems);
   const items = itemsByConversation(state.workItems);
   const activeItem = items.get(activeId);
+  const newestIsFailure = active?.entries.at(-1)?.role === "failure";
   const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
   const activity = buildActivity(state.activity);
   const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
@@ -1249,13 +1250,11 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
     retrying: active?.live?.retry?.error ?? "",
     compacting: compactionLabel(active?.compactions ?? []),
-    failure:
-      active?.failure !== undefined
+    failure: newestIsFailure
+      ? ""
+      : active?.failure !== undefined
         ? `${active.failure.kind} failed: ${active.failure.message}`
-        : active !== undefined &&
-            active.entries.at(-1)?.role !== "failure" &&
-            activeItem?.status === "failed" &&
-            activeItem.error
+        : active !== undefined && activeItem?.status === "failed" && activeItem.error
           ? `Work stopped: ${activeItem.error}`
           : "",
     typing: typingLabel(active?.typing ?? []),
