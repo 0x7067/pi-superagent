@@ -103,6 +103,9 @@ it("closes only the named work chat, retains its transcript, and requires explic
       return JSON.stringify(entries.items.find((entry) => entry.kind === "pi.tool-result")?.model);
     };
     expect(await ask(`Delete chat ${target}`, "delete", target)).toContain("Close this chat first");
+    expect(await ask(`Close chat ${target} only if CI passes`, "close", target)).toContain(
+      "Confirm the target",
+    );
     expect(
       await ask(`Close chat ${target}, leave ${unrelated} alone`, "close", unrelated),
     ).toContain(`Your request identifies chat ${target}`);

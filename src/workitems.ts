@@ -3628,8 +3628,10 @@ export function createWorkItemExtension(
             // A merge with no attempt recorded is a person's: its commit is not the agent's to repair.
             if (item.mergedSha !== undefined) return ready();
             if (waiting.merging === undefined) {
+              const config = await currentConfig();
               return runtime.commit(async (tx) => {
-                const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+                const state = await tx.doc(WorkItems);
+                const current = state.items[keyOf(task.input)];
                 if (
                   current === undefined ||
                   pullNumberOf(current) !== number ||
@@ -3639,6 +3641,7 @@ export function createWorkItemExtension(
                 const closed = await markClosed(tx, { key: keyOf(task.input) });
                 if (closed === undefined) return done;
                 current.merged = true;
+                await promote(tx, state, config);
                 return {
                   status: "running",
                   checkpoint: {
@@ -4954,6 +4957,10 @@ export async function forkWorkItemInTx(
   if (parent === undefined) {
     throw new Error("no work item owns that conversation");
   }
+  if (kind === "correct" && parent.stopped === true)
+    throw new Error(
+      "This work item was stopped by a person. Start separate work only if the person asks.",
+    );
   const atEntry = await tx.entry(input.entryId);
   const request = atEntry?.model === undefined ? personInput(atEntry) : undefined;
   const stopping: TaskId[] = [];
@@ -5851,7 +5858,7 @@ export type Closed = (
       readonly pull?: number;
       readonly merged?: { readonly sha?: string; readonly by?: string };
     }
-  | { readonly conversationId: ConversationId; readonly merged?: true }
+  | { readonly conversationId: ConversationId }
 ) & { readonly delivery?: string };
 
 type SandboxRelease = {
@@ -5908,8 +5915,8 @@ async function markClosed(
                 (candidate.status !== "closed" || closed.merged !== undefined),
             );
   if (current === undefined) return undefined;
-  if (("branch" in closed || "conversationId" in closed) && closed.merged !== undefined)
-    current.merged = true;
+  const knownMerge = current.merged === true;
+  if ("branch" in closed && closed.merged !== undefined) current.merged = true;
   if (
     "branch" in closed &&
     closed.merged !== undefined &&
@@ -5919,6 +5926,8 @@ async function markClosed(
     samePerson(closed.merged.by, current.mergeAccount)
   )
     current.mergedSha = closed.merged.sha;
+  // A second observation of the old merge is not authority to end work that resumed afterwards.
+  if (knownMerge && "branch" in closed && closed.merged !== undefined) return undefined;
   current.status = "closed";
   delete current.prReady;
   delete current.wait;
@@ -6981,15 +6990,14 @@ export function createRepositoryExtension(options: {
         .destroy(`work item ${itemName(item)} dropped`);
       const number = pullNumber(item);
       if (number !== undefined) {
-        const remote = await hub().pullRequest(number);
-        if (remote?.state === "merged") {
+        const remote = await hub().closePullRequest(number, reason);
+        if (remote === "merged") {
           await api.commit(async (tx) => {
             const current = (await tx.doc(WorkItems)).items[keyFrom(id)];
             if (current?.conversationId === item.conversationId) current.merged = true;
           }, context);
           return text(`Stopped ${itemName(item)}. Pull request #${number} was already merged.`);
         }
-        await hub().closePullRequest(number, reason);
       }
       return text(
         `Dropped ${itemName(item)}${number === undefined ? "" : ` and closed pull request #${number}`}.`,

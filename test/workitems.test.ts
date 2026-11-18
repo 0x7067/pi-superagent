@@ -223,7 +223,9 @@ class FakeGitHub implements GitHubPort {
   issueTitle = async (number: number) => this.issues.get(number) ?? null;
   readonly closed: Array<{ number: number; reason: string }> = [];
   closePullRequest = async (number: number, reason: string) => {
+    if (this.merged.has(number)) return "merged" as const;
     this.closed.push({ number, reason });
+    return "closed" as const;
   };
   pullRequestDiff = async () => "--- a/README.md\n+++ b/README.md\n-colour\n+color\n";
   /** Descriptions written after a pull request opened, in order. */
@@ -2574,7 +2576,7 @@ describe("GitHub work items", () => {
 
   it("updates the linked work item when a different actor merges the PR, not another PR on the same branch", async () => {
     const w = world();
-    const { harness, dispatch, close, runFailed } = await open(fixer, w);
+    const { harness, dispatch, close, runFailed, chatPrompt } = await open(fixer, w);
     try {
       await dispatch(trigger());
       await settle(harness);
@@ -2598,6 +2600,15 @@ describe("GitHub work items", () => {
           url: "https://github.com/acme/widgets/actions/runs/1",
         }),
       ).toBe("no work item");
+      wroteConfig(w, "dryRun: true\n");
+      expect(
+        await chatPrompt(before.conversationId, "New change after the merge", "after-merge"),
+      ).toBe("enqueued");
+      await close({ branch: before.branch, pull: 1, merged, delivery: "a different observer" });
+      expect(await item(harness)).toMatchObject({
+        status: "queued",
+        pending: [{ request: "New change after the merge" }],
+      });
     } finally {
       await harness.close(context);
     }

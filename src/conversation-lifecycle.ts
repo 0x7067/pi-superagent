@@ -119,9 +119,10 @@ export function conversationLifecycle(lifecycle: ConversationLifecycle) {
             /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:close|stop)\s+(?:the\s+)?(.+)$/i.exec(
               words,
             )?.[1];
-          const numeric = /^(?:(?:chat|conversation)\s+#?|\x60?\/chat\/|#?)(\d+)\b/i.exec(
+          const numbered = /^(?:(?:chat|conversation)\s+#?|\x60?\/chat\/|#?)(\d+)\b/i.exec(
             named ?? "",
-          )?.[1];
+          );
+          const numeric = numbered?.[1];
           if (numeric === undefined) {
             const title = (item?.title ?? subagent?.label)?.toLowerCase();
             const exact = named
@@ -140,13 +141,23 @@ export function conversationLifecycle(lifecycle: ConversationLifecycle) {
             return {
               error: `Your request identifies chat ${numeric}, not chat ${conversationId}.`,
             };
+          else if (
+            !/^`?(?:,\s+keeping (?:its|the) transcript|\s+please)?[.!?]?$/i.test(
+              named?.slice(numbered?.[0].length) ?? "",
+            )
+          )
+            return { error: `Confirm the target: Close chat ${conversationId}.` };
         }
         const subagentActive = subagent?.state === "queued" || subagent?.state === "running";
         // The owning task and unfinished work must stay if deletion was the only requested action.
         if (action === "delete") {
           const owner = record.owner === undefined ? undefined : await tx.task(record.owner.taskId);
+          const stopped =
+            item === undefined
+              ? (await tx.doc(SandboxAssignment, record.id)).historical === true
+              : item.status === "closed" && item.stopped === true && item.closing === undefined;
           if (
-            (item !== undefined && (item.status !== "closed" || item.closing !== undefined)) ||
+            !stopped ||
             subagentActive ||
             (owner !== undefined && owner.state.status !== "terminal")
           )
@@ -154,7 +165,6 @@ export function conversationLifecycle(lifecycle: ConversationLifecycle) {
           const live = await tx.doc(LiveDoc, record.id);
           if (live.run !== undefined)
             return { error: "Close this chat first; it has an active turn." };
-          if (item !== undefined) item.stopped = true;
         } else if (item === undefined && !subagentActive) {
           const owner = record.owner === undefined ? undefined : await tx.task(record.owner.taskId);
           if (owner !== undefined && owner.state.status !== "terminal")
@@ -162,7 +172,7 @@ export function conversationLifecycle(lifecycle: ConversationLifecycle) {
         }
         if (action === "close" && subagentActive)
           agents[subagent.id] = { ...subagent, state: "stopped" };
-        if (item === undefined || action === "delete")
+        if (item === undefined && action === "close")
           (await tx.doc(SandboxAssignment, record.id)).historical = true;
         return { id: record.id, workItem: item !== undefined };
       }, context);

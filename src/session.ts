@@ -268,38 +268,36 @@ export class Session extends DurableObject<SessionEnv> {
       sandboxes,
       conversations: {
         closeWorkItem: async (conversationId, context) => {
+          const closed = await closeWorkItem(
+            this.#harness,
+            sandboxes,
+            {
+              conversationId,
+              delivery: `chat-close:${conversationId}`,
+            },
+            context,
+            this.#agent.workItems,
+            true,
+          );
+          if (closed === undefined) return false;
+          // A delivery turn cannot enable auto-merge again once the stop has joined it.
           const item = Object.values(
             (await this.#harness.snapshot(WorkItems, context))?.items ?? {},
           ).find((candidate) => candidate.conversationId === conversationId);
-          if (item === undefined) return false;
-          const pull =
-            item.prUrl === undefined ? undefined : Number(/\/pull\/(\d+)$/.exec(item.prUrl)?.[1]);
-          const remote =
-            pull !== undefined && Number.isSafeInteger(pull) && item.stopped !== true
-              ? await github?.pullRequest(pull)
-              : undefined;
-          if (
-            pull !== undefined &&
-            remote !== undefined &&
-            remote !== null &&
-            remote.state !== "merged" &&
-            item.merge === "auto"
-          )
-            await github?.disableAutoMerge(pull);
-          return (
-            (await closeWorkItem(
-              this.#harness,
-              sandboxes,
-              {
-                conversationId,
-                ...(remote?.state === "merged" ? { merged: true as const } : {}),
-                delivery: `chat-close:${conversationId}`,
-              },
-              context,
-              this.#agent.workItems,
-              true,
-            )) !== undefined
-          );
+          const pull = Number(/\/pull\/(\d+)$/.exec(item?.prUrl ?? "")?.[1]);
+          if (github !== undefined && Number.isSafeInteger(pull) && item !== undefined) {
+            if (item.merge === "auto") await github.disableAutoMerge(pull);
+            const remote = await github.pullRequest(pull);
+            if (remote?.state === "merged")
+              await this.#harness.commit(async (tx) => {
+                const current = Object.values((await tx.doc(WorkItems)).items).find(
+                  (candidate) =>
+                    candidate.conversationId === conversationId && candidate.prUrl === item.prUrl,
+                );
+                if (current !== undefined) current.merged = true;
+              }, context);
+          }
+          return true;
         },
         reconcileMerged: async (pull, branch, sha, context) => {
           await closeWorkItem(

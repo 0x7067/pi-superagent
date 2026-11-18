@@ -324,7 +324,7 @@ A merged pull request stays merged, regardless of who merged it; the linked work
 ownership of that merge to the agent.
 
 “Delete chat 123” permanently removes that inactive transcript from the session's live storage when the session
-can restart without interrupting work. Close active chats first. The main chat and conversations with dependent
+can restart without interrupting work. Explicitly close a chat before deleting it, even if its work has ended. The main chat and conversations with dependent
 forks or owned conversations are protected. Deleting a work chat keeps the closed work item's record and PR; it
 does not remove copies of messages already sent elsewhere.
 
