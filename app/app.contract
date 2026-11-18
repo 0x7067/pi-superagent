@@ -350,7 +350,6 @@ component App
   derive blocked = needsToken or needsSignin
   derive noRepo = not pending(list) and list.state == "none"
   derive repoName = match first(list.sessions) { case some(s) => s.repo != "" ? s.repo : s.title, case none => "" }
-  derive sessionTitle = match first(list.sessions) { case some(s) => s.title == repoName ? "" : s.title, case none => "" }
   resource identity = loadIdentity(token) with username when not blocked and not noRepo as shape Identity else empty()
   derive who = username != "" ? username : identity.name
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
@@ -894,8 +893,6 @@ component App
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
                 column display="flex" flex-direction="column" align-items="flex-start" gap=1 flex=1 min-width=0
                   text (wide ? repoName : repoShort) font-size=17 font-weight=600 line-clamp=1 role="heading" aria-level=1 testId="repo-name"
-                  if sessionTitle != ""
-                    text sessionTitle font-size=12 color="text.secondary" line-clamp=1 max-width="100%" testId="session-title"
                 button popovertarget="workspace-menu" appearance="none" width=32 height=32 padding=0 border-radius=8 display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 120ms ease, color 120ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
                   :hover
                     background-color="surface.hover"
