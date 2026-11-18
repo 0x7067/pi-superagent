@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { appDir } from "./app-tests.mjs";
@@ -14,6 +15,8 @@ if (setup.status !== 0) process.exit(setup.status ?? 1);
 
 const exact = setup.stdout.trim();
 process.env.PATH = [resolve(exact, ".tools/bin"), process.env.PATH ?? ""].join(delimiter);
+const browsers = resolve(exact, ".tools/browsers");
+if (existsSync(browsers)) process.env.PLAYWRIGHT_BROWSERS_PATH = browsers;
 const sdk = (file) => import(pathToFileURL(resolve(exact, "scripts", file)).href);
 const { linkCheckout, preservePaths } = await sdk("paths.mjs");
 const { physical, spelling, retargeted } = linkCheckout(appDir, undefined, exact);

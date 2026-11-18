@@ -125,7 +125,13 @@ const toolBin = resolve(tools, "bin");
 mkdirSync(toolBin, { recursive: true });
 run("bun", ["scripts/exact.mjs", "setup"], {
   cwd: stage,
-  env: { EXACT: stage, CARGO_INSTALL_ROOT: tools, PATH: [toolBin, toolPath].join(delimiter) },
+  env: {
+    EXACT: stage,
+    CARGO_INSTALL_ROOT: tools,
+    PATH: [toolBin, toolPath].join(delimiter),
+    // Playwright otherwise garbage-collects browsers for other installed SDKs.
+    PLAYWRIGHT_BROWSERS_PATH: resolve(tools, "browsers"),
+  },
 });
 // Exact skips installing wasm-bindgen when the same version is already on PATH.
 // Capture that binary too, so a later SDK install cannot change what this checkout runs.
