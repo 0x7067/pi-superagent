@@ -68,8 +68,6 @@ import {
 import {
   Anchor,
   BACKGROUND,
-  codingExtension,
-  codingTools,
   type ModelRef,
   SandboxAssignment,
   textOf,
@@ -78,6 +76,7 @@ import {
   truncate,
   wake,
 } from "./subagents.ts";
+import { createWorkerCoding, type WorkerAgent } from "./coding.ts";
 import { postOnce, type SlackPort } from "./slack/client.ts";
 import { type SlackNote, slackProposalKey, slackProposalTitle } from "./slack/triage.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -1806,12 +1805,6 @@ const LIVE_TASK_STATUSES = ["pending", "running", "waiting", "sleeping", "comple
  */
 type WorkItemState = { items: Record<string, WorkItem>; maxConcurrent?: number };
 
-/** What a worker conversation runs with: the coding tools, the guard, and its acknowledgement tool. */
-export type WorkerAgent = {
-  readonly extensions: readonly Extension[];
-  readonly tools: readonly ToolRegistration[];
-};
-
 /**
  * The part of `.pi/superagent.yml` a promotion reads: how many items run at once, and whether the file only records
  * work.
@@ -1869,7 +1862,10 @@ function unavailableAdmission(candidate: AdmissionCandidate, reason: string): Ad
   };
 }
 
-export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkItemExtension {
+export function createWorkItemExtension(
+  deps: WorkItemDeps | undefined,
+  coding = createWorkerCoding(),
+): WorkItemExtension {
   const need = (): WorkItemDeps => {
     if (deps === undefined) throw new Error("GitHub is not configured for this session");
     return deps;
@@ -2129,6 +2125,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * first text for delivery and posts it once, where the message was written, retrying until it is posted.
    */
   const ackTool: ToolRegistration = {
+    callers: ["model"],
     name: ACK_TOOL,
     description:
       "Acknowledge the person's message you are working on, once, before substantial work, when your instructions " +
@@ -2182,6 +2179,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * it, and a call without one clears it.
    */
   const askTool: ToolRegistration = {
+    callers: ["model"],
     name: ASK_TOOL,
     description:
       "Ask a person one concrete question when a decision only they can make holds up part of your work, and go on " +
@@ -2321,6 +2319,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * worker acknowledged, are the item's own.
    */
   const handbackTool: ToolRegistration = {
+    callers: ["model"],
     name: HANDBACK_TOOL,
     description:
       "Hand the person's message you are on back to the main agent, with a one-sentence reason, when it asks for " +
@@ -2438,6 +2437,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * acknowledgement and no reply. The item's own threads stay.
    */
   const unrelatedTool: ToolRegistration = {
+    callers: ["model"],
     name: UNRELATED_TOOL,
     description:
       "Detach a thread that joined this work item after it started and is not about it, once you read its earlier " +
@@ -2492,6 +2492,7 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
    * none.
    */
   const holdTool: ToolRegistration = {
+    callers: ["model"],
     name: HOLD_TOOL,
     description:
       "Record that the person whose message you are on asked to wait, as for product design or their confirmation, " +
@@ -4475,10 +4476,10 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
       ),
     ],
   });
-  const worker: WorkerAgent = {
-    extensions: [codingExtension, extension],
-    tools: [...codingTools, ackTool, askTool, handbackTool, unrelatedTool, holdTool],
-  };
+  const worker = coding.agent(
+    [extension],
+    [ackTool, askTool, handbackTool, unrelatedTool, holdTool],
+  );
 
   /**
    * A running item's run can end without moving the item on: the harness faults a task it cut off too often without

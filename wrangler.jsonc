@@ -19,6 +19,11 @@
         "script_name": "pi-superagent-sandboxes",
       },
       {
+        "name": "CODEMODE_SANDBOX",
+        "class_name": "CodemodeSandbox",
+        "script_name": "pi-superagent-sandboxes",
+      },
+      {
         // The list of sessions the landing page shows.
         "name": "SESSION_INDEX",
         "class_name": "SessionIndex",
@@ -96,6 +101,11 @@
             "script_name": "pi-superagent-sandboxes-verify",
           },
           { "name": "SESSION_INDEX", "class_name": "SessionIndex" },
+          {
+            "name": "CODEMODE_SANDBOX",
+            "class_name": "CodemodeSandbox",
+            "script_name": "pi-superagent-sandboxes-verify",
+          },
           {
             "name": "NIMBUS_SESSION",
             "class_name": "NimbusSession",

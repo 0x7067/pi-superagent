@@ -57,6 +57,7 @@
       "type": "durable-object",
       "storage": "sqlite",
     },
+    "CodemodeSandbox": { "type": "durable-object", "storage": "sqlite" },
   },
   "assets": {
     // Nimbus loads its runtimes and tools from the assets under /_assets (vite.sandboxes.config.ts copies them in).
@@ -111,6 +112,7 @@
           "type": "durable-object",
           "storage": "sqlite",
         },
+        "CodemodeSandbox": { "type": "durable-object", "storage": "sqlite" },
       },
       "observability": { "enabled": true },
     },
