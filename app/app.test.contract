@@ -483,7 +483,7 @@ test "Workspace rows keep every active work item in place (including ones in Nee
 test "Done folds in place: the folded rows keep their room, so opening and closing it moves nothing above it"
   at "/"
   size 1280x840
-  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock settle
   clock until state live.rows.length == 7 within 15000
@@ -520,7 +520,6 @@ test "Done folds in place: the folded rows keep their room, so opening and closi
   clock settle
   expect tree has "done-room"
   expect tree missing "conversation-7"
-  request POST "/test/mode" {"reset": true}
 
 test "Needs you cards offer 1-click Start and PR links on wide sidebars, and form a horizontal strip on phones"
   at "/"
