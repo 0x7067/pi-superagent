@@ -84,7 +84,7 @@ import { Subagents } from "../src/subagents.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
 import { uniqueName } from "./names.ts";
-import { TemporaryTransportError } from "../src/transport-failure.ts";
+import { TemporaryTransportError } from "../src/sandbox/transport-failure.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -3747,6 +3747,45 @@ describe("GitHub work items", () => {
       expect(replyWrites).toBe(1);
       expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
       expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps waiting for healthy CI after checks recover from a temporary outage", async () => {
+    const w = world();
+    let now = 1_800_000_000_000;
+    const pull = w.github.pullRequest;
+    let fail = true;
+    w.github.pullRequest = async (number) => {
+      if (fail) {
+        fail = false;
+        throw new TemporaryTransportError({ message: "HTTP Error: 503 Service Unavailable" });
+      }
+      return pull(number);
+    };
+    const { harness, dispatch } = await open(fixer, w, new MemoryStorage(), () => now);
+    const advance = async (ms: number) => {
+      now += ms;
+      harness.resume();
+      do await drain(harness);
+      while (harness.wake().active);
+    };
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(harness.wake().at).toBe(now + 5_000);
+      w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
+      await advance(5_000);
+      expect(harness.wake().at).toBe(now + CHECKS_POLL_MS);
+      expect(w.github.visible(7)).toEqual([]);
+      w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
+      await advance(16 * 60_000);
+      expect(harness.wake().at).toBe(now + CHECKS_POLL_MS);
+      expect(w.github.visible(7)).toEqual([]);
+      await advance(CHECKS_POLL_MS);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
     } finally {
       await harness.close(context);
     }

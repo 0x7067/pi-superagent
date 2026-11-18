@@ -4,7 +4,7 @@ import { ConfigError, parseConfig } from "../src/github/config.ts";
 import { decide, mentions, stripMention, type Trigger } from "../src/github/decide.ts";
 import { GitHubError, githubClient } from "../src/github/client.ts";
 import { parseEvent, verifySignature } from "../src/github/webhook.ts";
-import { temporaryFailure } from "../src/transport-failure.ts";
+import { temporaryFailure } from "../src/sandbox/transport-failure.ts";
 
 const config = parseConfig(`
 repo: acme/widgets

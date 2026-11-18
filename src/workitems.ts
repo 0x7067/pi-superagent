@@ -86,7 +86,7 @@ import { type SlackNote, slackProposalKey, slackProposalTitle } from "./slack/tr
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { settledOrWait } from "./settle.ts";
 import { KeyedSerialQueue } from "./serial.ts";
-import { gitHttpTemporary, temporaryFailure } from "./transport-failure.ts";
+import { gitHttpTemporary, temporaryFailure } from "./sandbox/transport-failure.ts";
 
 export type { WorkStatus };
 
@@ -3644,13 +3644,14 @@ export function createWorkItemExtension(
             return pull.mergedSha === undefined ? ready() : mergedByAgent(pull.mergedSha);
           }
           const now = runtime.now();
+          const { recovery: _recovered, ...healthy } = waiting;
           const failing = pull.checks.filter((check) => FAILED_CHECKS.has(check.result));
           const running = pull.checks.filter((check) => PENDING_CHECKS.has(check.result));
           if (failing.length === 0) {
             const unfinished =
               running.length > 0 || (pull.checks.length === 0 && now - since < CHECKS_GRACE_MS);
             if (unfinished && now - since < CHECKS_MAX_MS) {
-              return runtime.sleepUntil(now + CHECKS_POLL_MS, waiting, context);
+              return runtime.sleepUntil(now + CHECKS_POLL_MS, healthy, context);
             }
             if (unfinished) {
               return answer(
@@ -3694,7 +3695,7 @@ export function createWorkItemExtension(
               return runtime.commit(async (tx) => {
                 const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
                 if (current !== undefined) delete current.settledThreads;
-                return { status: "running", checkpoint: { ...waiting, threadsResolved: true } };
+                return { status: "running", checkpoint: { ...healthy, threadsResolved: true } };
               }, context);
             }
             if (pull.state === "draft") await github.markReady(number);
@@ -3705,7 +3706,7 @@ export function createWorkItemExtension(
                   question: _question,
                   awaiting: _awaiting,
                   ...paused
-                } = waiting;
+                } = healthy;
                 current.paused = paused;
               });
             }

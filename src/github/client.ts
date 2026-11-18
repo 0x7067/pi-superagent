@@ -1,6 +1,10 @@
 import type { AdmissionMessage } from "../admission.ts";
 import { imagesIn } from "../admission.ts";
-import { httpTemporary, TemporaryTransportError, waitForTransport } from "../transport-failure.ts";
+import {
+  httpTemporary,
+  TemporaryTransportError,
+  waitForTransport,
+} from "../sandbox/transport-failure.ts";
 /** The GitHub operations the agent performs, as the bot account. */
 export interface GitHubPort {
   /** Text of a file at a ref; `null` when it does not exist. */

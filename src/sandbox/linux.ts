@@ -11,7 +11,7 @@ import {
   temporaryFailure,
   TemporaryTransportError,
   type TemporaryFailure,
-} from "../transport-failure.ts";
+} from "./transport-failure.ts";
 
 /** RPC exceptions lose custom properties. Older callers still expect any failure to throw. */
 async function gitRpc(
