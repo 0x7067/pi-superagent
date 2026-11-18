@@ -138,7 +138,8 @@ const strandedReport = (record: SubagentRecord): string =>
 const isLiveItem = (item: WorkItem): boolean =>
   item.status === "queued" || item.status === "running";
 
-const phaseOf = (node: TaskGraphNode): string => ("phase" in node.state ? node.state.phase : "");
+const phaseOf = (node: TaskGraphNode): string =>
+  node.state.status !== "sleeping" && "phase" in node.state ? node.state.phase : "";
 
 /**
  * The live task of each piece of the engine's work, by the id it works on: a work item's key, or a subagent's id.

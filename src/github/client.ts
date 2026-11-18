@@ -1,5 +1,6 @@
 import type { AdmissionMessage } from "../admission.ts";
 import { imagesIn } from "../admission.ts";
+import { httpTemporary, TemporaryTransportError } from "../transport-failure.ts";
 /** The GitHub operations the agent performs, as the bot account. */
 export interface GitHubPort {
   /** Text of a file at a ref; `null` when it does not exist. */
@@ -113,8 +114,8 @@ export const AUTOMATED_NOTICE = "_This is by an automated agent, not a human._";
 
 export class GitHubError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.status = status;
   }
 }
@@ -142,9 +143,16 @@ export function githubClient(options: {
   };
   const ok = async (response: Response, what: string): Promise<Response> => {
     if (response.ok) return response;
+    const temporary = httpTemporary(response, Date.now());
+    const message = `${what} failed: ${response.status} ${await response.text()}`;
     throw new GitHubError(
       response.status,
-      `${what} failed: ${response.status} ${await response.text()}`,
+      message,
+      temporary === undefined
+        ? undefined
+        : {
+            cause: new TemporaryTransportError({ ...temporary, message }),
+          },
     );
   };
   /** A GraphQL request, for what REST cannot do; GitHub reports its errors with status 200. */

@@ -84,6 +84,7 @@ import { Subagents } from "../src/subagents.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
 import { uniqueName } from "./names.ts";
+import { TemporaryTransportError } from "../src/transport-failure.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -969,15 +970,14 @@ describe("a worker that pushes for itself and gives up on its own", () => {
     }
   });
 
-  it("publishes the pull request when only the redundant re-push fails, because the worker already pushed the branch", async () => {
+  it("publishes the pull request without a second push when the worker already published the head", async () => {
     const w = world();
     const route = script([
       commit,
       bash("cd repo && git push origin superagent/7"),
       say("Fixed the typo and pushed the branch.\\nVERIFIED"),
     ]);
-    // The worker's own push is the first call; the harness's repeat of it is refused, as a remote that answers
-    // 429 to a push the branch already carries would.
+    // The worker's own push is the first call; make an unnecessary repeat fail if one is sent.
     w.git.failPushesAfter = 1;
     const { harness, dispatch } = await open(route, w);
     try {
@@ -986,7 +986,7 @@ describe("a worker that pushes for itself and gives up on its own", () => {
       // The remote held the branch's head, so the publication went on to its pull request instead of failing.
       expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
       expect((await item(harness))!.error).toBeUndefined();
-      expect(w.git.pushCalls).toBe(2);
+      expect(w.git.pushCalls).toBe(1);
       expect(w.github.pulls.get("superagent/7")).toBeDefined();
       expect(w.github.visible(7).some((body) => body.includes("The work stopped"))).toBe(false);
     } finally {
@@ -1085,6 +1085,53 @@ describe("a person's request to wait", () => {
       }
       return fixer({ role, text });
     };
+
+  it("observes a human hold before acting on checks after a transport retry", async () => {
+    const w = world();
+    let now = 1_800_000_000_000;
+    const pull = w.github.pullRequest;
+    let fail = true;
+    w.github.pullRequest = async (number) => {
+      if (fail) {
+        fail = false;
+        throw new TemporaryTransportError({ message: "HTTP Error: 503 Service Unavailable" });
+      }
+      return pull(number);
+    };
+    const prompts: string[] = [];
+    const { harness, dispatch } = await open(
+      holder(prompts, []),
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(harness.wake().at).toBe(now + 5_000);
+      expect(w.github.visible(7)).toEqual([]);
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot wait for the product design" }));
+      w.github.checkResults.push([{ name: "test", result: "failure" }]);
+      now += 5_000;
+      harness.resume();
+      do await drain(harness);
+      while (harness.wake().active);
+      const afterRetry = await item(harness);
+      expect(afterRetry).toMatchObject({
+        status: "needs-human",
+        pending: [
+          expect.objectContaining({ request: expect.stringContaining("These checks failed") }),
+        ],
+        holds: [{ by: "alice", until: "the product design is settled" }],
+      });
+      expect(prompts).toHaveLength(2);
+      expect(w.github.drafts).toEqual(new Set([1]));
+      expect(w.git.pushCalls).toBe(1);
+      expect(w.github.visible(7)).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
 
   it("answers a person's question under a hold as an answer, and the item stays where it stood, held", async () => {
     const w = world();
@@ -1636,7 +1683,7 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("gives the harness's clone and push, and the worker's own commands, the token in the environment, never in a command line", async () => {
+  it("gives harness Git operations and the worker's commands the token only in the environment", async () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);
     try {
@@ -1647,6 +1694,7 @@ describe("GitHub work items", () => {
       expect(withToken.map((entry) => entry.command)).toEqual([
         "git clone https://github.com/acme/widgets.git repo",
         "cd repo && git add -A && git commit -m 'fix: typo'",
+        "git ls-remote origin refs/heads/superagent/7",
         "git push origin superagent/7",
       ]);
       const workerCall = w.sandboxes.calls.find((entry) => entry.command.includes("git commit"));
@@ -3499,6 +3547,201 @@ describe("GitHub work items", () => {
       } finally {
         await harness.close(context);
       }
+    }
+  });
+
+  it("resumes a rate-limited Linux clone after a restart with the same request and conversation", async () => {
+    const w = world();
+    const reports: string[] = [];
+    const route: Route = (last) => {
+      if (isReport(last.text)) {
+        reports.push(last.text);
+        return say("Noted.");
+      }
+      return fixer(last);
+    };
+    let now = 1_800_000_000_000;
+    let clones = 0;
+    w.sandboxes.onGit = (operation, sandboxId) => {
+      if (operation !== "clone") return;
+      if (++clones === 1)
+        throw new TemporaryTransportError({
+          message: "HTTP Error: 429 Too Many Requests",
+          retryAfterMs: 45_000,
+        });
+      w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
+    };
+    await runInDurableObject(
+      env.SESSIONS.getByName(uniqueName("recover-clone")),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const first = await open(
+          route,
+          w,
+          await openDurableObjectSqliteStorage(state.storage),
+          () => now,
+        );
+        const original = await (async () => {
+          try {
+            await first.dispatch(trigger(), config("sandbox: linux"));
+            await drain(first.harness);
+            expect(clones).toBe(1);
+            expect(first.harness.wake().at).toBe(now + 45_000);
+            expect(await item(first.harness)).toMatchObject({ status: "running" });
+            expect(w.github.visible(7)).toEqual([]);
+            expect(reports).toEqual([]);
+            return (await item(first.harness))!;
+          } finally {
+            await first.harness.close(context);
+          }
+        })();
+        const second = await open(
+          route,
+          w,
+          await openDurableObjectSqliteStorage(state.storage),
+          () => now,
+        );
+        try {
+          now += 44_999;
+          second.harness.resume();
+          await drain(second.harness);
+          expect(clones).toBe(1);
+          now++;
+          second.harness.resume();
+          await settle(second.harness);
+          expect(clones).toBe(2);
+          expect(await item(second.harness)).toMatchObject({
+            conversationId: original.conversationId,
+            sandboxId: original.sandboxId,
+            status: "done",
+            prReady: true,
+          });
+          const worker = (await second.harness.conversation(original.conversationId, context))!;
+          const view = await worker.entries({ order: "ascending" }, 100, undefined, context);
+          expect(view.items.flatMap((entry) => personInput(entry)?.text ?? [])).toEqual([
+            "fix the typo in the README",
+          ]);
+          expect(w.sandboxes.gitCalls.filter((call) => call.startsWith("push"))).toHaveLength(1);
+          expect(w.github.pulls.size).toBe(1);
+          expect(w.github.visible(7)).toEqual([
+            "✅ [PR #1](https://github.com/acme/widgets/pull/1)",
+          ]);
+          expect(reports).toEqual([
+            '[work item #7 "Typo in README"] ready for review: https://github.com/acme/widgets/pull/1',
+          ]);
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
+  });
+
+  it.each(["exhausted", "closed"])(
+    "does not continue a clone when recovery is %s",
+    async (ending) => {
+      const w = world();
+      let now = 1_800_000_000_000;
+      let clones = 0;
+      const reports: string[] = [];
+      w.sandboxes.onGit = (operation) => {
+        if (operation !== "clone") return;
+        clones++;
+        throw new TemporaryTransportError({ message: "HTTP Error: 429 Too Many Requests" });
+      };
+      const { harness, dispatch, close } = await open(
+        (last) => {
+          if (isReport(last.text)) {
+            reports.push(last.text);
+            return say("Noted.");
+          }
+          return fixer(last);
+        },
+        w,
+        new MemoryStorage(),
+        () => now,
+      );
+      try {
+        await dispatch(trigger(), config("sandbox: linux"));
+        await drain(harness);
+        expect((await item(harness))?.status).toBe("running");
+        if (ending === "closed") await close({ issue: 7 });
+        for (let wake = 0; wake < 4; wake++) {
+          const at = harness.wake().at;
+          if (at === undefined) break;
+          now = at;
+          harness.resume();
+          await drain(harness);
+        }
+        expect(harness.wake().at).toBeUndefined();
+        expect(clones).toBe(ending === "exhausted" ? 4 : 1);
+        expect((await item(harness))?.status).toBe(ending === "exhausted" ? "failed" : "closed");
+        expect(
+          reports.map((report) => report.includes("automatic recovery exhausted after 3 retries")),
+        ).toEqual(ending === "exhausted" ? [true] : []);
+        expect(w.github.visible(7)).toEqual(
+          ending === "exhausted"
+            ? [
+                "⚠️ The work stopped: I could not set up the repository in my sandbox. Automatic recovery could not continue.",
+              ]
+            : [],
+        );
+        expect(w.github.pulls.size).toBe(0);
+      } finally {
+        await harness.close(context);
+      }
+    },
+  );
+
+  it("reconciles a lost push, pull-request, and result reply without repeating any write", async () => {
+    const w = world();
+    let now = 1_800_000_000_000;
+    const temporary = () =>
+      new TemporaryTransportError({ message: "HTTP Error: 503 Service Unavailable" });
+    let pushReplyLost = false;
+    let prWrites = 0;
+    let replyWrites = 0;
+    w.sandboxes.run = async (entry) => {
+      if (entry.command.startsWith("git ls-remote") && pushReplyLost) {
+        pushReplyLost = false;
+        throw temporary();
+      }
+      const result = await w.git.run(entry);
+      if (entry.command.startsWith("git push")) {
+        pushReplyLost = true;
+        throw temporary();
+      }
+      return result;
+    };
+    const create = w.github.createPullRequest;
+    w.github.createPullRequest = async (options) => {
+      prWrites++;
+      await create(options);
+      throw temporary();
+    };
+    const post = w.github.comment;
+    w.github.comment = async (...args) => {
+      replyWrites++;
+      await post(...args);
+      throw temporary();
+    };
+    const { harness, dispatch } = await open(fixer, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      for (let wake = 0; wake < 5; wake++) {
+        await drain(harness);
+        const at = harness.wake().at;
+        if (at === undefined) break;
+        now = at;
+        harness.resume();
+      }
+      await settle(harness);
+      expect(w.git.pushCalls).toBe(1);
+      expect(prWrites).toBe(1);
+      expect(replyWrites).toBe(1);
+      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+    } finally {
+      await harness.close(context);
     }
   });
 
