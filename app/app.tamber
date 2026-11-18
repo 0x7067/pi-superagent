@@ -1,16 +1,25 @@
 tamber pi-superagent
 
 theme
-  AccentColor = light-dark(#0c0c0d, #f2f2f3)
-  surface.page = light-dark(#ffffff, #000000)
-  surface.well = light-dark(#f4f4f5, #161618)
-  surface.chip = light-dark(#eaeaec, #222225)
-  text.primary = light-dark(#101011, #ececed)  pair=surface.page
-  text.secondary = light-dark(#4d4d55, #b4b4bb)  pair=surface.page
-  text.tertiary = light-dark(#6a6a73, #8a8a92)  pair=surface.page
-  signal.wait = light-dark(#f0500a, #ff6a1f)
-  signal.fail = light-dark(#c9281b, #ff6b5e)  pair=surface.page
-  fill.ink = light-dark(#0c0c0d, #f2f2f3)
-  ink.on-fill = light-dark(#ffffff, #0c0c0d)  pair=fill.ink
-  line.hair = light-dark(#ececee, #232327)
-  line.strong = light-dark(#dcdce0, #38383c)
+  AccentColor = light-dark(#0066dc, #2b84ff)
+  surface.page = light-dark(#ffffff, #16181d)
+  surface.sidebar = light-dark(#f5f6f8, #101216)
+  surface.card = light-dark(#ffffff, #1c1f26)
+  surface.well = light-dark(#f2f4f7, #1e2128)
+  surface.mine = light-dark(#eef5ff, #19263a)
+  surface.chip = light-dark(#e9ecf1, #262a33)
+  surface.highlight = light-dark(#fff6db, #2e2815)
+  text.primary = light-dark(#14161a, #eef0f4)  pair=surface.page
+  text.secondary = light-dark(#4e5564, #a7b0be)  pair=surface.page
+  text.tertiary = light-dark(#666d7d, #8f98a7)  pair=surface.page
+  signal.wait = light-dark(#c44f00, #ff8c3a)  pair=surface.page
+  signal.wait-dot = light-dark(#f0640a, #ff8533)
+  signal.wait-soft = light-dark(#fff5ec, #291c12)
+  signal.fail = light-dark(#c9281b, #ff6b63)  pair=surface.page
+  signal.fail-soft = light-dark(#fef3f2, #2c1618)
+  fill.accent = light-dark(#0066dc, #1368e3)
+  ink.on-accent = #ffffff  scheme=fixed  pair=fill.accent
+  fill.ink = light-dark(#14161a, #eef0f4)
+  ink.on-fill = light-dark(#ffffff, #14161a)  pair=fill.ink
+  line.hair = light-dark(#e5e8ef, #252932)
+  line.strong = light-dark(#cfd4de, #363b47)

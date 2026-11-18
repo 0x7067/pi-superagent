@@ -1,22 +1,22 @@
-// Tool calls fold to one line; a failure is named in red without opening it; opened, the line is a timeline.
-// Consecutive calls are one group: one folded line for all of them, opened to a timeline of each call.
-// Tool call ids come from the model; the view draws every call whatever the id.
+// Tool calls fold into a human-phrased Work Capsule; a failure stays visible in crimson without opening it;
+// opened, the capsule expands into a clean verb timeline.
 test "two calls with the same id in one entry both render"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-dupe"}
   reload
   clock settle
   clock until state live.entries.1.id == 3 within 15000
-  expect state live.entries.1.toolsLabel == "Used 2 tools"
+  expect state live.entries.1.toolsLabel == "Read 2 files"
   tap "fold-3"
   expect tree has "tool-3-0"
   expect tree has "tool-3-1"
+  expect text "tool-verb-3-0" == "Read"
   expect text "tool-name-3-0" == "read"
   expect text "tool-name-3-1" == "read"
   expect text "tool-summary-3-0" == "a.txt"
   expect text "tool-summary-3-1" == "b.txt"
 
-test "consecutive requests draw as one folded line for every call, which opens to each call with the result it answered"
+test "consecutive requests draw as one Work Capsule for every call, which opens to each call with the result it answered"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
   reload
@@ -30,12 +30,13 @@ test "consecutive requests draw as one folded line for every call, which opens t
   expect text "text-3-0" == "Let me look."
   expect tree missing "role-3"
   expect tree missing "detail-3"
-  expect state live.entries.1.toolsLabel == "Used 3 tools"
+  expect state live.entries.1.toolsLabel == "Read 1 file, ran checks, ran deploy · 1 failed"
   expect tree has "fold-3"
   expect tree missing "fold-5"
   expect tree missing "fold-7"
   expect tree missing "tool-3-0"
   tap "fold-3"
+  expect text "tool-verb-3-0" == "Read"
   expect text "tool-name-3-0" == "read"
   expect text "tool-summary-3-0" == "build.log"
   expect tree missing "tool-status-3-0"
@@ -53,7 +54,7 @@ test "a group of many calls opens its first six and offers the rest, so a long g
   clock settle
   clock until state live.entries.1.id == 3 within 15000
   expect state live.entries.length == 2
-  expect state live.entries.1.toolsLabel == "Used 9 tools"
+  expect state live.entries.1.toolsLabel == "Read 9 files"
   expect state live.entries.1.tools.length == 9
   expect text "text-3-0" == "Reading the tree."
   expect text "text-3-1" == "Now the checks."
@@ -84,10 +85,10 @@ test "the agent's own words between two calls keep each call at its own place"
   clock settle
   clock until state live.entries.3.id == 6 within 15000
   expect state live.entries.length == 4
-  expect state live.entries.1.toolsLabel == "Used 1 tool"
+  expect state live.entries.1.toolsLabel == "Read 1 file"
   expect text "text-3-0" == "Reading the first."
   expect text "text-5-0" == "The first file is fine."
-  expect state live.entries.3.toolsLabel == "Used 1 tool"
+  expect state live.entries.3.toolsLabel == "Read 1 file"
   expect tree has "fold-3"
   expect tree has "fold-6"
   expect tree missing "tools-5"
@@ -98,18 +99,17 @@ test "the agent's own words between two calls keep each call at its own place"
   expect text "tool-name-6-0" == "read"
   expect text "tool-out-6-0-0" == "two is fine"
 
-test "a step carries the time of its result and no duration, which the entries do not record"
+test "a step carries the time of its result and no fabricated duration"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
   reload
   clock settle
   clock until state live.entries.2.id == 8 within 15000
   expect state live.entries.1.tools.0.timeIso == "2023-11-14T22:17:20.000Z"
-  expect state live.entries.1.toolsLabel == "Used 3 tools"
   tap "fold-3"
   expect tree missing "tool-span-3-0"
 
-test "a failed call names its tool and its error in red without opening anything"
+test "a failed call names its tool and its error in crimson without opening anything"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-tools"}
   reload
@@ -186,13 +186,14 @@ test "a result without its request shows alone, with no arguments"
   expect text "tool-out-8-0-0" == "Sent."
   expect tree missing "part-8-0-args"
 
-test "live tool progress shows a call running, one done and one waiting while a run is active"
+test "live tool progress morphs the Work Capsule and shows running, waiting and completed steps"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-toolrun"}
   reload
   clock settle
   clock until state live.responding == true within 15000
-  expect state live.entries.1.toolsLabel == "Using 3 tools"
+  expect state live.entries.1.toolsRunning == true
+  expect state live.entries.1.toolsLabel == "Running shell make test… · step 1 of 3"
   tap "fold-3"
   expect text "tool-status-3-0" == "Running"
   expect text "tool-out-3-0-0" == "compiling"
@@ -212,7 +213,7 @@ test "a tool result's diagnostics list its severity and message"
   expect state live.entries.1.tools.1.diagnostics.0.severity == "Warn"
   expect state live.entries.1.tools.1.diagnostics.0.message == "Quota exceeded"
 
-test "agent prose has no name and no box; people are bubbles, the person on the right and teammates on the left under their name"
+test "editorial thread: people sit in speaker cards (You or teammate name), and agent prose stays open and unboxed"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-people"}
   reload
@@ -220,6 +221,7 @@ test "agent prose has no name and no box; people are bubbles, the person on the 
   clock until state live.entries.length == 3 within 15000
   expect text "text-2-0" == "Please pass the dependency bump on."
   expect state live.entries.0.mine == true
+  expect text "speaker-you-2" == "You"
   expect tree missing "author-2"
   expect text "author-3" == "lena"
   expect text "text-3-0" == "I can take the review after lunch."
@@ -227,24 +229,15 @@ test "agent prose has no name and no box; people are bubbles, the person on the 
   expect tree missing "role-4"
   expect text "text-4-0" == "Passing it on."
 
-test "a message handed to a worker is one quiet line, and no machine work"
+test "a message handed to a worker is one quiet line, and a refused relay shows as a failed tool"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-people"}
   reload
   clock settle
   clock until state live.entries.length == 3 within 15000
-  expect state live.entries.2.relays.0 == "worker · Bump deps"
+  expect state live.entries.2.relays.0.text == "worker · Bump deps"
   expect tree has "relay-4-0"
   expect state live.entries.2.tools.length == 1
-  expect state live.entries.2.toolsLabel == "Used 1 tool"
-
-test "a message the relay tool refused shows as a failed tool with its error, not as delivered"
-  at "/chat/1"
-  request POST "/test/mode" {"reset": true, "scenario": "s-people"}
-  reload
-  clock settle
-  clock until state live.entries.length == 3 within 15000
-  expect state live.entries.2.relays.length == 1
   expect tree missing "relay-6-0"
   expect text "tool-name-4-0" == "subagent_message"
   expect text "tool-out-4-0-0" == "No running subagent named gone"
@@ -274,7 +267,7 @@ test "every kind of entry carries its label and its words, with blank lines spli
   expect text "text-9-0" == "app.bare"
   expect text "text-10-0" == "The model failed"
 
-test "an entry's time is that of its first message, and an entry with none shows none"
+test "human speaker cards and special entries carry inline timestamps when present, and none when absent"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-kinds"}
   reload
@@ -283,18 +276,14 @@ test "an entry's time is that of its first message, and an entry with none shows
   expect state live.entries.0.timeIso == "2023-11-14T22:15:20.000Z"
   expect state live.entries.2.timeIso == "2023-11-14T22:17:20.000Z"
   expect tree has "divider-2"
-  expect tree missing "time-2"
-  tap "text-2-0"
   expect tree has "time-2"
-  tap "text-4-0"
   expect tree has "time-4"
-  expect tree missing "time-2"
   expect state live.entries.5.timeIso == ""
   expect tree missing "divider-7"
   expect tree missing "time-7"
   expect tree missing "time-8"
 
-test "a report from the agent's own work is a quiet line, and the model's time note is not shown"
+test "a report from the agent's own work is a quiet callout line, and the model's time note is hidden"
   at "/chat/1"
   request POST "/test/mode" {"reset": true, "scenario": "s-notes"}
   reload
@@ -303,7 +292,7 @@ test "a report from the agent's own work is a quiet line, and the model's time n
   expect tree missing "message-3"
   expect text "note-source-5" == "Free the runner's disk · #12"
   expect state live.entries.2.detail == "ready"
-  expect state live.entries.2.paragraphs.0 == "Ready for review"
+  expect state live.entries.2.lines.0.text == "Ready for review"
   expect state live.entries.2.url == "https://github.com/acme/web/pull/35"
   expect text "text-5-0" == "Ready for review"
   expect text "note-source-7" == "README lacks a usage line · #5"

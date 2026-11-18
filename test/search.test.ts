@@ -15,6 +15,7 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { PERSON_INPUT_KIND } from "../src/protocol.ts";
 import {
   SEARCH_HISTORY_TOOL_NAME,
   conversationSearchExtension,
@@ -22,6 +23,7 @@ import {
   searchConversations,
   searchConversationsTool,
 } from "../src/search.ts";
+import { WorkItems } from "../src/workitems.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -59,10 +61,11 @@ const searchFrom = (harness: Harness, term: string) =>
   );
 
 describe("conversation search", () => {
-  it("finds user and assistant messages of the main conversation only", async () => {
+  it("finds user and assistant messages across the main conversation and work items, skipping ownerless forks", async () => {
     const harness = await openHarness([
       fauxAssistantMessage([fauxText("Postgres with one database per tenant.")]),
       fauxAssistantMessage([fauxText("Weather looks fine.")]),
+      fauxAssistantMessage([fauxText("Added a retry around the Postgres migration step.")]),
     ]);
     try {
       const root = await harness.root(context);
@@ -71,31 +74,101 @@ describe("conversation search", () => {
       const fork = await root.fork(question.answer, { ownership: { kind: "ownerless" } }, context);
       await ask(fork, "What about the weather?");
 
+      // A work item conversation registered in WorkItems is searched, and PERSON_INPUT_KIND searches only the person's
+      // own text rather than private worker wrapper instructions.
+      const worker = await harness.createConversation(
+        { ownership: { kind: "ownerless" } },
+        context,
+      );
+      await worker.configure({ model }, context);
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(WorkItems);
+        doc.items["15"] = {
+          issue: 15,
+          title: "Retry migrations",
+          repo: "acme/web",
+          baseBranch: "main",
+          branch: "superagent/issue-15",
+          conversationId: worker.id,
+          sandboxId: "sb-15",
+          status: "running",
+          prepared: true,
+          pending: [],
+          handled: [],
+        };
+      }, context);
+      const workerSubmission = await worker.submit(
+        {
+          type: "input",
+          content: "INTERNAL_SECRET_WRAPPER\n\n[lena]\nCheck the database migration retry.",
+          entry: {
+            kind: PERSON_INPUT_KIND,
+            data: { author: "lena", text: "Check the database migration retry.", images: [] },
+          },
+        },
+        context,
+      );
+      const workerSettled = await workerSubmission.wait(context);
+      if (workerSettled.status !== "done" || workerSettled.type !== "input") {
+        throw new Error("Worker submission did not settle");
+      }
+
       // A conversation an older version let a person fork is not searched: it is not one of the session's.
       await expect(searchFrom(harness, "weather")).resolves.toEqual({
         truncated: false,
         matches: [],
       });
-      // The fork inherits both root entries, and each appears once, in the root.
-      await expect(searchFrom(harness, "database")).resolves.toEqual({
+      // Private worker wrapper text is never matched when PERSON_INPUT_KIND carries the person's words.
+      await expect(searchFrom(harness, "internal_secret_wrapper")).resolves.toEqual({
         truncated: false,
-        matches: [
-          {
-            conversationId: root.id,
-            entryId: question.answer,
-            role: "assistant",
-            snippet: "Postgres with one database per tenant.",
-            at: expect.any(Number),
-          },
-          {
-            conversationId: root.id,
-            entryId: question.entry,
-            role: "user",
-            snippet: "Which DATABASE should we use?",
-            at: expect.any(Number),
-          },
-        ],
+        matches: [],
       });
+      // Matches across both the work item and the main conversation are returned newest-first.
+      const databaseHits = await searchFrom(harness, "database");
+      expect(databaseHits.truncated).toBe(false);
+      expect(databaseHits.matches).toEqual([
+        {
+          conversationId: worker.id,
+          entryId: workerSettled.entry,
+          role: "user",
+          author: "lena",
+          snippet: "Check the database migration retry.",
+          at: expect.any(Number),
+        },
+        {
+          conversationId: root.id,
+          entryId: question.answer,
+          role: "assistant",
+          snippet: "Postgres with one database per tenant.",
+          at: expect.any(Number),
+        },
+        {
+          conversationId: root.id,
+          entryId: question.entry,
+          role: "user",
+          snippet: "Which DATABASE should we use?",
+          at: expect.any(Number),
+        },
+      ]);
+
+      const migrationHits = await searchFrom(harness, "migration");
+      expect(migrationHits.matches).toEqual([
+        {
+          conversationId: worker.id,
+          entryId: workerSettled.answer,
+          role: "assistant",
+          snippet: "Added a retry around the Postgres migration step.",
+          at: expect.any(Number),
+        },
+        {
+          conversationId: worker.id,
+          entryId: workerSettled.entry,
+          role: "user",
+          author: "lena",
+          snippet: "Check the database migration retry.",
+          at: expect.any(Number),
+        },
+      ]);
       await expect(searchFrom(harness, "  ")).rejects.toThrow("Search term must contain text");
     } finally {
       await harness.close(context);
@@ -104,9 +177,9 @@ describe("conversation search", () => {
 });
 
 describe("history search subagent", () => {
-  it("searches the main conversation's ordinary turns but excludes search turns and other conversations", async () => {
+  it("searches ordinary turns while excluding search turns and unowned conversations", async () => {
     const harness = await openHarness([
-      // An ordinary turn in a conversation that is not the main one.
+      // An ordinary turn in a conversation that is not part of the session's work items.
       fauxAssistantMessage([fauxText("Postgres replicas should stay regional.")]),
       // Seed, in the root: the decision.
       fauxAssistantMessage([fauxText("Decision: Postgres, one database per tenant.")]),
@@ -154,7 +227,7 @@ describe("history search subagent", () => {
         details: { conversationId: child.id },
       });
 
-      // The child found the main conversation's ordinary turn. It did not find the other conversation, its own
+      // The child found the main conversation's ordinary turn. It did not find the unowned conversation, its own
       // conversation, or the user and assistant messages of the turn that invoked search.
       const childEntries = (
         await harness.commit((tx) => tx.scanEntries({ conversationId: child.id }, 20), context)

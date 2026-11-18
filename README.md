@@ -529,8 +529,8 @@ chat, as a link to a conversation the app does not have. A chat without a reposi
 `GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
 stored and are not listed. The session holds the main conversation and one conversation per work item, each with
-its transcript, and an Activity tab; subagents and history search run in conversations their tasks own,
-reached from Activity. Nothing makes another conversation a person talks in. Chats an earlier version let a person
+its transcript, and an Activity & schedules sheet; subagents and history search run in conversations their tasks own,
+reached from Activity & schedules. Nothing makes another conversation a person talks in. Chats an earlier version let a person
 start or fork are deleted, with what they own, when the session starts
 ([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks included; one that a conversation
 the session holds was forked from stays and is not listed, opened, prompted or searched.
@@ -538,7 +538,7 @@ the session holds was forked from stays and is not listed, opened, prompted or s
 The first prompt in its chat titles it: a task of its own asks the session's model for at most six words about the
 work (`app.name-session`), and the title is kept in the session index and listed by `/api/sessions`; the answer to
 the prompt never waits for it. Until the session has a title of its own, the list shows the repository's name,
-which `repo` carries whatever the title says. Search finds messages of the main conversation.
+which `repo` carries whatever the title says. Search finds messages across the main conversation and every work item's conversation.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
 failed, so automatic feedback waits for a person), its `holds` (each person who asked to wait, with what lifts it)
@@ -630,13 +630,12 @@ The chat API refuses every request that carries neither a valid Cloudflare Acces
 admin token.
 
 A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access,
-press **Connect another device** on the landing page, and paste the token into the client. A token expires 90
+choose **Connect another device** in the workspace menu, and paste the token into the client. A token expires 90
 days after it is issued, and a device token cannot create another one. Rotating `PERSON_TOKEN_SECRET` revokes
 every device token at once.
 
-The app tells the Worker of its own failures, since the Worker cannot see a browser's error or a screen that
-stayed blank: an uncaught error, and a loaded conversation whose transcript is still hidden after three seconds,
-go over the session's socket as `client.report` and into the Worker's log as "Client reported a failure", with the
+The app tells the Worker of its own failures, since the Worker cannot see a browser's error: an uncaught error goes
+over the session's socket as `client.report` and into the Worker's log as "Client reported a failure", with the
 build's commit and the location. Each distinct failure is told once, ten at most per visit.
 
 ## Why a request was accepted
@@ -665,7 +664,7 @@ records no person.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
-- [`src/activity.ts`](src/activity.ts): tags each live task with the conversation it works for, so the Activity tab can tell one row per piece of work.
+- [`src/activity.ts`](src/activity.ts): tags each live task with the conversation it works for, so the Activity sheet can tell one row per piece of work.
 - [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used.
 - [`src/sandboxes.ts`](src/sandboxes.ts): the sandbox Worker's entry: the Nimbus and Linux sandbox classes the agent binds by `script_name`.
 - [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
