@@ -563,6 +563,21 @@ const view = (socket: Socket, conversationId: number): unknown => {
     }
   }
   let before: number | undefined;
+  if (socket.data.id === "s-silent" && conversationId === 1) {
+    // A scheduled check that held its silence: its run's rows are the record, the run ends by tool with no chat
+    // message, and the same words answering a person stay a message.
+    const look = { id: "read", name: "work_items", arguments: {} };
+    const quiet = { id: "quiet", name: "nothing_to_report", arguments: {} };
+    entries = [
+      user(2, 1, "Scheduled instruction due now: Check whether item c1 finished or failed"),
+      requesting(3, "", [look]),
+      resulting(4, look, "c1 is running its checks."),
+      requesting(5, "", [quiet]),
+      resulting(6, quiet, "The scheduled instruction is complete; the person is told nothing."),
+      user(7, 1, "What did the last check say?"),
+      assistant(8, 1, "Nothing to report."),
+    ];
+  }
   if (socket.data.id === "s-history" && conversationId === 1) {
     entries = range(20, 21);
     before = 19;
