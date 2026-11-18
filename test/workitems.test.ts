@@ -3247,16 +3247,20 @@ describe("GitHub work items", () => {
   it("binds a pull request the worker opened on a branch of its own, reported or found by its branch", async () => {
     for (const reports of [true, false]) {
       const w = world();
+      let follow = false;
       // As the e2e worker on #26 did: a branch of its own, a commit, and `gh pr create` for it.
-      const { harness, dispatch, githubEvent } = await open(async ({ role, text }) => {
+      const { harness, dispatch, githubEvent, close } = await open(async ({ role, text }) => {
         if (role === "user" && isReport(text)) return say("Noted.");
         if (role === "user" && text.includes("Thanks!"))
           return say("Only thanks.\nNOTHING TO DO: the message asks for nothing");
-        if (role === "user" && text.startsWith("Follow-up"))
+        if (role === "user" && text.includes("fix Sum too")) {
+          follow = true;
           return call("bash", { command: "cd repo && git checkout -b superagent/7-sum" });
+        }
         if (role === "user") return call("bash", { command: "cd repo && git commit -am 'fix'" });
         if (text === "") return call("bash", { command: "cd repo && git commit -am 'fix: sum'" });
-        if (text.includes("commit2")) {
+        if (text.includes("commit") && follow) {
+          follow = false;
           await w.github.createPullRequest({
             branch: "superagent/7-sum",
             base: "main",
@@ -3273,6 +3277,14 @@ describe("GitHub work items", () => {
         await dispatch(trigger());
         await settle(harness);
         const first = w.github.pulls.get("superagent/7")!.body;
+        if (reports) {
+          w.github.merged.add(1);
+          await close({
+            branch: "superagent/7",
+            pull: 1,
+            merged: { sha: "first-merge", by: "alice" },
+          });
+        }
         await dispatch(
           trigger({ commentId: 101, body: "@widget-bot fix Sum too, in its own pull request" }),
         );
@@ -3313,6 +3325,16 @@ describe("GitHub work items", () => {
         expect((await item(harness))!.messages?.map((message) => message.key)).toContain(
           "comment-300",
         );
+        await close({
+          branch: "superagent/7-sum",
+          pull: 2,
+          merged: { sha: "second-merge", by: "bob" },
+        });
+        expect(await item(harness)).toMatchObject({
+          status: "closed",
+          merged: true,
+          prUrl: "https://github.com/acme/widgets/pull/2",
+        });
       } finally {
         await harness.close(context);
       }

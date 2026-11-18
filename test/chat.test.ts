@@ -41,7 +41,7 @@ import {
 } from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
-import { SandboxAssignment } from "../src/subagents.ts";
+import { Anchor, SandboxAssignment } from "../src/subagents.ts";
 import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
 
 type ProtocolMessage = {
@@ -960,6 +960,52 @@ describe("chat application", () => {
     );
     expect(restored.conversationId).toBe(1);
     await messages.untilView(1, (view) => submittedTexts(view).includes("[Alice]\nContinue here"));
+    socket.close(1000, "test complete");
+  });
+
+  it("refreshes the list on a surviving socket after a requested deletion at startup", async () => {
+    const sessionId = uniqueName("lifecyle-restart-list");
+    const { removed, kept } = await seedSession(
+      sessionId,
+      createChatHarnessOptions(),
+      async (harness) => {
+        const root = await harness.root(BACKGROUND_CONTEXT);
+        const created = await root.commit(async (tx) => {
+          const taskId = await tx.createTask(Anchor, null, { ownership: { kind: "conversation" } });
+          const options = { ownership: { kind: "task", taskId } } as const;
+          const removed = await tx.createConversation(options);
+          const kept = await tx.createConversation(options);
+          return { taskId, removed: removed.id, kept: kept.id };
+        }, BACKGROUND_CONTEXT);
+        await harness.waitForTask(created.taskId, BACKGROUND_CONTEXT);
+        return created;
+      },
+    );
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "delete-refresh"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    type Snapshot = { type: string; session: { conversations: Array<{ id: number }> } };
+    const snapshot = () =>
+      messages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot");
+    expect((await snapshot()).session.conversations.map(({ id }) => id)).toEqual([
+      1,
+      removed,
+      kept,
+    ]);
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.put("pending-conversation-deletions", [removed]),
+    );
+    await evictDurableObject(stub);
+    socket.send(
+      JSON.stringify({ type: "conversation.open", requestId: "restart", conversationId: 1 }),
+    );
+    expect((await snapshot()).session.conversations.map(({ id }) => id)).toEqual([1, kept]);
     socket.close(1000, "test complete");
   });
 

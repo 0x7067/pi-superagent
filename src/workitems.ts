@@ -551,6 +551,10 @@ function owe(item: WorkItem): void {
  */
 function bindPull(item: WorkItem, url: string, branch: string): void {
   item.pulls = pullsOf(item);
+  if (item.prUrl !== url) {
+    delete item.merged;
+    delete item.mergedSha;
+  }
   item.prUrl = url;
   item.pulls = pullsOf(item);
   if (item.branch !== branch || item.newBranch !== undefined) {

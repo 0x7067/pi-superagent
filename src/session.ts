@@ -475,6 +475,7 @@ export class Session extends DurableObject<SessionEnv> {
       // After the observer, so no commit falls between; a task seen by both is set twice to the same entry.
       await this.#loadScheduled();
       await this.#restoreViews();
+      if (gone.size > 0 && this.#connections().length > 0) await this.#broadcastSessionSnapshot();
       // The cadence an earlier instance kept: the alarm it left says when this one looks.
       this.#monitorAt = await readWatch(harness, BACKGROUND_CONTEXT);
       await this.#watchSession();
