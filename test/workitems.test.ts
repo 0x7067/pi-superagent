@@ -2164,9 +2164,10 @@ describe("GitHub work items", () => {
         branch: `superagent/${key(1)}`,
         grant: { source: "github", by: "github-actions", strength: "explicit", allowedBy: "rule" },
       });
-      expect(w.github.pulls.get(`superagent/${key(1)}`)!.body).toContain(
-        `Opened by a failed workflow run: ${run(1).url}`,
-      );
+      const runBody = w.github.pulls.get(`superagent/${key(1)}`)!.body;
+      expect(runBody).toContain(`Opened by a failed workflow run: ${run(1).url}`);
+      // Nobody asked: no person is named, and no attribution is invented for one.
+      expect(runBody).not.toContain("Requested by");
 
       // Each fix whose own merge fails is the next round; the fourth failure waits for a person.
       await closeWorkItem(
@@ -2857,7 +2858,7 @@ describe("GitHub work items", () => {
       );
       // The pull request names the person and quotes the request; nothing is written on an issue.
       expect(w.github.pulls.get("superagent/chat-1")?.body).toContain(
-        "Requested by @pedro-gh in the chat:\n\n> Add a --json flag.",
+        "Requested by Pedro (@pedro-gh) in the chat:\n\n> Add a --json flag.",
       );
       expect(w.github.comments.size).toBe(0);
       // The main agent confirms a request from the chat itself: the worker is not asked to acknowledge it.
@@ -2904,6 +2905,122 @@ describe("GitHub work items", () => {
         pending: [],
       });
       expect(workerPrompts).toHaveLength(2);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("names the person who asked once on the pull request, with their display name and login", async () => {
+    const w = world();
+    const ask = (words: string) => `[Pedro]\n${words}`;
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === ask("Add a --json flag."))
+        return call("work_item_start", {
+          title: "Add a --json flag",
+          request: "Add a --json flag.",
+          requestedBy: "Pedro",
+          githubLogin: "@pedro-gh",
+        });
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'change'" });
+      return say("Added the flag.");
+    }, w);
+    try {
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: ask("Add a --json flag."), requestId: "start" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      const body = w.github.pulls.get("superagent/chat-1")!.body;
+      // The notice stays first, and the person is named once: the display name the chat knows with their login.
+      expect(body.startsWith(AUTOMATED_NOTICE)).toBe(true);
+      expect(body).toContain("Requested by Pedro (@pedro-gh) in the chat:");
+      expect(body).toContain("> Add a --json flag.");
+      expect(body.match(/pedro-gh/gi)).toHaveLength(1);
+      expect(body).not.toContain("@Pedro");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("names the person by their login alone on the pull request when that is all the chat knows", async () => {
+    const w = world();
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === "[0x7067]\nFix the docs.")
+        return call("work_item_start", {
+          title: "Fix the docs",
+          request: "Fix the docs.",
+          requestedBy: "0x7067",
+          githubLogin: "0x7067",
+        });
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'change'" });
+      return say("Fixed the docs.");
+    }, w);
+    try {
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: "[0x7067]\nFix the docs.", requestId: "start" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      const body = w.github.pulls.get("superagent/chat-1")!.body;
+      expect(body).toContain("Requested by @0x7067 in the chat:");
+      // No display name is invented for a person the host knows by login alone.
+      expect(body).not.toContain("(@");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps one attribution when the quoted request repeats a `Requested by … in the chat` paragraph", async () => {
+    const w = world();
+    const request = [
+      "Tell the session-naming prompt which repository this deployment serves.",
+      "",
+      'Requested by @pedroguimaraes in the chat, after the sidebar showed the title "GitHub work" for a session that serves another repository:',
+      "",
+      "> just telling it the served repository should be enough",
+    ].join("\n");
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === "[Pedro]\nTell the prompt the repository.")
+        return call("work_item_start", {
+          title: "Tell the prompt the repository",
+          request,
+          requestedBy: "Pedro",
+          githubLogin: "pedro-gh",
+        });
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'change'" });
+      return say("Named the served repository.");
+    }, w);
+    try {
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          {
+            type: "input",
+            content: "[Pedro]\nTell the prompt the repository.",
+            requestId: "start",
+          },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      const body = w.github.pulls.get("superagent/chat-1")!.body;
+      // The host's own line names the person; the repetition inside the quote is dropped, and the rest stays verbatim.
+      expect(body).toContain("Requested by Pedro (@pedro-gh) in the chat:");
+      expect(body).toContain(
+        "> Tell the session-naming prompt which repository this deployment serves.",
+      );
+      expect(body).toContain("> > just telling it the served repository should be enough");
+      expect(body).not.toContain("@pedroguimaraes");
+      expect(body).not.toContain("Requested by @");
     } finally {
       await harness.close(context);
     }

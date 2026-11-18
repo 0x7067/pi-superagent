@@ -1617,6 +1617,32 @@ function afterAwaiting(
   );
 }
 
+/**
+ * A person named once, the way a person reads: their display name with their GitHub login,
+ * `pedroguimaraes (@0x7067)`, and the login alone when the login is all the host has.
+ */
+const namedPerson = (name: string, login: string | undefined): string => {
+  const display = name.trim();
+  if (login === undefined || login === "") return display;
+  return display === "" || samePerson(display, login) ? `@${login}` : `${display} (@${login})`;
+};
+
+/** The attribution the host writes itself, which a request text may repeat: `Requested by … in the chat:`. */
+const HOST_ATTRIBUTION = /^Requested by .*\bin the chat\b/i;
+
+/**
+ * A request as a pull request quotes it: its own words, without the attribution its text repeats. The line above names
+ * who asked once, so a `Requested by … in the chat` paragraph inside the quote is dropped rather than said twice.
+ */
+const quotedRequest = (request: string): string => {
+  const words = request.split(/\n[ \t]*\n/);
+  const kept = words.filter((paragraph) => !HOST_ATTRIBUTION.test(paragraph.trimStart()));
+  return (kept.length === 0 ? request : kept.join("\n\n"))
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+};
+
 /** First line of a pull request: who asked for the work, and where. */
 const requestLine = (item: WorkItem, job: Job): string =>
   job.run !== undefined
@@ -1629,16 +1655,10 @@ const requestLine = (item: WorkItem, job: Job): string =>
           ? `Opened by @${job.author} as #${item.issue}; triage started it under the team's rule.`
           : job.grant?.source === "slack"
             ? `Requested by @${job.author} on Slack${item.issue === undefined ? "" : ` for #${item.issue}`}:\n\n` +
-              job.request
-                .split("\n")
-                .map((line) => `> ${line}`)
-                .join("\n")
-            : `Requested by ${job.login === undefined ? job.author : `@${job.login}`} in the chat` +
+              quotedRequest(job.request)
+            : `Requested by ${namedPerson(job.author, job.login)} in the chat` +
               `${item.issue === undefined ? "" : ` for #${item.issue}`}:\n\n` +
-              job.request
-                .split("\n")
-                .map((line) => `> ${line}`)
-                .join("\n");
+              quotedRequest(job.request);
 
 /** A stage as the main agent reads it. */
 const STAGE_WORDS: Readonly<Record<WorkStage, string>> = {
