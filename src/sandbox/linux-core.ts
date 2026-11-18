@@ -98,8 +98,15 @@ export class LinuxSandboxCore {
         return { exitCode: result.exitCode ?? 1, stdout: result.stdout, stderr: result.stderr };
       }
       // The workspace reports a command its deadline stopped the same way as one a signal ended early: cancelled,
-      // with the signal's exit code. Only a run that reached its budget is a timeout; a signal that ended one before
-      // keeps its own exit code, so a command such as `pkill -f …` that kills its own shell is not read as a timeout.
+      // with the signal's exit code. Only a run whose elapsed time reached its budget is called a timeout; a signal
+      // that ended one before keeps its own exit code, so a command such as `pkill -f …` that kills its own shell is
+      // not read as a timeout. `@cloudflare/computer` exposes no deadline evidence of its own and no command-local
+      // timing, so this elapsed time — the whole call, including the container's start, queueing and the transport of
+      // the result — is the only discriminator, and it is a heuristic, not a fact: a signal that ends a command early
+      // can still be reported as a timeout when its result arrives more than `timeoutMs` minus the command's true
+      // runtime later (a synthetic probe made a SIGTERM exit 143 read as 124 at twice the budget's observed elapsed).
+      // A command the deadline really stopped is always reported as a timeout; a cancellation below the budget is
+      // named by its exit code, which is right whenever the result was not delayed that far.
       const elapsed = this.#host.now() - startedAt;
       if (elapsed < timeoutMs) {
         const exitCode = result.exitCode ?? 1;

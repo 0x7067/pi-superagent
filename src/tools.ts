@@ -1,5 +1,5 @@
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { defineDoc, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineDoc, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import {
   DeliverScheduledInstruction,
   nextRecurrenceRunAt,
@@ -260,6 +260,66 @@ export const scheduleTool: ToolRegistration = {
 };
 
 export const DEPLOYED_VERSION_TOOL_NAME = "deployed_version";
+
+export const NOTHING_TO_REPORT_TOOL_NAME = "nothing_to_report";
+
+/**
+ * Ends the run of a scheduled instruction whose condition to speak did not hold: the check is complete, and no
+ * message reaches the conversation — not even briefly. A run ends without a chat answer only through a tool round
+ * whose every call asks to terminate, so the silence is structural: the transcript keeps the check's own rows, the
+ * history and search keep the run, and a person is never shown a sentence about nothing.
+ *
+ * The run it may end is the one that carries a scheduled instruction's input: a delivery marks itself active before
+ * its input runs, and a busy conversation queues that input behind the turn already running, so an active delivery
+ * alone would also end an unrelated person's turn. Every input of the current run must belong to an active delivery.
+ */
+export const nothingToReportTool: ToolRegistration = {
+  name: NOTHING_TO_REPORT_TOOL_NAME,
+  description:
+    "End the current scheduled instruction's run when its condition to speak does not hold: the check is complete, " +
+    "and the person is told nothing. Call it on its own, as the whole of your reply, with no words of your own before " +
+    "or after — any text you write is a message a person receives. Use it only while a scheduled instruction " +
+    "('Scheduled instruction due now: …') is being carried out, after any work it asked for — such as scheduling a " +
+    "recurring successor — is already done.",
+  parameters: obj({}),
+  replay: "safe",
+  execute: async (_args: Record<string, never>, api, context) => {
+    const active = (await api.snapshot(ScheduleDeliveries, context))?.active.filter(
+      ({ conversationId }) => conversationId === api.conversationId,
+    );
+    if (active === undefined || active.length === 0) {
+      throw new Error(
+        "nothing_to_report ends a scheduled instruction's run; no scheduled instruction is being delivered here",
+      );
+    }
+    const inputs = (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.inputs ?? [];
+    const scheduledRun =
+      inputs.length > 0 &&
+      (await api.commit(async (tx) => {
+        // The delivery submits its input under its schedule id, so the run that may end quietly is the one whose
+        // every placed input is a scheduled instruction's — never a turn a person's message started or joins.
+        for (const submissionId of inputs) {
+          const requestId = (await tx.submission(submissionId))?.requestId;
+          if (active.every(({ scheduleId }) => scheduleId !== requestId)) return false;
+        }
+        return true;
+      }, context));
+    if (scheduledRun !== true) {
+      throw new Error(
+        "nothing_to_report ends a scheduled instruction's run; the turn that called it is not one",
+      );
+    }
+    return {
+      output: [
+        {
+          type: "text" as const,
+          text: "The scheduled instruction is complete; the person is told nothing.",
+        },
+      ],
+      control: { terminate: true },
+    };
+  },
+};
 
 /**
  * Reports the commit the deployed Worker runs: the same tag `/api/sessions` answers with. A build deployed another way

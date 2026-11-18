@@ -797,6 +797,7 @@ describe("chat application", () => {
             thinkingLevel: "high",
             tools: [
               "schedule",
+              "nothing_to_report",
               "search_history",
               "fetch_url",
               "deployed_version",
