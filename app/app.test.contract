@@ -274,7 +274,8 @@ test "an unacknowledged prompt is replayed once after reconnecting"
   request POST "/test/mode" {"reset": true, "deaf": true}
   type "composer" "Please review the change"
   tap "send"
-  clock data
+  // The fixture drops this command. Wait for the pending UI without waiting for the missing acknowledgement.
+  clock until state sendable == false within 15000
   expect disabled "send"
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
