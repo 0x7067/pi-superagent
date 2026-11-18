@@ -13,13 +13,16 @@ import {
   type TemporaryFailure,
 } from "../transport-failure.ts";
 
-/** RPC exceptions lose custom properties; return a temporary failure as data, and keep other exceptions unchanged. */
-async function gitRpc(operation: () => Promise<void>): Promise<TemporaryFailure | undefined> {
+/** RPC exceptions lose custom properties. Older callers still expect any failure to throw. */
+async function gitRpc(
+  operation: () => Promise<void>,
+  reportTemporary: boolean,
+): Promise<TemporaryFailure | undefined> {
   try {
     await operation();
   } catch (error) {
     const failure = temporaryFailure(error);
-    if (failure !== undefined) return failure;
+    if (reportTemporary && failure !== undefined) return failure;
     throw error;
   }
 }
@@ -184,11 +187,16 @@ export class LinuxSandbox extends LinuxSandboxBase {
     repo: string;
     branch: string;
     dir: string;
+    reportTemporary?: true;
   }): Promise<TemporaryFailure | undefined> {
-    return gitRpc(() => this.#core.clone(options));
+    return gitRpc(() => this.#core.clone(options), options.reportTemporary === true);
   }
-  push(options: { dir: string; branch: string }): Promise<TemporaryFailure | undefined> {
-    return gitRpc(() => this.#core.push(options));
+  push(options: {
+    dir: string;
+    branch: string;
+    reportTemporary?: true;
+  }): Promise<TemporaryFailure | undefined> {
+    return gitRpc(() => this.#core.push(options), options.reportTemporary === true);
   }
   destroy(reason: string): Promise<void> {
     return this.#core.destroy(reason);
@@ -216,8 +224,8 @@ export function linuxSandboxes(
       exec: async (command, options) => stub.exec(command, options),
       destroy: async (reason) => stub.destroy(reason),
       git: {
-        clone: (options) => gitCall(() => stub.clone(options)),
-        push: (options) => gitCall(() => stub.push(options)),
+        clone: (options) => gitCall(() => stub.clone({ ...options, reportTemporary: true })),
+        push: (options) => gitCall(() => stub.push({ ...options, reportTemporary: true })),
       },
       runs: fileRuns(files, {
         shell: "bash",

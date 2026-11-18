@@ -154,7 +154,9 @@ class FakeGitHub implements GitHubPort {
   };
   /** Branches that exist on the remote, besides the base. */
   readonly branches = new Set<string>();
-  branchExists = async (branch: string) => this.branches.has(branch);
+  gitHead: (branch: string) => string | undefined = () => undefined;
+  branchHead = async (branch: string) =>
+    this.gitHead(branch) ?? (this.branches.has(branch) ? "remote00" : null);
   /** Numbers of the pull requests still in draft. */
   readonly drafts = new Set<number>();
   /** Numbers of the pull requests a person merged. */
@@ -598,6 +600,7 @@ const world = (): World => {
   const sandboxes = new MemorySandboxes();
   const github = new FakeGitHub();
   const git = new FakeGit(sandboxes, github.branches);
+  github.gitHead = (branch) => git.tips.get(branch)?.head;
   sandboxes.run = git.run;
   // The repository's file, which every decision reads: a test that changes it changes the next decision.
   github.files.set(`main:${CONFIG_PATH}`, CONFIG_TEXT);
@@ -1683,7 +1686,7 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("gives harness Git operations and the worker's commands the token only in the environment", async () => {
+  it("gives the harness's clone and push, and the worker's own commands, the token in the environment, never in a command line", async () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);
     try {
@@ -1694,7 +1697,6 @@ describe("GitHub work items", () => {
       expect(withToken.map((entry) => entry.command)).toEqual([
         "git clone https://github.com/acme/widgets.git repo",
         "cd repo && git add -A && git commit -m 'fix: typo'",
-        "git ls-remote origin refs/heads/superagent/7",
         "git push origin superagent/7",
       ]);
       const workerCall = w.sandboxes.calls.find((entry) => entry.command.includes("git commit"));
@@ -3636,7 +3638,7 @@ describe("GitHub work items", () => {
     );
   });
 
-  it.each(["exhausted", "closed"])(
+  it.each(["exhausted", "past its deadline", "closed"])(
     "does not continue a clone when recovery is %s",
     async (ending) => {
       const w = world();
@@ -3668,18 +3670,19 @@ describe("GitHub work items", () => {
         for (let wake = 0; wake < 4; wake++) {
           const at = harness.wake().at;
           if (at === undefined) break;
-          now = at;
+          now = ending === "past its deadline" ? now + 20 * 60_000 : at;
           harness.resume();
-          await drain(harness);
+          do await drain(harness);
+          while (harness.wake().active);
         }
         expect(harness.wake().at).toBeUndefined();
         expect(clones).toBe(ending === "exhausted" ? 4 : 1);
-        expect((await item(harness))?.status).toBe(ending === "exhausted" ? "failed" : "closed");
-        expect(
-          reports.map((report) => report.includes("automatic recovery exhausted after 3 retries")),
-        ).toEqual(ending === "exhausted" ? [true] : []);
+        expect((await item(harness))?.status).toBe(ending === "closed" ? "closed" : "failed");
+        expect(reports.map((report) => report.includes("automatic recovery exhausted"))).toEqual(
+          ending === "closed" ? [] : [true],
+        );
         expect(w.github.visible(7)).toEqual(
-          ending === "exhausted"
+          ending !== "closed"
             ? [
                 "⚠️ The work stopped: I could not set up the repository in my sandbox. Automatic recovery could not continue.",
               ]
@@ -3700,11 +3703,15 @@ describe("GitHub work items", () => {
     let pushReplyLost = false;
     let prWrites = 0;
     let replyWrites = 0;
-    w.sandboxes.run = async (entry) => {
-      if (entry.command.startsWith("git ls-remote") && pushReplyLost) {
+    const branchHead = w.github.branchHead;
+    w.github.branchHead = async (branch) => {
+      if (pushReplyLost) {
         pushReplyLost = false;
         throw temporary();
       }
+      return branchHead(branch);
+    };
+    w.sandboxes.run = async (entry) => {
       const result = await w.git.run(entry);
       if (entry.command.startsWith("git push")) {
         pushReplyLost = true;

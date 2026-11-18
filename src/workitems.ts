@@ -912,7 +912,7 @@ const ACK_WAIT_MS = 1_000;
 const RECOVERY_DELAYS_MS = [5_000, 30_000, 120_000];
 const RECOVERY_WINDOW_MS = 15 * 60_000;
 const REPO_DIR = "repo";
-/** Written in the clone's `.git` once the harness has prepared it: cloned, on its branch, configured. */
+/** Written in the clone's `.git` after checkout and configuration; its contents name the prepared branch. */
 const READY_MARK = "superagent-ready";
 /** The worker's way out when it cannot go on: one line the harness turns into the single message people read. */
 const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you and no other work can go on meanwhile, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
@@ -1844,12 +1844,17 @@ type RunState =
   /** An item that went back to ended releases the sandbox its resume made. */
   | { phase: "release"; sandboxId: string; sandbox?: SandboxKind; name: string };
 
-type Recovery = { started: number; retries: number };
+type Recovery = { started: number; retries: number; step: string; reason: string };
 
 type RecoverablePhase = Extract<RunState, { phase: "prepare" | "publish" | "checks" | "reply" }>;
 
 /** Sleep at the original checkpoint. A restart continues that phase, not the request or the model turn. */
-function recoverPhase(phase: RecoverablePhase, error: unknown, now: number) {
+function recoverPhase(
+  phase: RecoverablePhase,
+  error: unknown,
+  now: number,
+  diagnostic: { step: string; reason: string },
+) {
   const failure = temporaryFailure(error);
   if (failure === undefined && !isObjectReset(error)) return { kind: "permanent" } as const;
   const { started, retries } = phase.recovery ?? { started: now, retries: 0 };
@@ -1860,8 +1865,14 @@ function recoverPhase(phase: RecoverablePhase, error: unknown, now: number) {
   return {
     kind: "retry",
     until,
-    checkpoint: { ...phase, recovery: { started, retries: retries + 1 } },
+    checkpoint: { ...phase, recovery: { started, retries: retries + 1, ...diagnostic } },
   } as const;
+}
+
+function expiredRecovery(recovery: Recovery | undefined, now: number): Recovery | undefined {
+  return recovery !== undefined && now >= recovery.started + RECOVERY_WINDOW_MS
+    ? recovery
+    : undefined;
 }
 
 /** What a run task works on: `id`, or `issue` on tasks started before items had ids. */
@@ -1948,6 +1959,14 @@ export function createWorkItemExtension(
   };
   const redact = (text: string): string =>
     deps === undefined || deps.git.token === "" ? text : text.replaceAll(deps.git.token, "***");
+  const recover = (phase: RecoverablePhase, step: string, error: unknown, now: number) =>
+    recoverPhase(phase, error, now, {
+      step,
+      reason: truncate(
+        redact(error instanceof Error ? error.message : String(error)),
+        REPORT_MAX_CHARS,
+      ),
+    });
 
   /** Runs a command the harness wrote; a failure names the command and its output, without the token. */
   const must = async (
@@ -2796,7 +2815,7 @@ export function createWorkItemExtension(
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item?.status !== "running") return runtime.commit(() => done, context);
         const setupFailed = (step: string, error: unknown) => {
-          const next = recoverPhase(preparing, error, runtime.now());
+          const next = recover(preparing, step, error, runtime.now());
           return next.kind === "retry"
             ? runtime.sleepUntil(next.until, next.checkpoint, context)
             : runtime.commit(() => failed(job, step, error, next), context);
@@ -2827,12 +2846,13 @@ export function createWorkItemExtension(
             const box = need().sandboxes(item.sandboxId, item.sandbox);
             const cwd = `${box.root}/${REPO_DIR}`;
             // A branch left by earlier work (a resumed item) is continued, so a push stays a fast-forward.
-            const continued = await need().github.branchExists(branch);
+            const continued = (await need().github.branchHead(branch)) !== null;
             // The clone is ready once all of this preparation has run, and the mark it writes last says so. A rerun finds
             // it ready. Short of the mark, as a reset can leave a clone or a checkout half done, with its index lock,
             // the directory goes and the preparation starts over: no work has been done in it yet.
             const ready = `${cwd}/.git/${READY_MARK}`;
-            if ((await box.stat(ready)) === null) {
+            const preparedBranch = await box.readBytes(ready);
+            if (preparedBranch === null || new TextDecoder().decode(preparedBranch) !== branch) {
               await must(box, `rm -rf ${REPO_DIR}`);
               if (box.git === undefined) {
                 await must(box, `git clone https://github.com/${item.repo}.git ${REPO_DIR}`, {
@@ -2866,7 +2886,7 @@ export function createWorkItemExtension(
                 `git config user.email "${need().git.username}@users.noreply.github.com"`,
                 { cwd },
               );
-              await box.write(ready, "");
+              await box.write(ready, branch);
             }
             baseSha ??= (await must(box, "git rev-parse HEAD", { cwd })).trim();
           } catch (error) {
@@ -3352,16 +3372,7 @@ export function createWorkItemExtension(
             return;
           }
           // Read the ref before writing: the worker (or a previous invocation with a lost reply) may already have pushed.
-          const published = async () =>
-            (
-              await must(box, `git ls-remote origin refs/heads/${branch}`, {
-                cwd,
-                credentials: true,
-                timeoutMs: 60_000,
-              })
-            )
-              .trim()
-              .startsWith(`${head}\t`);
+          const published = async () => (await github.branchHead(branch)) === head;
           await withdraw(item);
           if (!(await published())) {
             try {
@@ -3416,12 +3427,13 @@ export function createWorkItemExtension(
                 "_Opened by pi-superagent._",
             }));
         } catch (error) {
-          const next = recoverPhase(publishing, error, runtime.now());
+          const step = "I could not push the branch or open its pull request";
+          const next = recover(publishing, step, error, runtime.now());
           if (next.kind === "retry")
             return runtime.sleepUntil(next.until, next.checkpoint, context);
           await runtime.commit(async (tx) => {
             await owing(tx);
-            return failed(job, "I could not push the branch or open its pull request", error, next);
+            return failed(job, step, error, next);
           }, context);
           return;
         }
@@ -3745,13 +3757,14 @@ export function createWorkItemExtension(
             return { status: "running", checkpoint: { phase: "take" } };
           }, context);
         } catch (error) {
-          const next = recoverPhase(waiting, error, runtime.now());
+          const step = "I could not read the pull request's checks";
+          const next = recover(waiting, step, error, runtime.now());
           if (next.kind === "retry")
             return runtime.sleepUntil(next.until, next.checkpoint, context);
           await runtime.commit(async (tx) => {
             const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
             if (current !== undefined) restore(current);
-            return failed(job, "I could not read the pull request's checks", error, next);
+            return failed(job, step, error, next);
           }, context);
         }
       },
@@ -3886,7 +3899,8 @@ export function createWorkItemExtension(
           commentId !== undefined &&
           !silent &&
           reply.asked !== true &&
-          reply.quiet !== true
+          reply.quiet !== true &&
+          expiredRecovery(reply.recovery, runtime.now()) === undefined
         ) {
           // A line comment is answered in its review thread, anything else in the thread it was written in.
           const to: AckTarget =
@@ -3904,7 +3918,7 @@ export function createWorkItemExtension(
               context,
             );
           } catch (error) {
-            const next = recoverPhase(reply, error, runtime.now());
+            const next = recover(reply, "I could not post the GitHub result", error, runtime.now());
             if (next.kind === "retry")
               return runtime.sleepUntil(next.until, next.checkpoint, context);
             // The outcome is recorded either way; the thread misses this one reply.
@@ -4164,20 +4178,36 @@ export function createWorkItemExtension(
   const guardRun =
     (handler: PhaseHandler<RunInput, RunState, RunState, null, {}>): typeof handler =>
     async (task, runtime, context) => {
+      const phase = task.state.checkpoint;
       const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
       if (item?.correctedFrom?.stopping?.includes(runtime.taskId))
         return runtime.commit(() => done, context);
       if (
-        task.state.checkpoint.phase === "checks" &&
+        phase.phase === "checks" &&
         (item?.stopped === true || (item?.status === "closed" && item.mergedSha === undefined))
       )
         return runtime.commit(() => done, context);
       if (
-        task.state.checkpoint.phase !== "release" &&
+        phase.phase !== "release" &&
         task.input.sandboxId !== undefined &&
         item?.sandboxId !== task.input.sandboxId
       )
         return runtime.commit(() => done, context);
+      if (phase.phase === "prepare" || phase.phase === "publish" || phase.phase === "checks") {
+        const recovery = expiredRecovery(phase.recovery, runtime.now());
+        if (recovery !== undefined)
+          return runtime.commit(async (tx) => {
+            const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+            if (current?.status !== "running") return done;
+            if (phase.phase === "publish") owe(current);
+            if (phase.phase === "checks" && phase.awaiting !== undefined)
+              current.awaiting = [...phase.awaiting, ...(current.awaiting ?? [])];
+            return failed(phase.job, recovery.step, recovery.reason, {
+              kind: "exhausted",
+              retries: recovery.retries,
+            });
+          }, context);
+      }
       return handler(task, runtime, context);
     };
   const WorkItemRun = defineTask({
@@ -4479,16 +4509,8 @@ export function createWorkItemExtension(
     }
     if (config === undefined || config.dryRun) return;
     // New input revokes an existing GitHub auto-merge request before a running delivery may proceed.
-    for (const item of items) {
-      if (!item.pending.some((job) => job.delivery !== true)) continue;
-      try {
-        await withdraw(item);
-      } catch (error) {
-        // Admit the request durably even when GitHub cannot yet revoke delivery. Pending input blocks any new
-        // delivery; prepare must confirm the revocation before a worker sees the request.
-        if (temporaryFailure(error) === undefined) throw error;
-      }
-    }
+    for (const item of items)
+      if (item.pending.some((job) => job.delivery !== true)) await withdraw(item);
     let running = items.filter((item) => item.status === "running").length;
     for (const item of items) {
       if (running >= config.maxConcurrent) return;

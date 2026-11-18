@@ -1,6 +1,6 @@
 import type { AdmissionMessage } from "../admission.ts";
 import { imagesIn } from "../admission.ts";
-import { httpTemporary, TemporaryTransportError } from "../transport-failure.ts";
+import { httpTemporary, TemporaryTransportError, waitForTransport } from "../transport-failure.ts";
 /** The GitHub operations the agent performs, as the bot account. */
 export interface GitHubPort {
   /** Text of a file at a ref; `null` when it does not exist. */
@@ -9,8 +9,8 @@ export interface GitHubPort {
   commentBodies(issue: number): Promise<string[]>;
   threadMessages(issue: number): Promise<AdmissionMessage[]>;
   comment(issue: number, body: string): Promise<void>;
-  /** Whether `branch` exists in the repository. */
-  branchExists(branch: string): Promise<boolean>;
+  /** The remote tip of `branch`, or `null` when the branch does not exist. */
+  branchHead(branch: string): Promise<string | null>;
   /** URL of the open pull request from `branch`; `null` when there is none. */
   findPullRequest(branch: string): Promise<string | null>;
   createPullRequest(options: {
@@ -127,9 +127,21 @@ export function githubClient(options: {
   readonly fetch?: typeof fetch;
 }): GitHubPort {
   const send = options.fetch ?? fetch;
+  const request: typeof fetch = async (input, init) => {
+    try {
+      return await send(input, init);
+    } catch (error) {
+      // A missing HTTP response does not prove a mutation was rejected. Retry from the phase's reconciliation read.
+      if (error instanceof TypeError)
+        throw new TemporaryTransportError({
+          message: "The GitHub connection failed before a response arrived",
+        });
+      throw error;
+    }
+  };
   const [owner, name] = options.repo.split("/");
   const call = async (path: string, init?: RequestInit, accept = "application/vnd.github+json") => {
-    const response = await send(`https://api.github.com/repos/${options.repo}${path}`, {
+    const response = await request(`https://api.github.com/repos/${options.repo}${path}`, {
       ...init,
       headers: {
         Accept: accept,
@@ -162,7 +174,7 @@ export function githubClient(options: {
     what: string,
   ): Promise<unknown> => {
     const response = await ok(
-      await send("https://api.github.com/graphql", {
+      await request("https://api.github.com/graphql", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${options.token}`,
@@ -175,10 +187,17 @@ export function githubClient(options: {
     );
     const result = (await response.json()) as {
       data?: unknown;
-      errors?: Array<{ message: string }>;
+      errors?: Array<{ message: string; type?: string }>;
     };
     if (result.errors !== undefined && result.errors.length > 0) {
-      throw new GitHubError(200, `${what} failed: ${result.errors[0]!.message}`);
+      const message = `${what} failed: ${result.errors[0]!.message}`;
+      if (result.errors.every((error) => error.type === "RATE_LIMITED"))
+        throw new GitHubError(200, message, {
+          cause: new TemporaryTransportError(
+            waitForTransport(response.headers, message, Date.now()),
+          ),
+        });
+      throw new GitHubError(200, message);
     }
     return result.data;
   };
@@ -244,11 +263,20 @@ export function githubClient(options: {
         `comment on #${issue}`,
       );
     },
-    branchExists: async (branch) => {
+    branchHead: async (branch) => {
       const response = await call(`/branches/${encodeURIComponent(branch)}`);
-      if (response.status === 404) return false;
-      await ok(response, `look up branch ${branch}`);
-      return true;
+      if (response.status === 404) return null;
+      const data: unknown = await (await ok(response, `look up branch ${branch}`)).json();
+      const commit =
+        typeof data === "object" && data !== null && "commit" in data ? data.commit : undefined;
+      if (
+        typeof commit !== "object" ||
+        commit === null ||
+        !("sha" in commit) ||
+        typeof commit.sha !== "string"
+      )
+        throw new Error(`look up branch ${branch}: missing commit SHA`);
+      return commit.sha;
     },
     findPullRequest: async (branch) => {
       const response = await ok(

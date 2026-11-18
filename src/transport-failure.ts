@@ -26,7 +26,16 @@ export function httpTemporary(response: Response, now: number): TemporaryFailure
   const header = response.headers.get("Retry-After");
   if (!temporaryStatus(response.status) && !(response.status === 403 && (limit || header !== null)))
     return undefined;
-  const reset = response.headers.get("X-RateLimit-Reset");
+  return waitForTransport(
+    response.headers,
+    `HTTP Error: ${response.status} ${response.statusText}`.trimEnd(),
+    now,
+  );
+}
+
+export function waitForTransport(headers: Headers, message: string, now: number): TemporaryFailure {
+  const header = headers.get("Retry-After");
+  const reset = headers.get("X-RateLimit-Reset");
   const retryAfter =
     header === null
       ? NaN
@@ -34,13 +43,15 @@ export function httpTemporary(response: Response, now: number): TemporaryFailure
         ? Number(header) * 1_000
         : Date.parse(header) - now;
   const resetAfter =
-    limit && reset !== null && /^\d+$/.test(reset) ? Number(reset) * 1_000 - now : NaN;
+    headers.get("X-RateLimit-Remaining") === "0" && reset !== null && /^\d+$/.test(reset)
+      ? Number(reset) * 1_000 - now
+      : NaN;
   const delay = Math.max(
     Number.isFinite(retryAfter) ? retryAfter : 0,
     Number.isFinite(resetAfter) ? resetAfter : 0,
   );
   return {
-    message: `HTTP Error: ${response.status} ${response.statusText}`.trimEnd(),
+    message,
     ...(delay > 0 ? { retryAfterMs: delay } : {}),
   };
 }
