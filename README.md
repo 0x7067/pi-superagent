@@ -305,6 +305,30 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
   Requests made in the chat are answered in the chat: nothing is written on an issue. The agent asks a person's
   GitHub login once, to name them on the pull request.
 
+### A second try
+
+A person who wants the work done differently at a point in an item's conversation can fork that message two ways,
+and one is the default because it is the smaller change and the common retry:
+
+- **A correction** (the default, and `work_item_fork`'s `kind=correct`) continues the same item. The fork
+  becomes the item's conversation, keeping the history up to the message; the tail after it stays in storage and is
+  no longer the item's. The worker carries on the same sandbox, `superagent/…` branch and pull request, with the
+  person's direction as the request. Nothing new opens on GitHub and no second item appears: the item keeps the
+  grant it opened with, and says "Corrected from message N". The earlier try's run is stopped, and a run that was
+  answering when the fork landed publishes nothing, so the branch never carries work the conversation has dropped.
+- **A new item** (`kind=new`) starts a work item of its own with its own conversation, sandbox, branch off the
+  base branch and draft pull request, keeping the history up to the message. A new item forked from an issue's item
+  is a chat-style item (`c…`) named "A second try at #7", so one item per issue still holds; its grant records who
+  forked and from which item and message. Both items may be alive at once, with
+  two branches from the same base that will probably conflict, and the pull request says so.
+
+Both kinds are asked for in words: a person says in the main conversation that the work should go another way, and the
+main agent forks with `work_item_fork`. The app has no control for it, because a session is the main conversation and
+one per work item: a button on a message would put a second way to start work beside the one place a person talks to
+the agent, and every tap on a message would cost a decision. The item that a correction replaced says so in the row
+of its links ("Corrected from message N"). A fork with no direction runs nothing until the person writes in its
+conversation: the message is then the item's request, as one passed on from the chat is.
+
 ## Run it locally
 
 You need Node.js 24 or newer (portless needs it), pnpm 11 and Bun 1.4.

@@ -55,10 +55,10 @@ export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 export type ImageType = (typeof IMAGE_TYPES)[number];
 
 /** An image a person attached to a message: its type, and its bytes in base64. */
-export interface PromptImage {
+export type PromptImage = {
   readonly type: ImageType;
   readonly data: string;
-}
+};
 
 /** An image as a message carries it for display: its media type, and its bytes in base64. */
 export interface ImagePart {
@@ -155,6 +155,25 @@ function userInputImages(content: unknown): ImagePart[] {
   });
 }
 
+/** The person's original message, separate from the worker-only instructions in model context. */
+export const PERSON_INPUT_KIND = "app.person-input";
+export function personInput(
+  entry: { readonly kind: string; readonly data?: unknown } | undefined,
+): { author: string; text: string; images: PromptImage[] } | undefined {
+  if (
+    entry?.kind !== PERSON_INPUT_KIND ||
+    !isRecord(entry.data) ||
+    typeof entry.data.author !== "string" ||
+    typeof entry.data.text !== "string"
+  )
+    return undefined;
+  return {
+    author: entry.data.author,
+    text: entry.data.text,
+    images: parsePromptImages(entry.data.images),
+  };
+}
+
 /** A user input waiting in a conversation's inbox for the current turn to finish. */
 export interface QueuedInput {
   readonly submissionId: number;
@@ -168,11 +187,16 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
   const items: QueuedInput[] = [];
   for (const item of inbox?.items ?? []) {
     if (item.mode === "write") continue;
+    const person = personInput(item.entry);
+    const content =
+      person === undefined
+        ? item.content
+        : promptContent(`[${person.author}]\n${person.text}`, person.images);
     items.push({
       submissionId: item.id,
       mode: item.mode,
-      text: userInputText(item.content),
-      images: userInputImages(item.content),
+      text: userInputText(content),
+      images: userInputImages(content),
     });
   }
   return items;
@@ -220,6 +244,7 @@ export interface WaitingRequest {
   readonly author: string;
   /** What was sent to the worker, as it was written. */
   readonly text: string;
+  readonly images?: readonly PromptImage[];
 }
 
 /**
@@ -239,6 +264,10 @@ export interface WorkItemSummary {
   readonly title: string;
   readonly repo: string;
   readonly status: WorkStatus;
+  /** The question the worker asked and still waits on, as the person will read it; absent when it asks nothing. */
+  readonly question?: string;
+  /** Why the item waits for a person when the worker asks nothing, in one sentence; absent when nothing waits. */
+  readonly wait?: string;
   readonly prUrl?: string;
   /**
    * The worker gave up or failed: automatic feedback waits until a person writes again. It decides no stage: an item
@@ -268,6 +297,8 @@ export interface WorkItemSummary {
   readonly error?: string;
   /** Why the request that opened the item was accepted. */
   readonly grant?: Grant;
+  /** The item's conversation was replaced by a correction from one of its messages. */
+  readonly correctedFrom?: { readonly entry: number; readonly conversationId: number };
 }
 
 /** A person's request to wait on a work item: who asked, and what lifts it. */
@@ -759,8 +790,23 @@ const parseWaiting = (value: unknown): WaitingRequest[] => {
     ) {
       throw new Error("Work item's waiting request is invalid");
     }
-    return { author: request.author, text: request.text };
+    return {
+      author: request.author,
+      text: request.text,
+      ...(request.images === undefined ? {} : { images: parsePromptImages(request.images) }),
+    };
   });
+};
+
+const parseCorrectedFrom = (
+  value: unknown,
+): { readonly entry: number; readonly conversationId: number } | undefined => {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new Error("Work item correction is invalid");
+  return {
+    entry: requireId(value.entry, "workItem.correctedFrom.entry"),
+    conversationId: requireId(value.conversationId, "workItem.correctedFrom.conversationId"),
+  };
 };
 
 const parseWorkItems = (value: unknown): WorkItemSummary[] => {
@@ -772,6 +818,8 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       typeof item.title !== "string" ||
       typeof item.repo !== "string" ||
       !isWorkStatus(item.status) ||
+      (item.question !== undefined && typeof item.question !== "string") ||
+      (item.wait !== undefined && typeof item.wait !== "string") ||
       (item.prUrl !== undefined && typeof item.prUrl !== "string") ||
       (item.summary !== undefined && typeof item.summary !== "string") ||
       (item.error !== undefined && typeof item.error !== "string") ||
@@ -787,6 +835,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
     }
     const grant = parseGrant(item.grant);
     const waiting = parseWaiting(item.waiting);
+    const correctedFrom = parseCorrectedFrom(item.correctedFrom);
     return {
       id: item.id,
       conversationId: requireId(item.conversationId, "workItem.conversationId"),
@@ -794,6 +843,8 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       title: item.title,
       repo: item.repo,
       status: item.status,
+      ...(item.question === undefined ? {} : { question: item.question }),
+      ...(item.wait === undefined ? {} : { wait: item.wait }),
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       ...(item.held === true ? { held: true as const } : {}),
       ...(Array.isArray(item.holds) && item.holds.length > 0
@@ -810,6 +861,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       ...(typeof item.questionKey === "string" ? { questionKey: item.questionKey } : {}),
       ...(typeof item.error === "string" ? { error: item.error } : {}),
       ...(grant === undefined ? {} : { grant }),
+      ...(correctedFrom === undefined ? {} : { correctedFrom }),
     };
   });
 };

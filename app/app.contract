@@ -256,6 +256,8 @@ shape Live
   itemLink: string
   itemConversation: number
   itemHold: string
+  // The item's conversation was replaced by a correction from one of its messages.
+  itemCorrected: string
   activityLoaded: bool
   work: Work[]
   scheduled: Sched[]
@@ -437,7 +439,7 @@ component App
   // The conversation's decision pinned in the composer's surface, or, put off, a quiet section of the same size: the one
   // a Needs you row asked for, else the first. Once a put-off line runs out, the next decision not put off is pinned.
   derive pinned = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not gone.includes(`|${d.key}|`)).slice(0, 1)
-  derive chipsOn = live.itemKey != "" or live.itemHold != ""
+  derive chipsOn = live.itemKey != "" or live.itemHold != "" or live.itemCorrected != ""
   derive pinKey = match pinned.at(0) { case some(d) => d.key, case none => "" }
   derive pinIdentity = match pinned.at(0) { case some(d) => d.identity, case none => "" }
   derive isPassed = pinKey != "" and passed.includes(`|${pinKey}|`)
@@ -933,6 +935,8 @@ component App
                                 text live.itemGrant color="text.tertiary" testId="item-grant"
                               if live.itemHold != ""
                                 text live.itemHold color="text.secondary" testId="item-hold"
+                              if live.itemCorrected != ""
+                                text live.itemCorrected color="text.tertiary" testId="item-corrected"
                           // A short conversation sits at the foot, above the composer; what leads the content stays at the top.
                           row flex=1 aria-hidden=true
                           if live.error != ""

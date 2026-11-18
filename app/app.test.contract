@@ -687,9 +687,9 @@ test "the home keeps the last count of cards, so the first load holds that room 
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.needs.length == 4 within 15000
+  clock until state live.needs.length == 5 within 15000
   clock +1
-  expect state lastNeeds == 4
+  expect state lastNeeds == 5
   expect tree missing "attention-loading"
   request POST "/test/mode" {"reset": true, "scenario": "s-quiet"}
   reload
@@ -736,9 +736,9 @@ test "what waits for a person leads with the worker's own words, and the item's 
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.needs.length == 4 within 15000
-  expect text "attention-heading" == "Needs you · 4"
-  expect tree missing "needs-more"
+  clock until state live.needs.length == 5 within 15000
+  expect text "attention-heading" == "Needs you · 5"
+  expect text "needs-more" == "Show 1 more"
   expect text "need-text-p-17" == "\"Add a limiter to the API.\""
   expect tree has "need-dot-p-17"
   expect text "need-sub-p-17" == "Rate limit · proposed from issue #17"
@@ -749,6 +749,9 @@ test "what waits for a person leads with the worker's own words, and the item's 
   // A worker's question leads, in its own words, and the item's name is the second line.
   expect text "need-text-i-5" == "\"Should the retry apply to the deploy step only, or to every step in the workflow?\""
   expect text "need-sub-i-5" == "Billing bug · Issue #15"
+  tap "needs-more"
+  expect text "need-text-i-9" == "\"⚠️ No check ran on pull request #43, so I did not merge it and it waits for you.\""
+  expect text "need-sub-i-9" == "Log rotation · Issue #19"
   tap "need-i-4"
   clock +1
   clock +1
@@ -774,7 +777,7 @@ test "a work item update moves what needed a person away, and a lost connection 
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.needs.length == 4 within 15000
+  clock until state live.needs.length == 5 within 15000
   request POST "/test/work" {"phase": "later"}
   clock until state live.needs.length == 1 within 15000
   expect text "need-text-i-4" == "Review pull request #41"
@@ -782,7 +785,7 @@ test "a work item update moves what needed a person away, and a lost connection 
   expect tree missing "decision"
   expect state live.rows.2.id == 2
   request POST "/test/work" {"phase": "first"}
-  clock until state live.needs.length == 4 within 15000
+  clock until state live.needs.length == 5 within 15000
   expect enabled "decision-go"
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
@@ -832,7 +835,7 @@ test "a proposal's row under Needs you pins that proposal, and brings it back af
   request POST "/test/mode" {"reset": true, "scenario": "s-work"}
   reload
   clock settle
-  clock until state live.needs.length == 4 within 15000
+  clock until state live.needs.length == 5 within 15000
   tap "need-p-s-1"
   clock +1
   clock +1
@@ -852,7 +855,7 @@ test "a proposal's row under Needs you pins that proposal, and brings it back af
   tap "decision-later"
   clock +4000
   expect text "decision-title" == "\"Add a limiter to the API.\""
-  expect state live.needs.length == 4
+  expect state live.needs.length == 5
   tap "need-p-s-1"
   clock +1
   clock +1
@@ -1004,6 +1007,20 @@ test "a worker's question leads the row under Needs you, and Not now puts it off
   expect state isPassed == false
   expect state live.decisions.0.kind == "answer"
   request POST "/test/mode" {"reset": true}
+
+test "an item the harness left to a person without a question pins the wait and its Reply"
+  at "/chat/9"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 9 within 15000
+  expect text "decision-title" == "\"⚠️ No check ran on pull request #43, so I did not merge it and it waits for you.\""
+  expect text "decision-sub" == "Log rotation · Issue #19"
+  expect tree has "decision-answer"
+  expect disabled "decision-go"
+  type "decision-answer" "Access is available now."
+  expect enabled "decision-go"
 
 test "a conversation nothing waits on pins no decision"
   at "/chat/2"
@@ -1555,6 +1572,22 @@ test "a tap on a message shows its time under it, with nothing to branch from, a
   expect tree missing "fork-3"
   tap "prose-3"
   expect tree missing "time-3"
+  request POST "/test/mode" {"reset": true}
+
+test "a message row offers its exact time and no fork, and a corrected item says which message corrected it"
+  at "/chat/4"
+  request POST "/test/mode" {"reset": true, "scenario": "s-fork"}
+  reload
+  clock settle
+  clock until state live.active == 4 within 15000
+  // The item says where its conversation came from, in the row that already holds its issue, pull request and grant.
+  expect text "item-corrected" == "Corrected from message 3"
+  expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
+  tap "bubble-2"
+  expect tree has "time-2"
+  expect tree missing "fork-2"
+  expect tree missing "fork-correct-2"
+  expect tree missing "fork-new-2"
   request POST "/test/mode" {"reset": true}
 
 test "on a phone the decision shows its title, its sub line and both buttons, Not now then Undo restores it, and a run-out Not now pins the next"

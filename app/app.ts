@@ -579,6 +579,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemLink: "",
   itemConversation: 0,
   itemHold: "",
+  itemCorrected: "",
   activityLoaded: false,
   work: [],
   scheduled: [],
@@ -615,10 +616,10 @@ const named = (item: WorkItemSummary): string =>
   item.issue === undefined ? item.title : `${item.title} · Issue #${item.issue}`;
 
 /** What a person has to answer on an item: the worker's question in its own words, or, with none, that it asked. */
-const asked = (item: WorkItemSummary): string =>
-  item.summary === undefined || item.summary.trim() === ""
-    ? `Answer "${item.title}"`
-    : quoted(item.summary);
+const asked = (item: WorkItemSummary): string => {
+  const words = item.question ?? item.wait ?? item.summary;
+  return words === undefined || words.trim() === "" ? `Answer "${item.title}"` : quoted(words);
+};
 
 /** What a person may start: the agent's own words for the work, or, with none, a sentence naming the proposal. */
 const planned = (proposal: ProposalSummary): string =>
@@ -799,19 +800,23 @@ const queuedOf = (
   item: WorkItemSummary | undefined,
   who: string,
 ): Result<"follow">["queued"] => [
-  ...(active?.queued ?? []).map(({ submissionId, text, images }) => ({
-    key: String(submissionId),
-    author: who,
-    mine: true,
-    paragraphs: splitParagraphs(text),
-    photos: photosOf(images),
-  })),
-  ...(item?.waiting ?? []).map(({ author, text }, index) => ({
+  ...(active?.queued ?? []).map(({ submissionId, text, images }) => {
+    const speaker = SPEAKER.exec(text);
+    const author = speaker?.[1] ?? who;
+    return {
+      key: String(submissionId),
+      author,
+      mine: author === who,
+      paragraphs: splitParagraphs(speaker === null ? text : text.slice(speaker[0].length)),
+      photos: photosOf(images),
+    };
+  }),
+  ...(item?.waiting ?? []).map(({ author, text, images }, index) => ({
     key: `w${index + 1}`,
     author,
     mine: author !== "" && author === who,
     paragraphs: splitParagraphs(text),
-    photos: [],
+    photos: photosOf(images ?? []),
   })),
 ];
 
@@ -1151,7 +1156,7 @@ const decisionsOf = (
       workStage(item) === "review"
         ? {
             key: `i-${item.conversationId}`,
-            identity: `i-${item.conversationId}:${item.questionKey ?? JSON.stringify(item.summary ?? item.error ?? "")}`,
+            identity: `i-${item.conversationId}:${item.questionKey ?? JSON.stringify(item.question ?? item.wait ?? item.summary ?? item.error ?? "")}`,
             kind: "review",
             title: `Review ${pullRequestOf(item)}`,
             sub: "The worker is finished and waits for your review.",
@@ -1161,7 +1166,7 @@ const decisionsOf = (
           }
         : {
             key: `i-${item.conversationId}`,
-            identity: `i-${item.conversationId}:${item.questionKey ?? JSON.stringify(item.summary ?? item.error ?? "")}`,
+            identity: `i-${item.conversationId}:${item.questionKey ?? JSON.stringify(item.question ?? item.wait ?? item.summary ?? item.error ?? "")}`,
             kind: "answer",
             title: asked(item),
             sub: named(item),
@@ -1243,6 +1248,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemConversation:
       wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
+    itemCorrected: detail?.corrected ?? "",
     activityLoaded: activity.loaded,
     work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
     scheduled: state.scheduled.map((each) => ({

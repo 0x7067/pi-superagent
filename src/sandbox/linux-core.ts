@@ -7,6 +7,13 @@ export const IDLE_STOP_MS = 10 * 60_000;
 const DEFAULT_EXEC_TIMEOUT_MS = 10 * 60_000;
 /** Exit code of a command stopped at its deadline (`timeout(1)`'s convention), as the Nimbus sandbox reports it. */
 const TIMEOUT_EXIT_CODE = 124;
+/** A process a signal ended, as the shell reports it: 128 plus the signal's number. */
+const SIGNALS: Readonly<Record<number, string>> = {
+  129: "SIGHUP",
+  130: "SIGINT",
+  137: "SIGKILL",
+  143: "SIGTERM",
+};
 
 /** The parts of a `@cloudflare/computer` workspace the sandbox uses. */
 export interface LinuxWorkspace {
@@ -80,19 +87,33 @@ export class LinuxSandboxCore {
 
   exec(command: string, options: SandboxExecOptions = {}): Promise<SandboxExecResult> {
     return this.#use(async () => {
+      const timeoutMs = options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
+      const startedAt = this.#host.now();
       const result = await this.#workspace.exec(command, {
         cwd: options.cwd ?? LINUX_ROOT,
         ...(options.env === undefined ? {} : { env: { ...options.env } }),
-        timeoutMs: options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS,
+        timeoutMs,
       });
-      // The workspace reports a command it stopped at its deadline as cancelled, with the signal's exit code.
-      const timedOut = result.status === "cancelled";
+      if (result.status !== "cancelled") {
+        return { exitCode: result.exitCode ?? 1, stdout: result.stdout, stderr: result.stderr };
+      }
+      // The workspace reports a command its deadline stopped the same way as one a signal ended early: cancelled,
+      // with the signal's exit code. Only a run that reached its budget is a timeout; a signal that ended one before
+      // keeps its own exit code, so a command such as `pkill -f …` that kills its own shell is not read as a timeout.
+      const elapsed = this.#host.now() - startedAt;
+      if (elapsed < timeoutMs) {
+        const exitCode = result.exitCode ?? 1;
+        const signal = SIGNALS[exitCode];
+        return {
+          exitCode,
+          stdout: result.stdout,
+          stderr: `${result.stderr}command was ${signal === undefined ? `ended early with exit code ${exitCode}` : `terminated by ${signal} (exit ${exitCode})`} after ${elapsed}ms, before its ${timeoutMs}ms deadline`,
+        };
+      }
       return {
-        exitCode: timedOut ? TIMEOUT_EXIT_CODE : (result.exitCode ?? 1),
+        exitCode: TIMEOUT_EXIT_CODE,
         stdout: result.stdout,
-        stderr: timedOut
-          ? `${result.stderr}command timed out after ${options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS}ms`
-          : result.stderr,
+        stderr: `${result.stderr}command timed out after ${timeoutMs}ms`,
       };
     });
   }
@@ -136,7 +157,10 @@ export class LinuxSandboxCore {
 
   async push(options: { dir: string; branch: string }): Promise<void> {
     const result = await this.#workspace.push({ dir: options.dir, ref: options.branch });
-    if (!result.ok) throw new Error(`git push failed: ${result.error ?? "rejected"}`);
+    if (!result.ok)
+      throw new Error(
+        `the harness's push of branch ${options.branch} failed: ${result.error ?? "rejected"}`,
+      );
   }
 
   /** The idle check: stops the container once nothing has used it for `IDLE_STOP_MS`. */

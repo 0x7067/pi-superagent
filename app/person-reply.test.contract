@@ -1,0 +1,36 @@
+// A person’s reply keeps its author and attachments while the worker gets private instructions.
+test "a teammate's work-item reply keeps its speaker and image when it commits, for both viewers"
+  at "/chat/2"
+  request POST "/test/mode" {"reset": true, "scenario": "s-waiting-many"}
+  reload
+  clock settle
+  clock until state live.queued.length == 3 within 15000
+  expect text "queued-author-w1" == "lena"
+  expect state live.queued.0.mine == false
+  expect tree has "queued-photo-w1-0"
+  request POST "/test/person/commit" {}
+  clock until state live.entries.length == 3 within 15000
+  expect state live.queued.length == 2
+  expect text "text-111-0" == "Please mention the changelog in the pull request."
+  expect state live.entries.2.author == "lena"
+  expect state live.entries.2.mine == false
+  expect tree has "photo-111-0"
+  request POST "/test/mode" {"reset": true}
+
+test "the sender sees her work-item reply as her own before and after it commits"
+  at "/chat/2"
+  request POST "/test/mode" {"reset": true, "identity": "lena", "scenario": "s-waiting-many"}
+  reload
+  clock settle
+  clock until state live.queued.length == 3 within 15000
+  expect tree missing "queued-author-w1"
+  expect state live.queued.0.author == "lena"
+  expect state live.queued.0.mine == true
+  expect tree has "queued-photo-w1-0"
+  request POST "/test/person/commit" {}
+  clock until state live.entries.length == 3 within 15000
+  expect state live.entries.2.author == "lena"
+  expect state live.entries.2.mine == true
+  expect text "text-111-0" == "Please mention the changelog in the pull request."
+  expect tree has "photo-111-0"
+  request POST "/test/mode" {"reset": true}

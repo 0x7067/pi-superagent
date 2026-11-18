@@ -35,6 +35,7 @@ import { sessionIndex } from "./session-index.ts";
 import {
   admitPrompt,
   closeWorkItem,
+  dispatchChatPrompt,
   promoteNow,
   WORK_ITEMS_KIND,
   WorkItems,
@@ -718,6 +719,50 @@ export class Session extends DurableObject<SessionEnv> {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
+        const connection = connectionState(socket);
+        // A person's message in a work item's conversation is a request to its worker, as one passed on from the chat
+        // is: the harness prepares the sandbox, opens the pull request and answers. Any other conversation takes it.
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        const routed = await dispatchChatPrompt(
+          this.#harness,
+          this.#agent.workItems,
+          {
+            conversationId: conversation.id,
+            content: command.content,
+            ...(command.images === undefined ? {} : { images: command.images }),
+            requestId: command.requestId,
+            author: connection?.username ?? "Guest",
+            ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
+          },
+          BACKGROUND_CONTEXT,
+        );
+        if (routed === "closed" || routed === "historical") {
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: false,
+            error: {
+              code: routed,
+              message:
+                routed === "historical"
+                  ? "This conversation is historical. Reply in the work item’s current conversation."
+                  : "This work item is closed.",
+            },
+          });
+          return;
+        }
+        if (routed === "enqueued") {
+          await this.#arm({ ...this.#harness.wake(), active: true });
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: true,
+            conversationId: conversation.id,
+          });
+          return;
+        }
         await this.#listPrompt(command.content);
         // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
         // still woken. An early alarm is harmless; a missing one strands the turn.

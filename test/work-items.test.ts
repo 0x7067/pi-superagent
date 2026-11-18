@@ -112,7 +112,16 @@ describe("workItemDetail", () => {
       prUrl: "https://github.com/acme/web/pull/40",
       grant: "Asked by kim on GitHub, allowed by write access",
       hold: "",
+      corrected: "",
     });
+  });
+
+  it("says where a corrected item was corrected from", () => {
+    const detail = workItemDetail(
+      item({ id: "7", issue: 7, correctedFrom: { entry: 12, conversationId: 2 } }),
+    );
+    expect(detail.corrected).toBe("Corrected from message 12");
+    expect(detail.hold).toBe("");
   });
 
   it("says who asked to wait and what lifts it, for each person's hold", () => {
@@ -138,6 +147,7 @@ describe("workItemDetail", () => {
       prUrl: "",
       grant: "",
       hold: "",
+      corrected: "",
     });
   });
 

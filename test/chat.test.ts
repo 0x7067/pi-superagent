@@ -41,6 +41,7 @@ import {
 } from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
+import { SandboxAssignment } from "../src/subagents.ts";
 import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
 
 type ProtocolMessage = {
@@ -1378,6 +1379,110 @@ describe("chat application", () => {
       submittedTexts(view).includes("[Alice]\nThrough the chat"),
     );
     directSocket.close(1000, "test complete");
+  });
+
+  it.each(["Fix this error", ""])(
+    "routes images into a durable work-item reply through the session socket: %s",
+    async (content) => {
+      const sessionId = uniqueName("worker-image-route");
+      await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+        await harness.root(BACKGROUND_CONTEXT);
+        await harness.commit(async (tx) => {
+          (await tx.doc(WorkItems)).items[7] = {
+            issue: 7,
+            title: "Image reply",
+            repo: "acme/widgets",
+            baseBranch: "main",
+            branch: "superagent/7",
+            conversationId: ROOT_CONVERSATION_ID,
+            sandboxId: "image-box",
+            status: "needs-human",
+            prepared: true,
+            handled: [],
+            pending: [],
+          };
+        }, BACKGROUND_CONTEXT);
+      });
+      const response = await fetchSession(
+        sessionId,
+        sessionSocketUrl(sessionId, "Lena", "image-worker-client"),
+        { headers: { Upgrade: "websocket" } },
+      );
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const images = [{ type: "image/png", data: "AQID" }];
+      socket.send(
+        JSON.stringify({
+          type: "prompt.submit",
+          requestId: "worker-image",
+          conversationId: 1,
+          content,
+          images,
+        }),
+      );
+      const result = await messages.nextMatching<{
+        type: string;
+        requestId?: string;
+        ok?: boolean;
+      }>((message) => message.type === "command.result" && message.requestId === "worker-image");
+      expect(result.ok).toBe(true);
+      socket.close(1000, "test complete");
+      const pending = await seedSession(
+        sessionId,
+        createChatHarnessOptions(),
+        async (harness) =>
+          (await harness.snapshot(WorkItems, BACKGROUND_CONTEXT))!.items[7]!.pending,
+      );
+      expect(pending).toMatchObject([{ request: content, author: "Lena", images, chat: true }]);
+    },
+  );
+
+  it("refuses a prompt to a historical conversation and still permits its history read", async () => {
+    const sessionId = uniqueName("historical-prompt");
+    await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      await harness.root(BACKGROUND_CONTEXT);
+      await harness.commit(async (tx) => {
+        (await tx.doc(SandboxAssignment, ROOT_CONVERSATION_ID)).historical = true;
+      }, BACKGROUND_CONTEXT);
+    });
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Lena", "historical-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: "historical-write",
+        conversationId: 1,
+        content: "Do more work",
+      }),
+    );
+    const refused = await messages.nextMatching<{
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      error?: { code: string };
+    }>((message) => message.type === "command.result" && message.requestId === "historical-write");
+    expect(refused).toMatchObject({ ok: false, error: { code: "historical" } });
+    socket.send(
+      JSON.stringify({
+        type: "conversation.entries",
+        requestId: "historical-read",
+        conversationId: 1,
+        order: "ascending",
+        limit: 10,
+      }),
+    );
+    const read = await messages.nextMatching<{ type: string; requestId?: string; ok?: boolean }>(
+      (message) => message.type === "command.result" && message.requestId === "historical-read",
+    );
+    expect(read.ok).toBe(true);
+    socket.close(1000, "test complete");
   });
 
   it("lists a session's work items with its conversations", async () => {
