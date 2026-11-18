@@ -800,19 +800,23 @@ const queuedOf = (
   item: WorkItemSummary | undefined,
   who: string,
 ): Result<"follow">["queued"] => [
-  ...(active?.queued ?? []).map(({ submissionId, text, images }) => ({
-    key: String(submissionId),
-    author: who,
-    mine: true,
-    paragraphs: splitParagraphs(text),
-    photos: photosOf(images),
-  })),
-  ...(item?.waiting ?? []).map(({ author, text }, index) => ({
+  ...(active?.queued ?? []).map(({ submissionId, text, images }) => {
+    const speaker = SPEAKER.exec(text);
+    const author = speaker?.[1] ?? who;
+    return {
+      key: String(submissionId),
+      author,
+      mine: author === who,
+      paragraphs: splitParagraphs(speaker === null ? text : text.slice(speaker[0].length)),
+      photos: photosOf(images),
+    };
+  }),
+  ...(item?.waiting ?? []).map(({ author, text, images }, index) => ({
     key: `w${index + 1}`,
     author,
     mine: author !== "" && author === who,
     paragraphs: splitParagraphs(text),
-    photos: [],
+    photos: photosOf(images ?? []),
   })),
 ];
 

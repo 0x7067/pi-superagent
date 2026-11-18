@@ -162,6 +162,8 @@ export const SandboxAssignment = defineDoc<{
   kind?: SandboxKind;
   /** The conversation's commands get `gh`, signed in as the agent, to attach evidence to its pull request. */
   github?: boolean;
+  /** A corrected conversation keeps readable history and admits no further work. */
+  historical?: true;
 }>({
   kind: "app.sandbox",
   version: 1,

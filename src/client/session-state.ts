@@ -18,6 +18,7 @@ import {
   type ActivityGraph,
   parseScheduledInstruction,
   queuedInputs,
+  personInput,
   type ConversationSummary,
   type ScheduledSummary,
   type ProposalSummary,
@@ -341,6 +342,14 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
     ...(images.length === 0 ? {} : { images }),
     ...(first === undefined ? {} : { timestamp: first.timestamp }),
   };
+  const person = personInput(entry);
+  if (person !== undefined)
+    return {
+      ...base,
+      role: "user",
+      text: `[${person.author}]\n${person.text}`,
+      images: person.images,
+    };
   if (isCompactionEntry(entry)) {
     const text = first === undefined ? "" : messageText(first);
     return { ...base, role: "compaction", text: compactionSummary(text) };

@@ -8,11 +8,57 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness, InboxDoc, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import { queuedInputs } from "../src/protocol.ts";
+import { queuedInputs, PERSON_INPUT_KIND, promptContent } from "../src/protocol.ts";
 
 const context = BACKGROUND_CONTEXT;
 
 describe("queued prompts", () => {
+  it("keeps the person's attributed message and image while worker instructions wait in the inbox", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const faux = fauxProvider();
+    faux.setResponses([
+      async () => {
+        entered.resolve();
+        await release.promise;
+        return fauxAssistantMessage([fauxText("First answer")]);
+      },
+      fauxAssistantMessage([fauxText("Second answer")]),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models, registry: createRegistry() },
+      context,
+    );
+    try {
+      const root = await harness.root(context);
+      await root.configure({ model: { provider: "faux", modelId: "faux-1" } }, context);
+      const first = await root.submit({ type: "input", content: "First" }, context);
+      await entered.promise;
+      const images = [{ type: "image/png" as const, data: "AQID" }];
+      const second = await root.submit(
+        {
+          type: "input",
+          content: promptContent("PRIVATE WORKER INSTRUCTIONS", images),
+          whenBusy: "followUp",
+          entry: { kind: PERSON_INPUT_KIND, data: { author: "lena", text: "Please look", images } },
+        },
+        context,
+      );
+      expect(queuedInputs(await harness.snapshot(InboxDoc, root.id, context))).toEqual([
+        { submissionId: second.id, mode: "followUp", text: "[lena]\nPlease look", images },
+      ]);
+      release.resolve();
+      await first.wait(context);
+      await second.wait(context);
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
   it("queues input submitted during a running turn and answers it afterwards", async () => {
     const firstStarted = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();

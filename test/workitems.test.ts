@@ -426,6 +426,7 @@ const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
 type Route = (last: {
   role: string;
   text: string;
+  message?: Message;
 }) => ReturnType<typeof say> | Promise<ReturnType<typeof say>>;
 
 /** A report of a finished request, as the main conversation receives it. */
@@ -440,7 +441,7 @@ async function open(
   const faux = fauxProvider();
   const step: FauxResponseStep = (request) => {
     const last = request.messages.findLast((message) => (message.role as string) !== "system")!;
-    return route({ role: last.role, text: textOf(last) });
+    return route({ role: last.role, text: textOf(last), message: last });
   };
   faux.setResponses(Array.from({ length: 60 }, () => step));
   const models = createModels();
@@ -690,6 +691,50 @@ describe("a worker that pushes for itself and gives up on its own", () => {
     body: "Rename the helper.",
     bot: true,
   });
+
+  it.each(["Fix this error", ""])(
+    "keeps a direct reply's images and original person entry through worker execution: %s",
+    async (text) => {
+      const w = world();
+      const images = [{ type: "image/png" as const, data: "AQID" }];
+      const seen: Message[] = [];
+      const { harness, dispatch, workItems } = await open((last) => {
+        if (last.message !== undefined) seen.push(last.message);
+        return fixer(last);
+      }, w);
+      try {
+        await dispatch(trigger());
+        await settle(harness);
+        const current = (await item(harness))!;
+        await dispatchChatPrompt(
+          harness,
+          workItems,
+          {
+            conversationId: current.conversationId,
+            content: text,
+            images,
+            author: "lena",
+            requestId: "person-image",
+          },
+          context,
+        );
+        await settle(harness);
+        const worker = (await harness.conversation(current.conversationId, context))!;
+        const page = await worker.entries({ order: "ascending" }, 100, undefined, context);
+        const entry = page.items.find((entry) => entry.kind === "app.person-input");
+        expect(entry?.data).toEqual({ author: "lena", text, images });
+        expect(
+          seen.some(
+            (message) =>
+              Array.isArray(message.content) &&
+              message.content.some((part) => part.type === "image" && part.data === "AQID"),
+          ),
+        ).toBe(true);
+      } finally {
+        await harness.close(context);
+      }
+    },
+  );
 
   it("gives repeated unstructured blockers a distinct answer identity for each request", async () => {
     const w = world();
@@ -8070,6 +8115,42 @@ describe("forking a work item's message", () => {
       expect((await item(harness))!.prepared).toBe(true);
     } finally {
       release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("rejects replies to every replaced conversation while preserving readable history", async () => {
+    const w = world();
+    const { harness, dispatch, fork, chatPrompt } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const original = (await item(harness))!;
+      const first = await fork(
+        original.conversationId,
+        await latest(harness, original.conversationId),
+        undefined,
+        "kim",
+        "correct",
+      );
+      const second = await fork(
+        first.conversationId,
+        await latest(harness, first.conversationId),
+        undefined,
+        "kim",
+        "correct",
+      );
+      expect(await chatPrompt(original.conversationId, "Old tab reply", "old-one")).toBe(
+        "historical",
+      );
+      expect(await chatPrompt(first.conversationId, "Another old tab", "old-two")).toBe(
+        "historical",
+      );
+      expect(await latest(harness, original.conversationId)).toBeDefined();
+      expect(await latest(harness, first.conversationId)).toBeDefined();
+      expect((await item(harness))!.conversationId).toBe(second.conversationId);
+      expect((await item(harness))!.pending).toEqual([]);
+    } finally {
       await harness.close(context);
     }
   });

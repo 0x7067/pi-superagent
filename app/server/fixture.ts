@@ -112,6 +112,18 @@ const stamp = (id: number): number => 1_700_000_000_000 + id * 60_000;
 /** A chart a person attached: what a real entry holds, a type and its bytes in base64 (120 by 80 pixels). */
 const CHART =
   "iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAAAwUlEQVR42u3csQ2AIBRFUbYgcQKHdUoaWzaQDaQgfEg4N68lxBMrC1MprwUsfQoJNGjQAg0aNALQoAUaNGiBBi3QoEHreOicr+5AgwYNGjRo0KBBgwa9B/SMe0GDBg0aNGjQpz0waNCgQYMGDRo0aNCgQYMGDRr0yMWrzoIGDRo0aNCgQcecrc/dHWjQoEGDBg0aNGjQoEGDBg0aNGjQoEGDXg/tH+b/m/JGazzQoEELNGjQCECDFmjQoBUD7fNQzBr6k2DFSriMAgAAAABJRU5ErkJggg==";
+let personReplyCommitted = false;
+const personReplyEntry = () => ({
+  id: 111,
+  conversationId: 2,
+  kind: "app.person-input",
+  data: {
+    author: "lena",
+    text: "Please mention the changelog in the pull request.",
+    images: [{ type: "image/png", data: CHART }],
+  },
+  model: [{ role: "user", content: "INTERNAL WORKER INSTRUCTIONS", timestamp: stamp(111) }],
+});
 /** One image part of a message, as pi-ai's user content holds it. */
 const image = (data: string = CHART, mimeType = "image/png") => ({
   type: "image",
@@ -531,6 +543,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
     entries = [
       user(2, 2, "Free space on the runner before the export."),
       assistant(3, 2, "Deleting the old layers first."),
+      ...(personReplyCommitted ? [personReplyEntry()] : []),
     ];
     docs["pi.live"] = { run: { taskId: 5, inputs: [2], turns: 1 } };
   }
@@ -739,7 +752,15 @@ const manyWaitingItems = (): unknown[] => [
     repo: "acme/web",
     status: "running",
     waiting: [
-      { author: "lena", text: "Please mention the changelog in the pull request." },
+      ...(personReplyCommitted
+        ? []
+        : [
+            {
+              author: "lena",
+              text: "Please mention the changelog in the pull request.",
+              images: [{ type: "image/png", data: CHART }],
+            },
+          ]),
       { author: "kim", text: "Hold the workflow change until the deploy lands." },
       {
         author: "",
@@ -1106,6 +1127,19 @@ const server = Bun.serve<Data>({
   fetch(request, srv) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    if (url.pathname === "/test/person/commit" && request.method === "POST") {
+      personReplyCommitted = true;
+      for (const socket of sockets)
+        if (socket.data.id === "s-waiting-many") {
+          append(socket, 2, personReplyEntry());
+          send(socket, {
+            type: "session.work-items",
+            workItems: manyWaitingItems(),
+            proposals: [],
+          });
+        }
+      return json({ ok: true });
+    }
     if (url.pathname === "/test/question/next" && request.method === "POST") {
       blockedQuestion++;
       for (const socket of sockets)
@@ -1137,6 +1171,7 @@ const server = Bun.serve<Data>({
               usernames.clear();
               received.clear();
               blockedQuestion = 1;
+              personReplyCommitted = false;
               lastPrompt = undefined;
               lastPromptImages = 0;
               lastOpened = undefined;
@@ -1150,6 +1185,10 @@ const server = Bun.serve<Data>({
             if (body.deaf !== undefined) mode.deaf = body.deaf;
             if (body.tokens !== undefined) mode.tokens = body.tokens;
             if (body.scenario !== undefined) mode.scenario = body.scenario;
+            if (body.scenario === "s-person-committed") {
+              mode.scenario = "s-waiting-many";
+              personReplyCommitted = true;
+            }
             if (body.served !== undefined) mode.served = body.served;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;

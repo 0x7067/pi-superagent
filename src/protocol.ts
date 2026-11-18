@@ -55,10 +55,10 @@ export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 export type ImageType = (typeof IMAGE_TYPES)[number];
 
 /** An image a person attached to a message: its type, and its bytes in base64. */
-export interface PromptImage {
+export type PromptImage = {
   readonly type: ImageType;
   readonly data: string;
-}
+};
 
 /** An image as a message carries it for display: its media type, and its bytes in base64. */
 export interface ImagePart {
@@ -155,6 +155,25 @@ function userInputImages(content: unknown): ImagePart[] {
   });
 }
 
+/** The person's original message, separate from the worker-only instructions in model context. */
+export const PERSON_INPUT_KIND = "app.person-input";
+export function personInput(
+  entry: { readonly kind: string; readonly data?: unknown } | undefined,
+): { author: string; text: string; images: PromptImage[] } | undefined {
+  if (
+    entry?.kind !== PERSON_INPUT_KIND ||
+    !isRecord(entry.data) ||
+    typeof entry.data.author !== "string" ||
+    typeof entry.data.text !== "string"
+  )
+    return undefined;
+  return {
+    author: entry.data.author,
+    text: entry.data.text,
+    images: parsePromptImages(entry.data.images),
+  };
+}
+
 /** A user input waiting in a conversation's inbox for the current turn to finish. */
 export interface QueuedInput {
   readonly submissionId: number;
@@ -168,11 +187,16 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
   const items: QueuedInput[] = [];
   for (const item of inbox?.items ?? []) {
     if (item.mode === "write") continue;
+    const person = personInput(item.entry);
+    const content =
+      person === undefined
+        ? item.content
+        : promptContent(`[${person.author}]\n${person.text}`, person.images);
     items.push({
       submissionId: item.id,
       mode: item.mode,
-      text: userInputText(item.content),
-      images: userInputImages(item.content),
+      text: userInputText(content),
+      images: userInputImages(content),
     });
   }
   return items;
@@ -220,6 +244,7 @@ export interface WaitingRequest {
   readonly author: string;
   /** What was sent to the worker, as it was written. */
   readonly text: string;
+  readonly images?: readonly PromptImage[];
 }
 
 /**
@@ -765,7 +790,11 @@ const parseWaiting = (value: unknown): WaitingRequest[] => {
     ) {
       throw new Error("Work item's waiting request is invalid");
     }
-    return { author: request.author, text: request.text };
+    return {
+      author: request.author,
+      text: request.text,
+      ...(request.images === undefined ? {} : { images: parsePromptImages(request.images) }),
+    };
   });
 };
 

@@ -67,6 +67,23 @@ const show = (
   sessionReducer(state, { type: "view", conversationId: 1, view: client.merge(view) });
 
 describe("session state", () => {
+  it("renders original attributed person input and images instead of generated worker instructions", () => {
+    const images = [{ type: "image/png", data: "AQID" }];
+    const entry = {
+      id: 2,
+      conversationId: 1,
+      kind: "app.person-input",
+      data: { author: "lena", text: "Fix this error", images },
+      model: [{ role: "user", content: "PRIVATE WORKER INSTRUCTIONS", timestamp: 1 }],
+    };
+    const state = show(initialSessionState, viewOf([entry]));
+    expect(state.snapshots[1]!.entries[0]).toMatchObject({
+      role: "user",
+      text: "[lena]\nFix this error",
+      images,
+    });
+  });
+
   it("renders a late join and the streamed answer from view operations", () => {
     const frame = event({
       type: "conversation.view",

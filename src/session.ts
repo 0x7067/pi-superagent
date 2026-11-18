@@ -729,19 +729,26 @@ export class Session extends DurableObject<SessionEnv> {
           {
             conversationId: conversation.id,
             content: command.content,
+            ...(command.images === undefined ? {} : { images: command.images }),
             requestId: command.requestId,
             author: connection?.username ?? "Guest",
             ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
           },
           BACKGROUND_CONTEXT,
         );
-        if (routed === "closed") {
+        if (routed === "closed" || routed === "historical") {
           this.#send(socket, {
             type: "command.result",
             command: command.type,
             requestId: command.requestId,
             ok: false,
-            error: { code: "closed", message: "This work item is closed." },
+            error: {
+              code: routed,
+              message:
+                routed === "historical"
+                  ? "This conversation is historical. Reply in the work item’s current conversation."
+                  : "This work item is closed.",
+            },
           });
           return;
         }

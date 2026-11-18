@@ -43,6 +43,9 @@ import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/cl
 import { mergePolicy } from "./github/merge-policy.ts";
 import {
   queuedWords,
+  promptContent,
+  PERSON_INPUT_KIND,
+  type PromptImage,
   TASK_KIND,
   workStage,
   type ProposalSummary,
@@ -89,6 +92,9 @@ export type Job = {
   /** Set on a request from the chat, which has no comment to be known by. */
   id?: string;
   request: string;
+  /** A direct person message in the worker conversation, kept distinct from its generated instructions. */
+  chat?: true;
+  images?: PromptImage[];
   /** Private source context for the worker's independent admission check; never quoted into a pull request. */
   admissionContext?: string;
   /** A GitHub login for a comment, the person's display name for the chat. */
@@ -806,6 +812,7 @@ const waitingOf = (item: WorkItem): WaitingRequest[] =>
     // Feedback nobody typed, such as a pull request's failed checks, names no person.
     author: job.auto === true ? "" : job.author,
     text: job.request,
+    ...(job.images === undefined ? {} : { images: job.images }),
   }));
 
 /** The work items as the chat lists them, by issue number. */
@@ -2863,20 +2870,31 @@ export function createWorkItemExtension(deps: WorkItemDeps | undefined): WorkIte
         const submission = await worker.submit(
           {
             type: "input",
-            content: [
-              ...(resumed === undefined ? [] : [resumedLine(item, resumed)]),
-              ...(job.context === undefined || job.context.length === 0
-                ? []
-                : [contextBlock(job.context)]),
-              ...(item.crediting === undefined ? [] : [creditPrompt(item, item.crediting)]),
-              job.delivery === true
-                ? `Delivery turn: the verified ready result for ${item.prUrl} has reached the person. Change no code, acknowledge nothing and post no other message. Read the current head, checks, required reviews and repository instructions, then apply this delivery policy. End with a short internal account saying whether auto-merge was enabled or a person merges.\n${mergePolicy(true)}`
-                : first
-                  ? workerPrompt(item, job)
-                  : job.auto === true
-                    ? autoPrompt(item, job)
-                    : followUpPrompt(item, job),
-            ].join("\n\n"),
+            content: promptContent(
+              [
+                ...(resumed === undefined ? [] : [resumedLine(item, resumed)]),
+                ...(job.context === undefined || job.context.length === 0
+                  ? []
+                  : [contextBlock(job.context)]),
+                ...(item.crediting === undefined ? [] : [creditPrompt(item, item.crediting)]),
+                job.delivery === true
+                  ? `Delivery turn: the verified ready result for ${item.prUrl} has reached the person. Change no code, acknowledge nothing and post no other message. Read the current head, checks, required reviews and repository instructions, then apply this delivery policy. End with a short internal account saying whether auto-merge was enabled or a person merges.\n${mergePolicy(true)}`
+                  : first
+                    ? workerPrompt(item, job)
+                    : job.auto === true
+                      ? autoPrompt(item, job)
+                      : followUpPrompt(item, job),
+              ].join("\n\n"),
+              job.images,
+            ),
+            ...(job.chat === true
+              ? {
+                  entry: {
+                    kind: PERSON_INPUT_KIND,
+                    data: { author: job.author, text: job.request, images: job.images ?? [] },
+                  },
+                }
+              : {}),
             whenBusy: "followUp",
             // One submission per comment, however often this phase reruns.
             requestId: `${HOST_REQUEST_PREFIX.workItem}${jobKey(job)}`,
@@ -4772,7 +4790,9 @@ export async function forkWorkItemInTx(
     delete parent.prReady;
     parent.status = "queued";
     // The fork carries on the item's sandbox, branch and pull request: nothing new is opened on GitHub.
+    (await tx.doc(SandboxAssignment, replaced)).historical = true;
     const assignment = await tx.doc(SandboxAssignment, fork.id);
+    delete assignment.historical;
     assignment.id = parent.sandboxId;
     assignment.kind = parent.sandbox ?? "nimbus";
     assignment.github = true;
@@ -4941,12 +4961,13 @@ export async function dispatchChatPrompt(
   input: {
     readonly conversationId: ConversationId;
     readonly content: string;
+    readonly images?: readonly PromptImage[];
     readonly requestId: string;
     readonly author: string;
     readonly identity?: string;
   },
   context: Context,
-): Promise<"not a work item" | "enqueued" | "closed"> {
+): Promise<"not a work item" | "enqueued" | "closed" | "historical"> {
   harness.resume();
   const config = await workItems.currentConfig();
   return harness.commit(async (tx) => {
@@ -4954,7 +4975,10 @@ export async function dispatchChatPrompt(
     const item = Object.values(state.items).find(
       (candidate) => candidate.conversationId === input.conversationId,
     );
-    if (item === undefined) return "not a work item";
+    if (item === undefined)
+      return (await tx.doc(SandboxAssignment, input.conversationId)).historical === true
+        ? "historical"
+        : "not a work item";
     if (item.status === "closed") return "closed";
     const id = `chat-${input.requestId}`;
     if (item.handledIds?.includes(id) || item.pending.some((pending) => pending.id === id))
@@ -4963,6 +4987,8 @@ export async function dispatchChatPrompt(
     await enqueue(tx, state, workItems.promote, config, item, {
       id,
       request: input.content,
+      chat: true,
+      ...(input.images === undefined ? {} : { images: [...input.images] }),
       author: input.author,
       ...(input.identity === undefined
         ? {}
