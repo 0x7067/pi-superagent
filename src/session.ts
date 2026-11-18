@@ -21,6 +21,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
+import { Subagents } from "./subagents.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
 import { handleSlack } from "./slack/handle.ts";
@@ -95,6 +96,7 @@ const reportError = (
 /** While work can run, the alarm stays this far ahead, so an evicted instance is woken to resume it. */
 const HEARTBEAT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
+const CONVERSATION_DELETIONS = "pending-conversation-deletions";
 
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
@@ -209,6 +211,7 @@ export class Session extends DurableObject<SessionEnv> {
   #monitorAt: number | undefined;
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   #alarmWrites: Promise<void> = Promise.resolve();
+  #pendingDeletion = false;
 
   constructor(ctx: DurableObjectState, env: SessionEnv) {
     super(ctx, env);
@@ -222,6 +225,9 @@ export class Session extends DurableObject<SessionEnv> {
     if (current === null || current > fallback) await this.ctx.storage.setAlarm(fallback);
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
+    const requested = (await this.ctx.storage.get<number[]>(CONVERSATION_DELETIONS)) ?? [];
+    const explicit = deleteConversations(this.ctx.storage, requested, { onlyRequested: true });
+    const gone = new Set(requested.filter((id) => !explicit.kept.some((keep) => keep.id === id)));
     // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
     // the Harness opens.
     const removed = deleteConversations(
@@ -260,6 +266,64 @@ export class Session extends DurableObject<SessionEnv> {
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
       sandboxes,
+      conversations: {
+        closeWorkItem: async (conversationId, context) => {
+          const item = Object.values(
+            (await this.#harness.snapshot(WorkItems, context))?.items ?? {},
+          ).find((candidate) => candidate.conversationId === conversationId);
+          if (item === undefined) return false;
+          const pull =
+            item.prUrl === undefined ? undefined : Number(/\/pull\/(\d+)$/.exec(item.prUrl)?.[1]);
+          const remote =
+            pull !== undefined && Number.isSafeInteger(pull) && item.stopped !== true
+              ? await github?.pullRequest(pull)
+              : undefined;
+          if (
+            pull !== undefined &&
+            remote !== undefined &&
+            remote !== null &&
+            remote.state !== "merged" &&
+            item.merge === "auto"
+          )
+            await github?.disableAutoMerge(pull);
+          return (
+            (await closeWorkItem(
+              this.#harness,
+              sandboxes,
+              {
+                conversationId,
+                ...(remote?.state === "merged" ? { merged: true as const } : {}),
+                delivery: `chat-close:${conversationId}`,
+              },
+              context,
+              this.#agent.workItems,
+              true,
+            )) !== undefined
+          );
+        },
+        reconcileMerged: async (pull, branch, sha, context) => {
+          await closeWorkItem(
+            this.#harness,
+            sandboxes,
+            {
+              branch,
+              pull,
+              merged: sha === undefined ? {} : { sha },
+              delivery: `observed-merge:${pull}:${sha ?? "merged"}`,
+            },
+            context,
+            this.#agent.workItems,
+          );
+        },
+        queueDeletion: async (id) => {
+          await this.ctx.storage.transaction(async (tx) => {
+            const waiting = (await tx.get<number[]>(CONVERSATION_DELETIONS)) ?? [];
+            if (!waiting.includes(id)) await tx.put(CONVERSATION_DELETIONS, [...waiting, id]);
+          });
+          this.#pendingDeletion = true;
+          await this.#arm(this.#harness.wake());
+        },
+      },
       codemodeSandbox: new RemoteCodemodeSandbox({
         // One stateless isolate per script, so a worker doing JS computation does not stall another worker.
         remote: () => codeNamespace.get(codeNamespace.newUniqueId()),
@@ -297,6 +361,32 @@ export class Session extends DurableObject<SessionEnv> {
       },
       BACKGROUND_CONTEXT,
     );
+    if (requested.length > 0) {
+      await harness.commit(async (tx) => {
+        for (const item of Object.values((await tx.doc(WorkItems)).items)) {
+          if (gone.has(item.conversationId)) item.transcriptDeleted = true;
+        }
+        const { agents } = await tx.doc(Subagents, ROOT_CONVERSATION_ID);
+        for (const [id, subagent] of Object.entries(agents))
+          if (gone.has(subagent.conversationId)) delete agents[id];
+      }, BACKGROUND_CONTEXT);
+      const main = await harness.root(BACKGROUND_CONTEXT);
+      for (const id of requested) {
+        const kept = explicit.kept.find((item) => item.id === id);
+        await main.submit(
+          {
+            type: "input",
+            requestId: `conversation-deletion:${id}:${kept?.reason ?? "deleted"}`,
+            content:
+              kept === undefined
+                ? `Conversation deletion result: chat ${id} was permanently deleted.`
+                : `Conversation deletion result: chat ${id} was not deleted because ${kept.reason}.`,
+          },
+          BACKGROUND_CONTEXT,
+        );
+      }
+      await this.ctx.storage.delete(CONVERSATION_DELETIONS);
+    }
 
     // A conversation made before today's configuration gets it now, before `resume()` runs any of its work: the main
     // conversation today's model, tools, role and thinking level, and any other on another provider the worker
@@ -551,6 +641,14 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async alarm(): Promise<void> {
+    if (this.#pendingDeletion && !this.#harness.wake().active) {
+      // Raw conversation removal runs only before opening a Harness. Do not interrupt unrelated running work.
+      await this.ctx.blockConcurrencyWhile(async () => {
+        if (this.#harness.wake().active) return;
+        await this.ctx.storage.setAlarm(Date.now() + 1_000);
+        this.ctx.abort("Apply requested conversation deletions while idle");
+      });
+    }
     // Armed before `resume()` can start work, as on open.
     await this.#arm({ ...this.#harness.wake(), active: true });
     this.#harness.resume();
@@ -1099,7 +1197,8 @@ export class Session extends DurableObject<SessionEnv> {
     const write = this.#alarmWrites.then(async () => {
       const heartbeat = wake.active ? Date.now() + HEARTBEAT_MS : undefined;
       // `wake.at` is on the Harness clock, which is the default `Date.now`.
-      const at = [heartbeat, wake.at, this.#monitorAt]
+      const deletion = this.#pendingDeletion && !wake.active ? Date.now() + 1_000 : undefined;
+      const at = [heartbeat, wake.at, this.#monitorAt, deletion]
         .filter((candidate): candidate is number => candidate !== undefined)
         .reduce<number | undefined>(
           (earliest, candidate) =>

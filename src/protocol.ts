@@ -131,7 +131,7 @@ const partImage = (value: unknown): ImagePart | undefined =>
     : undefined;
 
 /** Display text of user input content: a string or text/image parts. */
-function userInputText(content: unknown): string {
+export function userInputText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content

@@ -807,6 +807,7 @@ describe("chat application", () => {
               "subagent_message",
               "subagent_stop",
               "subagent_result",
+              "conversation_manage",
             ],
           },
         },

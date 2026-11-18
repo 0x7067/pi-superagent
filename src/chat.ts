@@ -19,6 +19,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
+import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
@@ -94,6 +95,7 @@ export function modelRef(name: string | undefined): ModelRef {
 }
 
 export type AgentConfig = {
+  readonly conversations?: ConversationLifecycle;
   /** Model of the main chat agent. */
   readonly mainModel: ModelRef;
   /** Model of subagents and work items. */
@@ -229,8 +231,14 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     currentConfig: workItems.currentConfig,
     worker: workItems.worker,
     decideAdmission: workItems.decideAdmission,
+    ...(config.conversations === undefined
+      ? {}
+      : { reconcileMerged: config.conversations.reconcileMerged }),
   });
   registry.install(repository.extension);
+  const lifecycle =
+    config.conversations === undefined ? undefined : conversationLifecycle(config.conversations);
+  if (lifecycle !== undefined) registry.install(lifecycle.extension);
   // Without GitHub the repository's tools could only fail, so the main agent does not get them.
   const withGitHub = config.workItems?.github !== undefined;
   const defaultAgent = {
@@ -241,6 +249,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       sessionTitles.extension,
       deployedVersionExtension,
       subagents.parent,
+      ...(lifecycle === undefined ? [] : [lifecycle.extension]),
       ...(withGitHub ? [repository.extension] : []),
     ],
     tools: [
@@ -250,6 +259,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       fetchUrlTool,
       versionTool,
       ...subagents.parentTools,
+      ...(lifecycle === undefined ? [] : [lifecycle.tool]),
       ...(withGitHub ? repository.tools : []),
     ],
   };
