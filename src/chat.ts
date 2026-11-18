@@ -195,10 +195,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         "scheduled",
         () =>
           "An input beginning \"Scheduled instruction due now:\" is this session's own reminder, not a person's " +
-          "message: carry it out exactly as written, including when it says to stay silent. When it names a condition " +
-          "to speak on and that condition does not hold, end the check by calling `nothing_to_report` on its own, as " +
-          "the whole of your reply — any words you write, before or after the call, are a message a person receives. " +
-          "A scheduled check reaches a person only when it has something to tell them.",
+          "message: carry it out exactly as written, including when it says to stay silent. Until its condition to " +
+          "speak is decided, check silently — no progress narration and no account of what you are reading, in any " +
+          "round: words written beside an earlier tool call are a message a person receives, and ending the run does " +
+          "not erase them. When the condition does not hold, end the check by calling `nothing_to_report` on its own, " +
+          "as the whole of your reply. A scheduled check reaches a person only when it has something to tell them.",
         { tag: false },
       ),
     ],
