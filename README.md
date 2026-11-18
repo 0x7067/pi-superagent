@@ -74,6 +74,10 @@ request. Where requests come from, and the kinds without an issue, are under [St
   including any continuation notice. Image results still go straight to `image()`.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its
   SQLite storage and continues; request IDs keep each task and each report delivered once.
+- **Temporary failures.** Sandbox setup, publishing and verification wait and retry the same authorized request
+  on a rate limit, a temporary service failure or a sandbox reset. A phase gets up to three retries, respects the
+  service's retry deadline within a 15-minute window, and resumes after a restart. Publishing checks what already
+  reached GitHub before writing again. The agent reports an unrecoverable failure instead of asking permission to retry.
 
 ## How the agent behaves
 
@@ -564,7 +568,10 @@ the session holds was forked from stays and is not listed, opened, prompted or s
 The first prompt in its chat titles it: a task of its own asks the session's model for at most six words about the
 work (`app.name-session`), told the repository the session serves so the title names the work and not another
 repository, and the title is kept in the session index and listed by `/api/sessions`; the answer to the prompt never
-waits for it. Until the session has a title of its own, the list shows the repository's name,
+waits for it. A stored title the agent did not name, which a naming before this one wrote, is no title while it names
+another repository: one word of it is `owner/name` in GitHub's characters, it is neither a file name nor the served
+repository's, so the list leaves it out and the session's next prompt names the session again, replacing it once. Until
+the session has a title of its own, the list shows the repository's name,
 which `repo` carries whatever the title says. Search finds messages across the main conversation and every work item's conversation.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or

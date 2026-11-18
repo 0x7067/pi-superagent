@@ -73,9 +73,9 @@ everything else stays quiet and legible without competing for attention.
   sidebar away for focus mode and persists across launches. On phones, the sidebar is the home screen and tapping any
   conversation pushes it full-screen.
 - **Header and menu**: The sidebar header shows the repository name (`owner/repo` on wide windows, short name on
-  phones), the session's title underneath when named, and a trailing `⋯` menu. The menu shows the signed-in display
-  name, opens `Activity & Schedules`, `Connect another device` (which mints a one-time token in a sheet with a 1-tap
-  Copy button), and `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
+  phones), and a trailing `⋯` menu. The menu shows the signed-in display name, opens `Activity & Schedules`,
+  `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
+  `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
 - **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
   quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters sidebar rows and `Needs you` cards by
   title, issue or pull request number. Once the term has two characters, `250ms` after the last keystroke, full-text
@@ -97,6 +97,10 @@ everything else stays quiet and legible without competing for attention.
 - **Stable conversations list**: `Main chat` leads, followed by active `Work items` ordered by waiting on a person,
   failed, then running or queued, with completed and closed items folded under `Done · N`. Work items keep their row
   in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
+  `Done` keeps the room its rows take while it is folded, so opening or closing it changes only what is inside it:
+  the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
+  downward from the toggle. The list also keeps the scrollbar's room whether or not it scrolls, so a list that grows
+  — a section opening, a message arriving — never narrows and never reflows its rows sideways.
 - **Background pulse and Activity sheet**: When session-level `Triage` or a background `Subagent` runs, a quiet
   1-line pulse appears at the foot of the sidebar and taps into the `Activity & Schedules` sheet; when idle, it takes
   no space. The `Activity & Schedules` sheet lists `Stuck`, `Working`, `Waiting` (with next-look time), and

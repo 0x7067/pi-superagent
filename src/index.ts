@@ -109,11 +109,13 @@ export default {
       const version = env.VERSION.tag ?? "";
       if (env.GITHUB_REPO === "") return json({ sessions: [], version }, 200);
       const index = sessionIndex(env);
-      let sessions = (await index.list()).filter(({ id }) => id === REPO_SESSION_ID);
+      // The index knows which stored title names a repository this deployment does not serve, so the list shows
+      // none of those: the repository's name stands in, and the session's next request names it again.
+      let sessions = (await index.list(env.GITHUB_REPO)).filter(({ id }) => id === REPO_SESSION_ID);
       // It exists from the first delivery on; list it before anyone opens it.
       if (sessions.length === 0) {
         await index.touch(REPO_SESSION_ID, Date.now());
-        sessions = (await index.list()).filter(({ id }) => id === REPO_SESSION_ID);
+        sessions = (await index.list(env.GITHUB_REPO)).filter(({ id }) => id === REPO_SESSION_ID);
       }
       return json(
         {

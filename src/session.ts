@@ -248,13 +248,10 @@ export class Session extends DurableObject<SessionEnv> {
     const codeNamespace = this.env.CODEMODE_SANDBOX;
     const agent = createAgent({
       repo: this.env.GITHUB_REPO,
-      // The session list keeps the title; a row made before the agent named sessions carries the repository's name,
-      // which is no title of its own.
+      // The session list keeps the title, and reads it back as the title the session has: a stored one that names a
+      // repository this deployment does not serve is no title, so a request names the session again.
       sessionTitles: {
-        title: async () => {
-          const stored = await sessionIndex(this.env).title(REPO_SESSION_ID);
-          return stored === undefined || stored === this.env.GITHUB_REPO ? undefined : stored;
-        },
+        title: async () => sessionIndex(this.env).title(REPO_SESSION_ID, this.env.GITHUB_REPO),
         store: async (title) => {
           await sessionIndex(this.env).setTitle(REPO_SESSION_ID, Date.now(), title);
         },

@@ -4,6 +4,7 @@ import { ConfigError, parseConfig } from "../src/github/config.ts";
 import { decide, mentions, stripMention, type Trigger } from "../src/github/decide.ts";
 import { GitHubError, githubClient } from "../src/github/client.ts";
 import { parseEvent, verifySignature } from "../src/github/webhook.ts";
+import { temporaryFailure } from "../src/sandbox/transport-failure.ts";
 
 const config = parseConfig(`
 repo: acme/widgets
@@ -229,6 +230,26 @@ describe("write access to the repository", () => {
     expect(urls).toEqual([
       "https://api.github.com/repos/acme/widgets/collaborators/a%20b/permission",
     ]);
+  });
+});
+
+describe("GitHub transport failures", () => {
+  it.each([
+    { status: 429, headers: { "Retry-After": "60" }, delay: 60_000 },
+    { status: 403, headers: { "Retry-After": "30" }, delay: 30_000 },
+    { status: 403, headers: undefined, delay: undefined },
+  ])("preserves the retry deadline, not just HTTP $status", async ({ status, headers, delay }) => {
+    const github = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async () => new Response("limited", { status, headers }),
+    });
+    const failure: unknown = await github
+      .branchHead("feature/one")
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(GitHubError);
+    expect(temporaryFailure(failure)?.retryAfterMs).toBe(delay);
+    expect(temporaryFailure(failure) !== undefined).toBe(delay !== undefined);
   });
 });
 

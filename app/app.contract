@@ -347,7 +347,6 @@ component App
   derive blocked = needsToken or needsSignin
   derive noRepo = not pending(list) and list.state == "none"
   derive repoName = match first(list.sessions) { case some(s) => s.repo != "" ? s.repo : s.title, case none => "" }
-  derive sessionTitle = match first(list.sessions) { case some(s) => s.title == repoName ? "" : s.title, case none => "" }
   resource identity = loadIdentity(token) with username when not blocked and not noRepo as shape Identity else empty()
   derive who = username != "" ? username : identity.name
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
@@ -387,6 +386,10 @@ component App
   derive filteredNeeds = filtering ? live.needs.filter(n => n.searchText.includes(searchLower)) : live.needs
   derive filteredRows = filtering ? live.rows.filter(r => r.searchText.includes(searchLower)) : live.rows
   derive filteredDone = filtering ? live.doneRows.filter(r => r.searchText.includes(searchLower)) : live.doneRows
+  // The room a folded row takes: its 47-point box and the done column's 3-point gap. The last row's gap is the
+  // toggle's own, so the room is one gap short of the rows it stands in for.
+  derive doneRowRoom = 50
+  derive doneRoom = filteredDone.length * doneRowRoom - 3
 
   derive wanted = searchParam(top(nav), "decision")
   derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not gone.includes(`|${d.key}|`) and not starting.includes(`|${d.key}|`) and not answered.includes(d.identity))
@@ -881,8 +884,6 @@ component App
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
                 column display="flex" flex-direction="column" align-items="flex-start" gap=1 flex=1 min-width=0
                   text (wide ? repoName : repoShort) font-size=17 font-weight=600 line-clamp=1 role="heading" aria-level=1 testId="repo-name"
-                  if sessionTitle != ""
-                    text sessionTitle font-size=12 color="text.secondary" line-clamp=1 max-width="100%" testId="session-title"
                 button popovertarget="workspace-menu" appearance="none" width=32 height=32 padding=0 border-radius=8 display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 120ms ease, color 120ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
                   :hover
                     background-color="surface.hover"
@@ -919,7 +920,10 @@ component App
                     text "Disconnect device"
               if lost and (not wide or not sidebarHidden)
                 LostBanner(label=connectionLabel, retry=retryNow, ident="")
-              scroll id="home-scroll" flex=1 min-height=0 padding="6px 12px 16px"
+              // The list keeps the scrollbar's room whether or not it scrolls, so a section that makes it taller never
+              // costs width and reflows the rows sideways: the web's own scrollbar, always shown, reserves the gutter;
+              // hosts with overlay scrollbars (macOS, iOS) draw none and lose no space.
+              scroll id="home-scroll" overflow-y="scroll" flex=1 min-height=0 padding="6px 12px 16px"
                 column gap=16
                   // Inline full-session message matches when searching 2+ characters.
                   if searchTerm.length >= 2
@@ -1013,6 +1017,11 @@ component App
                             :hover
                               background-color="surface.hover"
                             ConversationRow(r=r)
+                      else
+                        // A folded row keeps its room, so the fold changes only what is inside the section: the list's
+                        // height, the toggle's place and the reader's scroll offset are the same open and closed, and
+                        // the rows above never move.
+                        row height=doneRoom aria-hidden=true testId="done-room"
               // Quiet 1-line background pulse only while triage or a background subagent runs.
               if live.pulseLabel != ""
                 button press=openActivity appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=8 width="100%" min-height=38 padding="6px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" font-size=12 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId="background-pulse"

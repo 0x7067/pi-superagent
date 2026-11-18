@@ -84,6 +84,7 @@ import { Subagents } from "../src/subagents.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
 import { uniqueName } from "./names.ts";
+import { TemporaryTransportError } from "../src/sandbox/transport-failure.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -153,7 +154,9 @@ class FakeGitHub implements GitHubPort {
   };
   /** Branches that exist on the remote, besides the base. */
   readonly branches = new Set<string>();
-  branchExists = async (branch: string) => this.branches.has(branch);
+  gitHead: (branch: string) => string | undefined = () => undefined;
+  branchHead = async (branch: string) =>
+    this.gitHead(branch) ?? (this.branches.has(branch) ? "remote00" : null);
   /** Numbers of the pull requests still in draft. */
   readonly drafts = new Set<number>();
   /** Numbers of the pull requests a person merged. */
@@ -599,6 +602,7 @@ const world = (): World => {
   const sandboxes = new MemorySandboxes();
   const github = new FakeGitHub();
   const git = new FakeGit(sandboxes, github.branches);
+  github.gitHead = (branch) => git.tips.get(branch)?.head;
   sandboxes.run = git.run;
   // The repository's file, which every decision reads: a test that changes it changes the next decision.
   github.files.set(`main:${CONFIG_PATH}`, CONFIG_TEXT);
@@ -971,15 +975,14 @@ describe("a worker that pushes for itself and gives up on its own", () => {
     }
   });
 
-  it("publishes the pull request when only the redundant re-push fails, because the worker already pushed the branch", async () => {
+  it("publishes the pull request without a second push when the worker already published the head", async () => {
     const w = world();
     const route = script([
       commit,
       bash("cd repo && git push origin superagent/7"),
       say("Fixed the typo and pushed the branch.\\nVERIFIED"),
     ]);
-    // The worker's own push is the first call; the harness's repeat of it is refused, as a remote that answers
-    // 429 to a push the branch already carries would.
+    // The worker's own push is the first call; make an unnecessary repeat fail if one is sent.
     w.git.failPushesAfter = 1;
     const { harness, dispatch } = await open(route, w);
     try {
@@ -988,7 +991,7 @@ describe("a worker that pushes for itself and gives up on its own", () => {
       // The remote held the branch's head, so the publication went on to its pull request instead of failing.
       expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
       expect((await item(harness))!.error).toBeUndefined();
-      expect(w.git.pushCalls).toBe(2);
+      expect(w.git.pushCalls).toBe(1);
       expect(w.github.pulls.get("superagent/7")).toBeDefined();
       expect(w.github.visible(7).some((body) => body.includes("The work stopped"))).toBe(false);
     } finally {
@@ -1087,6 +1090,53 @@ describe("a person's request to wait", () => {
       }
       return fixer({ role, text });
     };
+
+  it("observes a human hold before acting on checks after a transport retry", async () => {
+    const w = world();
+    let now = 1_800_000_000_000;
+    const pull = w.github.pullRequest;
+    let fail = true;
+    w.github.pullRequest = async (number) => {
+      if (fail) {
+        fail = false;
+        throw new TemporaryTransportError({ message: "HTTP Error: 503 Service Unavailable" });
+      }
+      return pull(number);
+    };
+    const prompts: string[] = [];
+    const { harness, dispatch } = await open(
+      holder(prompts, []),
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(harness.wake().at).toBe(now + 5_000);
+      expect(w.github.visible(7)).toEqual([]);
+      await dispatch(trigger({ commentId: 101, body: "@widget-bot wait for the product design" }));
+      w.github.checkResults.push([{ name: "test", result: "failure" }]);
+      now += 5_000;
+      harness.resume();
+      do await drain(harness);
+      while (harness.wake().active);
+      const afterRetry = await item(harness);
+      expect(afterRetry).toMatchObject({
+        status: "needs-human",
+        pending: [
+          expect.objectContaining({ request: expect.stringContaining("These checks failed") }),
+        ],
+        holds: [{ by: "alice", until: "the product design is settled" }],
+      });
+      expect(prompts).toHaveLength(2);
+      expect(w.github.drafts).toEqual(new Set([1]));
+      expect(w.git.pushCalls).toBe(1);
+      expect(w.github.visible(7)).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
 
   it("answers a person's question under a hold as an answer, and the item stays where it stood, held", async () => {
     const w = world();
@@ -2164,9 +2214,10 @@ describe("GitHub work items", () => {
         branch: `superagent/${key(1)}`,
         grant: { source: "github", by: "github-actions", strength: "explicit", allowedBy: "rule" },
       });
-      expect(w.github.pulls.get(`superagent/${key(1)}`)!.body).toContain(
-        `Opened by a failed workflow run: ${run(1).url}`,
-      );
+      const runBody = w.github.pulls.get(`superagent/${key(1)}`)!.body;
+      expect(runBody).toContain(`Opened by a failed workflow run: ${run(1).url}`);
+      // Nobody asked: no person is named, and no attribution is invented for one.
+      expect(runBody).not.toContain("Requested by");
 
       // Each fix whose own merge fails is the next round; the fourth failure waits for a person.
       await closeWorkItem(
@@ -2857,7 +2908,7 @@ describe("GitHub work items", () => {
       );
       // The pull request names the person and quotes the request; nothing is written on an issue.
       expect(w.github.pulls.get("superagent/chat-1")?.body).toContain(
-        "Requested by @pedro-gh in the chat:\n\n> Add a --json flag.",
+        "Requested by Pedro (@pedro-gh) in the chat:\n\n> Add a --json flag.",
       );
       expect(w.github.comments.size).toBe(0);
       // The main agent confirms a request from the chat itself: the worker is not asked to acknowledge it.
@@ -2904,6 +2955,122 @@ describe("GitHub work items", () => {
         pending: [],
       });
       expect(workerPrompts).toHaveLength(2);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("names the person who asked once on the pull request, with their display name and login", async () => {
+    const w = world();
+    const ask = (words: string) => `[Pedro]\n${words}`;
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === ask("Add a --json flag."))
+        return call("work_item_start", {
+          title: "Add a --json flag",
+          request: "Add a --json flag.",
+          requestedBy: "Pedro",
+          githubLogin: "@pedro-gh",
+        });
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'change'" });
+      return say("Added the flag.");
+    }, w);
+    try {
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: ask("Add a --json flag."), requestId: "start" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      const body = w.github.pulls.get("superagent/chat-1")!.body;
+      // The notice stays first, and the person is named once: the display name the chat knows with their login.
+      expect(body.startsWith(AUTOMATED_NOTICE)).toBe(true);
+      expect(body).toContain("Requested by Pedro (@pedro-gh) in the chat:");
+      expect(body).toContain("> Add a --json flag.");
+      expect(body.match(/pedro-gh/gi)).toHaveLength(1);
+      expect(body).not.toContain("@Pedro");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("names the person by their login alone on the pull request when that is all the chat knows", async () => {
+    const w = world();
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === "[0x7067]\nFix the docs.")
+        return call("work_item_start", {
+          title: "Fix the docs",
+          request: "Fix the docs.",
+          requestedBy: "0x7067",
+          githubLogin: "0x7067",
+        });
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'change'" });
+      return say("Fixed the docs.");
+    }, w);
+    try {
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: "[0x7067]\nFix the docs.", requestId: "start" },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      const body = w.github.pulls.get("superagent/chat-1")!.body;
+      expect(body).toContain("Requested by @0x7067 in the chat:");
+      // No display name is invented for a person the host knows by login alone.
+      expect(body).not.toContain("(@");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps one attribution when the quoted request repeats a `Requested by … in the chat` paragraph", async () => {
+    const w = world();
+    const request = [
+      "Tell the session-naming prompt which repository this deployment serves.",
+      "",
+      'Requested by @pedroguimaraes in the chat, after the sidebar showed the title "GitHub work" for a session that serves another repository:',
+      "",
+      "> just telling it the served repository should be enough",
+    ].join("\n");
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === "[Pedro]\nTell the prompt the repository.")
+        return call("work_item_start", {
+          title: "Tell the prompt the repository",
+          request,
+          requestedBy: "Pedro",
+          githubLogin: "pedro-gh",
+        });
+      if (role === "user") return call("bash", { command: "cd repo && git commit -am 'change'" });
+      return say("Named the served repository.");
+    }, w);
+    try {
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          {
+            type: "input",
+            content: "[Pedro]\nTell the prompt the repository.",
+            requestId: "start",
+          },
+          context,
+        )
+      ).wait(context);
+      await drain(harness);
+      const body = w.github.pulls.get("superagent/chat-1")!.body;
+      // The host's own line names the person; the repetition inside the quote is dropped, and the rest stays verbatim.
+      expect(body).toContain("Requested by Pedro (@pedro-gh) in the chat:");
+      expect(body).toContain(
+        "> Tell the session-naming prompt which repository this deployment serves.",
+      );
+      expect(body).toContain("> > just telling it the served repository should be enough");
+      expect(body).not.toContain("@pedroguimaraes");
+      expect(body).not.toContain("Requested by @");
     } finally {
       await harness.close(context);
     }
@@ -3565,6 +3732,245 @@ describe("GitHub work items", () => {
       } finally {
         await harness.close(context);
       }
+    }
+  });
+
+  it("resumes a rate-limited Linux clone after a restart with the same request and conversation", async () => {
+    const w = world();
+    const reports: string[] = [];
+    const route: Route = (last) => {
+      if (isReport(last.text)) {
+        reports.push(last.text);
+        return say("Noted.");
+      }
+      return fixer(last);
+    };
+    let now = 1_800_000_000_000;
+    let clones = 0;
+    w.sandboxes.onGit = (operation, sandboxId) => {
+      if (operation !== "clone") return;
+      if (++clones === 1)
+        throw new TemporaryTransportError({
+          message: "HTTP Error: 429 Too Many Requests",
+          retryAfterMs: 45_000,
+        });
+      w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
+    };
+    await runInDurableObject(
+      env.SESSIONS.getByName(uniqueName("recover-clone")),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const first = await open(
+          route,
+          w,
+          await openDurableObjectSqliteStorage(state.storage),
+          () => now,
+        );
+        const original = await (async () => {
+          try {
+            await first.dispatch(trigger(), config("sandbox: linux"));
+            await drain(first.harness);
+            expect(clones).toBe(1);
+            expect(first.harness.wake().at).toBe(now + 45_000);
+            expect(await item(first.harness)).toMatchObject({ status: "running" });
+            expect(w.github.visible(7)).toEqual([]);
+            expect(reports).toEqual([]);
+            return (await item(first.harness))!;
+          } finally {
+            await first.harness.close(context);
+          }
+        })();
+        const second = await open(
+          route,
+          w,
+          await openDurableObjectSqliteStorage(state.storage),
+          () => now,
+        );
+        try {
+          now += 44_999;
+          second.harness.resume();
+          await drain(second.harness);
+          expect(clones).toBe(1);
+          now++;
+          second.harness.resume();
+          await settle(second.harness);
+          expect(clones).toBe(2);
+          expect(await item(second.harness)).toMatchObject({
+            conversationId: original.conversationId,
+            sandboxId: original.sandboxId,
+            status: "done",
+            prReady: true,
+          });
+          const worker = (await second.harness.conversation(original.conversationId, context))!;
+          const view = await worker.entries({ order: "ascending" }, 100, undefined, context);
+          expect(view.items.flatMap((entry) => personInput(entry)?.text ?? [])).toEqual([
+            "fix the typo in the README",
+          ]);
+          expect(w.sandboxes.gitCalls.filter((call) => call.startsWith("push"))).toHaveLength(1);
+          expect(w.github.pulls.size).toBe(1);
+          expect(w.github.visible(7)).toEqual([
+            "✅ [PR #1](https://github.com/acme/widgets/pull/1)",
+          ]);
+          expect(reports).toEqual([
+            '[work item #7 "Typo in README"] ready for review: https://github.com/acme/widgets/pull/1',
+          ]);
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
+  });
+
+  it.each(["exhausted", "past its deadline", "closed"])(
+    "does not continue a clone when recovery is %s",
+    async (ending) => {
+      const w = world();
+      let now = 1_800_000_000_000;
+      let clones = 0;
+      const reports: string[] = [];
+      w.sandboxes.onGit = (operation) => {
+        if (operation !== "clone") return;
+        clones++;
+        throw new TemporaryTransportError({ message: "HTTP Error: 429 Too Many Requests" });
+      };
+      const { harness, dispatch, close } = await open(
+        (last) => {
+          if (isReport(last.text)) {
+            reports.push(last.text);
+            return say("Noted.");
+          }
+          return fixer(last);
+        },
+        w,
+        new MemoryStorage(),
+        () => now,
+      );
+      try {
+        await dispatch(trigger(), config("sandbox: linux"));
+        await drain(harness);
+        expect((await item(harness))?.status).toBe("running");
+        if (ending === "closed") await close({ issue: 7 });
+        for (let wake = 0; wake < 4; wake++) {
+          const at = harness.wake().at;
+          if (at === undefined) break;
+          now = ending === "past its deadline" ? now + 20 * 60_000 : at;
+          harness.resume();
+          do await drain(harness);
+          while (harness.wake().active);
+        }
+        expect(harness.wake().at).toBeUndefined();
+        expect(clones).toBe(ending === "exhausted" ? 4 : 1);
+        expect((await item(harness))?.status).toBe(ending === "closed" ? "closed" : "failed");
+        expect(reports.map((report) => report.includes("automatic recovery exhausted"))).toEqual(
+          ending === "closed" ? [] : [true],
+        );
+        expect(w.github.visible(7)).toEqual(
+          ending !== "closed"
+            ? [
+                "⚠️ The work stopped: I could not set up the repository in my sandbox. Automatic recovery could not continue.",
+              ]
+            : [],
+        );
+        expect(w.github.pulls.size).toBe(0);
+      } finally {
+        await harness.close(context);
+      }
+    },
+  );
+
+  it("reconciles a lost push, pull-request, and result reply without repeating any write", async () => {
+    const w = world();
+    let now = 1_800_000_000_000;
+    const temporary = () =>
+      new TemporaryTransportError({ message: "HTTP Error: 503 Service Unavailable" });
+    let pushReplyLost = false;
+    let prWrites = 0;
+    let replyWrites = 0;
+    const branchHead = w.github.branchHead;
+    w.github.branchHead = async (branch) => {
+      if (pushReplyLost) {
+        pushReplyLost = false;
+        throw temporary();
+      }
+      return branchHead(branch);
+    };
+    w.sandboxes.run = async (entry) => {
+      const result = await w.git.run(entry);
+      if (entry.command.startsWith("git push")) {
+        pushReplyLost = true;
+        throw temporary();
+      }
+      return result;
+    };
+    const create = w.github.createPullRequest;
+    w.github.createPullRequest = async (options) => {
+      prWrites++;
+      await create(options);
+      throw temporary();
+    };
+    const post = w.github.comment;
+    w.github.comment = async (...args) => {
+      replyWrites++;
+      await post(...args);
+      throw temporary();
+    };
+    const { harness, dispatch } = await open(fixer, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      for (let wake = 0; wake < 5; wake++) {
+        await drain(harness);
+        const at = harness.wake().at;
+        if (at === undefined) break;
+        now = at;
+        harness.resume();
+      }
+      await settle(harness);
+      expect(w.git.pushCalls).toBe(1);
+      expect(prWrites).toBe(1);
+      expect(replyWrites).toBe(1);
+      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps waiting for healthy CI after checks recover from a temporary outage", async () => {
+    const w = world();
+    let now = 1_800_000_000_000;
+    const pull = w.github.pullRequest;
+    let fail = true;
+    w.github.pullRequest = async (number) => {
+      if (fail) {
+        fail = false;
+        throw new TemporaryTransportError({ message: "HTTP Error: 503 Service Unavailable" });
+      }
+      return pull(number);
+    };
+    const { harness, dispatch } = await open(fixer, w, new MemoryStorage(), () => now);
+    const advance = async (ms: number) => {
+      now += ms;
+      harness.resume();
+      do await drain(harness);
+      while (harness.wake().active);
+    };
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(harness.wake().at).toBe(now + 5_000);
+      w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
+      await advance(5_000);
+      expect(harness.wake().at).toBe(now + CHECKS_POLL_MS);
+      expect(w.github.visible(7)).toEqual([]);
+      w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
+      await advance(16 * 60_000);
+      expect(harness.wake().at).toBe(now + CHECKS_POLL_MS);
+      expect(w.github.visible(7)).toEqual([]);
+      await advance(CHECKS_POLL_MS);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+    } finally {
+      await harness.close(context);
     }
   });
 
