@@ -6,8 +6,8 @@ export default defineConfig({
   // The first request of a file loads the whole Worker module graph, which takes several seconds untransformed.
   test: {
     fsModuleCache: false,
-    // scripts/exact-setup.mjs fetches Exact into these git-ignored directories; their test files are not ours.
-    exclude: [...configDefaults.exclude, ".exact/**", ".exact.tmp-*/**"],
+    // Own this repository's suite even when app/.exact/checkout links to another project's tests.
+    include: configDefaults.include.map((pattern) => `test/${pattern}`),
     // `--changed` (CI on a pull request) runs every test when one of these changes: no import leads to them.
     forceRerunTriggers: [
       ...configDefaults.forceRerunTriggers,
