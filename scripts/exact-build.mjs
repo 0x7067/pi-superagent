@@ -34,6 +34,11 @@ const [name, ...rest] = process.argv.slice(2);
 const exactVerb = verbs[name];
 if (exactVerb === undefined)
   fail(`usage: exact-build.mjs <${Object.keys(verbs).join("|")}> [exact arguments]`);
+if (name === "exact" && rest[0] === "update") {
+  fail(
+    "This app owns its launcher. Update sandbox/EXACT_COMMIT and follow docs/research/exact-upgrade.md.",
+  );
+}
 
 // A shard: the tests scripts/app-tests.mjs assigns it, written to one file and run.
 const shardAt = rest.indexOf("--shard");
@@ -73,34 +78,30 @@ if (given) {
     if (url.username || url.password || url.pathname !== "/" || url.search || url.hash)
       throw new Error("it has credentials, a path, query or fragment");
     origin = url.origin;
-  } catch (error) {
-    fail(
-      `AGENT_URL=${given} is not an origin such as https://agent.example.com (${error.message}).`,
-    );
+  } catch {
+    fail("AGENT_URL must be an HTTP(S) origin without credentials, a path, query or fragment.");
   }
 }
-
-const setup = spawnSync(process.execPath, [resolve(root, "sandbox/exact-setup.mjs")], {
-  stdio: ["inherit", "pipe", "inherit"],
-  encoding: "utf8",
-});
-if (setup.status !== 0) fail("the Exact checkout is not ready (see above)");
-const exact = setup.stdout.trim();
 
 // The build names itself by its commit, so a failure a client reports says which build it was.
 const commit = spawnSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8" });
 const build = process.env.APP_BUILD ?? (commit.status === 0 ? commit.stdout.trim() : "unnamed");
 
-const env = { ...process.env, EXACT: exact, EXACT_FEEDBACK: "0", APP_BUILD: build };
+const env = { ...process.env, EXACT_FEEDBACK: "0", APP_BUILD: build };
 // A non-loopback origin also masks stale fixture settings in a developer's .env.local.
 env.FIXTURE_URL = fixture ? origin : "https://backend.invalid";
 env.FIXTURE_SOCKET_URL = env.FIXTURE_URL.replace(/^http/, "ws");
 if (origin) env.EXACT_BACKEND_ORIGIN = origin;
 if (name !== "shot") delete env.SUPERAGENT_FIXTURE_SCENARIO;
 
-const result = spawnSync("bun", ["exact.mjs", ...exactVerb, ...rest], {
-  cwd: resolve(root, "app"),
-  stdio: "inherit",
-  env,
-});
+const result = spawnSync(
+  "bun",
+  [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest],
+  {
+    cwd: appDir,
+    stdio: "inherit",
+    env,
+  },
+);
+if (result.error) throw result.error;
 process.exit(result.status ?? 1);

@@ -9,7 +9,7 @@ bun -e 'Bun.serve({ hostname: "127.0.0.1", port: 4801, fetch: () => new Response
 curl -s http://127.0.0.1:4801   # another checkout
 pnpm app:test 2>&1 | grep -E '^test: |^[0-9]+ passed|already answers' | tee app-tests.log
 pnpm app:test 2>&1 | grep -E '^test: ' | tee -a app-tests.log      # a second run
-pnpm app:shot s-work shot.png 2>&1 | grep -E 'AGENT_URL =|did not answer|^screenshot' | tee -a app-tests.log
+pnpm app:shot s-work shot.png 2>&1 | grep -E '^agent: started|^screenshot' | tee -a app-tests.log
 kill %1
 ```
 

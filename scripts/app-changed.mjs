@@ -17,8 +17,8 @@ if (!base) throw new Error("usage: node scripts/app-changed.mjs <base-commit>");
 const ALWAYS = [
   /^app\//,
   /^scripts\/exact-[a-z]+\.mjs$/,
-  /^scripts\/app-(?:changed|shot|tests)\.mjs$/,
-  /^sandbox\/(?:EXACT_COMMIT|exact-setup\.mjs)$/,
+  /^scripts\/app-(?:changed|shot)\.mjs$/,
+  /^sandbox\/EXACT_(?:LEGACY_)?COMMIT$/,
   /^package\.json$/,
   /^pnpm-(lock|workspace)\.yaml$/,
   /^\.github\/workflows\/ci\.yml$/,

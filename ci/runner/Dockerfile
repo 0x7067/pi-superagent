@@ -30,9 +30,9 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-to
 # job offers it as EXACT_CACHE and otherwise sets Exact up itself. Every build
 # uses it at this one path, so cargo's build state, which records absolute paths, stays valid.
 WORKDIR /home/runner/ci
-COPY --chown=runner:runner sandbox/EXACT_COMMIT sandbox/EXACT_COMMIT
+COPY --chown=runner:runner sandbox/EXACT_COMMIT sandbox/EXACT_LEGACY_COMMIT ./sandbox/
 COPY --chown=runner:runner sandbox/exact-setup.mjs sandbox/exact-setup.mjs
-RUN node sandbox/exact-setup.mjs
+RUN node sandbox/exact-setup.mjs .exact
 
 # The packages the lockfile names, in pnpm's store. The warm-up below runs at the path a CI job checks out to: the
 # fixture's port and some build state follow the checkout's path, so a job finds them warm. actions/checkout replaces

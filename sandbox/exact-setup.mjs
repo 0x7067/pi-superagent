@@ -2,13 +2,25 @@
 // Print the pinned Exact checkout, provisioning it if needed. Images pass an install path;
 // their optional EXACT_CACHE only applies if it already holds the pin. An explicit EXACT must match.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const pinFile = new URL("./EXACT_COMMIT", import.meta.url);
+const [destination, pinArgument] = process.argv.slice(2);
+const pinFile = resolve(pinArgument ?? fileURLToPath(new URL("./EXACT_COMMIT", import.meta.url)));
 const pin = readFileSync(pinFile, "utf8").trim();
 const fail = (message) => {
   console.error(`exact-setup: ${message}`);
@@ -40,10 +52,13 @@ const head = (dir) => {
   return result.status === 0 ? result.stdout.trim() : "";
 };
 
-if (!/^[0-9a-f]{40}$/.test(pin)) fail(`${fileURLToPath(pinFile)} must hold a full commit SHA`);
+if (!/^[0-9a-f]{40}$/.test(pin)) fail(`${pinFile} must hold a full commit SHA`);
 
 const given = process.env.EXACT;
-if (given !== undefined && given !== "") {
+const legacyPin = readFileSync(new URL("./EXACT_LEGACY_COMMIT", import.meta.url), "utf8").trim();
+// Existing Linux sandboxes export this exact path and revision as a toolchain hint.
+const legacyImage = given === "/opt/exact" && head(given) === legacyPin;
+if (given && !legacyImage) {
   const dir = resolve(given);
   if (!existsSync(resolve(dir, "scripts/app-cli.mjs"))) fail(`EXACT=${dir} is no Exact checkout`);
   const actual = head(dir);
@@ -52,52 +67,64 @@ if (given !== undefined && given !== "") {
   process.exit(0);
 }
 
-const cache = process.env.EXACT_CACHE;
+const cache = process.env.EXACT_CACHE || (legacyImage ? given : undefined);
 if (cache && head(cache) === pin && existsSync(resolve(cache, "scripts/app-cli.mjs"))) {
   console.log(resolve(cache));
   process.exit(0);
 }
-const dir = resolve(
-  process.argv[2] ??
-    (cache ? resolve(homedir(), ".cache/pi-superagent/exact", pin) : resolve(root, ".exact")),
-);
-const marker = resolve(dir, ".setup-complete");
+const worktree = createHash("sha256").update(realpathSync(root)).digest("hex");
+const installRoot = cache
+  ? resolve(homedir(), ".cache/pi-superagent/exact", worktree)
+  : resolve(root, ".exact", "checkouts");
+const dir = resolve(destination ?? resolve(installRoot, pin));
+const marker = ".setup-complete";
 const complete = () =>
-  head(dir) === pin && existsSync(marker) && readFileSync(marker, "utf8").trim() === pin;
+  head(dir) === pin &&
+  existsSync(resolve(dir, marker)) &&
+  readFileSync(resolve(dir, marker), "utf8").trim() === pin;
+const parent = dirname(dir);
+const prefix = `${basename(dir)}.tmp-`;
+mkdirSync(parent, { recursive: true });
+for (const entry of readdirSync(parent)) {
+  if (!entry.startsWith(prefix)) continue;
+  const pid = Number(/^(\d+)-/.exec(entry.slice(prefix.length))?.[1]);
+  if (!Number.isSafeInteger(pid) || pid < 1) continue;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (error.code === "ESRCH") rmSync(resolve(parent, entry), { recursive: true, force: true });
+  }
+}
 
-if (complete()) {
+if (existsSync(dir)) {
+  if (!complete()) fail(`${dir} exists but is not a ready checkout at ${pin}`);
   console.error(`exact-setup: ${dir} is ready at ${pin.slice(0, 12)}`);
   console.log(dir);
   process.exit(0);
 }
 
-// Everything below prints to stderr, so a caller reading stdout gets only the path at the end.
-if (head(dir) !== pin) {
-  // Missing, partial (an interrupted fetch has no HEAD) or at another commit: start the checkout over.
-  console.error(`exact-setup: fetching expo/exact at ${pin.slice(0, 12)} (one commit, no history)`);
-  rmSync(dir, { recursive: true, force: true });
-  // Fetch into a staging directory of its own and move it into place when complete, so a git process orphaned by a
-  // killed earlier run can never write into this run's checkout.
-  const parent = dirname(dir);
-  mkdirSync(parent, { recursive: true });
-  const stage = resolve(parent, `${basename(dir)}.tmp-${process.pid}`);
-  mkdirSync(stage);
-  process.on("exit", () => rmSync(stage, { recursive: true, force: true }));
-  run("git", ["init", "--quiet", stage]);
-  run("git", ["-C", stage, "remote", "add", "origin", "https://github.com/expo/exact"]);
-  run("git", ["-C", stage, "fetch", "--depth", "1", "--progress", "origin", pin]);
-  run("git", ["-C", stage, "-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"]);
-  renameSync(stage, dir);
-  if (head(dir) !== pin) fail(`fetched commit is not ${pin}`);
-}
+// Publish only after setup; concurrent installers can use the winner without replacing its checkout.
+const stage = mkdtempSync(resolve(parent, `${prefix}${process.pid}-`));
+process.on("exit", () => rmSync(stage, { recursive: true, force: true }));
+console.error(`exact-setup: fetching expo/exact at ${pin.slice(0, 12)} (one commit, no history)`);
+run("git", ["init", "--quiet", stage]);
+run("git", ["-C", stage, "remote", "add", "origin", "https://github.com/expo/exact"]);
+run("git", ["-C", stage, "fetch", "--depth", "1", "--progress", "origin", pin]);
+run("git", ["-C", stage, "-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"]);
+if (head(stage) !== pin) fail(`fetched commit is not ${pin}`);
 // Install Exact's JS dependencies before its CLI imports them. Bun's auto-install is disabled
 // when this checkout is nested under a project that already has node_modules.
-run("bun", ["install", "--frozen-lockfile"], { cwd: dir });
+run("bun", ["install", "--frozen-lockfile"], { cwd: stage });
 // Exact sets up Rust, wasm tools and Chromium after its CLI can load.
 console.error(
   "exact-setup: running Exact's setup (Rust, wasm tools, Chromium; minutes on a cold machine)",
 );
-run("bun", ["scripts/exact.mjs", "setup"], { cwd: dir });
-writeFileSync(marker, `${pin}\n`);
+run("bun", ["scripts/exact.mjs", "setup"], { cwd: stage, env: { EXACT: stage } });
+writeFileSync(resolve(stage, marker), `${pin}\n`);
+try {
+  renameSync(stage, dir);
+} catch (error) {
+  if (!["EEXIST", "ENOTEMPTY"].includes(error.code) || !complete()) throw error;
+}
 console.error("exact-setup: done");
 console.log(dir);
