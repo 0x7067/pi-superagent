@@ -1606,7 +1606,7 @@ function afterAwaiting(
 }
 
 /**
- * A person as the app and the README name one, never twice: their display name with their GitHub login,
+ * A person named once, the way a person reads: their display name with their GitHub login,
  * `pedroguimaraes (@0x7067)`, and the login alone when the login is all the host has.
  */
 const namedPerson = (name: string, login: string | undefined): string => {
