@@ -936,7 +936,10 @@ component App
                     text "Disconnect device"
               if lost and (not wide or not sidebarHidden)
                 LostBanner(label=connectionLabel, retry=retryNow, ident="")
-              scroll id="home-scroll" flex=1 min-height=0 padding="6px 12px 16px"
+              // The list keeps the scrollbar's room whether or not it scrolls, so a section that makes it taller never
+              // costs width and reflows the rows sideways: the web's own scrollbar, always shown, reserves the gutter;
+              // hosts with overlay scrollbars (macOS, iOS) draw none and lose no space.
+              scroll id="home-scroll" overflow-y="scroll" flex=1 min-height=0 padding="6px 12px 16px"
                 column gap=16
                   // Inline full-session message matches when searching 2+ characters.
                   if searchTerm.length >= 2
