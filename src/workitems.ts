@@ -298,6 +298,8 @@ export type WorkItem = {
   mergeAccount?: string;
   /** The commit on the base branch the agent's own merge of this item made. A workflow that fails on it comes back. */
   mergedSha?: string;
+  /** A signed close that still needs to stop the old turn before a follow-up can start. */
+  closing?: string;
   /** On an item opened by a failed run: how many fixes in a row this is. Past `MAX_AUTO_ROUNDS` a person takes over. */
   runRound?: number;
   status: WorkStatus;
@@ -1826,7 +1828,7 @@ type RunState =
   | { phase: "release"; sandboxId: string; sandbox?: SandboxKind; name: string };
 
 /** What a run task works on: `id`, or `issue` on tasks started before items had ids. */
-export type RunInput = { issue?: number; id?: string };
+export type RunInput = { issue?: number; id?: string; sandboxId?: string };
 /** The key of the work item a run task works on. */
 export const keyOf = (input: RunInput): string => input.id ?? String(input.issue);
 
@@ -1857,7 +1859,7 @@ export type WorkItemExtension = {
    * Gives each running work item whose run ended without finishing it a new run. `config` is the file read at this
    * decision, which decides whether the work it releases starts now.
    */
-  restartStalledRuns(tx: Tx, at: number, config?: Promotion): Promise<void>;
+  restartStalledRuns(tx: Tx, at: number, config?: Promotion): Promise<ReadonlySet<string>>;
   /**
    * `.pi/superagent.yml` on the base branch as it is now. `undefined` when there is no file or it cannot be read or
    * parsed, which keeps the rules in force rather than starting everything.
@@ -2856,6 +2858,7 @@ export function createWorkItemExtension(
         }
         await runtime.commit(async (tx) => {
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+          if (current?.sandboxId !== item.sandboxId) return done;
           if (current !== undefined) {
             current.prepared = true;
             if (current.merge === "auto") current.mergeAccount = need().git.username;
@@ -2997,6 +3000,7 @@ export function createWorkItemExtension(
           if (current !== undefined && current.conversationId !== conversationId) {
             return { status: "running", checkpoint: { phase: "take" } };
           }
+          if (current?.sandboxId !== item.sandboxId) return done;
           if (current !== undefined) settleCredit(current, item.crediting, rewritten);
           // The turn that could acknowledge the request is over; one it handed over is still delivered.
           if (current?.owedAck?.text === undefined) delete current?.owedAck;
@@ -3881,6 +3885,9 @@ export function createWorkItemExtension(
         await runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const current = state.items[keyOf(task.input)];
+          if (task.input.sandboxId !== undefined && current?.sandboxId !== task.input.sandboxId)
+            return done;
+          if (current?.status === "queued" && current.closing !== undefined) return done;
           if (current === undefined || current.status === "closed") {
             await promote(tx, state, config);
             // The agent's own merge closed the item before this answer: the main conversation still hears of it,
@@ -4117,6 +4124,12 @@ export function createWorkItemExtension(
     async (task, runtime, context) => {
       const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
       if (item?.correctedFrom?.stopping?.includes(runtime.taskId))
+        return runtime.commit(() => done, context);
+      if (
+        task.state.checkpoint.phase !== "release" &&
+        task.input.sandboxId !== undefined &&
+        item?.sandboxId !== task.input.sandboxId
+      )
         return runtime.commit(() => done, context);
       return handler(task, runtime, context);
     };
@@ -4427,6 +4440,7 @@ export function createWorkItemExtension(
       if (
         item.status !== "queued" ||
         item.pending.length === 0 ||
+        item.closing !== undefined ||
         item.correctedFrom?.stopping !== undefined
       )
         continue;
@@ -4434,7 +4448,7 @@ export function createWorkItemExtension(
       running++;
       await tx.createTask(
         WorkItemRun,
-        { id: itemKey(item) },
+        { id: itemKey(item), sandboxId: item.sandboxId },
         { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
       );
     }
@@ -4558,21 +4572,33 @@ export function createWorkItemExtension(
    * Such an item stays running with nothing to run it. Its interrupted request is lost; a queued one starts a new run,
    * and without one the item goes back to where it rested, or waits for a person, with the worker's last words.
    */
-  async function restartStalledRuns(tx: Tx, at: number, config?: Promotion): Promise<void> {
+  async function restartStalledRuns(
+    tx: Tx,
+    at: number,
+    config?: Promotion,
+  ): Promise<ReadonlySet<string>> {
     const state = await tx.doc(WorkItems);
     const running = Object.values(state.items).filter((item) => item.status === "running");
-    if (running.length === 0) return;
+    const ended = new Set<string>();
+    if (running.length === 0) return ended;
     const live = new Set<string>();
     for (const status of LIVE_TASK_STATUSES) {
       let cursor: Cursor | undefined;
       do {
         const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
-        for (const task of page.items) live.add(keyOf(task.input as RunInput));
+        for (const task of page.items) {
+          const input = task.input as RunInput;
+          const key = keyOf(input);
+          if (input.sandboxId === undefined || state.items[key]?.sandboxId === input.sandboxId)
+            live.add(key);
+        }
         cursor = page.next;
       } while (cursor !== undefined);
     }
     for (const item of running) {
-      if (live.has(itemKey(item))) continue;
+      const key = itemKey(item);
+      if (live.has(key)) continue;
+      ended.add(key);
       if (item.active !== undefined)
         await recordWorkFailure(
           tx,
@@ -4593,7 +4619,8 @@ export function createWorkItemExtension(
       if (item.resting?.held === true) item.held = true;
       delete item.resting;
     }
-    await promote(tx, state, config);
+    if (ended.size > 0) await promote(tx, state, config);
+    return ended;
   }
 
   return {
@@ -5757,8 +5784,8 @@ type SandboxRelease = {
   sandbox?: SandboxKind;
 };
 
-/** A verified close can be replayed to finish releasing its original sandbox, never to close the item again. */
-const CloseDeliveries = defineDocFamily<{ cleanup?: SandboxRelease; done?: true }, null>({
+/** Once stored here, a close can be replayed to release its original sandbox without closing the item again. */
+const CloseDeliveries = defineDocFamily<{ release?: SandboxRelease | "done" }, null>({
   kind: "app.github-close",
   family: true,
   version: 1,
@@ -5797,6 +5824,7 @@ async function markClosed(
                   samePerson(closed.merged.by, candidate.mergeAccount))),
           );
   if (current === undefined) return undefined;
+  if (!("key" in closed) && current.closing !== undefined) return undefined;
   if (
     "branch" in closed &&
     closed.merged !== undefined &&
@@ -5829,15 +5857,23 @@ export async function closeWorkItem(
 ): Promise<WorkItem | "duplicate" | undefined> {
   const delivery = closed.delivery;
   async function finish(): Promise<WorkItem | "duplicate" | undefined> {
-    const config = await workItems?.currentConfig();
+    const recorded =
+      delivery === undefined
+        ? undefined
+        : await harness.snapshot(CloseDeliveries, delivery, context);
+    if (recorded?.release === "done") return "duplicate";
+    const config = recorded?.release === undefined ? await workItems?.currentConfig() : undefined;
     const change = await harness.commit(async (tx) => {
       const receipt =
         delivery === undefined ? undefined : await tx.doc(CloseDeliveries, delivery, null);
-      if (receipt?.done === true) return { kind: "duplicate" } as const;
-      if (receipt?.cleanup !== undefined)
-        return { kind: "release", cleanup: { ...receipt.cleanup } } as const;
+      if (receipt?.release === "done") return { kind: "duplicate" } as const;
+      if (receipt?.release !== undefined)
+        return { kind: "release", cleanup: { ...receipt.release } } as const;
       const item = await markClosed(tx, closed);
-      if (item === undefined) return { kind: "missing" } as const;
+      if (item === undefined) {
+        if (receipt !== undefined) receipt.release = "done";
+        return { kind: "missing" } as const;
+      }
       const cleanup: SandboxRelease = {
         key: itemKey(item),
         name: itemName(item),
@@ -5845,30 +5881,40 @@ export async function closeWorkItem(
         sandboxId: item.sandboxId,
         ...(item.sandbox === undefined ? {} : { sandbox: item.sandbox }),
       };
-      if (receipt !== undefined) receipt.cleanup = cleanup;
+      const state = await tx.doc(WorkItems);
+      if (receipt !== undefined && delivery !== undefined) {
+        receipt.release = cleanup;
+        state.items[cleanup.key]!.closing = delivery;
+      }
       // A closed item holds no slot: the work waiting starts there, judged by the file as it is now.
-      await workItems?.promote(tx, await tx.doc(WorkItems), config);
+      await workItems?.promote(tx, state, config);
       return { kind: "closed", cleanup, item } as const;
     }, context);
     if (change.kind === "duplicate") return "duplicate";
     if (change.kind === "missing") return undefined;
     const { cleanup } = change;
     const current = (await harness.snapshot(WorkItems, context))?.items[cleanup.key];
-    // A retry must never abort a resumed worker. The original sandbox is still safe to release.
-    if (
-      current?.status === "closed" &&
-      current.conversationId === cleanup.conversationId &&
-      current.sandboxId === cleanup.sandboxId
-    )
+    if (delivery === undefined || current?.closing === delivery) {
+      // Promotion cannot start a new turn while the close owns this marker, even if a follow-up is already queued.
       await (await harness.conversation(cleanup.conversationId, context))?.abort(context);
+      if (delivery !== undefined) {
+        const latestConfig = await workItems?.currentConfig();
+        await harness.commit(async (tx) => {
+          const state = await tx.doc(WorkItems);
+          const item = state.items[cleanup.key];
+          if (item?.closing !== delivery) return;
+          delete item.closing;
+          await workItems?.promote(tx, state, latestConfig);
+        }, context);
+      }
+    }
     await sandboxes?.(cleanup.sandboxId, cleanup.sandbox).destroy(
       `work item ${cleanup.name} closed`,
     );
     if (delivery !== undefined)
       await harness.commit(async (tx) => {
         const receipt = await tx.doc(CloseDeliveries, delivery, null);
-        receipt.done = true;
-        delete receipt.cleanup;
+        receipt.release = "done";
       }, context);
     return change.kind === "closed" ? change.item : "duplicate";
   }

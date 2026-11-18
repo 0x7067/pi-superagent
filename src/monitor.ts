@@ -1,7 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
   type Conversation,
-  type Cursor,
   defineDoc,
   type Harness,
   ROOT_CONVERSATION_ID,
@@ -121,11 +120,11 @@ const lostReportId = (key: string, since: number): string =>
   `${HOST_REQUEST_PREFIX.monitorReport}${key}:lost:${since}`;
 
 /** What a person hears when a run ended without answering the request it held: one sentence, and they can act. */
-const lostReport = (item: WorkItem, delivery: boolean): string =>
-  `[work item ${itemName(item)} "${item.title}"] ${
+const lostReport = (label: string, delivery: boolean, waiting: boolean): string =>
+  `${label} ${
     delivery
       ? "stopped while applying the pull request's delivery policy."
-      : "stopped before it answered the last request"
+      : `stopped before it answered the last request${waiting ? ", so it waits for you" : ""}.`
   }`;
 
 /** What a person hears when a worker has held its request for far longer than a turn takes. */
@@ -192,9 +191,6 @@ async function submitOnce(
   return true;
 }
 
-/** The statuses of a run task that has not ended, as the work item extension counts them. */
-const LIVE_TASK_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
-
 /** What a repair found: the items whose run had ended, and what became of each. */
 type Repair = {
   /** Every item the look found running with no run task to take its request. */
@@ -203,7 +199,7 @@ type Repair = {
   repaired: readonly string[];
   /** Those left waiting for a person, with the request the ended run never answered. */
   lost: readonly string[];
-  /** The request ids of the reports the repair sent, one per item left to a person. */
+  /** The request ids of the reports sent, including interrupted requests whose items already resumed. */
   told: readonly string[];
 };
 
@@ -228,22 +224,7 @@ async function repairEndedRuns(
     ? await workItems.currentConfig()
     : undefined;
   const { ended, repaired, stranded } = await harness.commit(async (tx) => {
-    const state = await tx.doc(WorkItems);
-    const running = Object.values(state.items).filter((item) => item.status === "running");
-    // The live tasks, read here rather than from the session's graph, which a commit just made may not have reached.
-    const live = new Set<string>();
-    for (const status of LIVE_TASK_STATUSES) {
-      let cursor: Cursor | undefined;
-      do {
-        const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
-        for (const task of page.items) live.add(keyOf(task.input as RunInput));
-        cursor = page.next;
-      } while (cursor !== undefined);
-    }
-    const ended = new Set(
-      running.filter((item) => !live.has(itemKey(item))).map((item) => itemKey(item)),
-    );
-    if (ended.size > 0) await workItems.restartStalledRuns(tx, now, config);
+    const ended = await workItems.restartStalledRuns(tx, now, config);
 
     // Every item that holds a request nothing runs will never have it taken: whether this look ended its run, or the
     // session's own repair did when it opened or the harness faulted the run before this look.
@@ -254,7 +235,7 @@ async function repairEndedRuns(
       job: string;
       since: number;
       delivery: boolean;
-      content: string;
+      label: string;
     }> = [];
     for (const item of Object.values(after.items)) {
       const key = itemKey(item);
@@ -269,7 +250,7 @@ async function repairEndedRuns(
           job: jobKey(item.active.job),
           since: item.active.since,
           delivery: item.active.job.delivery === true,
-          content: lostReport(item, item.active.job.delivery === true),
+          label: `[work item ${itemName(item)} "${item.title}"]`,
         });
     }
     return { ended, repaired, stranded };
@@ -287,11 +268,7 @@ async function repairEndedRuns(
         request?.since === entry.since &&
         jobKey(request.job) === entry.job;
       const requestId = lostReportId(entry.key, entry.since);
-      const content = entry.delivery
-        ? entry.content
-        : clear
-          ? `${entry.content}, so it waits for you.`
-          : `${entry.content}.`;
+      const content = lostReport(entry.label, entry.delivery, clear);
       const sent = main !== undefined && (await submitOnce(tx, main, content, requestId));
       if (clear) delete item.active;
       return { cleared: clear, sent, requestId };

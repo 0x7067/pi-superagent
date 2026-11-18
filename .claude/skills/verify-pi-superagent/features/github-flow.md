@@ -48,7 +48,8 @@ Pass:
    ```
 
 6. Closing the issue answers `{"result":"closed"}` and leaves its pull request open; closing an issue that has no work
-   item answers `ignored: no work item`.
+   item answers `ignored: no work item`. Replaying the same signed close body answers `ignored: duplicate close delivery`.
+   If the original release failed, replay finishes releasing the original sandbox without closing resumed work.
 7. With `allowWriters: false`, a write collaborator not on the allow list who mentions the bot gets one reply saying
    why, and a second mention adds none. An author without write access gets nothing (`skipped: author … not in allow
    list`). With `allowWriters: true` the write collaborator's mention opens work instead.

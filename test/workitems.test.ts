@@ -4273,6 +4273,25 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("does not apply an old close to work that started after the delivery", async () => {
+    const w = world();
+    const { harness, dispatch, close } = await open(fixer, w);
+    try {
+      const closed = { issue: 7, delivery: "closed-before-work" };
+      expect(await close(closed)).toBeUndefined();
+      wroteConfig(w, "dryRun: true\n");
+      expect(await dispatch(trigger(), config("dryRun: true"))).toBe("dry-run");
+      expect(await close(closed)).toBe("duplicate");
+      expect(await item(harness)).toMatchObject({
+        status: "queued",
+        pending: [{ commentId: 100 }],
+      });
+      expect(w.sandboxes.destroyed).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("finishes with one reply and one pull request after the process restarts mid-run", async () => {
     const w = world();
     const holding = Promise.withResolvers<ExecCall>();
