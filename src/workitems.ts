@@ -396,6 +396,8 @@ export type WorkItem = {
     byTask?: string;
     stopping?: TaskId[];
     cleanup?: TaskId;
+    /** A correction's first turn refreshes its checkout and verification instructions. */
+    needsBrief?: true;
   };
   /**
    * Every pull request this item opened. With its issue and its Slack threads they are the threads it subscribes to,
@@ -1304,6 +1306,16 @@ export const autoPrompt = (item: WorkItem, job: Job): string =>
     mergePolicy(item.merge === "auto" && item.sandbox === "linux"),
   ].join("\n");
 
+const checkoutOf = (item: WorkItem): string =>
+  `The repository is cloned at ./${REPO_DIR} in your sandbox, on its own branch (${item.newBranch?.branch ?? item.branch}). Work there.`;
+
+const correctionBrief = (item: WorkItem, entry: number): string =>
+  [
+    `This is a correction from message ${entry} in GitHub repository ${item.repo}. ${checkoutOf(item)}`,
+    "Read .pi/AGENTS.md (or AGENTS.md, then README) and follow the repository's verification instructions.",
+    CHEAP_CHECKS_RULE,
+  ].join("\n");
+
 export function workerPrompt(item: WorkItem, job: Job): string {
   const triaged = job.grant?.allowedBy === "rule" && job.run === undefined;
   return [
@@ -1327,7 +1339,7 @@ export function workerPrompt(item: WorkItem, job: Job): string {
     job.request,
     "",
     "Rules:",
-    `- The repository is cloned at ./${REPO_DIR} in your sandbox, on its own branch (${item.branch}). Work there.`,
+    `- ${checkoutOf(item)}`,
     `- ${DATA_RULE}`,
     `- ${mergePolicy(item.merge === "auto" && item.sandbox === "linux")}`,
     `- ${TAKEOVER_RULE}`,
@@ -2931,6 +2943,7 @@ export function createWorkItemExtension(
           (item.briefed === undefined &&
             item.pushedSha === undefined &&
             (item.handled.length === 0 || item.handled[0] === job.commentId));
+        const correction = item.correctedFrom;
         const submission = await worker.submit(
           {
             type: "input",
@@ -2941,6 +2954,9 @@ export function createWorkItemExtension(
                   ? []
                   : [contextBlock(job.context)]),
                 ...(item.crediting === undefined ? [] : [creditPrompt(item, item.crediting)]),
+                ...(!first && job.delivery !== true && correction?.needsBrief === true
+                  ? [correctionBrief(item, correction.entry)]
+                  : []),
                 job.delivery === true
                   ? `Delivery turn: the verified ready result for ${item.prUrl} has reached the person. Change no code, acknowledge nothing and post no other message. Read the current head, checks, required reviews and repository instructions, then apply this delivery policy. End with a short internal account saying whether auto-merge was enabled or a person merges.\n${mergePolicy(true)}`
                   : first
@@ -3024,6 +3040,7 @@ export function createWorkItemExtension(
           }
           if (current !== undefined) {
             current.briefed = true;
+            delete current.correctedFrom?.needsBrief;
             // The worker's turn is over: what it does next is a new piece of work.
             if (current.active !== undefined) current.active.since = runtime.now();
           }
@@ -4945,6 +4962,7 @@ export async function forkWorkItemInTx(
     parent.correctedFrom = {
       entry: input.entryId,
       conversationId: replaced,
+      needsBrief: true,
       stopping: kind === "correct" ? stopping : [],
       ...(input.byTask === undefined ? {} : { byTask: input.byTask }),
     };

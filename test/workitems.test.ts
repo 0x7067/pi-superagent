@@ -8516,6 +8516,58 @@ describe("forking a work item's message", () => {
     }
   });
 
+  it.each([false, true])(
+    "briefs the worker again when correcting from the opening request (merged=%s)",
+    async (merged) => {
+      const w = world();
+      const corrections: string[] = [];
+      const direction = "Fix the heading instead.";
+      const { harness, dispatch, close, fork } = await open((last) => {
+        if (last.role === "user" && !isReport(last.text) && last.text.includes(direction))
+          corrections.push(last.text);
+        return isReport(last.text) ? say("Noted.") : fixer(last);
+      }, w);
+      try {
+        await dispatch(trigger());
+        await settle(harness);
+        const original = (await item(harness))!;
+        const worker = (await harness.conversation(original.conversationId, context))!;
+        const view = await worker.entries({ order: "ascending" }, 100, undefined, context);
+        const opening = view.items.find(
+          (entry) => personInput(entry)?.text === "fix the typo in the README",
+        );
+        if (opening === undefined)
+          throw new Error("The worker chat did not retain its opening request");
+        if (merged) {
+          w.github.merged.add(1);
+          await close({ branch: original.branch });
+        }
+
+        const corrected = await fork(
+          original.conversationId,
+          opening.id,
+          direction,
+          "kim",
+          "correct",
+        );
+        await settle(harness);
+        const branch = merged ? "superagent/7.2" : "superagent/7";
+        expect(corrections).toEqual([
+          expect.stringMatching(/acme\/widgets[\s\S]+\.\/repo[\s\S]+\.pi\/AGENTS\.md/),
+        ]);
+        expect(corrections[0]).toContain(`(${branch})`);
+        expect(corrections[0]).toContain("A person's message on this work item's threads");
+        expect(await item(harness)).toMatchObject({
+          conversationId: corrected.conversationId,
+          branch,
+        });
+        expect(w.git.pushed.at(-1)?.branch).toBe(branch);
+      } finally {
+        await harness.close(context);
+      }
+    },
+  );
+
   it("corrects the item from a message: its conversation moves to the fork, the branch and pull request stay, and no second item appears", async () => {
     const w = world();
     const { harness, dispatch, fork } = await open(fixer, w);
