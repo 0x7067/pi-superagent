@@ -705,9 +705,9 @@ For pull requests that add or modify TypeScript source or test files, CI uses Vi
 An empty selection, an unavailable base, deletions, renames and changes outside those inputs run the full suite.
 Changes to repository documentation alone skip Vitest. Main always runs the full suite. The web app's tests run only when
 `scripts/app-changed.mjs` finds an app input changed, split over three jobs (`pnpm app:test --shard <i>/3`) that
-take about as long as each other: the longest tests go first, each to the emptiest shard, by the times
-`app/test-times.json` records. A new test counts as the average until `node scripts/app-test-times.mjs` records it
-again.
+balance the recorded case times in `app/test-times.json`. The longest tests go first, each to the emptiest shard.
+A new test counts as the average until `node scripts/app-test-times.mjs --missing` records its time. The recorder
+subtracts the build and runner startup paid once per shard.
 
 ## Commands
 

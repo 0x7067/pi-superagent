@@ -1,6 +1,6 @@
 // The web app's tests one by one, and the split of them into shards that CI runs at once (exact-build.mjs --shard).
 // Each test starts from its own reset and app/*.test.contract hold only tests and comments, so a test runs the same
-// in any file and any order. Shards are filled from app/test-times.json, each test's recorded time alone
+// in any file and any order. Shards are filled from app/test-times.json, each test's recorded execution time
 // (scripts/app-test-times.mjs writes it): the longest test goes to the emptiest shard, then the next longest. A test
 // the record lacks counts as the recorded average.
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
@@ -35,7 +35,7 @@ export const appTests = () =>
 /** The tests of shard `index` (1-based) of `count`, in file order. */
 export const shardTests = (tests, index, count) => {
   const recorded = existsSync(timesFile) ? JSON.parse(readFileSync(timesFile, "utf8")) : {};
-  const known = Object.values(recorded);
+  const known = tests.map((test) => recorded[test.name]).filter(Number.isFinite);
   const average = known.length > 0 ? known.reduce((sum, ms) => sum + ms, 0) / known.length : 1;
   const totals = Array.from({ length: count }, () => 0);
   const owner = new Map();
