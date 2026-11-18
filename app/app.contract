@@ -390,6 +390,8 @@ component App
   derive filteredNeeds = filtering ? live.needs.filter(n => n.searchText.includes(searchLower)) : live.needs
   derive filteredRows = filtering ? live.rows.filter(r => r.searchText.includes(searchLower)) : live.rows
   derive filteredDone = filtering ? live.doneRows.filter(r => r.searchText.includes(searchLower)) : live.doneRows
+  // The room a folded row takes: its 47-point box and the done column's 3-point gap.
+  derive doneRowRoom = 50
 
   derive wanted = searchParam(top(nav), "decision")
   derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not gone.includes(`|${d.key}|`) and not starting.includes(`|${d.key}|`) and not answered.includes(d.identity))
@@ -1026,6 +1028,11 @@ component App
                             :hover
                               background-color="surface.hover"
                             ConversationRow(r=r)
+                      else
+                        // A folded row keeps its room, so the fold changes only what is inside the section: the list's
+                        // height, the toggle's place and the reader's scroll offset are the same open and closed, and
+                        // the rows above never move. The last row's gap is the toggle's own, hence one gap short.
+                        row height=(filteredDone.length * doneRowRoom - 3) aria-hidden=true testId="done-room"
               // Quiet 1-line background pulse only while triage or a background subagent runs.
               if live.pulseLabel != ""
                 button press=openActivity appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=8 width="100%" min-height=38 padding="6px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" font-size=12 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId="background-pulse"
