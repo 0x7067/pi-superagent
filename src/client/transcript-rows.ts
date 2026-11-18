@@ -27,6 +27,7 @@ const ROLE_LABEL: Readonly<Record<TranscriptEntry["role"], string>> = {
   scheduled: "Scheduled",
   compaction: "Context summary",
   reset: "Context reset",
+  failure: "Work stopped",
   event: "Event",
 };
 

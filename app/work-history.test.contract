@@ -1,0 +1,32 @@
+test "a work item that failed before its first turn explains why even with no transcript entries"
+  at "/chat/6"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work"}
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 6 within 15000
+  clock until state live.loaded == true within 15000
+  expect tree missing "empty"
+  expect text "failure" == "Work stopped: The sandbox ran out of disk before the branch was pushed."
+
+test "a taken request and its setup failure stay in the work item's transcript after reopening the page"
+  at "/chat/6"
+  request POST "/test/mode" {"reset": true, "scenario": "s-work-history"}
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 6 within 15000
+  clock until state live.loaded == true within 15000
+  expect tree missing "empty"
+  expect text "text-41-0" == "Please tidy the chat."
+  expect text "note-source-42" == "Work stopped"
+  expect text "text-42-0" == "I could not set up the repository in my sandbox."
+  expect text "text-42-1" == "The sandbox ran out of disk before the branch was pushed."
+  expect tree missing "failure"
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 6 within 15000
+  clock until state live.loaded == true within 15000
+  expect text "text-41-0" == "Please tidy the chat."
+  expect text "note-source-42" == "Work stopped"

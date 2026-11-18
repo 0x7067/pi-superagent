@@ -200,20 +200,21 @@ type Repair = {
  * holding a request nobody will answer, whoever found it first.
  *
  * The repair is the work item's own, which the session also calls when it opens and when the harness faults a run; a
- * look that finds nothing to repair changes nothing. It runs in one commit, and each report is delivered under a request
- * id built from the request the ended run held, so no two looks can start the same run or report one stall twice.
+ * look that finds nothing to repair changes nothing. Each report is admitted atomically with clearing the request the
+ * ended run held, so no two looks can start the same run or report one stall twice.
  */
 async function repairEndedRuns(
   harness: Harness,
   workItems: WorkItemExtension,
   main: Conversation | undefined,
+  now: number,
   context: Context,
 ): Promise<Repair> {
   const before = await harness.snapshot(WorkItems, context);
   const config = Object.values(before?.items ?? {}).some((item) => item.status === "running")
     ? await workItems.currentConfig()
     : undefined;
-  return harness.commit(async (tx) => {
+  const { ended, repaired, stranded } = await harness.commit(async (tx) => {
     const state = await tx.doc(WorkItems);
     const running = Object.values(state.items).filter((item) => item.status === "running");
     // The live tasks, read here rather than from the session's graph, which a commit just made may not have reached.
@@ -229,14 +230,13 @@ async function repairEndedRuns(
     const ended = new Set(
       running.filter((item) => !live.has(itemKey(item))).map((item) => itemKey(item)),
     );
-    if (ended.size > 0) await workItems.restartStalledRuns(tx, config);
+    if (ended.size > 0) await workItems.restartStalledRuns(tx, now, config);
 
     // Every item that holds a request nothing runs will never have it taken: whether this look ended its run, or the
     // session's own repair did when it opened or the harness faulted the run before this look.
     const after = await tx.doc(WorkItems);
     const repaired: string[] = [];
-    const lost: string[] = [];
-    const told: string[] = [];
+    const stranded: string[] = [];
     for (const item of Object.values(after.items)) {
       const key = itemKey(item);
       if (item.status === "queued" || item.status === "running") {
@@ -244,24 +244,34 @@ async function repairEndedRuns(
         if (ended.has(key)) repaired.push(key);
         continue;
       }
-      const request = item.active;
-      if (request === undefined) continue;
+      if (item.active !== undefined) stranded.push(key);
+    }
+    return { ended, repaired, stranded };
+  }, context);
+  const lost: string[] = [];
+  const told: string[] = [];
+  for (const key of stranded) {
+    const report = await harness.commit(async (tx) => {
+      const item = (await tx.doc(WorkItems)).items[key];
+      const request = item?.active;
+      if (item === undefined || request === undefined || isLiveItem(item)) return undefined;
       // The item waits for a person, who hears once about the request the ended run never answered.
       delete item.active;
-      lost.push(key);
-      if (main !== undefined) {
-        const requestId = lostReportId(key, request.since);
-        await main.submit(tx, {
-          type: "input",
-          content: lostReport(item),
-          whenBusy: "followUp",
-          requestId,
-        });
-        told.push(requestId);
-      }
-    }
-    return { ended, repaired, lost, told };
-  }, context);
+      if (main === undefined) return { requestId: undefined };
+      const requestId = lostReportId(key, request.since);
+      await main.submit(tx, {
+        type: "input",
+        content: lostReport(item),
+        whenBusy: "followUp",
+        requestId,
+      });
+      return { requestId };
+    }, context);
+    if (report === undefined) continue;
+    lost.push(key);
+    if (report.requestId !== undefined) told.push(report.requestId);
+  }
+  return { ended, repaired, lost, told };
 }
 
 /**
@@ -304,7 +314,7 @@ export async function lookAtSession({
   const repair = Object.values(state?.items ?? {}).some(
     (item) => item.status === "running" || item.active !== undefined,
   )
-    ? await repairEndedRuns(harness, workItems, main, context)
+    ? await repairEndedRuns(harness, workItems, main, now, context)
     : { ended: new Set<string>(), repaired: [], lost: [], told: [] };
 
   const nudged: string[] = [];

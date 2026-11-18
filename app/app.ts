@@ -836,6 +836,10 @@ const messagesOf = (
     let label = row.label;
     let detail = row.detail;
     let url = "";
+    if (row.role === "failure") {
+      role = "note";
+      detail = "failed";
+    }
     if (row.role === "user" && paragraphs[0] !== undefined) {
       const spoken = SPEAKER.exec(paragraphs[0]);
       const reported = spoken === null ? HOST_REPORT.exec(paragraphs[0]) : null;
@@ -1246,9 +1250,14 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     retrying: active?.live?.retry?.error ?? "",
     compacting: compactionLabel(active?.compactions ?? []),
     failure:
-      active?.failure === undefined
-        ? ""
-        : `${active.failure.kind} failed: ${active.failure.message}`,
+      active?.failure !== undefined
+        ? `${active.failure.kind} failed: ${active.failure.message}`
+        : active !== undefined &&
+            active.entries.at(-1)?.role !== "failure" &&
+            activeItem?.status === "failed" &&
+            activeItem.error
+          ? `Work stopped: ${activeItem.error}`
+          : "",
     typing: typingLabel(active?.typing ?? []),
     needs: needsOf(state.workItems, state.proposals),
     rows,

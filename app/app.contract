@@ -1120,7 +1120,7 @@ component App
                     if live.earlier
                       button press=loadEarlier buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId="earlier"
                         text "Load earlier messages"
-                    if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0
+                    if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == ""
                       column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
                         text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
                         text "Ask for changes, investigate an issue, or review running work." font-size=14 color="text.secondary" text-align="center" testId="empty"

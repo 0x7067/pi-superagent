@@ -755,7 +755,7 @@ export class Session extends DurableObject<SessionEnv> {
               message:
                 routed === "historical"
                   ? "This conversation is historical. Reply in the work item’s current conversation."
-                  : "This work item is closed.",
+                  : "This work item was stopped by a person.",
             },
           });
           return;
@@ -1023,7 +1023,7 @@ export class Session extends DurableObject<SessionEnv> {
       return;
     const config = await this.#agent.workItems.currentConfig();
     await harness.commit(
-      (tx) => this.#agent.workItems.restartStalledRuns(tx, config),
+      (tx) => this.#agent.workItems.restartStalledRuns(tx, Date.now(), config),
       BACKGROUND_CONTEXT,
     );
   }

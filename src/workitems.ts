@@ -45,6 +45,8 @@ import {
   queuedWords,
   promptContent,
   PERSON_INPUT_KIND,
+  WORKER_INPUT_KIND,
+  WORK_ITEM_FAILURE_KIND,
   type PromptImage,
   TASK_KIND,
   workStage,
@@ -91,7 +93,7 @@ export type Job = {
   /** Set on a request from the chat, which has no comment to be known by. */
   id?: string;
   request: string;
-  /** A direct person message in the worker conversation, kept distinct from its generated instructions. */
+  /** A direct chat request from before work item requests were recorded when taken. */
   chat?: true;
   images?: PromptImage[];
   /** Private source context for the worker's independent admission check; never quoted into a pull request. */
@@ -336,7 +338,7 @@ export type WorkItem = {
   prReady?: boolean;
   /** A person was told of the pull request; later answers say it was updated. */
   announced?: boolean;
-  /** Reviews already taken, so a redelivered webhook opens nothing twice. */
+  /** Requests already admitted by id, so a replay queues nothing twice. */
   handledIds?: string[];
   /** Comments already taken, so a redelivered webhook opens nothing twice. */
   handled: number[];
@@ -1363,6 +1365,24 @@ export function workerPrompt(item: WorkItem, job: Job): string {
 
 const REPORT_MAX_CHARS = 500;
 
+/** Records a harness failure without adding a message to the model's context. */
+async function recordWorkFailure(
+  tx: Tx,
+  conversationId: ConversationId,
+  at: number,
+  message: string,
+  error?: string,
+): Promise<void> {
+  await tx.appendEntry(conversationId, {
+    kind: WORK_ITEM_FAILURE_KIND,
+    data: {
+      message,
+      at,
+      ...(error === undefined ? {} : { error: truncate(error, REPORT_MAX_CHARS) }),
+    },
+  });
+}
+
 /** The number of an item's pull request. */
 const pullNumberOf = (item: WorkItem): number | undefined => {
   const number = Number(/\/pull\/(\d+)$/.exec(item.prUrl ?? "")?.[1]);
@@ -1702,9 +1722,15 @@ type RunState =
   | { phase: "take" }
   /** Only on runs stored when the harness reacted to the asking comment; they go on to `prepare`. */
   | { phase: "ack"; job: Job }
-  | { phase: "prepare"; job: Job }
+  | { phase: "prepare"; job: Job; requestRecorded?: true }
   /** `resumed` is set when the item resumed after it ended: its sandbox is new. */
-  | { phase: "run"; job: Job; resumed?: Resumed; conversationId?: ConversationId }
+  | {
+      phase: "run";
+      job: Job;
+      resumed?: Resumed;
+      conversationId?: ConversationId;
+      requestRecorded?: true;
+    }
   /**
    * `credited` is the rewritten head the turn's reviewer credit pushed, when it did: it carries the proof of the head it
    * copies, so it is no new work. `bound` is the pull request this phase bound to the item before it ran again.
@@ -1754,6 +1780,8 @@ type RunState =
       status: WorkStatus;
       message: string;
       error?: string;
+      /** The harness failed outside the worker's answer. Its step belongs in the transcript too. */
+      failureStep?: string;
       summary?: string;
       /** Failed tries to post the Slack reply, which is retried with a growing wait. */
       attempts?: number;
@@ -1823,7 +1851,7 @@ export type WorkItemExtension = {
    * Gives each running work item whose run ended without finishing it a new run. `config` is the file read at this
    * decision, which decides whether the work it releases starts now.
    */
-  restartStalledRuns(tx: Tx, config?: Promotion): Promise<void>;
+  restartStalledRuns(tx: Tx, at: number, config?: Promotion): Promise<void>;
   /**
    * `.pi/superagent.yml` on the base branch as it is now. `undefined` when there is no file or it cannot be read or
    * parsed, which keeps the rules in force rather than starting everything.
@@ -1917,6 +1945,7 @@ export function createWorkItemExtension(
         job,
         status: "failed",
         error: message,
+        failureStep: `${step}.`,
         held: true,
         message: `⚠️ The work stopped: ${step}.`,
       },
@@ -2660,7 +2689,8 @@ export function createWorkItemExtension(
             return done;
           }
           // The request this run holds, kept where the session's own monitor reads it.
-          item.active = { job, since: runtime.now() };
+          const at = runtime.now();
+          item.active = { job, since: at };
           // The worker acknowledges a person's message itself, once, where it was written.
           // One handed over for an earlier request still goes out, before that request's result.
           if (item.owedAck?.text === undefined) {
@@ -2683,7 +2713,17 @@ export function createWorkItemExtension(
           }
           // A worker made before a setting or a tool of today's workers gets it from its next request on.
           await configure(tx, item.conversationId, { thinkingLevel: THINKING_LEVEL, ...worker });
-          return { status: "running", checkpoint: { phase: "prepare", job } };
+          if (job.delivery === true)
+            return { status: "running", checkpoint: { phase: "prepare", job } };
+          // The request is visible even when setup fails. The later model input carries instructions, not another row.
+          await tx.appendEntry(item.conversationId, {
+            kind: PERSON_INPUT_KIND,
+            data: { author: job.author, text: job.request, images: job.images ?? [], at },
+          });
+          return {
+            status: "running",
+            checkpoint: { phase: "prepare", job, requestRecorded: true },
+          };
         }, context);
       },
 
@@ -2696,7 +2736,10 @@ export function createWorkItemExtension(
       },
 
       prepare: async (task, runtime, context) => {
-        const { job } = task.state.checkpoint as Extract<RunState, { phase: "prepare" }>;
+        const { job, requestRecorded } = task.state.checkpoint as Extract<
+          RunState,
+          { phase: "prepare" }
+        >;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
         try {
@@ -2839,15 +2882,24 @@ export function createWorkItemExtension(
           }
           return {
             status: "running",
-            checkpoint: { phase: "run", job, ...(resumed === undefined ? {} : { resumed }) },
+            checkpoint: {
+              phase: "run",
+              job,
+              ...(resumed === undefined ? {} : { resumed }),
+              ...(requestRecorded === undefined ? {} : { requestRecorded }),
+            },
           };
         }, context);
       },
 
       run: async (task, runtime, context) => {
-        const { job, resumed } = task.state.checkpoint as Extract<RunState, { phase: "run" }>;
+        const {
+          job,
+          resumed,
+          conversationId: bound,
+          requestRecorded,
+        } = task.state.checkpoint as Extract<RunState, { phase: "run" }>;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
-        const bound = (task.state.checkpoint as Extract<RunState, { phase: "run" }>).conversationId;
         if (item === undefined) return runtime.commit(() => done, context);
         if (bound === undefined)
           return runtime.commit(
@@ -2888,14 +2940,16 @@ export function createWorkItemExtension(
               ].join("\n\n"),
               job.images,
             ),
-            ...(job.chat === true
-              ? {
-                  entry: {
-                    kind: PERSON_INPUT_KIND,
-                    data: { author: job.author, text: job.request, images: job.images ?? [] },
-                  },
-                }
-              : {}),
+            ...(requestRecorded === true
+              ? { entry: { kind: WORKER_INPUT_KIND } }
+              : job.chat === true
+                ? {
+                    entry: {
+                      kind: PERSON_INPUT_KIND,
+                      data: { author: job.author, text: job.request, images: job.images ?? [] },
+                    },
+                  }
+                : {}),
             whenBusy: "followUp",
             // One submission per comment, however often this phase reruns.
             requestId: `${HOST_REQUEST_PREFIX.workItem}${jobKey(job)}`,
@@ -3917,6 +3971,14 @@ export function createWorkItemExtension(
           current.prReady = reply.prReady === true;
           if (reply.error === undefined) delete current.error;
           else current.error = reply.error;
+          if (reply.failureStep !== undefined)
+            await recordWorkFailure(
+              tx,
+              current.conversationId,
+              runtime.now(),
+              reply.failureStep,
+              reply.error,
+            );
           if (reply.summary !== undefined) current.summary = reply.summary;
           if (reply.status === "done" && current.prUrl !== undefined) current.announced = true;
           // A ready result settles the worker's question, as DeepSeek's ready report does: the one its request opened,
@@ -4487,7 +4549,7 @@ export function createWorkItemExtension(
    * Such an item stays running with nothing to run it. Its interrupted request is lost; a queued one starts a new run,
    * and without one the item goes back to where it rested, or waits for a person, with the worker's last words.
    */
-  async function restartStalledRuns(tx: Tx, config?: Promotion): Promise<void> {
+  async function restartStalledRuns(tx: Tx, at: number, config?: Promotion): Promise<void> {
     const state = await tx.doc(WorkItems);
     const running = Object.values(state.items).filter((item) => item.status === "running");
     if (running.length === 0) return;
@@ -4502,6 +4564,13 @@ export function createWorkItemExtension(
     }
     for (const item of running) {
       if (live.has(itemKey(item))) continue;
+      if (item.active !== undefined)
+        await recordWorkFailure(
+          tx,
+          item.conversationId,
+          at,
+          "The worker stopped before it answered the last request.",
+        );
       if (item.pending.length > 0) {
         item.status = "queued";
         continue;
@@ -4671,6 +4740,26 @@ async function enqueue(
     delete item.wait;
   }
   await promote(tx, state, config);
+}
+
+/** Both chat routes pass a person's follow-up to the original worker, unless a person stopped it. */
+async function followUpFromChat(
+  tx: Tx,
+  state: WorkItemsState,
+  promote: WorkItemExtension["promote"],
+  config: Promotion | undefined,
+  item: WorkItem,
+  job: Job,
+): Promise<"continued" | "resumed" | "stopped" | "duplicate"> {
+  const id = jobKey(job);
+  if (item.handledIds?.includes(id) || item.pending.some((pending) => jobKey(pending) === id))
+    return "duplicate";
+  const ended = item.status === "closed";
+  if (ended && item.stopped === true) return "stopped";
+  if (ended) await reopen(tx, item);
+  item.handledIds = [...(item.handledIds ?? []), id];
+  await enqueue(tx, state, promote, config, item, job);
+  return ended ? "resumed" : "continued";
 }
 
 /** Whether a queued item has a request of a person's to work on: what a promotion can start. */
@@ -4980,13 +5069,8 @@ export async function dispatchChatPrompt(
       return (await tx.doc(SandboxAssignment, input.conversationId)).historical === true
         ? "historical"
         : "not a work item";
-    if (item.status === "closed") return "closed";
-    const id = `chat-${input.requestId}`;
-    if (item.handledIds?.includes(id) || item.pending.some((pending) => pending.id === id))
-      return "enqueued";
-    item.handledIds = [...(item.handledIds ?? []), id];
-    await enqueue(tx, state, workItems.promote, config, item, {
-      id,
+    const result = await followUpFromChat(tx, state, workItems.promote, config, item, {
+      id: `chat-${input.requestId}`,
       request: input.content,
       chat: true,
       ...(input.images === undefined ? {} : { images: [...input.images] }),
@@ -5002,7 +5086,7 @@ export async function dispatchChatPrompt(
             },
           }),
     });
-    return "enqueued";
+    return result === "stopped" ? "closed" : "enqueued";
   }, context);
 }
 
@@ -5722,6 +5806,7 @@ type CallContext = Parameters<ToolRegistration["execute"]>[2];
 const describeItem = (item: WorkItem): string =>
   [
     `${itemName(item)} "${item.title}": ${STAGE_WORDS[stageOf(item)]}`,
+    ...(item.status === "closed" && item.stopped === true ? ["stopped by a person"] : []),
     // What the item was opened with: an edit to the file changes the items that open next, not this one.
     `branch ${item.branch} from ${item.baseBranch}`,
     `sandbox ${item.sandbox}`,
@@ -6163,12 +6248,12 @@ export function createRepositoryExtension(options: {
     state: WorkItemsState,
     request: string,
     person: string,
-    taskId: unknown,
+    id: string,
     grant: Grant | undefined,
   ): Job => {
     const login = state.logins?.[person.toLowerCase()];
     return {
-      id: `chat-${String(taskId)}`,
+      id,
       request,
       author: person,
       ...(login === undefined || login === "" ? {} : { login }),
@@ -6314,7 +6399,7 @@ export function createRepositoryExtension(options: {
             state,
             request!,
             requestedBy!.trim(),
-            api.taskId,
+            `chat-${String(api.taskId)}`,
             await chatGrant(tx, api, fromProposal ? "inferred" : "explicit"),
           );
           if (fromSlack !== undefined) {
@@ -6367,10 +6452,10 @@ export function createRepositoryExtension(options: {
   const messageTool: ToolRegistration = {
     name: "work_item_message",
     description:
-      "Pass an instruction or an answer from a person in this chat to a work item's worker. It continues on the " +
-      "same branch and pull request. With handback, pass a message a worker handed back to another work item " +
-      "instead, open or ended: an ended one resumes, unless a person stopped it. Returns at once; the outcome " +
-      "arrives later as a [work item …] message.",
+      "Pass an instruction or an answer from a person in this chat to an existing work item's worker, including " +
+      "follow-ups on its pull request. An ended item resumes in the same conversation unless a person stopped it. " +
+      "With handback, pass a message a worker handed back to another work item instead. Returns at once; " +
+      "the outcome arrives later as a [work item …] message.",
     parameters: obj({
       id: ITEM_ID,
       message: opt(str({ description: "What the person said, unchanged" })),
@@ -6418,19 +6503,19 @@ export function createRepositoryExtension(options: {
             }
             return `${ended ? "Resumed" : "Passed on to"} the worker of ${itemName(item)} with ${returned.id}.`;
           }
-          if (item.status === "closed") {
-            return `${itemName(item)} is closed. Start new work with work_item_start.`;
-          }
           const job = chatJob(
             state,
             message!,
             requestedBy!.trim(),
-            api.taskId,
+            // Socket request IDs cannot contain a colon, so they cannot take this tool's ID.
+            `chat-tool:${String(api.taskId)}`,
             await chatGrant(tx, api, "explicit"),
           );
-          if (!item.pending.some((pending) => pending.id === job.id)) {
-            await enqueue(tx, state, options.promote, config, item, job);
-          }
+          const result = await followUpFromChat(tx, state, options.promote, config, item, job);
+          if (result === "stopped")
+            return `${itemName(item)} was stopped by a person and cannot resume.`;
+          if (result === "resumed")
+            return `Resumed the worker of ${itemName(item)} in its existing conversation.`;
           return `Passed on to the worker of ${itemName(item)}.`;
         }, context),
       );
@@ -6718,9 +6803,10 @@ export function createRepositoryExtension(options: {
           "- An item listed as proposed is an issue or a Slack message you could take; nobody has asked for it. Mention " +
           "proposals only when a person asks what could be done, and start one only when a person says so. A Slack " +
           "proposal is started with work_item_start's proposal argument, the reference work_items shows.\n" +
-          "- When a person asks for work, start it with work_item_start and confirm once, in one sentence that " +
-          "names what will be made. When they answer a worker's question or want running work changed, pass " +
-          "their words on with work_item_message. When they want a work item's work done differently, fork it " +
+          "- Start new work with work_item_start and confirm once, in one sentence that names what will be made. " +
+          "When the person follows up on a work item or its pull request, use work_items to find it and pass their " +
+          "words on with work_item_message, even if it is closed: it resumes in its own conversation unless a " +
+          "person stopped it. Do not start a separate item for the same follow-up. When they want a work item's work done differently, fork it " +
           "from a message with work_item_fork and their direction: kind=correct (the default) continues the same " +
           "item on its branch and pull request, and kind=new opens an item of its own. When they want work stopped, " +
           "use work_item_drop. When they ask to wait, as for product design or their confirmation, pass their " +

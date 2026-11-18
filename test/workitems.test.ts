@@ -65,7 +65,7 @@ import {
   type WorkItemsState,
 } from "../src/workitems.ts";
 import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
-import { TASK_KIND } from "../src/protocol.ts";
+import { PERSON_INPUT_KIND, personInput, TASK_KIND } from "../src/protocol.ts";
 import type { Grant } from "../src/grant.ts";
 import type { SlackPort } from "../src/slack/client.ts";
 import type { SlackEvent } from "../src/slack/events.ts";
@@ -526,7 +526,10 @@ async function open(
    */
   const restartStalledRuns = async () => {
     const rules = await agent.workItems.currentConfig();
-    await harness.commit((tx) => agent.workItems.restartStalledRuns(tx, rules), context);
+    await harness.commit(
+      (tx) => agent.workItems.restartStalledRuns(tx, now?.() ?? 1_800_000_000_000, rules),
+      context,
+    );
   };
   /** A fork of a message of a work item's conversation, as `work_item_fork` makes it. */
   const fork = (
@@ -725,8 +728,8 @@ describe("a worker that pushes for itself and gives up on its own", () => {
         await settle(harness);
         const worker = (await harness.conversation(current.conversationId, context))!;
         const page = await worker.entries({ order: "ascending" }, 100, undefined, context);
-        const entry = page.items.find((entry) => entry.kind === "app.person-input");
-        expect(entry?.data).toEqual({ author: "lena", text, images });
+        const replies = page.items.map(personInput).filter((entry) => entry?.author === "lena");
+        expect(replies).toEqual([expect.objectContaining({ author: "lena", text, images })]);
         expect(
           seen.some(
             (message) =>
@@ -941,6 +944,19 @@ describe("a worker that pushes for itself and gives up on its own", () => {
         "⚠️ The work stopped: I could not push the branch or open its pull request.",
       );
       expect((await item(harness))!.error).toContain("Authentication failed");
+      const worker = (await harness.conversation((await item(harness))!.conversationId, context))!;
+      const view = await worker.watch(context);
+      try {
+        expect(view.value.entries.at(-1)).toMatchObject({
+          kind: "app.work-item-failure",
+          data: {
+            message: "I could not push the branch or open its pull request.",
+            error: expect.stringContaining("Authentication failed"),
+          },
+        });
+      } finally {
+        await view.stop();
+      }
       expect(
         w.sandboxes.calls.filter((entry) => entry.command.startsWith("git push")).length -
           pushes.length,
@@ -2721,7 +2737,7 @@ describe("GitHub work items", () => {
     const workerPrompts: string[] = [];
     const toolResults: string[] = [];
     const ask = (words: string) => `[Pedro]\n${words}`;
-    const { harness, feedback } = await open(
+    const { harness, feedback, chatPrompt } = await open(
       ({ role, text }) => {
         if (role === "user" && isReport(text)) {
           reports.push(text);
@@ -2830,10 +2846,89 @@ describe("GitHub work items", () => {
         }),
       ).toBe("no work item");
       expect(await item(harness, "c1")).toMatchObject({ status: "closed", stopped: true });
+      const stopped = (await item(harness, "c1"))!;
+      expect(await chatPrompt(stopped.conversationId, "Please carry on.", "after-stop")).toBe(
+        "closed",
+      );
+      await tell("steer-after-stop", "Also document it.");
+      expect(await item(harness, "c1")).toMatchObject({
+        stopped: true,
+        status: "closed",
+        conversationId: stopped.conversationId,
+        pending: [],
+      });
+      expect(workerPrompts).toHaveLength(2);
     } finally {
       await harness.close(context);
     }
   });
+
+  it.each(["work-item chat", "main chat"])(
+    "resumes closed chat work in the original conversation after a follow-up from %s",
+    async (source) => {
+      const w = world();
+      const initial = "Add a --json flag.";
+      const follow = "Also document the flag.";
+      const { harness, chatPrompt, close } = await open((last) => {
+        if (last.text === `[kim]\n${initial}`)
+          return call("work_item_start", {
+            title: "Add a flag",
+            request: initial,
+            requestedBy: "kim",
+            githubLogin: "kim",
+          });
+        if (last.text === `[kim]\n${follow}`)
+          return call("work_item_message", { id: "c1", message: follow, requestedBy: "kim" });
+        if (isReport(last.text)) return say("Noted.");
+        return fixer(last);
+      }, w);
+      try {
+        const main = await harness.root(context);
+        const tell = async (message: string) =>
+          (await main.submit({ type: "input", content: `[kim]\n${message}` }, context)).wait(
+            context,
+          );
+        await tell(initial);
+        await settle(harness, "c1");
+        const original = (await item(harness, "c1"))!;
+        const worker = (await harness.conversation(original.conversationId, context))!;
+        const entries = async () =>
+          (await worker.entries({ order: "ascending" }, 100, undefined, context)).items;
+        const before = await entries();
+        expect(before).not.toHaveLength(0);
+        w.github.merged.add(1);
+        await close({ branch: original.branch });
+        expect(await item(harness, "c1")).toMatchObject({ status: "closed" });
+
+        const accepted =
+          source === "main chat"
+            ? (await tell(follow)).status
+            : await chatPrompt(original.conversationId, follow, "follow-up");
+        expect(accepted).toBe(source === "main chat" ? "done" : "enqueued");
+        await settle(harness, "c1");
+        if (source === "work-item chat") {
+          await chatPrompt(original.conversationId, follow, "follow-up");
+          await drain(harness);
+        }
+
+        expect(Object.keys((await harness.snapshot(WorkItems, context))!.items)).toEqual(["c1"]);
+        const current = (await item(harness, "c1"))!;
+        expect(current).toMatchObject({
+          conversationId: original.conversationId,
+          prUrl: "https://github.com/acme/widgets/pull/2",
+        });
+        expect(current.sandboxId).not.toBe(original.sandboxId);
+        expect(current.branch).not.toBe(original.branch);
+        const after = await entries();
+        expect(after.slice(0, before.length)).toEqual(before);
+        expect(
+          after.map(personInput).flatMap((entry) => (entry === undefined ? [] : [entry.text])),
+        ).toEqual([initial, follow]);
+      } finally {
+        await harness.close(context);
+      }
+    },
+  );
 
   it("does not call a pull request ready when the worker only asks a question about it", async () => {
     const w = world();
@@ -3275,17 +3370,36 @@ describe("GitHub work items", () => {
 
   it("reports a failed clone in the thread without leaking the token", async () => {
     const w = world();
-    w.sandboxes.run = async (entry) =>
-      entry.command.startsWith("git clone")
-        ? {
-            exitCode: 128,
-            stdout: "",
-            stderr: `fatal: could not read from https://x:${TOKEN}@github.com`,
-          }
-        : w.git.run(entry);
+    const cloning = Promise.withResolvers<void>();
+    const releaseClone = Promise.withResolvers<void>();
+    w.sandboxes.run = async (entry) => {
+      if (!entry.command.startsWith("git clone")) return w.git.run(entry);
+      cloning.resolve();
+      await releaseClone.promise;
+      return {
+        exitCode: 128,
+        stdout: "",
+        stderr: `fatal: could not read from https://x:${TOKEN}@github.com`,
+      };
+    };
     const { harness, dispatch } = await open(fixer, w);
     try {
       await dispatch(trigger());
+      await cloning.promise;
+      const worker = (await harness.conversation((await item(harness))!.conversationId, context))!;
+      const preparing = await worker.watch(context);
+      try {
+        expect(preparing.value.entries).toEqual([
+          expect.objectContaining({
+            kind: PERSON_INPUT_KIND,
+            data: expect.objectContaining({ author: "alice", text: "fix the typo in the README" }),
+          }),
+        ]);
+        expect(preparing.value.entries.every((entry) => entry.model === undefined)).toBe(true);
+      } finally {
+        await preparing.stop();
+        releaseClone.resolve();
+      }
       await settle(harness);
 
       expect(await item(harness)).toMatchObject({ status: "failed" });
@@ -3297,7 +3411,24 @@ describe("GitHub work items", () => {
       expect(error).toContain("git clone https://github.com/acme/widgets.git repo failed");
       expect(error).toContain("https://x:***@github.com");
       expect(error).not.toContain(TOKEN);
+      const reconnected = await worker.watch(context);
+      try {
+        expect(reconnected.value.entries).toEqual([
+          expect.objectContaining({ kind: PERSON_INPUT_KIND }),
+          expect.objectContaining({
+            kind: "app.work-item-failure",
+            data: expect.objectContaining({
+              message: "I could not set up the repository in my sandbox.",
+              error: expect.stringContaining("https://x:***@github.com"),
+            }),
+          }),
+        ]);
+        expect(JSON.stringify(reconnected.value.entries)).not.toContain(TOKEN);
+      } finally {
+        await reconnected.stop();
+      }
     } finally {
+      releaseClone.resolve();
       await harness.close(context);
     }
   });
@@ -9106,6 +9237,17 @@ describe("the session's look at its own work", () => {
       const again = await look(harness, workItems, NOW + 60 * 60_000);
       expect(again).toMatchObject({ lost: [], repaired: [], told: [] });
       expect(await reports(storage)).toHaveLength(1);
+      const worker = (await harness.conversation((await item(harness))!.conversationId, context))!;
+      const view = await worker.watch(context);
+      try {
+        expect(view.value.entries.filter(({ kind }) => kind === "app.work-item-failure")).toEqual([
+          expect.objectContaining({
+            data: { message: "The worker stopped before it answered the last request.", at: NOW },
+          }),
+        ]);
+      } finally {
+        await view.stop();
+      }
     } finally {
       await harness.close(context);
     }
