@@ -8,6 +8,7 @@ import {
   SESSION_TITLE_INSTRUCTION,
   type SessionTitlePort,
   sessionTitleFromAnswer,
+  sessionTitleInstruction,
 } from "../src/session-title.ts";
 import { drain } from "./drain.ts";
 
@@ -26,8 +27,8 @@ const titles = (): SessionTitlePort & { readonly kept: string[] } => {
   };
 };
 
-/** A session that names itself, with the model answering `answer`. */
-const sessionNamed = async (port: SessionTitlePort, answer: string) => {
+/** A session that names itself, with the model answering `answer`, serving `repo` when one is given. */
+const sessionNamed = async (port: SessionTitlePort, answer: string, repo?: string) => {
   const faux = fauxProvider();
   const asked: { role: string; text: string }[][] = [];
   faux.setResponses([
@@ -38,7 +39,11 @@ const sessionNamed = async (port: SessionTitlePort, answer: string) => {
   ]);
   const models = createModels();
   models.setProvider(faux.provider);
-  const agent = createAgent({ mainModel: model, sessionTitles: port });
+  const agent = createAgent({
+    mainModel: model,
+    sessionTitles: port,
+    ...(repo === undefined ? {} : { repo }),
+  });
   const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
   return { harness, agent, asked };
 };
@@ -102,6 +107,45 @@ describe("a session named after the work its first request asks for", () => {
     } finally {
       await harness.close(context);
     }
+  });
+
+  it("tells the model which repository the session serves, and not to name another", async () => {
+    const port = titles();
+    const { harness, agent, asked } = await sessionNamed(
+      port,
+      "Add retry to the deploy",
+      "0x7067/pi-superagent",
+    );
+    try {
+      await harness.root(context);
+      await agent.sessionTitles.name(harness, "please make the deploy retry twice", context);
+      await drain(harness);
+
+      const prompt = sessionTitleInstruction("0x7067/pi-superagent");
+      expect(prompt).toContain("This session works on the repository 0x7067/pi-superagent");
+      expect(prompt).toContain("not the repository");
+      expect(asked[0]?.[0]).toEqual({ role: "system", text: prompt });
+      expect(port.kept).toEqual(["Add retry to the deploy"]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("says nothing about a repository when the deployment serves none", async () => {
+    for (const repo of [undefined, ""]) {
+      const port = titles();
+      const { harness, agent, asked } = await sessionNamed(port, "Add retry", repo);
+      try {
+        await harness.root(context);
+        await agent.sessionTitles.name(harness, "please make the deploy retry twice", context);
+        await drain(harness);
+        expect(asked[0]?.[0]).toEqual({ role: "system", text: SESSION_TITLE_INSTRUCTION });
+      } finally {
+        await harness.close(context);
+      }
+    }
+    expect(sessionTitleInstruction(undefined)).toBe(SESSION_TITLE_INSTRUCTION);
+    expect(SESSION_TITLE_INSTRUCTION).not.toContain("repository");
   });
 
   it("tells the model that the request is data, and how short a title is", () => {

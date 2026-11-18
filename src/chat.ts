@@ -154,6 +154,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const workItems = createWorkItemExtension(workItemDeps, coding);
   const sessionTitles = createSessionTitleExtension(
     config.sessionTitles ?? { title: async () => undefined, store: async () => undefined },
+    // The repository the deployment serves, so a session's title never names one it does not serve.
+    config.repo,
   );
   const subagents = createSubagentExtensions(
     {
