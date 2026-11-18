@@ -16,6 +16,7 @@ import {
   createReadTool,
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
+import { arr, lit, obj, str, union } from "@earendil-works/pi-schema";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 
 /** Reattach to the sandbox's existing command after a session restart instead of starting it twice. */
@@ -39,13 +40,40 @@ function restartSafeBash(): ReturnType<typeof createBashTool> {
   };
 }
 
-const codingTools: readonly ToolRegistration[] = [
-  createReadTool(),
+const readTool = createReadTool();
+const otherCodingTools: readonly ToolRegistration[] = [
   createWriteTool(),
   createEditTool(),
   restartSafeBash(),
 ];
+const codingTools = [readTool, ...otherCodingTools];
 const codingExtension = defineExtension({ name: "coding", tools: codingTools });
+
+/** Code Mode receives structured output, not diagnostics. Keep pagination notices with the text they describe. */
+const scriptRead = wrapTool(readTool, (tool) => ({
+  ...tool,
+  callers: ["tools"],
+  description:
+    `${tool.description} Text results have a text field and a diagnostics array. ` +
+    "Check diagnostics for a continuation offset before treating a read as complete. Pass an image result to image().",
+  structuredOutputSchema: union([
+    obj({ type: lit("text"), text: str(), diagnostics: arr(str()) }),
+    obj({ type: lit("image"), data: str(), mimeType: str() }, { open: true }),
+  ]),
+  async execute(args, api, context) {
+    const result = await tool.execute(args, api, context);
+    return typeof result.structuredOutput === "string"
+      ? {
+          ...result,
+          structuredOutput: {
+            type: "text",
+            text: result.structuredOutput,
+            diagnostics: (result.diagnostics ?? []).map(({ message }) => message),
+          },
+        }
+      : result;
+  },
+}));
 
 export type WorkerAgent = {
   readonly extensions: readonly Extension[];
@@ -62,9 +90,12 @@ export function createWorkerCoding(sandbox?: CodemodeSandboxBase) {
           ...code,
           // Keep visibility in the installed extension, not in pi.agent. An older deployment ignores this extension
           // and can still offer the original coding tools directly.
-          wraps: codingTools.map((tool) =>
-            wrapTool(tool, (original) => ({ ...original, callers: ["tools"] })),
-          ),
+          wraps: [
+            scriptRead,
+            ...otherCodingTools.map((tool) =>
+              wrapTool(tool, (original) => ({ ...original, callers: ["tools"] })),
+            ),
+          ],
         });
 
   const tools = [...(codemode?.tools ?? []), ...codingTools];

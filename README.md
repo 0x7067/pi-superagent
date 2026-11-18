@@ -70,7 +70,8 @@ request. Where requests come from, and the kinds without an issue, are under [St
   `tools.edit`, `tools.write`, and `tools.bash`, and return just the results they need. The script runs in a
   stateless QuickJS object in the sandbox Worker; the session still authorizes and records each tool call, and
   the tools still use the assigned Nimbus or Linux workspace. Reporting, work-item controls and the main
-  conversation's tools stay direct.
+  conversation's tools stay direct. For text files, `tools.read` returns `text` and `diagnostics` separately,
+  including any continuation notice. Image results still go straight to `image()`.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its
   SQLite storage and continues; request IDs keep each task and each report delivered once.
 

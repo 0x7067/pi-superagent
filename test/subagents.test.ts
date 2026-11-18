@@ -234,7 +234,7 @@ describe("background subagents", () => {
             code: `
         const names = ALL_TOOLS.map(tool => tool.name).sort();
         await tools.write({ path: "probe.txt", content: "probe" });
-        const content = await tools.read({ path: "probe.txt" });
+        const { text: content } = await tools.read({ path: "probe.txt" });
         const blocked = await tools.bash({ command: "git push --force origin main" })
           .then(() => "EXECUTED", error => error.message);
         return { names, content, blocked };
@@ -269,6 +269,60 @@ describe("background subagents", () => {
       expect(results[0]).toContain("superagent guard: force or delete push");
       expect(sandboxes.calls).toEqual([]);
       expect(worker.reports.map(({ summary }) => summary)).toContain("Probe results received");
+    } finally {
+      await harness.close(context);
+      await codemodeSandbox.close();
+    }
+  });
+
+  it("keeps read continuation notices separate from file text and returns images as image blocks", async () => {
+    const codemodeSandbox = createInlineCodemodeSandbox();
+    const sandboxes = new MemorySandboxes();
+    const gif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    sandboxes.run = ({ sandboxId }) => {
+      const pixel = Uint8Array.from(atob(gif), (character) => character.charCodeAt(0));
+      sandboxes.files.get(sandboxId)?.set("/home/user/pixel.gif", pixel);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    let result = "";
+    const { harness, main } = await open(
+      ({ text }) => {
+        if (text === "Start read probe")
+          return call("subagent_spawn", { task: "Read a large file" });
+        if (text === "Read a large file")
+          return call("codemode", {
+            code: String.raw`
+        await tools.write({ path: "large.txt", content: "line\n".repeat(2000) + "tail" });
+        await tools.bash({ command: "prepare image fixture" });
+        const page = await tools.read({ path: "large.txt" });
+        const tail = await tools.read({ path: "large.txt", offset: 2001 });
+        const limited = await tools.read({ path: "large.txt", limit: 1 });
+        const pixel = await tools.read({ path: "pixel.gif" });
+        return {
+          continuation: page.diagnostics ?? [],
+          lastLine: page.text?.trimEnd().split("\n").at(-1),
+          tail,
+          limited,
+          pixel: { type: pixel.type, mimeType: pixel.mimeType, data: pixel.data },
+        };
+      `,
+          });
+        if (text.startsWith("Script completed")) result = text;
+        return say("Noted");
+      },
+      { codemodeSandbox, sandboxes },
+    );
+    try {
+      await ask(main, "Start read probe");
+      await settle(harness, main, ["sa1"]);
+      const output = result.slice(result.indexOf("{", result.indexOf("Output:")));
+      expect(JSON.parse(output)).toEqual({
+        continuation: [expect.stringContaining("offset=2001")],
+        lastLine: "line",
+        tail: { type: "text", text: "tail", diagnostics: [] },
+        limited: { type: "text", text: "line", diagnostics: [expect.stringContaining("offset=2")] },
+        pixel: { type: "image", mimeType: "image/gif", data: gif },
+      });
     } finally {
       await harness.close(context);
       await codemodeSandbox.close();
