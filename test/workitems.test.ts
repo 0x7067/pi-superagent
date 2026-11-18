@@ -37,6 +37,7 @@ import {
   closeWorkItem,
   dispatchChatPrompt,
   dispatchFeedback,
+  finishInterruptedCloses,
   HANDBACK_TIMEOUT_MS,
   dispatchWorkItem,
   explainEnded,
@@ -4290,6 +4291,64 @@ describe("GitHub work items", () => {
     } finally {
       await harness.close(context);
     }
+  });
+
+  it("unblocks a queued follow-up after reopening a session interrupted during close", async () => {
+    const w = world();
+    await runInDurableObject(
+      env.SESSIONS.getByName(uniqueName("interrupted-close")),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const first = await open(fixer, w, await openDurableObjectSqliteStorage(state.storage));
+        const original = await (async () => {
+          try {
+            await first.dispatch(trigger());
+            await settle(first.harness);
+            const current = (await item(first.harness))!;
+            // Lose the instance after the close commits but before it can look up the worker to abort it.
+            const conversation = first.harness.conversation.bind(first.harness);
+            first.harness.conversation = async (id, ctx) => {
+              if (id === current.conversationId)
+                throw new Error("instance interrupted before abort");
+              return conversation(id, ctx);
+            };
+            await expect(first.close({ issue: 7, delivery: "interrupted-close" })).rejects.toThrow(
+              "instance interrupted before abort",
+            );
+            return current;
+          } finally {
+            await first.harness.close(context);
+          }
+        })();
+
+        const second = await open(fixer, w, await openDurableObjectSqliteStorage(state.storage));
+        try {
+          expect(
+            await second.chatPrompt(
+              original.conversationId,
+              "Also check the footer",
+              "after-reset",
+            ),
+          ).toBe("enqueued");
+          await drain(second.harness);
+          expect(await item(second.harness)).toMatchObject({ status: "queued" });
+          await finishInterruptedCloses(
+            second.harness,
+            w.sandboxes.provider,
+            second.workItems,
+            context,
+          );
+          await settle(second.harness);
+          expect(await item(second.harness)).toMatchObject({
+            status: "done",
+            conversationId: original.conversationId,
+          });
+          expect(w.sandboxes.destroyed).toEqual([original.sandboxId]);
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
   });
 
   it("finishes with one reply and one pull request after the process restarts mid-run", async () => {

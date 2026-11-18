@@ -2686,6 +2686,8 @@ export function createWorkItemExtension(
         return runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const item = state.items[keyOf(task.input)];
+          if (task.input.sandboxId !== undefined && item?.sandboxId !== task.input.sandboxId)
+            return done;
           const job = item?.status === "running" ? nextJob(item) : undefined;
           if (item === undefined || job === undefined) {
             // Only automatic feedback waits, for a person who asked to wait: the item waits for them, silently.
@@ -5794,7 +5796,7 @@ const CloseDeliveries = defineDocFamily<{ release?: SandboxRelease | "done" }, n
   checkpointWhen: () => false,
 });
 
-const closeQueues = new WeakMap<Harness, KeyedSerialQueue<string>>();
+const closeQueue = new KeyedSerialQueue<Harness>();
 
 /**
  * Marks a work item closed and empties its queue; the caller then stops its worker and releases its sandbox. An item a
@@ -5824,7 +5826,6 @@ async function markClosed(
                   samePerson(closed.merged.by, candidate.mergeAccount))),
           );
   if (current === undefined) return undefined;
-  if (!("key" in closed) && current.closing !== undefined) return undefined;
   if (
     "branch" in closed &&
     closed.merged !== undefined &&
@@ -5918,13 +5919,34 @@ export async function closeWorkItem(
       }, context);
     return change.kind === "closed" ? change.item : "duplicate";
   }
-  if (delivery === undefined) return finish();
-  let queue = closeQueues.get(harness);
-  if (queue === undefined) {
-    queue = new KeyedSerialQueue();
-    closeQueues.set(harness, queue);
-  }
-  return queue.run(delivery, finish);
+  return delivery === undefined ? finish() : closeQueue.run(harness, finish);
+}
+
+/** Resumes a signed close interrupted before it stopped the old turn and released the promotion gate. */
+export async function finishInterruptedCloses(
+  harness: Harness,
+  sandboxes: SandboxProvider | undefined,
+  workItems: WorkItemExtension,
+  context: Context,
+): Promise<void> {
+  const state = await harness.snapshot(WorkItems, context);
+  const results = await Promise.allSettled(
+    Object.values(state?.items ?? {}).flatMap((item) =>
+      item.closing === undefined
+        ? []
+        : [
+            closeWorkItem(
+              harness,
+              sandboxes,
+              { branch: item.branch, delivery: item.closing },
+              context,
+              workItems,
+            ),
+          ],
+    ),
+  );
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed !== undefined) throw failed.reason;
 }
 
 const LOG_DEFAULT_CHARS = 4000;

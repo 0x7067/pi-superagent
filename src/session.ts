@@ -38,6 +38,7 @@ import {
   admitPrompt,
   closeWorkItem,
   dispatchChatPrompt,
+  finishInterruptedCloses,
   promoteNow,
   WORK_ITEMS_KIND,
   WorkItems,
@@ -393,6 +394,9 @@ export class Session extends DurableObject<SessionEnv> {
       await this.#arm(harness.wake());
       // Continue work a lost instance left, and make due sleeps runnable.
       harness.resume();
+      await finishInterruptedCloses(harness, sandboxes, agent.workItems, BACKGROUND_CONTEXT).catch(
+        (error: unknown) => reportError("Finishing an interrupted work item close failed", error),
+      );
       // Work that waited behind the limit the file had when it was queued starts here, at the limit it has now: a
       // raised maxConcurrent starts it as the session opens, without a request having to arrive first.
       await promoteNow(harness, agent.workItems, BACKGROUND_CONTEXT);
@@ -1044,7 +1048,7 @@ export class Session extends DurableObject<SessionEnv> {
     const wake = this.#harness.wake();
     const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
     const items = Object.values(state?.items ?? {}).some(
-      (item) => item.status === "queued" || item.status === "running",
+      (item) => item.status === "queued" || item.status === "running" || item.closing !== undefined,
     );
     if (!wake.active && wake.at === undefined && !items) return;
     this.#monitorAt = Date.now() + MONITOR_INTERVAL_MS;
@@ -1057,6 +1061,12 @@ export class Session extends DurableObject<SessionEnv> {
    */
   async #lookAround(): Promise<void> {
     try {
+      await finishInterruptedCloses(
+        this.#harness,
+        this.#sandboxes,
+        this.#agent.workItems,
+        BACKGROUND_CONTEXT,
+      );
       const outcome = await lookAtSession({
         harness: this.#harness,
         workItems: this.#agent.workItems,
