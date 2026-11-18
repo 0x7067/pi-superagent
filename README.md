@@ -561,7 +561,10 @@ the session holds was forked from stays and is not listed, opened, prompted or s
 The first prompt in its chat titles it: a task of its own asks the session's model for at most six words about the
 work (`app.name-session`), told the repository the session serves so the title names the work and not another
 repository, and the title is kept in the session index and listed by `/api/sessions`; the answer to the prompt never
-waits for it. Until the session has a title of its own, the list shows the repository's name,
+waits for it. A stored title the agent did not name, which a naming before this one wrote, is no title while it names
+another repository: one word of it is `owner/name` in GitHub's characters, it is neither a file name nor the served
+repository's, so the list leaves it out and the session's next prompt names the session again, replacing it once. Until
+the session has a title of its own, the list shows the repository's name,
 which `repo` carries whatever the title says. Search finds messages across the main conversation and every work item's conversation.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
