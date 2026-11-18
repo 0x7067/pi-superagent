@@ -107,7 +107,13 @@ export async function handleSlack(
   const existing = found ?? undefined;
   // Slack has already classified the delivery. Even triage checks eligibility here; it decides whether to act later.
   const decision = decideRequest(
-    { author: login, writer, labels: existing?.labels ?? [], addressed: true },
+    {
+      author: login,
+      botLogin: config.mention.slice(1),
+      writer,
+      labels: existing?.labels ?? [],
+      addressed: true,
+    },
     config,
   );
   if (!decision.act) {

@@ -18,7 +18,7 @@ const ALWAYS = [
   /^app\//,
   /^scripts\/exact-[a-z]+\.mjs$/,
   /^scripts\/app-(?:changed|shot|tests)\.mjs$/,
-  /^sandbox\/EXACT_COMMIT$/,
+  /^sandbox\/(?:EXACT_COMMIT|exact-setup\.mjs)$/,
   /^package\.json$/,
   /^pnpm-(lock|workspace)\.yaml$/,
   /^\.github\/workflows\/ci\.yml$/,
@@ -33,7 +33,7 @@ const entries = [
   "app/app.ts",
   join("app", manifest.commands.server[1]),
   "scripts/exact-build.mjs",
-  "scripts/exact-setup.mjs",
+  "sandbox/exact-setup.mjs",
 ].map((path) => join(root, path));
 
 const sources = new Set();

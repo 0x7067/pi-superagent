@@ -51,20 +51,16 @@ RUN npm install -g agent-browser@0.43.0 && mise reshim
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium AGENT_BROWSER_NO_VERSION_CHECK=1
 
 # This repository's own web app builds with Exact, whose setup (Rust nightly, wasm tools) takes many minutes and fails
-# inside the mounted workspace. Both the image and scripts/exact-setup.mjs read this pin.
-COPY EXACT_COMMIT /opt/exact-commit
+# inside the mounted workspace. The app and this image run the same installer.
+COPY EXACT_COMMIT exact-setup.mjs /opt/exact-installer/
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
-    && git init --quiet /opt/exact && cd /opt/exact \
-    && git remote add origin https://github.com/expo/exact \
-    && git fetch --quiet --depth 1 origin "$(cat /opt/exact-commit)" \
-    && git -c advice.detachedHead=false checkout --quiet FETCH_HEAD \
-    && EXACT_FEEDBACK=0 bun scripts/exact.mjs setup
+    && node /opt/exact-installer/exact-setup.mjs /opt/exact
 # A build without debug information keeps Exact's build directory near 1 GB where it would take 5 GB of the disk.
-ENV EXACT=/opt/exact CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+ENV EXACT_CACHE=/opt/exact CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 # computerd gives a worker's command PATH, HOME and the variables named COMPUTER_VAR_<name> (as <name>): the settings
 # above reach this build and docker exec, and these copies reach the commands a worker runs.
 ENV COMPUTER_VAR_AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium COMPUTER_VAR_AGENT_BROWSER_NO_VERSION_CHECK=1 \
-    COMPUTER_VAR_EXACT=/opt/exact COMPUTER_VAR_CARGO_PROFILE_DEV_DEBUG=0 COMPUTER_VAR_CARGO_INCREMENTAL=0
+    COMPUTER_VAR_EXACT_CACHE=/opt/exact COMPUTER_VAR_CARGO_PROFILE_DEV_DEBUG=0 COMPUTER_VAR_CARGO_INCREMENTAL=0
 
 COPY --from=computerd /usr/local/bin/computerd /usr/local/bin/computerd
 ENV PORT=8080 MOUNT_POINT=/workspace FUSE_MOUNT=auto EXEC_SHELL=/bin/bash

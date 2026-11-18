@@ -53,17 +53,17 @@ The main chat pins one decision at a time, the first proposal (`decision-title`,
 `decision-later` for Later); the next shows once that one is started. The Worker's log also carries every
 `Client reported a failure` the app sent; read it after a drive.
 
-A native build proves the same steps on macOS and the iOS Simulator. On a Mac with Xcode 27.1 or newer, in `app/`, with
-`EXACT=<checkout>`, `AGENT_URL=$BASE`, `AGENT_SOCKET_URL=${BASE/http/ws}` and `EXACT_FEEDBACK=0`. The checkout needs
-its dependencies (`pnpm install` at its root) before `mac` or `ios` builds. To reach a local Worker from the Mac, keep
+A native build proves the same steps on macOS and the iOS Simulator. On a Mac with Xcode 27.1 or newer, run from the
+repository root with `AGENT_URL=$BASE`. Install the repository's dependencies with `pnpm install` before building.
+To reach a local Worker from the Mac, keep
 `ssh -R <port>:localhost:<port> <mac>` open for the build and every drive; `$BASE` is then `http://localhost:<port>`
 on the Mac too.
 
 ```sh
 rustup target add aarch64-apple-ios-sim            # once, in the Exact checkout (its pinned toolchain)
-bun exact.mjs mac && bun exact.mjs ios
-bun exact.mjs agent macos --live "clock data" tree "type token-input $TOKEN" "tap token-save" "clock data" tree
-bun exact.mjs agent macos --live --seed "$(date +%s)" "clock data" "clock +3000 real" "tap conversation-1" \
+pnpm app:exact mac && pnpm app:exact ios
+pnpm app:exact agent macos --live "clock data" tree "type token-input $TOKEN" "tap token-save" "clock data" tree
+pnpm app:exact agent macos --live --seed "$(date +%s)" "clock data" "clock +3000 real" "tap conversation-1" \
   "clock +2000 real" "type composer Reply with the single word: ok" "tap send" "clock data" "clock +20000 real" tree
 ```
 

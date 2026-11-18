@@ -1,6 +1,12 @@
-import type { SuperagentConfig } from "./github/config.ts";
-
-type Policy = Pick<SuperagentConfig, "mention" | "rules" | "allow" | "allowWriters">;
+type Policy = {
+  readonly allow: readonly string[];
+  readonly allowWriters: boolean;
+  readonly rules: readonly {
+    readonly label?: string;
+    readonly action: "work" | "ignore";
+    readonly enabled?: boolean;
+  }[];
+};
 
 type Decision =
   | {
@@ -18,6 +24,7 @@ type Decision =
 export function decideRequest(
   input: {
     readonly author: string;
+    readonly botLogin: string;
     readonly labels: readonly string[];
     readonly addressed: boolean;
     readonly writer?: boolean;
@@ -25,7 +32,7 @@ export function decideRequest(
   policy: Policy,
 ): Decision {
   const author = input.author.toLowerCase();
-  if (author === policy.mention.slice(1).toLowerCase()) {
+  if (author === input.botLogin.toLowerCase()) {
     return { act: false, why: "own comment", reason: "own comment" };
   }
   const ruleLabel = (action: "work" | "ignore") =>

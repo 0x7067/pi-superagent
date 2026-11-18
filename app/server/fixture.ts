@@ -69,7 +69,7 @@ const mode = {
   tokens: "ok",
   sessions: "ok",
   socket: "ok",
-  scenario: process.env.SUPERAGENT_FIXTURE_SCENARIO ?? "s-alpha",
+  scenario: "s-alpha",
   served: true,
 };
 /** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */
@@ -113,6 +113,11 @@ const stamp = (id: number): number => 1_700_000_000_000 + id * 60_000;
 const CHART =
   "iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAAAwUlEQVR42u3csQ2AIBRFUbYgcQKHdUoaWzaQDaQgfEg4N68lxBMrC1MprwUsfQoJNGjQAg0aNALQoAUaNGiBBi3QoEHreOicr+5AgwYNGjRo0KBBgwa9B/SMe0GDBg0aNGjQpz0waNCgQYMGDRo0aNCgQYMGDRr0yMWrzoIGDRo0aNCgQcecrc/dHWjQoEGDBg0aNGjQoEGDBg0aNGjQoEGDXg/tH+b/m/JGazzQoEELNGjQCECDFmjQoBUD7fNQzBr6k2DFSriMAgAAAABJRU5ErkJggg==";
 let personReplyCommitted = false;
+function selectScenario(scenario: string) {
+  personReplyCommitted = scenario === "s-person-committed";
+  mode.scenario = personReplyCommitted ? "s-waiting-many" : scenario;
+}
+selectScenario(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
 const personReplyEntry = () => ({
   id: 111,
   conversationId: 2,
@@ -1275,11 +1280,7 @@ const server = Bun.serve<Data>({
             if (body.socket !== undefined) mode.socket = body.socket;
             if (body.deaf !== undefined) mode.deaf = body.deaf;
             if (body.tokens !== undefined) mode.tokens = body.tokens;
-            if (body.scenario !== undefined) mode.scenario = body.scenario;
-            if (body.scenario === "s-person-committed") {
-              mode.scenario = "s-waiting-many";
-              personReplyCommitted = true;
-            }
+            if (body.scenario !== undefined) selectScenario(body.scenario);
             if (body.served !== undefined) mode.served = body.served;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;

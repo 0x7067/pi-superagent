@@ -28,5 +28,12 @@ export function stripMention(body: string, mention: string): string {
 }
 
 export function decide(trigger: Trigger, config: SuperagentConfig) {
-  return decideRequest({ ...trigger, addressed: mentions(trigger.body, config.mention) }, config);
+  return decideRequest(
+    {
+      ...trigger,
+      botLogin: config.mention.slice(1),
+      addressed: mentions(trigger.body, config.mention),
+    },
+    config,
+  );
 }

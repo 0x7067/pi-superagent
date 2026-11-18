@@ -410,8 +410,9 @@ runs next to a rootful one:
 The interface is one [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the screens and
 `app.ts` the data logic, which reuses the session reducer in `src/client/`. The first `pnpm app:*` command fetches
 Exact at the commit in `sandbox/EXACT_COMMIT` into `.exact/` and sets up its toolchain (Rust and Chromium), which
-takes several minutes once. The sandbox image carries that checkout already set up (`EXACT=/opt/exact`), so a
-worker on this repository builds and tests the app at once.
+takes several minutes once. The sandbox and CI images offer a preinstalled checkout through `EXACT_CACHE`.
+It is used only when it matches the pin. A stale cache is replaced for the build by a pin-specific checkout under
+`~/.cache/pi-superagent/exact/`; an explicit `EXACT` is checked rather than replaced.
 
 - `pnpm app:test` runs the app's web tests in headless Chromium. Exact starts a fresh `app/server/fixture.ts`
   process per case. `pnpm app:shot` lets Exact start that same server with the requested scenario. Both use a
@@ -420,8 +421,10 @@ worker on this repository builds and tests the app at once.
   calls absolute addresses only, so each deployment has its own build; `pnpm run deploy` sets the address itself.
 - `AGENT_URL=<origin> pnpm app:dev` runs the web app and rebuilds it on save.
 - `AGENT_URL=<origin> pnpm app:agent "<operation>"` drives the built app as a coding agent does (`tree`, `tap`,
-  `state`).
-- The same app builds for macOS and iOS with Exact's `mac` and `ios` verbs on a Mac with Xcode 27.1 or newer. A
+  `state`). It connects to that Worker and never starts the fixture, even if no Worker answers.
+- `pnpm app:exact <verb>` runs Exact directly through the checked pin and refreshes the app's local checkout link.
+- The same app builds for macOS and iOS with `AGENT_URL=<origin> pnpm app:exact mac` or `ios` on a Mac with Xcode
+  27.1 or newer. A
   native build has no Cloudflare Access cookie, so it asks for a device token on first launch. Its calls reach the
   Worker through the Access bypass on `/api/sessions` and `/api/identity` (see Deploy), where the Worker itself
   checks the device token.

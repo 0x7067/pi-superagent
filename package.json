@@ -26,6 +26,7 @@
     "app:test": "node scripts/exact-build.mjs test",
     "app:dev": "node scripts/exact-build.mjs dev",
     "app:agent": "node scripts/exact-build.mjs agent",
+    "app:exact": "node scripts/exact-build.mjs exact",
     "app:shot": "node scripts/app-shot.mjs",
     "nimbus:runtimes": "nimbus runtime sync --bucket nimbus-runtime-cache-public"
   },

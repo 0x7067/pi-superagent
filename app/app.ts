@@ -61,10 +61,11 @@ import type {
   StreamSocket,
 } from "./app.contract.d.ts";
 
-const AGENT: string = import.meta.env.AGENT_URL ?? "";
-const SOCKET: string = import.meta.env.AGENT_SOCKET_URL ?? "";
+const origin = import.meta.env.FIXTURE_URL ?? "https://backend.invalid";
+const socketOrigin = origin.replace(/^http/, "ws");
+const socketGrant = import.meta.env.FIXTURE_SOCKET_URL ?? "wss://backend.invalid";
 const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
-export const grants = `net.fetch ${AGENT}\nnet.websocket ${SOCKET}\nfs.read app:/tmp\nfs.write app:/tmp`;
+export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp`;
 
 type PendingPage = { readonly conversationId: number } & (
   | { readonly kind: "earlier"; readonly request: EntryRequest }
@@ -130,7 +131,7 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
   });
   let response: Response;
   try {
-    response = await fetch(`${AGENT}/api/sessions`, {
+    response = await fetch(`${origin}/api/sessions`, {
       headers: authorized(token),
       redirect: "manual",
     });
@@ -170,7 +171,7 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
 const createToken = async (): Promise<Result<"createToken">> => {
   const generic = "Could not create a device token.";
   try {
-    const response = await fetch(`${AGENT}/api/tokens`, { method: "POST", redirect: "error" });
+    const response = await fetch(`${origin}/api/tokens`, { method: "POST", redirect: "error" });
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
       const message =
@@ -194,7 +195,7 @@ const createToken = async (): Promise<Result<"createToken">> => {
 const loadIdentity = async (token: string, stored: string): Promise<Result<"loadIdentity">> => {
   if (stored !== "") return { name: "" };
   try {
-    const response = await fetch(`${AGENT}/api/identity`, {
+    const response = await fetch(`${origin}/api/identity`, {
       headers: authorized(token),
       redirect: "error",
     });
@@ -1270,7 +1271,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemGrant: detail?.grant ?? "",
     itemKey: detail?.key ?? "",
     itemHref: detail?.href ?? "",
-    itemLink: detail === undefined || AGENT === "" ? "" : `${AGENT}${detail.href}`,
+    itemLink: detail === undefined ? "" : `${origin}${detail.href}`,
     itemConversation:
       wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
@@ -1312,7 +1313,7 @@ const follow = (
   current.username = username;
   const query = new URLSearchParams({ username });
   if (token !== "") query.set("token", token);
-  return fetch(`${SOCKET}/api/sessions/${encodeURIComponent(id)}?${query.toString()}`, {
+  return fetch(`${socketOrigin}/api/sessions/${encodeURIComponent(id)}?${query.toString()}`, {
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
         current.generation = attempt;

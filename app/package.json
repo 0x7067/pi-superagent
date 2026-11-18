@@ -4,7 +4,7 @@
   "scripts": {
     "build": "node ../scripts/exact-build.mjs build",
     "test": "node ../scripts/exact-build.mjs test",
-    "start": "EXACT_FEEDBACK=0 bun exact.mjs serve dist"
+    "start": "node ../scripts/exact-build.mjs exact serve dist"
   },
   "dependencies": {}
 }

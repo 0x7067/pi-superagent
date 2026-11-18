@@ -68,6 +68,8 @@ jobs:
     name: app-test (${{ matrix.shard }}/3)
     runs-on: denguinho-ci
     timeout-minutes: 30
+    env:
+      EXACT_CACHE: /home/runner/ci/.exact
     strategy:
       fail-fast: false
       matrix:
@@ -75,11 +77,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: pnpm install --frozen-lockfile --prefer-offline
-      - name: Use the image's Exact checkout if it is at the pinned commit
-        run: |
-          if [ "$(git -C ~/ci/.exact rev-parse HEAD 2>/dev/null)" = "$(tr -d '[:space:]' < sandbox/EXACT_COMMIT)" ]; then
-            echo "EXACT=$HOME/ci/.exact" >> "$GITHUB_ENV"
-          fi
       - run: pnpm app:test --shard ${{ matrix.shard }}/3
 
   # Builds the web app when it may have changed, and on every push to main, where the deploy workflow ships this
@@ -89,14 +86,11 @@ jobs:
     if: needs.changes.outputs.app == 'true' || github.event_name == 'push'
     runs-on: denguinho-ci
     timeout-minutes: 30
+    env:
+      EXACT_CACHE: /home/runner/ci/.exact
     steps:
       - uses: actions/checkout@v5
       - run: pnpm install --frozen-lockfile --prefer-offline
-      - name: Use the image's Exact checkout if it is at the pinned commit
-        run: |
-          if [ "$(git -C ~/ci/.exact rev-parse HEAD 2>/dev/null)" = "$(tr -d '[:space:]' < sandbox/EXACT_COMMIT)" ]; then
-            echo "EXACT=$HOME/ci/.exact" >> "$GITHUB_ENV"
-          fi
       - run: pnpm app:build
         env:
           AGENT_URL: https://pi-superagent.pedroguimaraes.workers.dev
