@@ -3,7 +3,8 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@ear
 import { AgentDoc, Harness, MemoryStorage, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { createChat, isChat, PersonChat } from "../src/person-chat.ts";
+import { applyChatChange, chatName, createChat, isChat, PersonChat } from "../src/person-chat.ts";
+import { Anchor, BACKGROUND, stopRunningSubagents, Subagents } from "../src/subagents.ts";
 import { drain } from "./drain.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -13,12 +14,13 @@ const model = { provider: "faux", modelId: "faux-1" };
 const chatSession = async (answer: string, repo?: string) => {
   const faux = fauxProvider();
   const asked: { role: string; text: string }[][] = [];
-  faux.setResponses([
-    (request) => {
-      asked.push(request.messages.map(({ role, content }) => ({ role, text: String(content) })));
-      return fauxAssistantMessage([fauxText(answer)]);
-    },
-  ]);
+  const naming = (request: { messages: readonly { role: string; content: unknown }[] }) => {
+    asked.push(request.messages.map(({ role, content }) => ({ role, text: String(content) })));
+    return fauxAssistantMessage([fauxText(answer)]);
+  };
+  // Two answers are on hand: a chat the person cleared is named again by a later message, which asks the model once
+  // more. Nothing asks for the second unless a clear did.
+  faux.setResponses([naming, naming]);
   const models = createModels();
   models.setProvider(faux.provider);
   const agent = createAgent({
@@ -82,6 +84,122 @@ describe("a chat a person starts in the repository's session", () => {
       expect(naming.items[0]?.conversationId).toBe(chat.id);
       expect(naming.items[0]?.state.status).toBe("terminal");
       expect(await harness.snapshot(PersonChat, ROOT_CONVERSATION_ID, context)).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps the person's name over the agent's, and clearing it lets the agent name the chat again", async () => {
+    const { harness, agent } = await chatSession('"Retry the deploy."');
+    try {
+      await harness.root(context);
+      const chat = await harness.commit((tx) => createChat(tx), context);
+      // The agent names the chat after its first message.
+      await agent.personChats.name(harness, chat.id, "please retry the deploy twice", context);
+      await drain(harness);
+      const named = await harness.snapshot(PersonChat, chat.id, context);
+      expect(named === undefined ? "" : chatName(named)).toBe("Retry the deploy");
+
+      // The person's own name wins, and the agent is not asked for another one while it stands.
+      await harness.commit(async (tx) => {
+        applyChatChange(
+          await tx.doc(PersonChat, chat.id),
+          { kind: "rename", title: "  Deploys  " },
+          1,
+        );
+      }, context);
+      expect(chatName((await harness.snapshot(PersonChat, chat.id, context))!)).toBe("Deploys");
+      await agent.personChats.name(harness, chat.id, "and keep the old logs", context);
+      await drain(harness);
+      expect(chatName((await harness.snapshot(PersonChat, chat.id, context))!)).toBe("Deploys");
+
+      // Clearing the person's name leaves the chat unnamed: the next message names it again.
+      await harness.commit(async (tx) => {
+        applyChatChange(await tx.doc(PersonChat, chat.id), { kind: "rename", title: "" }, 2);
+      }, context);
+      const cleared = await harness.snapshot(PersonChat, chat.id, context);
+      expect(cleared).toMatchObject({ chat: true });
+      expect(cleared?.rename).toBeUndefined();
+      expect(cleared?.title).toBeUndefined();
+      expect(chatName(cleared!)).toBe("");
+      await agent.personChats.name(harness, chat.id, "tidy the deploy", context);
+      await drain(harness);
+      expect(chatName((await harness.snapshot(PersonChat, chat.id, context))!)).toBe(
+        "Retry the deploy",
+      );
+
+      // The two row attributes are attributes of the same document, and neither touches the conversation.
+      await harness.commit(async (tx) => {
+        const document = await tx.doc(PersonChat, chat.id);
+        applyChatChange(document, { kind: "archive", archived: true }, 3);
+        applyChatChange(document, { kind: "pin", pinned: true }, 4);
+      }, context);
+      expect(await harness.snapshot(PersonChat, chat.id, context)).toMatchObject({
+        chat: true,
+        archived: true,
+        pinnedAt: 4,
+      });
+      await harness.commit(async (tx) => {
+        const document = await tx.doc(PersonChat, chat.id);
+        applyChatChange(document, { kind: "archive", archived: false }, 5);
+        applyChatChange(document, { kind: "pin", pinned: false }, 6);
+      }, context);
+      const plain = await harness.snapshot(PersonChat, chat.id, context);
+      expect(plain?.archived).toBeUndefined();
+      expect(plain?.pinnedAt).toBeUndefined();
+      // The name the agent gave stands, in the field the agent writes.
+      expect(plain?.rename).toBeUndefined();
+      expect(chatName(plain!)).toBe("Retry the deploy");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("stops every subagent a chat started that is still running, and names its conversation", async () => {
+    const { harness } = await chatSession("");
+    try {
+      await harness.root(context);
+      const chat = await harness.commit((tx) => createChat(tx), context);
+      const child = await harness.commit(async (tx) => {
+        const anchor = await tx.createTask(Anchor, null, {
+          ...BACKGROUND,
+          conversationId: chat.id,
+        });
+        const conversation = await tx.createConversation({
+          ownership: { kind: "task", taskId: anchor },
+        });
+        const { agents } = await tx.doc(Subagents, chat.id);
+        agents.sa1 = {
+          id: "sa1",
+          label: "Tidy the chat",
+          task: "tidy the chat",
+          conversationId: conversation.id,
+          sandboxId: "sandbox",
+          reports: [],
+          spawnedBy: anchor,
+          lastProgressAt: 0,
+          state: "running",
+        };
+        agents.sa2 = {
+          ...agents.sa1,
+          id: "sa2",
+          conversationId: conversation.id,
+          spawnedBy: anchor,
+          state: "done",
+          result: "tidied",
+        };
+        return conversation.id;
+      }, context);
+
+      expect(await harness.commit((tx) => stopRunningSubagents(tx, chat.id), context)).toEqual([
+        child,
+      ]);
+      const { agents } = (await harness.snapshot(Subagents, chat.id, context))!;
+      expect(agents.sa1?.state).toBe("stopped");
+      // A subagent that had already finished is left as it was.
+      expect(agents.sa2?.state).toBe("done");
+      // Stopping them again changes nothing.
+      expect(await harness.commit((tx) => stopRunningSubagents(tx, chat.id), context)).toEqual([]);
     } finally {
       await harness.close(context);
     }
