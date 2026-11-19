@@ -1298,6 +1298,8 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
   expect text "row-title-1" == "Main chat"
+  // The fold control leads the same row, before the name; the name's 145 points are what is left beside it.
+  expect tree has "sidebar-toggle-chats"
   // The action stays usable with the longest name in the view: pressing it starts a chat of its own, as on any row.
   tap "new-chat"
   clock until state live.active == 40 within 15000
@@ -1311,6 +1313,7 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect layout "repo-name" width == 145
   expect layout "new-chat" width == 44
   expect layout "workspace-menu-button" width == 32
+  expect tree has "sidebar-toggle-chats"
   // The name the person chose stays once the identity behind it goes: the display name is the menu's, and the header's
   // row is the one it was either way.
   resize 900x840
