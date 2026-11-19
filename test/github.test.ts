@@ -48,9 +48,13 @@ describe("superagent.yml", () => {
     });
     const withRule = (rule: string) =>
       parseConfig(`repo: a/b\nmention: "@bot"\nallow: [a]\n${rule}\n`);
-    expect(withRule("triage: true").triage).toBe("propose");
+    expect(withRule("triage: off").triage).toBe("off");
+    expect(withRule("triage: propose").triage).toBe("propose");
     expect(withRule("triage: start").triage).toBe("start");
-    expect(() => withRule("triage: always")).toThrow("`triage` must be false, true or start");
+    // Legacy spellings from before `start` existed still read as the words they stood for.
+    expect(withRule("triage: true").triage).toBe("propose");
+    expect(withRule("triage: false").triage).toBe("off");
+    expect(() => withRule("triage: always")).toThrow("`triage` must be off, propose or start");
     expect(withRule("merge: auto").merge).toBe("auto");
     expect(() => withRule("merge: always")).toThrow("`merge` must be person or auto");
   });

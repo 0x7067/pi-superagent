@@ -1,15 +1,14 @@
-# pi-superagent works on itself: production serves this repository (GITHUB_REPO in wrangler.jsonc).
+# This repository is the one production serves (GITHUB_REPO in wrangler.jsonc).
 repo: 0x7067/pi-superagent
 mention: "@0x7067-superagent"
 allow:
   - 0x7067
 baseBranch: main
-# Five sandboxes at a time bound what the agent spends on work it started itself.
+# Five work items may run at once.
 maxConcurrent: 5
 dryRun: false
 sandbox: linux
-# As in dsh-superagent, work nobody asked for only records what the agent would take until a written rule allows it.
+# Work nobody asked for is only judged, never started, until a written rule allows it.
 triage: propose
-# As in dsh-superagent, the agent never merges its own work: a person merges, the merge deploys, and a deploy that
-# fails its own check rolls back (.github/workflows/deploy.yml).
+# The agent never merges its own work; a failed deploy rolls back (.github/workflows/deploy.yml).
 merge: person

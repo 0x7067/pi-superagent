@@ -294,7 +294,7 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
   the pull request's link, or with its answer when the comment only asked something. A teammate with write access
   who mentions the agent without being on the allow list is told once why nothing happened; anyone else gets
   nothing.
-- **From written rules.** With `triage: true` (or `propose`), the main conversation records judgments about
+- **From written rules.** With `triage: propose`, the main conversation records judgments about
   unaddressed GitHub issues, comments and Slack discussion. With `triage: start`, an accepted candidate starts work
   when its author may ask for it; `dryRun: true` always observes. No enabled written rules means no proactive work.
   The main agent reads the thread, assesses every enabled rule once and quotes three independent facts: this project,
@@ -514,16 +514,15 @@ Put Cloudflare Access in front of the agent Worker:
    baseBranch: main
    maxConcurrent: 1 # work items running at once; raising it starts the waiting ones without a restart
    dryRun: true # record work items only; set false when you trust it
-   sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
-   triage: false # true/propose: observe written-rule judgments; start: execute accepted work
-   merge: person # auto: the Linux worker may enable head-matched auto-merge under the delivery policy
+   sandbox: nimbus # or linux: any runtime and test runner, in a container
+   triage: off # off, propose: judge written rules only, or start: also start accepted work
+   merge: person # auto: the Linux worker may auto-merge a ready pull request under its delivery policy
    rules:
      - id: internal-copy
        instruction: Fix settled small internal copy defects in this repository.
-       action: work
-       enabled: true # false excludes the rule from assessment
-     - { label: agent-ok, action: work } # legacy written label condition
-     - { label: no-agent, action: ignore } # never act on these
+       enabled: true # false leaves this rule out
+     - { label: agent-ok, action: work } # a label that opens work without a mention
+     - { label: no-agent, action: ignore } # a label that never acts
    ```
 
    Every value in this file is read again at the moment a decision depends on it: a GitHub or Slack delivery, starting
@@ -633,7 +632,7 @@ thread from someone who may not ask reaches its worker as context only, and a re
 ended item's thread resumes it.
 
 Written-rule admission also reads unowned Slack threads, including a short reply confirming an earlier proposal.
-The author must be mapped and allowed. `triage: true` records the judgment; `triage: start` and `dryRun: false`
+The author must be mapped and allowed. `triage: propose` records the judgment; `triage: start` and `dryRun: false`
 allow accepted work to start and post its acknowledgement in the source thread. Existing work items, including
 ended ones, receive their thread's discussion through their subscriptions instead of becoming duplicate candidates.
 

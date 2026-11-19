@@ -72,7 +72,7 @@ Pass:
    approval; approve the head, then verify the merge uses the existing agent account and posts no extra completion
    reply. Before another push, verify auto-merge is withdrawn. The item detail's grant line reads `Opened by <author> on GitHub, started by triage under the
    team's rule`.
-3. An author who may not ask starts no work. `triage: true` or `dryRun: true` records judgments only, with no
+3. An author who may not ask starts no work. `triage: propose` or `dryRun: true` records judgments only, with no
    acknowledgement, worker or sandbox. The main conversation's `work_item_eval` lists the judgments.
 4. Make the push workflow fail on the merge commit (for example a step that fails when a file the change adds
    exists). Its delivery answers `{"result":"opened"}`, and a work item `run-<first seven of the commit>` appears,

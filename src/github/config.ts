@@ -4,13 +4,15 @@ import type { SandboxKind } from "../sandbox/port.ts";
 export const CONFIG_PATH = ".pi/superagent.yml";
 
 export type Rule = {
-  /** Issue or PR label. */
+  /** An issue or PR label this rule matches. */
   readonly label?: string;
-  /** `work`: an allowed person's comment opens a work item without a mention. `ignore`: never act. */
+  /** What a matching label does: `work` opens work without a mention; `ignore` never acts. */
   readonly action: "work" | "ignore";
-  /** Stable rule id and the team's written admission instruction. Legacy label rules retain their label as id. */
+  /** A written rule's stable id; a legacy label rule keeps its label as the id. */
   readonly id?: string;
+  /** A written rule's instruction, in the team's words. */
   readonly instruction?: string;
+  /** `false` leaves the rule out. */
   readonly enabled?: boolean;
 };
 
@@ -33,13 +35,13 @@ export type SuperagentConfig = {
   /** Where work items run: `nimbus` (default), or `linux` for any runtime and test runner. */
   readonly sandbox: SandboxKind;
   /**
-   * What the main agent does with unaddressed written-rule candidates. `propose`: record judgments only.
-   * `start`: also start accepted candidates from allowed authors; dryRun always observes.
+   * `off` (default), `propose` to judge written-rule candidates only, or `start` to also start the accepted ones
+   * from allowed authors; dryRun always observes.
    */
   readonly triage: "off" | "propose" | "start";
   /**
-   * `person` (default), or `auto`: the Linux worker may enable head-matched auto-merge for eligible ready work under
-   * the delivery policy (size, checks and required approvals), using the existing agent account.
+   * `person` (default), or `auto`: the Linux worker may auto-merge eligible ready work under the delivery policy
+   * (size, checks and required approvals), using the existing agent account.
    */
   readonly merge: "person" | "auto";
   /** Slack as a second message source; absent when the file has no `slack` key. */
@@ -127,7 +129,7 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
         ? "propose"
         : config.triage;
   if (triage !== "off" && triage !== "propose" && triage !== "start") {
-    throw new ConfigError("superagent.yml: `triage` must be false, true or start");
+    throw new ConfigError("superagent.yml: `triage` must be off, propose or start");
   }
   const maxConcurrent = Number(config.maxConcurrent ?? 1);
   return {
