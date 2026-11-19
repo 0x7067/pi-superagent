@@ -34,6 +34,11 @@ import {
   CHECKS_GRACE_MS,
   CHECKS_MAX_MS,
   CHECKS_POLL_MS,
+  MAX_AUTO_ROUNDS,
+  WATCH_FIRST_MS,
+  WATCH_MAX_MS,
+  WATCH_POLL_MAX_MS,
+  watchWait,
   closeWorkItem,
   dispatchChatPrompt,
   dispatchFeedback,
@@ -216,11 +221,17 @@ class FakeGitHub implements GitHubPort {
   };
   /** What the checks say each time the pull request is read; once used up, they pass. */
   readonly checkResults: Array<PullRequest["checks"]> = [];
+  /** Pull requests whose head conflicts with the base branch, as GitHub reports while it will not merge one. */
+  readonly conflicting = new Set<number>();
+  /** Pull requests read, so a test says a look happened, or that none did. */
+  pullReads = 0;
   pullRequest: GitHubPort["pullRequest"] = async (number) => {
+    this.pullReads++;
     const found = [...this.pulls].find(([, pull]) => pull.url.endsWith(`/pull/${number}`));
     if (found === undefined) return null;
     const [branch, pull] = found;
     return {
+      ...(this.conflicting.has(number) ? { conflicts: true } : {}),
       title: pull.title,
       body: pull.body,
       state: this.merged.has(number)
@@ -11371,5 +11382,411 @@ describe("the main agent's control of a running item", () => {
         }
       },
     );
+  });
+});
+
+describe("a work item that keeps watching its pull request", () => {
+  /**
+   * A worker whose first turn fixes the typo, and whose turn for a watch's finding commits what it asks for: a
+   * conflict is merged in and GitHub answers a clean state again, as it does once the base is in the branch.
+   */
+  const workerOf = (w: World) => {
+    const prompts: string[] = [];
+    const route: Route = ({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role !== "user") return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
+      prompts.push(text);
+      if (text.startsWith("Your commits are pushed")) return say("The test passes.\nVERIFIED");
+      if (text.startsWith("Delivery turn:"))
+        return call("bash", {
+          command: [
+            "gh pr merge 1",
+            "--auto",
+            "--merge",
+            "--match-head-commit head-1",
+            "--repo acme/widgets",
+          ].join(" "),
+        });
+      if (text.includes("conflicts with")) {
+        w.github.conflicting.delete(1);
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'merge main in'" });
+      }
+      return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
+    };
+    return { prompts, route };
+  };
+  /** Advances to the watch's next look and lets it run: the item is asleep between looks. */
+  const look = async (harness: Harness, set: (at: number) => void) => {
+    const at = harness.wake().at;
+    if (at !== undefined) set(at);
+    harness.resume();
+    await drain(harness);
+  };
+
+  it("resolves a pull request that conflicts with its base branch, and pushes the new head", async () => {
+    const w = world();
+    const { route, prompts } = workerOf(w);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      const said = w.github.visible(7);
+      // Main moves under the pull request, and the next look finds it: the worker is asked to merge it in.
+      w.github.conflicting.add(1);
+      await look(harness, (at) => (now = at));
+      const finding = prompts.find((text) => text.includes("conflicts with"));
+      expect(finding).toContain("Automatic feedback on your pull request (round 1 of 3)");
+      expect(finding).toContain("resolve every conflict keeping both sides' intent");
+      // Its merge commit is the pull request's new head, which the harness pushes.
+      expect(w.git.pushed.map((push) => push.head)).toEqual(["commit1", "commit2"]);
+      expect((await item(harness))!.autoRounds).toBe(1);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      // Nothing reached a person: the same request is answered once, and its fix is the agent's own work.
+      expect(w.github.visible(7)).toEqual(said);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("sends a red check that appeared after the ready result back to the worker", async () => {
+    const w = world();
+    const { route, prompts } = workerOf(w);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      // A re-run of the head's checks fails after the item came to rest ready.
+      w.github.checkResults.push([{ name: "test", result: "failure", detail: "2 tests failed" }]);
+      await look(harness, (at) => (now = at));
+      const finding = prompts.find((text) => text.includes("These checks failed on"));
+      expect(finding).toContain("Automatic feedback on your pull request (round 1 of 3)");
+      expect(finding).toContain("- test: failure");
+      expect(w.git.pushed.map((push) => push.head)).toEqual(["commit1", "commit2"]);
+      expect((await item(harness))!.autoRounds).toBe(1);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("holds and says once when the rounds are spent, and starts no further turn", async () => {
+    const w = world();
+    const { route, prompts } = workerOf(w);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      // The pull request stays conflicted whatever the worker does.
+      for (let round = 0; round < MAX_AUTO_ROUNDS; round++) {
+        w.github.conflicting.add(1);
+        await look(harness, (at) => (now = at));
+      }
+      w.github.conflicting.add(1);
+      await look(harness, (at) => (now = at));
+      expect((await item(harness))!.autoRounds).toBe(MAX_AUTO_ROUNDS);
+      const held = (await item(harness))!;
+      expect(held).toMatchObject({ status: "needs-human" });
+      expect(held.wait).toContain("after 3 automatic rounds");
+      const rounds = prompts.length;
+      // Said once, where the request was made, and no further turn starts however often the clock moves.
+      expect(w.github.visible(7).at(-1)).toContain(
+        "conflicts with its base branch after 3 automatic rounds",
+      );
+      await look(harness, (at) => (now = at));
+      expect(prompts).toHaveLength(rounds);
+      expect(w.github.visible(7).filter((text) => text.includes("automatic rounds"))).toHaveLength(
+        1,
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("merges a green, proven pull request under merge: auto, and stops watching once it merged", async () => {
+    const w = world("merge: auto\nsandbox: linux\n");
+    const { route } = workerOf(w);
+    w.sandboxes.onGit = (operation, id) => {
+      if (operation === "clone")
+        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+    };
+    let now = 1_800_000_000_000;
+    const run = w.sandboxes.run;
+    const commands: string[] = [];
+    let closing: Promise<unknown> | undefined;
+    w.sandboxes.run = async (entry) => {
+      if (entry.command.startsWith("gh pr merge ")) {
+        commands.push(entry.command);
+        w.github.merged.add(1);
+        // The pull request's close delivery: a merge, by the agent's own account.
+        closing = closeWorkItem(
+          harness,
+          w.sandboxes.provider,
+          { branch: "superagent/7", merged: { sha: "merged-head" } },
+          context,
+        );
+        return { exitCode: 0, stdout: "Merged.", stderr: "" };
+      }
+      return run(entry);
+    };
+    const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await closing;
+      await drain(harness);
+      expect(commands).toEqual([
+        [
+          "gh pr merge 1",
+          "--auto",
+          "--merge",
+          "--match-head-commit head-1",
+          "--repo acme/widgets",
+        ].join(" "),
+      ]);
+      expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
+      // The pull request merged: the watch ends, and a later look reads nothing.
+      const reads = w.github.pullReads;
+      now += 2 * 60 * 60_000;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.pullReads).toBe(reads);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("waits silently under merge: person, and writes nothing to the pull request or the transcript", async () => {
+    const w = world();
+    const { route } = workerOf(w);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      const rested = (await item(harness))!;
+      expect(rested).toMatchObject({ status: "done", prReady: true });
+      const said = w.github.visible(7);
+      const state = w.github.state(1);
+      const worker = (await harness.conversation(rested.conversationId, context))!;
+      const entries = async () =>
+        (await worker.entries({ order: "ascending" }, 200, undefined, context)).items.length;
+      const transcript = await entries();
+      const reads = w.github.pullReads;
+      // Four looks at a pull request that needs nobody, each later than the one before.
+      for (let index = 1; index <= 4; index++) {
+        await look(harness, (at) => (now = at));
+        expect(w.github.pullReads).toBe(reads + index);
+      }
+      // Nothing a person reads changed: no comment, no description, no transcript line, no notification.
+      expect(w.github.visible(7)).toEqual(said);
+      expect(w.github.state(1)).toBe(state);
+      expect(w.github.bodyUpdates).toHaveLength(0);
+      expect(await entries()).toBe(transcript);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      // Still watching, less often: the wait grew towards the cap, never past it.
+      expect(harness.wake().at).toBe(now + watchWait(5));
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("stops watching a pull request nobody merged after a long idle period, and says so once", async () => {
+    const w = world();
+    const { route } = workerOf(w);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      const said = w.github.visible(7);
+      now += WATCH_MAX_MS;
+      harness.resume();
+      await drain(harness);
+      const rested = (await item(harness))!;
+      expect(rested).toMatchObject({ status: "needs-human" });
+      expect(rested.wait).toContain("stopped watching");
+      const message = w.github.visible(7).at(-1)!;
+      expect(message).toContain("I stopped watching [PR #1]");
+      expect(w.github.visible(7)).toHaveLength(said.length + 1);
+      // Ended: no look follows, and the message is not said again.
+      const reads = w.github.pullReads;
+      now += 2 * 60 * 60_000;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.pullReads).toBe(reads);
+      expect(w.github.visible(7).filter((text) => text.includes("stopped watching"))).toHaveLength(
+        1,
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("survives an eviction and resumes the watch on its schedule", async () => {
+    const w = world();
+    const { route, prompts } = workerOf(w);
+    let now = 1_800_000_000_000;
+    await runInDurableObject(
+      env.SESSIONS.getByName(uniqueName("work-item-watch")),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const first = await open(
+          route,
+          w,
+          await openDurableObjectSqliteStorage(state.storage),
+          () => now,
+        );
+        try {
+          await first.dispatch(trigger());
+          await drain(first.harness);
+          expect(await item(first.harness)).toMatchObject({ status: "done", prReady: true });
+          // The watch sleeps on its own schedule, soon after the push.
+          expect(first.harness.wake().at).toBe(now + WATCH_FIRST_MS);
+        } finally {
+          await first.harness.close(context);
+        }
+
+        // The process was evicted: the new one finds the item rested and its watch still asleep.
+        const second = await open(
+          route,
+          w,
+          await openDurableObjectSqliteStorage(state.storage),
+          () => now,
+        );
+        try {
+          expect(await item(second.harness)).toMatchObject({ status: "done", prReady: true });
+          expect(second.harness.wake().at).toBe(now + WATCH_FIRST_MS);
+          // Main moved while nothing ran: the watch resumes at its time and hands the conflict to the worker.
+          w.github.conflicting.add(1);
+          now += WATCH_FIRST_MS;
+          second.harness.resume();
+          await drain(second.harness);
+          expect(prompts.some((text) => text.includes("conflicts with"))).toBe(true);
+          expect(w.git.pushed.map((push) => push.head)).toEqual(["commit1", "commit2"]);
+          expect(await item(second.harness)).toMatchObject({ status: "done", prReady: true });
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
+  });
+
+  it("begins watching an item that rested ready before the session watching it", async () => {
+    const w = world();
+    const { route } = workerOf(w);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch, promoteWaiting } = await open(
+      route,
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      // An item that rested before this version: no run of it serves the watch any more.
+      const runs = await harness.commit(
+        (tx) => tx.scanTasks({ kind: TASK_KIND.workItemRun }, 100),
+        context,
+      );
+      for (const run of runs.items) await harness.abortTask(run.id, context);
+      const reads = w.github.pullReads;
+      // The session opens on it, and it finds the pull request merged while nothing watched.
+      w.github.merged.add(1);
+      await promoteWaiting();
+      await drain(harness);
+      expect(w.github.pullReads).toBeGreaterThan(reads);
+      expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("ends the watch at a merge it finds itself, and ends the item with it", async () => {
+    const w = world();
+    const { route } = workerOf(w);
+    let now = 1_800_000_000_000;
+    const reports: string[] = [];
+    const { harness, dispatch } = await open(
+      (last) => {
+        if (last.role === "user" && isReport(last.text)) reports.push(last.text);
+        return route(last);
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      const said = w.github.visible(7);
+      // A person merges the pull request and its close delivery is lost.
+      w.github.merged.add(1);
+      await look(harness, (at) => (now = at));
+      expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
+      expect(w.sandboxes.destroyed).toHaveLength(1);
+      expect(reports.some((report) => report.includes("is merged:"))).toBe(true);
+      // Nobody is told on the pull request, and the watch writes nothing more.
+      expect(w.github.visible(7)).toEqual(said);
+      const reads = w.github.pullReads;
+      now += 60 * 60_000;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.pullReads).toBe(reads);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("ends the watch at a pull request closed without merging, silently", async () => {
+    const w = world();
+    const { route } = workerOf(w);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      const said = w.github.visible(7);
+      w.github.closedPulls.add(1);
+      await look(harness, (at) => (now = at));
+      expect(await item(harness)).toMatchObject({ status: "closed" });
+      expect((await item(harness))!.merged).toBeUndefined();
+      expect(w.github.visible(7)).toEqual(said);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("stops watching an item a person dropped, and reads nothing more", async () => {
+    const w = world();
+    const { route } = workerOf(w);
+    let now = 1_800_000_000_000;
+    const { harness, dispatch, workItems } = await open(route, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      const rested = (await item(harness))!;
+      await closeWorkItem(
+        harness,
+        w.sandboxes.provider,
+        { conversationId: rested.conversationId },
+        context,
+        workItems,
+        true,
+      );
+      expect(await item(harness)).toMatchObject({ status: "closed", stopped: true });
+      const reads = w.github.pullReads;
+      now += 2 * 60 * 60_000;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.pullReads).toBe(reads);
+    } finally {
+      await harness.close(context);
+    }
   });
 });

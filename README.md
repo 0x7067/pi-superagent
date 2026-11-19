@@ -202,6 +202,31 @@ New input and every push withdraw auto-merge first, including a reviewer's credi
 the push. The worker reassesses the new head before enabling it again. The ready result is delivered before any
 merge, so a close webhook cannot lose that result or cause an extra completion message.
 
+### The pull request stays watched
+
+A work item does not end when its pull request is ready for review: it stays with that pull request until it merges or
+closes, and fixes what stands in the way. The watch is a durable task that looks at the pull request with a growing
+wait — soon after the push that rested the item, then less often, at most every five minutes — and sleeps between
+looks, so an eviction resumes it where it stopped and it polls no harder than the check-watching did. One look is a
+few GitHub reads and no sandbox, and a look that finds nothing wrong writes nothing at all: no comment, no transcript
+line, no notification, and no space in the Activity tab, as a healthy state takes none.
+
+On each look it acts on what it finds:
+
+- **A conflict with the base branch** goes to the worker, which merges the base in, resolves every conflict keeping
+  both sides' intent and pushes; the checks prove the new head as they prove any push.
+- **A red check** goes back to the worker as it does while the item waits for checks, bounded by the same three
+  automatic rounds.
+- **A review that asks for changes** reaches the worker as any review does.
+- **Green and proven** is left to the merge rule: `merge: auto` merges it through the delivery turn described below,
+  and `merge: person` waits, silently, while the watch keeps looking in case the base moves under it.
+
+The watch ends at a merge, a close, a person's drop and their stop. When the three automatic rounds are spent it holds
+and says once that it waits for a person, as a failing check does, and when a pull request nobody merges has stood
+still for a day the watch stops and says so once, so it never looks at one for days. An item that rested ready before
+this version begins watching as the session opens, so the pull requests already open, including the ones that conflict
+now, are repaired without a person asking.
+
 ### Threads
 
 A work item subscribes to the threads of the messages that started or joined it (its issue, its Slack threads) and

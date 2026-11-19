@@ -142,7 +142,13 @@ export const buildActivity = (graph: ActivityGraph | undefined): Activity => {
       });
       continue;
     }
-    const shown = tasks.filter(({ kind }) => !QUIET.has(kind));
+    // A watch is a resting item's, asleep between looks at a pull request that needs nobody: a healthy state takes
+    // no space, so the watch shows nothing.
+    const shown = tasks.filter(
+      ({ kind, state }) =>
+        !QUIET.has(kind) &&
+        !(kind === TASK_KIND.workItemRun && "phase" in state && state.phase === "watch"),
+    );
     // While the engine has steps in the conversation, they are its state: a driver that runs only awaits them (a
     // work item's run waits on its worker's turn), so a model that sleeps before trying again leaves the work waiting.
     const engine = shown.filter(({ kind }) => kind in ENGINE);

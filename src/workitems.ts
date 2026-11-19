@@ -118,6 +118,8 @@ export type Job = {
   bot?: true;
   /** Set with `auto` on an automated reviewer's feedback, which is assessed; a failing check is fixed. */
   review?: true;
+  /** Set with `auto` on a watch's finding that the pull request conflicts with its base: the worker merges the base in. */
+  conflict?: true;
   /** The review comment the feedback is, when it opened a review thread: the harness answers and resolves it there. */
   reviewCommentId?: number;
   /** The comment whose answer this request owes, when it has no comment of its own. */
@@ -888,6 +890,18 @@ const stillStands = (item: WorkItem): boolean => {
   return stage !== "closed" && stage !== "review" && stage !== "finished";
 };
 
+/**
+ * Whether an item rests with a pull request its watch keeps: ready for review, with no request waiting and nobody's
+ * stop on it. A merged or closed pull request is not watched, as `prReady` goes with the close that ends the item.
+ */
+const watchable = (item: WorkItem): boolean =>
+  stageOf(item) === "review" &&
+  item.prUrl !== undefined &&
+  item.stopped !== true &&
+  item.pending.length === 0 &&
+  // A correction replaces the conversation its pull request was pushed from: its watch waits for the new run.
+  item.correctedFrom?.stopping === undefined;
+
 /** What the item's worker has not picked up: each request as it was sent, oldest first. */
 const waitingOf = (item: WorkItem): WaitingRequest[] =>
   item.pending.map((job) => ({
@@ -1350,6 +1364,22 @@ export const CHECKS_GRACE_MS = 90_000;
 export const CHECKS_POLL_MS = 30_000;
 /** How long checks may run before the item stops waiting for them. */
 export const CHECKS_MAX_MS = 60 * 60_000;
+/** How long an item watches its pull request after it comes to rest ready: soon after the push that opened it. */
+export const WATCH_FIRST_MS = 15_000;
+/** The longest wait between two looks: a few minutes, so a look never polls harder than the checks did. */
+export const WATCH_POLL_MAX_MS = 5 * 60_000;
+/**
+ * How long an item watches a pull request nobody merges before it stops and says so once: a long idle period, so a
+ * watch never keeps a task looking at a pull request for days.
+ */
+export const WATCH_MAX_MS = 24 * 60 * 60_000;
+
+/**
+ * The wait before a watch's next look: the first shortly after the push that rested the item, then doubling up to the
+ * cap, so a pull request that stands still costs a read every few minutes rather than every half minute.
+ */
+export const watchWait = (looks: number): number =>
+  Math.min(WATCH_FIRST_MS * 2 ** Math.max(0, looks - 1), WATCH_POLL_MAX_MS);
 
 const PENDING_CHECKS = new Set(["queued", "in_progress", "pending", "waiting", "requested"]);
 const FAILED_CHECKS = new Set([
@@ -1368,6 +1398,21 @@ const checksPrompt = (item: WorkItem, job: Job): string =>
     job.request,
     "",
     `Find the cause, fix it on the same branch, commit and push: the check runs again on the new head. ${CHEAP_CHECKS_RULE} ${CLOSING_RULE} ${GIVE_UP_RULE}`,
+  ].join("\n");
+
+/**
+ * What a worker is told about a pull request that conflicts with its base branch: merge the base in, keeping both
+ * sides' intent, and push, so the checks prove the new head as they prove any other.
+ */
+const conflictPrompt = (item: WorkItem, job: Job): string =>
+  [
+    `Automatic feedback on your pull request (round ${item.autoRounds ?? 1} of ${MAX_AUTO_ROUNDS}):`,
+    "",
+    `${prLink(item)} conflicts with ${item.baseBranch}, which moved since your last push.`,
+    "",
+    `In your sandbox, on branch ${item.branch}: fetch and merge origin/${item.baseBranch} into it, resolve every conflict keeping both sides' intent, commit the merge and push it. The checks run again on the new head, and the pull request merges once they pass.`,
+    "",
+    `${CHEAP_CHECKS_RULE} ${CLOSING_RULE} ${GIVE_UP_RULE}`,
   ].join("\n");
 
 /** What a worker is told about an automated reviewer's feedback: assess it, as DeepSeek's workers do. */
@@ -1397,7 +1442,11 @@ const reviewPrompt = (item: WorkItem, job: Job): string => {
 /** Feedback nobody typed: a failing check is fixed, an automated reviewer's findings are assessed. */
 export const autoPrompt = (item: WorkItem, job: Job, merge: "person" | "auto"): string =>
   [
-    job.review === true ? reviewPrompt(item, job) : checksPrompt(item, job),
+    job.conflict === true
+      ? conflictPrompt(item, job)
+      : job.review === true
+        ? reviewPrompt(item, job)
+        : checksPrompt(item, job),
     ...(trailersLine(item) === "" ? [] : [trailersLine(item)]),
     TAKEOVER_RULE,
     mergePolicyFor(item, merge),
@@ -2082,12 +2131,34 @@ type RunState =
        */
       occasion?: string;
     }
-  | { phase: "report"; commentId?: number; key?: string; report: string }
+  /**
+   * Watches the item's pull request after the item came to rest ready, until it merges, closes or a person stops it.
+   * `job` and `summary` are the request whose result opened the watch, when a request did: one the session started for
+   * an item that rested before it has neither, and speaks for its pull request instead.
+   */
+  | {
+      phase: "watch";
+      job?: Job;
+      summary?: string;
+      /** When the watch began: the idle bound counts from here. */
+      since: number;
+      /** Looks so far, which sets the wait before the next one. */
+      looks: number;
+      recovery?: Recovery;
+    }
+  | {
+      phase: "report";
+      commentId?: number;
+      key?: string;
+      report: string;
+      /** What the run goes on with once the result is out: the watch a rested ready item is handed to. */
+      then?: RunState;
+    }
   /**
    * The item came to rest, and its state comment says where: the one write that follows a turn which changed the item
    * without answering anyone.
    */
-  | { phase: "state" }
+  | { phase: "state"; then?: RunState }
   /** Work the worker dropped while its pull request was open: the pull request becomes an incomplete draft first. */
   | { phase: "incomplete"; job: Job; summary: string; reason: string }
   /** An item that went back to ended releases the sandbox its resume made. */
@@ -2101,7 +2172,10 @@ type RunState =
 
 type Recovery = { started: number; retries: number; step: string; reason: string };
 
-type RecoverablePhase = Extract<RunState, { phase: "prepare" | "publish" | "checks" | "reply" }>;
+type RecoverablePhase = Extract<
+  RunState,
+  { phase: "prepare" | "publish" | "checks" | "reply" | "watch" }
+>;
 
 /** Sleep at the original checkpoint. A restart continues that phase, not the request or the model turn. */
 function recoverPhase(
@@ -2139,6 +2213,21 @@ export const keyOf = (input: RunInput): string => input.id ?? String(input.issue
 const LIVE_TASK_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
 
 /**
+ * Whether a live task's state is a watch: asleep between looks at a resting item's pull request. A correction leaves
+ * it running, since it holds no conversation and pushes nothing, and a session never needs to keep it company.
+ */
+export const watchPhase = (state: unknown): boolean => {
+  if (typeof state !== "object" || state === null) return false;
+  if (Reflect.get(state, "phase") === "watch") return true;
+  const checkpoint: unknown = Reflect.get(state, "checkpoint");
+  return (
+    typeof checkpoint === "object" &&
+    checkpoint !== null &&
+    Reflect.get(checkpoint, "phase") === "watch"
+  );
+};
+
+/**
  * What a promotion reads and changes. `maxConcurrent` is the copy of the file's limit an earlier version stored: it is
  * dropped at the first promotion, since the file decides how many items run, read at each decision.
  */
@@ -2169,6 +2258,11 @@ export type WorkItemExtension = {
    * reaches the pull requests opened before it.
    */
   deliverReady(tx: Tx, state: WorkItemState, config?: SuperagentConfig): Promise<void>;
+  /**
+   * Gives every item resting ready for review, whose run is gone, a run that watches its pull request: called as the
+   * session opens, so an item that rested before this version, or whose watch a restart lost, goes on watching.
+   */
+  watchResting(tx: Tx): Promise<void>;
   /**
    * `.pi/superagent.yml` on the base branch as it is now. `undefined` when there is no file or it cannot be read or
    * parsed, which keeps the rules in force rather than starting everything.
@@ -2244,6 +2338,37 @@ export function createWorkItemExtension(
       if (current !== undefined) current.stateComment = { ...written };
     }, context);
   };
+  /**
+   * The watch an item resting with its pull request ready is handed to, and nothing for any other item: a run goes on
+   * watching rather than ending, so a conflict, a red check or a review reaches the worker without a person noticing.
+   */
+  const watchAfter = (
+    item: WorkItem,
+    at: number,
+    job?: Job,
+    summary?: string,
+  ): RunState | undefined =>
+    watchable(item)
+      ? {
+          phase: "watch",
+          since: at,
+          looks: 0,
+          ...(job === undefined ? {} : { job }),
+          ...(summary === undefined ? {} : { summary }),
+        }
+      : undefined;
+  /**
+   * The request a watch speaks for when no request opened it, as for an item that rested before the session watching
+   * it: a message it has to send is posted on the pull request, once, as a request's own result would be.
+   */
+  const watchJobOf = (item: WorkItem, pull: number): Job => ({
+    id: `watch-${itemKey(item)}`,
+    request: "",
+    author: deps?.git.username ?? "",
+    auto: true,
+    replyOn: pull,
+    replyTo: `watch-${itemKey(item)}`,
+  });
   /**
    * Writes the item's state comment at once, for a tool that changed where the item stands between two phases of its
    * run, such as a question asked while its worker goes on.
@@ -3068,6 +3193,14 @@ export function createWorkItemExtension(
             return done;
           const job = item?.status === "running" ? nextJob(item) : undefined;
           if (item === undefined || job === undefined) {
+            // A run starts without a request only to watch an item that rests with its pull request ready, as the
+            // session opens on the items that rested before it: the watch reads the pull request and holds no slot.
+            if (item !== undefined && watchable(item)) {
+              return {
+                status: "running",
+                checkpoint: { phase: "watch", since: runtime.now(), looks: 0 },
+              };
+            }
             // Only automatic feedback waits, for a person who asked to wait: the item waits for them, silently.
             if (item?.status === "running" && item.pending.length > 0) {
               // The main agent holds the item: its request waits for the lift, so it queues again instead of asking a
@@ -4139,6 +4272,185 @@ export function createWorkItemExtension(
         }
       },
 
+      /**
+       * Watches the item's pull request after the item came to rest ready, until it merges or closes: a conflict with
+       * the base branch and a red check go back to the worker, bounded by the same automatic rounds, and green and
+       * proven is left to the merge rule. A look is a few reads of the pull request and writes nothing else; between
+       * looks the task sleeps with a growing wait, so an eviction resumes the watch on its schedule and a pull request
+       * that stands still costs a read every few minutes.
+       */
+      watch: async (task, runtime, context) => {
+        const watched = task.state.checkpoint as Extract<RunState, { phase: "watch" }>;
+        const key = keyOf(task.input);
+        const item = (await runtime.snapshot(WorkItems, context))?.items[key];
+        if (item === undefined) return runtime.commit(() => done, context);
+        // A request, a hold, a merge decision, a stop or a close takes the item, and the run that follows watches
+        // again when it rests ready: a look at anything else costs reads and changes nothing.
+        if (!watchable(item)) return runtime.commit(() => done, context);
+        const number = pullNumberOf(item);
+        if (number === undefined) return runtime.commit(() => done, context);
+        const job = watched.job ?? watchJobOf(item, number);
+        const now = runtime.now();
+        const again = (): RunState => ({
+          ...watched,
+          job,
+          looks: watched.looks + 1,
+        });
+        try {
+          const { github } = need();
+          const pull = await github.pullRequest(number);
+          // The pull request is gone: nothing is left to watch.
+          if (pull === null) return runtime.commit(() => done, context);
+          if (pull.state === "merged" || pull.state === "closed") {
+            const config = await currentConfig();
+            return runtime.commit(async (tx) => {
+              const state = await tx.doc(WorkItems);
+              const current = state.items[key];
+              if (
+                current === undefined ||
+                current.status === "closed" ||
+                pullNumberOf(current) !== number ||
+                !watchable(current)
+              )
+                return done;
+              // A pull request's own close delivery usually ends its item first: this ends it when that was missed.
+              const closed = await markClosed(tx, { key });
+              if (closed === undefined) return done;
+              if (pull.state === "merged") current.merged = true;
+              await promote(tx, state, config);
+              return {
+                status: "running",
+                checkpoint: {
+                  phase: "release",
+                  sandboxId: closed.sandboxId,
+                  name: itemName(closed),
+                  ...(closed.sandbox === undefined ? {} : { sandbox: closed.sandbox }),
+                  ...(pull.state === "merged"
+                    ? {
+                        notify: {
+                          // Its own key: the ready result this watch followed already carried the request's.
+                          key: `watch-merged-${number}`,
+                          message: withOutcome(
+                            `[work item ${itemName(closed)} "${closed.title}"] is merged: ${closed.prUrl ?? `PR #${number}`}`,
+                            closed,
+                          ),
+                        },
+                      }
+                    : {}),
+                },
+              };
+            }, context);
+          }
+          // A person asked the work to wait: nothing starts until they lift it, and the watch looks again later. It
+          // stops at the same long idle bound, silently: the person already knows the work waits for them.
+          if (holding(item))
+            return now - watched.since >= WATCH_MAX_MS
+              ? runtime.commit(() => done, context)
+              : runtime.sleepUntil(now + watchWait(watched.looks + 1), again(), context);
+          const failing = pull.checks.filter((check) => FAILED_CHECKS.has(check.result));
+          const names = failing.map((check) => check.name).join(", ");
+          const finding =
+            pull.conflicts === true
+              ? {
+                  conflict: true as const,
+                  what: "conflicts with its base branch",
+                  names: item.baseBranch,
+                  request: `${prLink(item)} conflicts with ${item.baseBranch}, which moved since the last push. Merge ${item.baseBranch} into your branch, resolve every conflict keeping both sides' intent, and push; the checks run again on the new head.`,
+                }
+              : failing.length > 0
+                ? {
+                    conflict: false as const,
+                    what: "has failing checks",
+                    names,
+                    request: [
+                      `These checks failed on ${item.prUrl}:`,
+                      ...failing.map(
+                        (check) =>
+                          `- ${check.name}: ${check.result}${check.detail === undefined ? "" : `\n  ${truncate(check.detail, 600)}`}`,
+                      ),
+                    ].join("\n"),
+                  }
+                : undefined;
+          if (finding === undefined) {
+            // Nothing is wrong: the ready result already said where the item stands, so this look says nothing at all.
+            // A pull request nobody merged for a long time stops being watched, and says so once.
+            if (now - watched.since < WATCH_MAX_MS)
+              return runtime.sleepUntil(now + watchWait(watched.looks + 1), again(), context);
+            return runtime.commit(async (tx) => {
+              const current = (await tx.doc(WorkItems)).items[key];
+              if (current === undefined || !watchable(current)) return done;
+              const hours = Math.round(WATCH_MAX_MS / 3_600_000);
+              return {
+                status: "running",
+                checkpoint: {
+                  phase: "reply",
+                  job,
+                  status: "needs-human",
+                  summary: `Watched ${prLink(current)} for ${hours} hours without a merge.`,
+                  message: `⏳ I stopped watching ${prLink(current)} after ${hours} hours without a merge, so it waits for your review.`,
+                  // Its own answer to the request: the request's result went out before the watch began.
+                  occasion: "watch-idle",
+                  // The pull request is ready; it is the watching that ended.
+                  prReady: true,
+                },
+              };
+            }, context);
+          }
+          const config = await currentConfig();
+          return runtime.commit(async (tx) => {
+            const state = await tx.doc(WorkItems);
+            const current = state.items[key];
+            if (current === undefined || !watchable(current) || pullNumberOf(current) !== number)
+              return done;
+            const rounds = current.autoRounds ?? 0;
+            if (rounds >= MAX_AUTO_ROUNDS) {
+              return {
+                status: "running",
+                checkpoint: {
+                  phase: "reply",
+                  job,
+                  status: "needs-human",
+                  summary: `${finding.what} after ${MAX_AUTO_ROUNDS} automatic rounds: ${finding.names}.`,
+                  message: `⚠️ ${prLink(current)} ${finding.what} after ${MAX_AUTO_ROUNDS} automatic rounds (${finding.names}), so it waits for a person.`,
+                  // Its own answer to the request: the request's result went out before the watch began.
+                  occasion: "watch-held",
+                },
+              };
+            }
+            current.autoRounds = rounds + 1;
+            // An issue triage started has no comment that asked: its answer stays known by the request itself.
+            const owed =
+              job.commentId ??
+              job.replyTo ??
+              (job.grant?.allowedBy === "rule" && job.run === undefined ? jobKey(job) : undefined);
+            // The fix owes the answer its request already had: the run that starts takes a slot like any other turn.
+            await enqueue(tx, state, promote, config, current, {
+              id: `watch-${finding.conflict ? "conflict" : "checks"}-${jobKey(job)}-${rounds + 1}`,
+              auto: true,
+              author: job.author,
+              ...(job.login === undefined ? {} : { login: job.login }),
+              ...(owed === undefined ? {} : { replyTo: owed }),
+              ...(job.replyOn === undefined ? {} : { replyOn: job.replyOn }),
+              ...(job.thread === undefined
+                ? {}
+                : { thread: job.thread, replyKey: job.replyKey ?? jobKey(job) }),
+              ...(finding.conflict ? { conflict: true as const } : {}),
+              request: finding.request,
+            });
+            return done;
+          }, context);
+        } catch (error) {
+          const step = "I could not read the pull request while watching it";
+          const next = recover(watched, step, error, now);
+          if (next.kind === "retry")
+            return runtime.sleepUntil(next.until, next.checkpoint, context);
+          // The pull request stands as it was, and the next session opens a watch for it again: a GitHub that cannot
+          // be read is no reason to end an item whose work is ready for review.
+          runtime.report(error instanceof Error ? error : new Error(String(error)));
+          return runtime.commit(() => done, context);
+        }
+      },
+
       reply: async (task, runtime, context) => {
         const reply = task.state.checkpoint as Extract<RunState, { phase: "reply" }>;
         /** What this answer is posted and reported under: its request's key, and its occasion when it has one. */
@@ -4384,7 +4696,12 @@ export function createWorkItemExtension(
               await scheduleDelivery(tx, state, current, `quiet-${jobKey(reply.job)}`, config);
             await promote(tx, state, config);
             if (resting.status !== "closed") {
-              return { status: "running", checkpoint: { phase: "state" } };
+              // A rested ready item is watched from here: the run hands on rather than ending.
+              const then = watchAfter(current, runtime.now(), reply.job, reply.summary);
+              return {
+                status: "running",
+                checkpoint: { phase: "state", ...(then === undefined ? {} : { then }) },
+              };
             }
             // Ended again as it was: the branch its resume would have started is forgotten with the sandbox.
             delete current.newBranch;
@@ -4453,9 +4770,14 @@ export function createWorkItemExtension(
           delete current.active;
           delete current.resting;
           await promote(tx, state, config);
+          // A ready item stays watched until its pull request merges: the run goes on watching once the answer is out.
+          const watching = watchAfter(current, runtime.now(), reply.job, reply.summary);
           // A question for the chat reached the main conversation when it was asked.
           if (reply.asked === true && current.question?.to.kind === "chat") {
-            return { status: "running", checkpoint: { phase: "state" } };
+            return {
+              status: "running",
+              checkpoint: { phase: "state", ...(watching === undefined ? {} : { then: watching }) },
+            };
           }
           return {
             status: "running",
@@ -4463,6 +4785,7 @@ export function createWorkItemExtension(
               phase: "report",
               key: answerKey(jobKey(reply.job)),
               report: outcomeReport(current),
+              ...(watching === undefined ? {} : { then: watching }),
             },
           };
         }, context);
@@ -4533,14 +4856,21 @@ export function createWorkItemExtension(
       },
 
       state: async (task, runtime, context) => {
+        const { then } = task.state.checkpoint as Extract<RunState, { phase: "state" }>;
         // Where the item rests is what its state comment says from now on, and no message of a round stands in for it.
         await syncState(runtime, keyOf(task.input), context);
-        await runtime.commit(() => done, context);
+        await runtime.commit(async (tx) => {
+          const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+          // The item still rests with its pull request ready: the watcher the answer was handed to goes on.
+          return then !== undefined && current !== undefined && watchable(current)
+            ? { status: "running", checkpoint: then }
+            : done;
+        }, context);
       },
 
       // The main conversation hears of an outcome once: a person can use the result or must act.
       report: async (task, runtime, context) => {
-        const { commentId, key, report } = task.state.checkpoint as Extract<
+        const { commentId, key, report, then } = task.state.checkpoint as Extract<
           RunState,
           { phase: "report" }
         >;
@@ -4559,7 +4889,11 @@ export function createWorkItemExtension(
           const current = state.items[keyOf(task.input)];
           if (current !== undefined)
             await scheduleDelivery(tx, state, current, String(key ?? commentId), config);
-          return done;
+          // The delivery turn the rule asks for takes a rested ready item, and a watch has it otherwise: the run goes
+          // on watching so the pull request is never left alone until it merges or closes.
+          return then !== undefined && current !== undefined && watchable(current)
+            ? { status: "running", checkpoint: then }
+            : done;
         }, context);
       },
     },
@@ -4578,7 +4912,7 @@ export function createWorkItemExtension(
       if (item?.stopped === true && task.state.checkpoint.phase !== "release")
         return runtime.commit(() => done, context);
       if (
-        phase.phase === "checks" &&
+        (phase.phase === "checks" || phase.phase === "watch") &&
         (item?.stopped === true || (item?.status === "closed" && item.mergedSha === undefined))
       )
         return runtime.commit(() => done, context);
@@ -5126,12 +5460,46 @@ export function createWorkItemExtension(
     return ended;
   }
 
+  /**
+   * Watches every item that rests ready for review with no run left, as the session opens: an item that rested before
+   * this version, or whose watch a restart took with it, goes on watching its pull request. An item a watch still
+   * serves is left alone, so the look is a scan and a task per item whose watch is gone.
+   */
+  async function watchResting(tx: Tx): Promise<void> {
+    const state = await tx.doc(WorkItems);
+    const resting = Object.values(state.items).filter((item) => watchable(item));
+    if (resting.length === 0) return;
+    // A session that never held its main conversation runs nothing: the tasks a watch needs would have nowhere to go.
+    if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
+    const watching = new Set<string>();
+    for (const status of LIVE_TASK_STATUSES) {
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
+        // A run being stopped serves no watch: the item gets a new one.
+        for (const run of page.items)
+          if (!run.abortRequested) watching.add(keyOf(run.input as RunInput));
+        cursor = page.next;
+      } while (cursor !== undefined);
+    }
+    for (const item of resting) {
+      const key = itemKey(item);
+      if (watching.has(key)) continue;
+      await tx.createTask(
+        WorkItemRun,
+        { id: key, sandboxId: item.sandboxId },
+        { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
+      );
+    }
+  }
+
   return {
     extension,
     worker,
     promote,
     restartStalledRuns,
     deliverReady,
+    watchResting,
     currentConfig,
     triage,
     triageSlack,
@@ -5332,16 +5700,18 @@ export async function promoteNow(
   context: Context,
 ): Promise<void> {
   const state = await harness.snapshot(WorkItems, context);
+  const items = Object.values(state?.items ?? {});
+  // An item resting ready for review keeps a watch while its pull request is open: one whose watch a restart took
+  // gets it back here, without a request of a person's.
+  const resting = items.some((item) => watchable(item));
   // Nothing waits: no read of the file, which a start pays for only when it can act on something.
-  if (
-    !Object.values(state?.items ?? {}).some((item) => waitsToRun(item) || awaitsMergeDecision(item))
-  )
-    return;
+  if (!resting && !items.some((item) => waitsToRun(item) || awaitsMergeDecision(item))) return;
   // As a delivery does before its commit: a commit alone starts nothing until scheduling is on.
   harness.resume();
   const config = await workItems.currentConfig();
   await harness.commit(async (tx) => {
     const items = await tx.doc(WorkItems);
+    await workItems.watchResting(tx);
     await workItems.promote(tx, items, config);
     await workItems.deliverReady(tx, items, config);
   }, context);
@@ -5499,9 +5869,13 @@ export async function forkWorkItemInTx(
     let cursor: Cursor | undefined;
     do {
       const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
+      // A sleeping watch holds no conversation and pushes nothing: the correction leaves it to end by itself, so the
+      // cleanup never waits for a look that may be minutes away.
       stopping.push(
         ...page.items
-          .filter((task) => keyOf(task.input as RunInput) === itemKey(parent))
+          .filter(
+            (task) => keyOf(task.input as RunInput) === itemKey(parent) && !watchPhase(task.state),
+          )
           .map((task) => task.id),
       );
       cursor = page.next;

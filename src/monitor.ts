@@ -19,6 +19,7 @@ import {
   type RunInput,
   type WorkItem,
   type WorkItemExtension,
+  watchPhase,
   WorkItems,
 } from "./workitems.ts";
 
@@ -376,9 +377,14 @@ export async function lookAtSession({
     }
   }
 
-  // Every live task counts, a scheduled instruction waiting for its time among them: it keeps the session awake.
+  // Every live task counts, a scheduled instruction waiting for its time among them: it keeps the session awake. A
+  // watch asleep between looks at a resting item's pull request does not: its own sleep wakes it, and a healthy state
+  // takes no space in the session's look.
+  const watching = Object.values(live.tasks).filter(
+    ({ kind, state }) => kind === TASK_KIND.workItemRun && watchPhase(state),
+  ).length;
   return {
-    alive: Object.keys(live.tasks).length + items.length + subagents.length,
+    alive: Object.keys(live.tasks).length - watching + items.length + subagents.length,
     nudged,
     repaired: repair.repaired,
     lost: repair.lost,
