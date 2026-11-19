@@ -128,7 +128,7 @@ test "a quoted reply carries the marked, shortened quote to the agent and shows 
   clock settle
   clock until state live.status == "live" within 15000
   tap "quote-reply-3"
-  expect text "quote-draft-author" == "Agent"
+  expect text "quote-draft-author" == "Quoted from Agent"
   expect text "quote-draft-text" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
   // A quote with no words of its own has nothing to send.
   expect disabled "send"
@@ -136,7 +136,7 @@ test "a quoted reply carries the marked, shortened quote to the agent and shows 
   expect enabled "send"
   tap "send"
   clock until state live.entries.length == 5 within 15000
-  expect text "quote-author-101" == "Agent"
+  expect text "quote-author-101" == "Quoted from Agent"
   expect text "quote-text-101" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
   expect text "text-101-0" == "I'll add the cleanup step."
   expect tree missing "quote-draft"
@@ -150,16 +150,16 @@ test "a quoted reply survives a reload, quotes a teammate by name, and keeps the
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  expect text "quote-author-5" == "Agent"
+  expect text "quote-author-5" == "Quoted from Agent"
   expect text "quote-text-5" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
   expect text "text-5-0" == "I'll add the cleanup step before the export."
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  expect text "quote-author-5" == "Agent"
+  expect text "quote-author-5" == "Quoted from Agent"
   expect text "quote-text-5" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
   tap "quote-reply-4"
-  expect text "quote-draft-author" == "lena"
+  expect text "quote-draft-author" == "Quoted from lena"
   expect text "quote-draft-text" == "I can take the review after lunch."
   expect disabled "send"
   type "composer" "Thanks, I'll wait for your notes."
@@ -169,14 +169,14 @@ test "a quoted reply survives a reload, quotes a teammate by name, and keeps the
   expect tree missing "quote-draft"
   expect text "composer" == "Thanks, I'll wait for your notes."
   tap "quote-reply-4"
-  expect text "quote-draft-author" == "lena"
+  expect text "quote-draft-author" == "Quoted from lena"
   tap "send"
   clock until state live.entries.length == 5 within 15000
-  expect text "quote-author-101" == "lena"
+  expect text "quote-author-101" == "Quoted from lena"
   request GET "/test/prompt/1/%3E%20Quoted%20from%20lena%3A%20I%20can%20take%20the%20review%20after%20lunch.%0A%0AThanks%2C%20I'll%20wait%20for%20your%20notes."
   // The person's own message quotes under their name, so the quote reads right for everyone in the session.
   tap "quote-reply-2"
-  expect text "quote-draft-author" == "kim"
+  expect text "quote-draft-author" == "Quoted from kim"
   expect text "quote-draft-text" == "Why did the deploy job run out of room?"
 
 test "an image attached to a quoted reply is sent with the quote"
@@ -193,7 +193,7 @@ test "an image attached to a quoted reply is sent with the quote"
   expect enabled "send"
   tap "send"
   clock until state live.entries.length == 5 within 15000
-  expect text "quote-author-101" == "Agent"
+  expect text "quote-author-101" == "Quoted from Agent"
   expect tree has "photo-101-0"
   request GET "/test/prompt/1/%3E%20Quoted%20from%20Agent%3A%20The%20image%20export%20needs%20about%209%20GB%2C%20and%20the%20runner%20starts%20with%2014%20GB%20free%2C%20but%20two%20earlier%20layers%20were%20still%20cached%2C%20so%20the%20export%20step%20in%20deploy.yml%20ran%20out%20of%20room%20and%20the%20job%20failed%20with%20exit%20code%E2%80%A6"
   request GET "/test/prompt-images/1"
