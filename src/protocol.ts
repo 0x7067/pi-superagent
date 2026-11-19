@@ -498,6 +498,20 @@ export type ClientCommand =
       readonly images?: readonly PromptImage[];
     }
   | {
+      /**
+       * A person forks one of a conversation's messages: a work item's message opens a work item of its own, and a
+       * message of any other conversation opens a conversation of its own, both carrying the history up to the
+       * message. `direction` is what to do differently; without it the caller starts nothing, so it is required.
+       */
+      readonly type: "fork.submit";
+      readonly requestId: string;
+      readonly conversationId: number;
+      /** The message's id in the conversation, as the transcript shows it. */
+      readonly entryId: number;
+      /** What the new try should do differently, in the person's words. */
+      readonly direction: string;
+    }
+  | {
       /** Search main-chat and work-item messages for `term`, ignoring case. */
       readonly type: "session.search";
       readonly requestId: string;
@@ -738,6 +752,7 @@ const commandTypes = new Set<ClientCommandType>([
   "conversation.create",
   "conversation.entries",
   "prompt.submit",
+  "fork.submit",
   "session.search",
   "schedule.cancel",
 ]);
@@ -1115,6 +1130,23 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(maxEntryId === undefined ? {} : { maxEntryId }),
         order: value.order,
         limit: value.limit,
+      };
+    }
+    case "fork.submit": {
+      if (typeof value.direction !== "string" || value.direction.trim().length === 0) {
+        throw new InvalidClientCommand("direction must say what to do differently");
+      }
+      if (value.direction.length > MAX_PROMPT_CHARACTERS) {
+        throw new InvalidClientCommand(
+          `direction cannot exceed ${MAX_PROMPT_CHARACTERS} characters`,
+        );
+      }
+      return {
+        type: value.type,
+        requestId,
+        conversationId: requireId(value.conversationId, "conversationId"),
+        entryId: requireId(value.entryId, "entryId"),
+        direction: value.direction,
       };
     }
     case "session.search": {

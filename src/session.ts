@@ -14,6 +14,7 @@ import {
   type EntryId,
   Harness,
   type TaskGraph,
+  type Tx,
   type Wake,
   type WatchHandle,
 } from "@earendil-works/pi-durable";
@@ -50,8 +51,10 @@ import type { GitHubConnection } from "./github/app.ts";
 import {
   admitPrompt,
   closeWorkItem,
+  MadeForks,
   dispatchChatPrompt,
   finishInterruptedCloses,
+  forkFromApp,
   promoteNow,
   WORK_ITEMS_KIND,
   WorkItems,
@@ -71,6 +74,7 @@ import {
   parseClientCommand,
   PERSON_INPUT_KIND,
   promptContent,
+  userInputText,
   type ClientCommand,
   type ConversationSummary,
   type ServerEvent,
@@ -1080,6 +1084,38 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "fork.submit": {
+        // A work item's message forks into a correction or a new item; the main chat's into a conversation of its own.
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        const deps = this.#agent.workItemDeps;
+        if (deps === undefined) throw new Error("GitHub is not configured for this session");
+        const connection = connectionState(socket);
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        const forked = await forkFromApp(
+          this.#harness,
+          this.#agent.workItems,
+          deps,
+          {
+            conversationId: conversation.id,
+            entryId: command.entryId as EntryId,
+            direction: command.direction,
+            by: connection?.username ?? "Guest",
+            ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
+          },
+          BACKGROUND_CONTEXT,
+        );
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: forked.conversationId,
+        });
+        return;
+      }
       case "schedule.cancel": {
         // A person's cancel from Activity, the same stop the agent's cancel_schedule makes: the delivery's task ends
         // through its abort protocol, and the list a person sees loses the row as that commit publishes.
@@ -1280,7 +1316,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   async #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
-    const records = await this.#harness.commit(async (tx) => {
+    const { all: records, forkTitles } = await this.#harness.commit(async (tx) => {
       const all: ConversationRecord[] = [];
       let cursor: Cursor | undefined;
       do {
@@ -1288,7 +1324,7 @@ export class Session extends DurableObject<SessionEnv> {
         all.push(...page.items);
         cursor = page.next;
       } while (cursor !== undefined);
-      return all;
+      return { all, forkTitles: (await tx.doc(MadeForks)).forks };
     }, BACKGROUND_CONTEXT);
     const conversations: ConversationSummary[] = [];
     for (const record of records) {
@@ -1296,7 +1332,12 @@ export class Session extends DurableObject<SessionEnv> {
       // is read, never drafted: a draft would write an empty one on a conversation that is no chat.
       const chat = await this.#harness.snapshot(PersonChat, record.id, BACKGROUND_CONTEXT);
       if (!inSession(record) && chat?.chat !== true) continue;
-      conversations.push(conversationSummary(record, chat?.chat === true ? chat.title : ""));
+      conversations.push(
+        conversationSummary(
+          record,
+          chat?.chat === true ? chat.title : forkTitles[String(record.id)]?.title,
+        ),
+      );
     }
     return conversations;
   }

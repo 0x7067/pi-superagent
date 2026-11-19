@@ -215,7 +215,7 @@ const activePhrase = (tool: CapsuleToolInput, target: string): string => {
 
 /**
  * Synthesizes the single-line label of an inline Work Capsule:
- * - While running/waiting: a live morphing heartbeat ("Running tests… · step 2 of 4").
+ * - While running/waiting: a live morphing heartbeat ("Running tests… (step 2 of 4)").
  * - When settled: a human-phrased summary ("Read 3 files, edited 2, ran tests").
  */
 export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string {
@@ -226,7 +226,7 @@ export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string
   if (waitingIndex !== -1) {
     const current = tools[waitingIndex]!;
     const phrase = activePhrase(current, toolTarget(current.args));
-    return tools.length === 1 ? phrase : `${phrase} · step ${waitingIndex + 1} of ${tools.length}`;
+    return tools.length === 1 ? phrase : `${phrase} (step ${waitingIndex + 1} of ${tools.length})`;
   }
 
   let reads = 0;
@@ -295,5 +295,5 @@ export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string
         (parts.length > 3 ? ` +${parts.length - 3}` : "");
 
   const failed = tools.filter((tool) => tool.status === "failed").length;
-  return failed > 0 ? `${summary} · ${failed} failed` : summary;
+  return failed > 0 ? `${summary} (${failed} failed)` : summary;
 }

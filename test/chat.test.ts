@@ -471,6 +471,28 @@ describe("chat application", () => {
     socket.close(1000, "test complete");
   });
 
+  it("parses a fork of a message, and refuses one that names no direction", () => {
+    const fork = (over: Record<string, unknown>) =>
+      JSON.stringify({
+        type: "fork.submit",
+        requestId: "fork-1",
+        conversationId: 4,
+        entryId: 3,
+        direction: "  Retry the charge from the queue.  ",
+        ...over,
+      });
+    expect(parseClientCommand(fork({}))).toEqual({
+      type: "fork.submit",
+      requestId: "fork-1",
+      conversationId: 4,
+      entryId: 3,
+      direction: "  Retry the charge from the queue.  ",
+    });
+    // A fork without a direction starts nothing, so the command that names none is refused.
+    expect(() => parseClientCommand(fork({ direction: "   " }))).toThrow(InvalidClientCommand);
+    expect(() => parseClientCommand(fork({ entryId: 0 }))).toThrow(InvalidClientCommand);
+  });
+
   it("answers a person's search with the messages that contain the term, and refuses an empty one", async () => {
     const sessionId = uniqueName("person-search");
     await configureOfflineModel(sessionId);
@@ -1001,7 +1023,7 @@ describe("chat application", () => {
         entries: [],
         docs: {
           "pi.agent": {
-            model: { provider: "deepseek", modelId: "deepseek-flash" },
+            model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash" },
             thinkingLevel: "high",
             tools: [
               "schedule",
@@ -1042,7 +1064,7 @@ describe("chat application", () => {
       await harness.commit(async (tx) => {
         await agent.configureMain(tx);
         await configure(tx, ROOT_CONVERSATION_ID, {
-          model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" },
+          model: { provider: "deepseek", modelId: "deepseek-flash" },
         });
       }, BACKGROUND_CONTEXT);
     });
@@ -1060,7 +1082,9 @@ describe("chat application", () => {
     ).resolves.toMatchObject({
       view: {
         docs: {
-          "pi.agent": { model: { provider: "deepseek", modelId: "deepseek-flash" } },
+          "pi.agent": {
+            model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash" },
+          },
         },
       },
     });
@@ -1077,7 +1101,7 @@ describe("chat application", () => {
         // A provider an earlier deployment configured.
         { provider: "opendesign", modelId: "deepseek-v4.1-flash" },
         // The worker's provider, with a model its spawner chose.
-        { provider: "deepseek", modelId: "deepseek-v4-pro" },
+        { provider: "openrouter", modelId: "deepseek/deepseek-v4-pro" },
       ]) {
         // Owned by a waiting task of the main conversation, as a worker is, so the session keeps it.
         created.push(
@@ -1124,8 +1148,8 @@ describe("chat application", () => {
       }, BACKGROUND_CONTEXT),
     );
     expect(models).toEqual([
-      { provider: "deepseek", modelId: "deepseek-flash" },
-      { provider: "deepseek", modelId: "deepseek-v4-pro" },
+      { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash" },
+      { provider: "openrouter", modelId: "deepseek/deepseek-v4-pro" },
     ]);
   });
 
@@ -1138,7 +1162,10 @@ describe("chat application", () => {
       provider: "openrouter",
       modelId: "z-ai/glm-5.3-flash",
     });
-    expect(modelRef("")).toEqual({ provider: "deepseek", modelId: "deepseek-flash" });
+    expect(modelRef("")).toEqual({
+      provider: "openrouter",
+      modelId: "deepseek/deepseek-v4.1-flash",
+    });
     expect(() => modelRef("deepseek-v4.1-flash")).toThrow("must be <provider>/<model id>");
   });
 

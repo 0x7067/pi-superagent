@@ -615,15 +615,15 @@ test "Workspace rows keep every active work item in place (including ones in Nee
   expect state live.rows.1.mark == "wait"
   expect text "row-phrase-6" == "The sandbox ran out of disk before the branch was pushed."
   expect text "mark-6" == "Failed"
-  expect text "row-phrase-2" == "Running · Issue #12"
-  expect text "row-phrase-3" == "Queued · Issue #13"
-  // Completed and closed items fold neatly under Done · 2.
+  expect text "row-phrase-2" == "Running (Issue #12)"
+  expect text "row-phrase-3" == "Queued (Issue #13)"
+  // Completed and closed items fold neatly under Done (2).
   expect state live.doneCount == 2
   expect tree missing "conversation-7"
   tap "done-toggle"
   expect tree has "conversation-7"
   expect tree has "conversation-8"
-  expect text "row-phrase-7" == "Issue #16 · closed"
+  expect text "row-phrase-7" == "Issue #16 (closed)"
 
 test "Done folds in place: the folded rows keep their room, so opening and closing it moves nothing above it"
   at "/"
@@ -647,7 +647,7 @@ test "Done folds in place: the folded rows keep their room, so opening and closi
   expect tree missing "done-room"
   expect tree has "conversation-7"
   expect tree has "conversation-8"
-  expect text "row-phrase-7" == "Issue #16 · closed"
+  expect text "row-phrase-7" == "Issue #16 (closed)"
   // Scrolled into the rows it opened, the reader closes it again: the rows give the room back exactly, so nothing
   // above them is re-laid out and the reader's scroll offset stays where it was (no clamped jump, no upward growth).
   tap "conversation-7" wheel 0 900
@@ -657,7 +657,7 @@ test "Done folds in place: the folded rows keep their room, so opening and closi
   expect tree has "done-room"
   expect tree missing "conversation-7"
   expect tree missing "conversation-8"
-  expect text "attention-heading" == "Needs you · 5"
+  expect text "attention-heading" == "Needs you (5)"
   expect text "row-title-1" == "Main chat"
   expect state live.doneCount == 2
   // A phone folds the same section with the same room: only the sidebar's width changes.
@@ -673,7 +673,7 @@ test "Needs you cards offer 1-click Start and PR links on wide sidebars, and for
   reload
   clock settle
   clock until state live.needs.length == 5 within 15000
-  expect text "attention-heading" == "Needs you · 5"
+  expect text "attention-heading" == "Needs you (5)"
   expect tree has "attention-strip"
   expect tree has "need-act-p-17"
   expect tree has "need-act-i-4"

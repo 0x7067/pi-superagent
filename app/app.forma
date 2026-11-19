@@ -1,30 +1,31 @@
 forma pi-superagent
 
 theme
-  AccentColor = light-dark(#0066dc, #2b84ff)
-  surface.page = light-dark(#ffffff, #16181d)
-  surface.sidebar = light-dark(#f5f6f8, #101216)
-  surface.card = light-dark(#ffffff, #1c1f26)
-  surface.card-hover = light-dark(#f8f9fc, #222630)
-  surface.well = light-dark(#f2f4f7, #1e2128)
-  surface.hover = light-dark(#e9ecf2, #1b1f27)
-  surface.mine = light-dark(#eef5ff, #19263a)
-  surface.chip = light-dark(#e9ecf1, #262a33)
-  surface.highlight = light-dark(#fff6db, #2e2815)
-  scrim.clear = light-dark(rgba(255, 255, 255, 0), rgba(22, 24, 29, 0))
-  scrim.fade = light-dark(rgba(255, 255, 255, 0.92), rgba(22, 24, 29, 0.92))
-  text.primary = light-dark(#14161a, #eef0f4)  pair=surface.page
-  text.secondary = light-dark(#4e5564, #a7b0be)  pair=surface.page
-  text.tertiary = light-dark(#666d7d, #8f98a7)  pair=surface.page
-  signal.wait = light-dark(#c44f00, #ff8c3a)  pair=surface.page
-  signal.wait-dot = light-dark(#f0640a, #ff8533)
-  signal.wait-soft = light-dark(#fff5ec, #291c12)
-  signal.fail = light-dark(#c9281b, #ff6b63)  pair=surface.page
-  signal.fail-soft = light-dark(#fef3f2, #2c1618)
-  fill.accent = light-dark(#0066dc, #1368e3)
-  ink.on-accent = #ffffff  scheme=fixed  pair=fill.accent
-  fill.ink = light-dark(#14161a, #eef0f4)
-  ink.on-fill = light-dark(#ffffff, #14161a)  pair=fill.ink
-  line.hair = light-dark(#e5e8ef, #252932)
-  line.mine = light-dark(#d5e5ff, #243854)
-  line.strong = light-dark(#cfd4de, #363b47)
+  AccentColor = light-dark(#a54019, #bc5b2d)
+  surface.page = light-dark(#fcf9f4, #171614)
+  surface.sidebar = light-dark(#f3ede4, #1e1b18)
+  surface.card = light-dark(#fffdf8, #25211d)
+  surface.card-hover = light-dark(#f7efe3, #302923)
+  surface.well = light-dark(#eee6db, #221e1a)
+  surface.hover = light-dark(#eee3d6, #342d26)
+  surface.mine = light-dark(#f7e6d7, #2c241d)
+  surface.chip = light-dark(#eae0d3, #322a23)
+  surface.selected = light-dark(#f4e0cf, #3c2b21)
+  surface.highlight = light-dark(#f8ebce, #382d1f)
+  scrim.clear = light-dark(rgba(252, 249, 244, 0), rgba(23, 22, 20, 0))
+  scrim.fade = light-dark(rgba(252, 249, 244, 0.92), rgba(23, 22, 20, 0.92))
+  text.primary = light-dark(#29231d, #f4efe7)  pair=surface.page
+  text.secondary = light-dark(#53483b, #c8bfb3)  pair=surface.page
+  text.tertiary = light-dark(#64584b, #a99e90)  pair=surface.page
+  signal.wait = light-dark(#805109, #f6c880)  pair=surface.page
+  signal.wait-dot = light-dark(#a66919, #e4ae62)
+  signal.wait-soft = light-dark(#f7ebd4, #392c1e)
+  signal.fail = light-dark(#a82727, #ffaca6)  pair=surface.page
+  signal.fail-soft = light-dark(#fbe9e5, #3b2421)
+  fill.accent = light-dark(#a13c19, #ffa36c)
+  ink.on-accent = light-dark(#ffffff, #2a160b)  pair=fill.accent
+  fill.ink = light-dark(#29231d, #f4efe7)
+  ink.on-fill = light-dark(#fffdf8, #171614)  pair=fill.ink
+  line.hair = light-dark(#ded4c8, #3d352c)
+  line.mine = light-dark(#e0c7b1, #524030)
+  line.strong = light-dark(#b2a391, #796a58)
