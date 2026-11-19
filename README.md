@@ -369,23 +369,52 @@ does not apply, changes nothing when it is called twice, and is stored on the it
 The app shows them where it already shows state: a held item reads as held, its queued count falls as requests are
 cancelled, and a stopped turn stops reading as running. `work_items` carries the hold and the queue position.
 
-### The session watches its own work
+### The session supervises its own work
 
-Every five minutes, while anything is alive, the session looks at what it runs — queued and running work items with
-their pending requests, the run of each, subagents, a scheduled instruction waiting for its time — and acts quietly.
-An item whose run ended without finishing it gets the run the work item gives it anyway: a new run when a request
-still waits, and otherwise the state it rested in, with one sentence to the main conversation when it is left waiting
-for a person. A worker whose turn has shown nothing new for twenty minutes is asked where it stands, once per
-unchanged piece of work, and a person hears of it once when it has gone on for an hour. A subagent nothing runs any
-more is reported once, since it will never report itself. An item on hold is left alone.
+The session's supervision is harness code, not a prompt: one durable supervisor task per session
+([`src/supervisor.ts`](src/supervisor.ts)), asleep between the looks it takes and carried across an eviction by the
+one alarm the session arms. The session starts it when it has work to watch — as it opens, and from its alarm while
+work is alive — and a session with nothing to watch runs none, so an idle one costs no look, no GitHub read and no
+model turn. It looks every five minutes for as long as anything it watches is alive: no cap ends it, and only a merge,
+a close, a drop or a person's stop ends a watched item's part of it.
 
-Every judgement comes from state the session already stores — the work item, the live tasks, and the request and
-instant a run writes on the item as it takes it and passes each step — so a restart changes nothing and a repeated
-look costs nothing; each report and each nudge is delivered once under a request id built from that instant. A
-healthy session is never mentioned. The cadence is kept in storage and armed on the session's one alarm, so a
-reopened instance looks when the alarm it left says rather than an interval later, and a session with nothing alive
-keeps no look at all. It is a default, not a setting: a team that wants none removes the `#watchSession` and
-`#lookAround` calls from [`src/session.ts`](src/session.ts), which nothing else depends on.
+Each look, in code:
+
+- finishes a close a person asked for that an earlier instance did not, gives a work item whose run ended without
+  finishing it the run the work item gives it anyway, asks a worker that has shown nothing new for twenty minutes
+  where it stands (once per unchanged piece of work, and a person hears of it once after an hour), and reports a
+  subagent nothing runs any more. An item on hold is left alone;
+- reads each open or draft pull request of the watched items, and what is deployed;
+- hands a branch that conflicts with its base back to its worker as its next step, once per head; when a person's hold
+  or a stop keeps the worker from updating it, a person hears why instead, once;
+- hands a check that stayed red on a resting item back to its worker, once per head, with the checks that failed;
+- gives a ready, proven, green pull request under `merge: auto` the delivery turn the delivery policy names, once per
+  head. It arms no auto-merge itself: whether a repository instruction requires an approver is not a fact this code can
+  read, so the policy's own turn — which reads the head, the checks, the size, the required reviews and those
+  instructions — applies it, and GitHub merges once its own required reviews pass;
+- closes an item whose pull request merged while it rested, the repository's own way, releasing its sandbox;
+- says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen, and
+  once per build and deployed version, since a deploy that did not land may have been rolled back;
+- corrects an ended item whose own record still reports a failure, a wait or a hold it no longer has, clearing the
+  flags and the summary with it;
+- cancels a recurring scheduled instruction that asks a turn to read `work_items` and the pull requests those items
+  opened, which is the work this task does in code, and the later of two instructions that would do the same thing:
+  the same words, in the same conversation, on the same cadence in the same timezone, or due at the same instant when
+  one-off reminders. Two reminders with the same words at different hours are two jobs, and both wait.
+
+Everything it decides comes from state the session already stores and the pull requests it reads, and everything it
+did is recorded in session storage: a look that finds the same condition again, and an instance restarted in the
+middle, act nothing twice and wake nobody twice. It writes one quiet machine line when it acted, and nothing at all
+when nothing was wrong. `schedule` refuses a new recurring instruction of that supervisory kind in one sentence.
+
+The item and the supervisor divide the work and check nothing twice: a work item's own run watches the pull request it
+opened while it works — its checks, its verification and its delivery turn — and the supervisor looks one level up, at
+what no run owns: items that came to rest, merges that never deployed, branches that now conflict, stale records and
+the session's own instructions. It never re-runs a verification and never waits for a check a run is already waiting
+for.
+
+This is a default, not a setting: a team that wants none removes the `ensure` call from
+[`src/session.ts`](src/session.ts), which nothing else depends on.
 
 ## Starting work
 
@@ -436,20 +465,25 @@ does not remove copies of messages already sent elsewhere.
 
 ### A second try
 
-A person who wants the work done differently at a point in an item's conversation can fork that message two ways,
-and one is the default because it is the smaller change and the common retry:
+A person who wants the work done differently at a point in an item's conversation forks that message: there is one
+kind of fork, and it starts a work item of its own with its own conversation, sandbox, branch and draft pull request,
+keeping the history up to the message. A fork of an issue's item is a chat-style item (`c…`) named "A second try at
+#7", so one item per issue still holds; its grant records who forked and from which item and message, and the item
+says "From #7".
 
-- **A correction** (the default, and `conversation_fork`'s `kind=correct`) continues the same item. The fork
-  becomes the item's conversation, keeping the history up to the message; the tail after it stays in storage and is
-  no longer the item's. The worker carries on the same sandbox, `superagent/…` branch and pull request, with the
-  person's direction as the request. Nothing new opens on GitHub and no second item appears: the item keeps the
-  grant it opened with, and says "Corrected from message N". The earlier try's run is stopped, and a run that was
-  answering when the fork landed publishes nothing, so the branch never carries work the conversation has dropped.
-- **A new item** (`kind=new`) starts a work item of its own with its own conversation, sandbox, branch off the
-  base branch and draft pull request, keeping the history up to the message. A new item forked from an issue's item
-  is a chat-style item (`c…`) named "A second try at #7", so one item per issue still holds; its grant records who
-  forked and from which item and message. Both items may be alive at once, with
-  two branches from the same base that will probably conflict, and the pull request says so.
+A fork carries the work in progress onto its new branch, so it does not start the same work again from the base: the
+branch begins at the item's pushed commit when it has one, and whatever that item's sandbox holds beyond GitHub —
+edited files, untracked files, commits it has not pushed — is read there through an index of its own and committed on
+the fork's branch as its first commit. The item it came from is only read, never written: its sandbox, its branch and
+its pull request keep exactly what they had, and nothing of the fork is ever pushed to its branch. The fork's pull
+request still targets the repository's base branch, and says in one line that it builds on that item's work, so a diff
+that includes it is no surprise.
+
+What a fork can carry has limits, and it falls back rather than refusing. An item that has never pushed anything has
+no commit of its own to start from, so the fork starts at the base branch with the history and the uncommitted work.
+A released sandbox has no working tree left to read, so the fork starts at that item's pushed commit alone. When the
+working tree cannot be read or the patch does not apply, the fork starts cleanly from the base branch and its worker is
+told in one sentence that the work in progress could not be carried.
 
 Either way it is asked for the same: a person taps the quiet `⋯` on a message, which reveals its exact time and one
 `Fork from here` action; or they say in the main conversation that the work should go another way, and the main agent
@@ -462,8 +496,7 @@ can open it again after leaving it.
 
 Either way the fork opens a field for what to do differently, in the place the composer sits, with `Cancel` beside
 the primary action; the primary action stays disabled until the direction has words, so a fork with no direction
-starts nothing. The item that a correction replaced says so in the row of its links ("Corrected from message N"),
-and an item forked from another says where it came from ("From #7"). A message a fork cannot take — a tool result
+starts nothing. An item forked from another says where it came from ("From #7"). A message a fork cannot take — a tool result
 shown alone, a tool call with no words of its own, a line the host wrote — reveals its time and offers no fork, and a
 fork the server refuses says why in the app's own error line. A fork taken from the app is the same fork the tool
 makes: the direction the app sends is the fork's first request, and a work item's worker or the conversation's own
@@ -477,8 +510,7 @@ Two tools make a conversation carrying a message the model refuses recoverable. 
 conversation's window of entries — each entry's ID, who or what wrote it, when, a short excerpt, the tools it called,
 and, for an image, the media type it declares, its size and the media type its bytes actually are. A provider that
 answers `unsupported image` is then diagnosed from the entry itself. `conversation_fork` with `before=true` on that
-entry cuts it out, and the work item continues from the fork with its context, branch and pull request, instead of
-being abandoned for a new one.
+entry cuts it out, and the work goes on from a fork that carries the history up to it, instead of being abandoned.
 
 ## Run it locally
 
@@ -732,12 +764,17 @@ link offers and which opens that item's conversation; an address no work item of
 chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
 `GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
-stored and are not listed. The session holds the main conversation and one conversation per work item, each with
-its transcript, and an Activity & schedules sheet; subagents and history search run in conversations their tasks own,
-reached from Activity & schedules. Nothing makes another conversation a person talks in. Chats an earlier version let a person
-start or fork are deleted, with what they own, when the session starts
-([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks included; one that a conversation
-the session holds was forked from stays and is not listed, opened, prompted or searched.
+stored and are not listed. The session holds the main conversation, a chat a person starts of their own, and one
+conversation per work item, each with its transcript, and an Activity & schedules sheet; subagents and history search
+run in conversations their tasks own, reached from Activity & schedules. A chat is made by the `conversation.create`
+command the app's `New chat` control sends ([`src/person-chat.ts`](src/person-chat.ts)): an ownerless conversation,
+which no task and no work item reports to, marked by a document of its own so the session lists, opens, prompts and
+searches it. It runs the same main agent as the main conversation, so work asked for in it becomes a work item with its
+own branch and pull request, and its first prompt names it as the main chat names the session
+(`app.name-chat`). Chats an earlier version let a person start or fork carry no such document: they are deleted, with
+what they own, when the session starts ([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks
+included; one that a conversation the session holds was forked from stays and is not listed, opened, prompted or
+searched.
 
 The first prompt in its chat titles it: a task of its own asks the session's model for at most six words about the
 work (`app.name-session`), told the repository the session serves so the title names the work and not another
@@ -746,7 +783,8 @@ waits for it. A stored title the agent did not name, which a naming before this 
 another repository: one word of it is `owner/name` in GitHub's characters, it is neither a file name nor the served
 repository's, so the list leaves it out and the session's next prompt names the session again, replacing it once. Until
 the session has a title of its own, the list shows the repository's name,
-which `repo` carries whatever the title says. Search finds messages across the main conversation and every work item's conversation.
+which `repo` carries whatever the title says. Search finds messages across the main conversation, the person's own
+chats and every work item's conversation.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
 failed, so automatic feedback waits for a person), its `holds` (each person who asked to wait, with what lifts it)
@@ -892,7 +930,8 @@ records no person.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
-- [`src/monitor.ts`](src/monitor.ts): the session's regular look at its own work: what counts as stalled, what it does about it, and when it looks again.
+- [`src/monitor.ts`](src/monitor.ts): the look at the session's live work: a run that ended, a worker that shows nothing new, a subagent nothing runs.
+- [`src/supervisor.ts`](src/supervisor.ts): the session's one durable supervisor task: the looks it takes in code, the conditions it records, what it does without a model and what it wakes a model for.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
 - [`src/fetch.ts`](src/fetch.ts): the `fetch_url` tool: one public URL over HTTPS, read as data, never acted on.
 - [`src/guard.ts`](src/guard.ts): the command denylist.

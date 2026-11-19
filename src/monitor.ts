@@ -1,13 +1,13 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
   type Conversation,
-  defineDoc,
   type Harness,
   ROOT_CONVERSATION_ID,
   type TaskGraph,
   type TaskGraphNode,
   type Tx,
 } from "@earendil-works/pi-durable";
+import type { SuperagentConfig } from "./github/config.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { type SubagentRecord, Subagents } from "./subagents.ts";
@@ -23,7 +23,7 @@ import {
   WorkItems,
 } from "./workitems.ts";
 
-/** How often the session looks at its own work, while anything is alive. */
+/** How often the session's supervisor looks at its work, while anything is alive to watch. */
 export const MONITOR_INTERVAL_MS = 5 * 60_000;
 
 /** How long the work in hand may show nothing new before the session nudges the worker that holds it. */
@@ -38,40 +38,6 @@ export const MONITOR_REPORT_MS = 60 * 60_000;
  * something it named, and the step that owns it looks again.
  */
 const WORKING_PHASES: ReadonlySet<string> = new Set(["prepare", "run", "publish", "evidence"]);
-
-/**
- * When the session next looks at its own work. Kept in storage, so a restart keeps the cadence: a reopened instance
- * looks when the alarm it left says so, rather than a whole interval later. Absent while nothing is alive to watch.
- */
-export const SessionWatch = defineDoc<{ nextLookAt?: number }>({
-  kind: "app.session-watch",
-  version: 1,
-  scope: "session",
-  initial: () => ({}),
-  checkpointWhen: () => false,
-});
-
-/** When the session looks next, as the instance before it left it. */
-export async function readWatch(harness: Harness, context: Context): Promise<number | undefined> {
-  return (await harness.snapshot(SessionWatch, context))?.nextLookAt;
-}
-
-/** Remembers when the session looks next, so the alarm and a restart both keep the cadence. */
-export async function writeWatch(
-  harness: Harness,
-  nextLookAt: number | undefined,
-  context: Context,
-): Promise<void> {
-  await harness.commit(async (tx) => {
-    const watch = await tx.doc(SessionWatch);
-    if (nextLookAt === undefined) delete watch.nextLookAt;
-    else watch.nextLookAt = nextLookAt;
-  }, context);
-}
-
-/** The instant of the next look: one interval on, or none while the session found nothing alive. */
-export const nextLookAfter = (alive: number, now: number): number | undefined =>
-  alive > 0 ? now + MONITOR_INTERVAL_MS : undefined;
 
 /**
  * What one look found and did. Every judgement is made from state the session already stores — the work items, the
@@ -99,6 +65,11 @@ export type MonitorDeps = {
   /** This look's instant, on the clock the work's own timestamps were written with. */
   readonly now: number;
   readonly context: Context;
+  /**
+   * `.pi/superagent.yml` as the look's caller read it, so one look reads the file once: absent, the look reads it only
+   * when something alive needs the rules.
+   */
+  readonly config?: SuperagentConfig;
 };
 
 const minutesOf = (elapsed: number): number => Math.max(1, Math.round(elapsed / 60_000));
@@ -171,7 +142,7 @@ async function livePhases(
  * Says one thing in a conversation, unless it was said already: a request id the conversation holds is not submitted
  * again, so a look that repeats costs nothing and a person or a worker hears of one stall once.
  */
-async function sayOnce(
+export async function sayOnce(
   harness: Pick<Harness, "commit">,
   conversation: Conversation | undefined,
   content: string,
@@ -219,12 +190,15 @@ async function repairEndedRuns(
   workItems: WorkItemExtension,
   main: Conversation | undefined,
   now: number,
+  fixed: SuperagentConfig | undefined,
   context: Context,
 ): Promise<Repair> {
   const before = await harness.snapshot(WorkItems, context);
-  const config = Object.values(before?.items ?? {}).some((item) => item.status === "running")
-    ? await workItems.currentConfig()
-    : undefined;
+  const config =
+    fixed ??
+    (Object.values(before?.items ?? {}).some((item) => item.status === "running")
+      ? await workItems.currentConfig()
+      : undefined);
   const { ended, repaired, stranded } = await harness.commit(async (tx) => {
     const ended = await workItems.restartStalledRuns(tx, now, config);
 
@@ -298,6 +272,7 @@ export async function lookAtSession({
   graph,
   now,
   context,
+  config: fixed,
 }: MonitorDeps): Promise<MonitorOutcome> {
   const state = await harness.snapshot(WorkItems, context);
   const live = graph();
@@ -321,7 +296,7 @@ export async function lookAtSession({
   const repair = Object.values(state?.items ?? {}).some(
     (item) => item.status === "running" || item.active !== undefined,
   )
-    ? await repairEndedRuns(harness, workItems, main, now, context)
+    ? await repairEndedRuns(harness, workItems, main, now, fixed, context)
     : { ended: new Set<string>(), repaired: [], lost: [], told: [] };
 
   const nudged: string[] = [];
@@ -363,7 +338,7 @@ export async function lookAtSession({
 
   // A queued request nothing promotes, because the run that would have freed the slot never ended.
   if (items.some((item) => item.status === "queued")) {
-    const config = await workItems.currentConfig();
+    const config = fixed ?? (await workItems.currentConfig());
     await harness.commit(async (tx) => {
       await workItems.promote(tx, await tx.doc(WorkItems), config);
     }, context);
