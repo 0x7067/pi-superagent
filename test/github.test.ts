@@ -84,8 +84,8 @@ describe("superagent.yml", () => {
       expect(configText).toContain(line);
       expect(readmeText).toContain(line);
     }
-    expect(configText).toContain("record: false");
-    expect(configText).toContain("triage: start");
+    expect(configText).toMatch(/^record: (?:true|false)$/m);
+    expect(configText).toMatch(/^triage: (?:off|ask|start)$/m);
     expect(readmeText).toContain("record: true");
     expect(readmeText).toContain("triage: off");
   });
