@@ -16,7 +16,7 @@ read the conversation and send messages to it.
 
 The app is the console of pi-superagent: the repository's workspace (what waits for a person, the main chat and work
 items, an editorial conversation thread with work capsules, full-session search, background activity and schedules),
-and the device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
+and the instance directory, guided setup, and device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
 
 ## Positioning
 
@@ -48,14 +48,13 @@ austerity.
 ## Brand Commitments
 
 - Name: pi-superagent.
-- Liquid Glass is the foundational floating material of the interface, paired with airy layered surfaces inspired by
-  Things 3 and Apple Messages.
-- The design direction is Clearwater (decided 2026-11-17, below).
+- Native controls keep their platform material. The web workspace uses flat layers and clear dividers.
+- The shared visual roles are recorded in [DESIGN.md](DESIGN.md).
 - Voice: short, plain statements; a failure is reported as a failure.
 
-## Design Direction: Clearwater
+## Design Direction
 
-One workspace per repository, calm layered glass, and an editorial reading flow. What waits for a person leads;
+One workspace per repository, a compact technical console, and an editorial reading flow. What waits for a person leads;
 everything else stays quiet and legible without competing for attention.
 
 ### Workspace and Sidebar
@@ -86,7 +85,7 @@ everything else stays quiet and legible without competing for attention.
   (`Reconnecting…` with `Retry`) appears in the workspace header after a `1.5s` grace period so momentary network
   blips never flash; a terminal failure shows immediately. It appears once per window, never duplicated across panes.
 - **Stuck and Needs you**: Tasks that cannot continue (`Stuck`) surface first in crimson. `Needs you` follows when
-  non-empty (headed by a warm amber dot) and takes zero space when clear. Each compact card leads with the worker's
+  non-empty and takes zero space when clear. Each compact card leads with the worker's
   question or the proposal's plan in plain unquoted prose (or `Review pull request #N`), with the item's context and
   primary action inline on the second line:
   - Proposal cards place a 1-click `Start` pill inline beside the subtitle alongside tapping the card to inspect in `Main chat`.
@@ -95,7 +94,7 @@ everything else stays quiet and legible without competing for attention.
   - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
     multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
 - **Stable conversations list**: `Main chat` leads, followed by active `Work items` ordered by waiting on a person,
-  failed, then running or queued, with completed and closed items folded under `Done · N`. Work items keep their row
+  failed, then running or queued, with completed and closed items folded under `Done (N)`. Work items keep their row
   in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
   `Done` keeps the room its rows take while it is folded, so opening or closing it changes only what is inside it:
   the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
@@ -145,16 +144,16 @@ everything else stays quiet and legible without competing for attention.
 
 ### Floating Decision Card and Pill Composer
 
-- Floating at the foot of the conversation inside a shared `glassGroup` over a soft bottom fade scrim:
+- Floating at the foot of the conversation above a bottom fade. Native views retain the shared `glassGroup`:
   - **Decision Card**: Appears above the composer when the conversation holds an active decision. In `Main chat`,
     when multiple proposals wait, a compact `1 of N` with `‹` `›` steppers lets the person browse them alongside
-    `Start` (filled cobalt) and `Not now`. For pull requests ready for review, `Open pull request` links out beside
+    `Start` (filled accent) and `Not now`. For pull requests ready for review, `Open pull request` links out beside
     `Not now`. For a worker's question, the card places `Not now` inline in its top header row and shows the
     question in plain unquoted prose (up to three lines) — with no redundant item subtitle and no second text box:
     typing in the main composer right below answers the worker directly (and supports image attachments). Pressing
     `Not now` condenses the card into a `3s` Undo pill before advancing or hiding while keeping the item under
     `Needs you`.
-  - **Single-row Pill Composer**: One rounded Liquid Glass capsule holding `+` (image attach), an auto-growing
+  - **Single-row composer**: One compact surface holding `+` (image attach), an auto-growing
     textarea, and `↑` Send, with removable thumbnail previews above the input row when images are attached. Images
     can be picked, pasted from the clipboard, or dragged and dropped. On desktop pointers `Enter` sends and
     `Shift+Enter` inserts a newline (`Cmd+Enter` / `Ctrl+Enter` also sends). Subtle haptics accompany Send, Copy, and
@@ -168,11 +167,10 @@ everything else stays quiet and legible without competing for attention.
 
 ### Colour, Type and Material
 
-- **Surfaces**: Layered airy off-white (`#f5f6f8` sidebar, `#ffffff` stage) in light mode and calm slate (`#101216`
-  sidebar, `#16181d` stage) in dark mode — never stark `#000000`.
-- **Accents**: Cobalt (`#007aff` / `#2b84ff`) for primary actions and active affordances; warm amber (`#e86a10` /
-  `#ff8533`) exclusively for `Needs you`; crimson (`#d92d20` / `#ff6b63`) exclusively for failures and stuck work.
-  Every text token meets at least `4.5:1` contrast against its paired ground.
+- **Surfaces**: graphite chrome and a lighter transcript in dark mode. Cool paper carries the same hierarchy
+  in light mode. Hairlines separate work regions without stacks of inset cards.
+- **Accents**: lime for active controls in dark mode and deep olive for its light equivalent. Amber marks
+  work that needs a person, and crimson marks failures. Every text token meets at least 4.5:1 against its ground.
 - **Typography**: `Geist` (400, 500, 600) for all interface chrome and prose; `Ioskeley Mono` (400, 500, 600) strictly
   for code, paths, commands, tool outputs and tokens.
 

@@ -4,6 +4,7 @@ const logic = String.raw`
 const root = document.querySelector('#content');
 const error = document.querySelector('#error');
 const heroActions = document.querySelector('#hero-actions');
+const progress = document.querySelector('#setup-progress');
 const id = document.body.dataset.instance;
 error.textContent=new URLSearchParams(location.search).get('githubError') || '';
 if(location.search) history.replaceState(null,'',location.pathname);
@@ -24,8 +25,9 @@ const action = (text, fn) => {
   button.onclick=async()=>{
     error.textContent='';
     button.disabled=true;
+    button.setAttribute("aria-busy","true");
     try{ await fn(); }catch(cause){ showError(cause.message); }
-    finally { button.disabled=false; }
+    finally { button.disabled=false; button.removeAttribute("aria-busy"); }
   };
   return button;
 };
@@ -56,25 +58,33 @@ const json = async (path, body) => (await api(path,body)).json();
 async function directory(){
   const {instances,repository}=await json('');
   const hasInstances=Boolean(repository) || instances.length>0;
-  const card=el('section','',{class:'directory','aria-label':'Repositories'});
+  const card=el('section','',{class:'directory','aria-labelledby':'repositories-title'});
+  card.append(el('h2','Repositories',{id:'repositories-title'}));
   if(hasInstances){
     const list=el('ul');
     card.append(list);
     function row(name,url){
       const item=link('',url,{class:'row'});
       const label=el('span',name,{class:'row-label'});
+      const status=el('span','',{class:'row-status',hidden:''});
+      const summary=el('span');
+      summary.append(label,status);
       const entry=el('li');
-      item.append(label);
+      item.append(summary);
       entry.append(item);
       list.append(entry);
-      return {item,label};
+      return {item,label,status};
     }
     if(repository)row(repository.name,repository.url);
     for(const {id: key} of instances){
-      const {item,label}=row('Loading instance…','/setup/'+key);
+      const {item,label,status}=row('Loading instance…','/setup/'+key);
       fetch('/api/instances/'+key+'/setup').then(r=>r.json()).then(data=>{
         label.textContent=data.github?.repository || 'Continue setup';
         if(data.finished)item.href='/i/'+key+'/chat/1';
+        else if(data.github?.repository){
+          status.textContent='Setup in progress';
+          status.hidden=false;
+        }
       }).catch(()=>{label.textContent='Open instance';});
     }
   }else card.append(paragraph('Connect a repository and a model to start working in chat.'));
@@ -93,23 +103,24 @@ function definition(label,value){
   return item;
 }
 function wizard(current,card,repository){
-  const layout=el('div','',{class:'wizard'});
-  const rail=el('aside','',{class:'rail','aria-label':'Setup progress'});
+  const rail=el('nav','',{class:'rail','aria-label':'Setup progress'});
   const stepNames=[['github','GitHub'],['inference','Inference'],['ready','Ready']];
   const currentIndex=stepNames.findIndex(([key])=>key===current);
   const steps=el('ol');
   for(const [position,[key,label]] of stepNames.entries()){
     const attrs=key===current?{'aria-current':'step'}:position<currentIndex?{'data-complete':''}:{};
-    steps.append(el('li',label,attrs));
+    const step=el('li','',attrs);
+    step.append(el('span',String(position+1),{class:'checkpoint','aria-hidden':'true'}),el('span',label));
+    steps.append(step);
   }
   rail.append(steps);
+  progress.replaceChildren(rail);
   if(repository){
     const context=el('dl','',{class:'connection'});
     context.append(definition('GitHub repository',repository));
-    rail.append(context);
+    card.append(context);
   }
-  layout.append(rail,card);
-  root.replaceChildren(layout);
+  root.replaceChildren(card);
 }
 async function githubView(github) {
   const card=section('Connect GitHub');
@@ -130,9 +141,11 @@ async function githubView(github) {
       location.assign(url);
     }));
   }else{
-    const organization=el('input','',{placeholder:'Leave blank for a personal repository',autocomplete:'off'});
+    const organization=el('input','',{autocomplete:'off','aria-describedby':'organization-help'});
     card.append(paragraph('Create a private GitHub App under the account that owns your repository.'),
-      label('GitHub organization (optional)',organization), action('Create GitHub App',async()=>{
+      label('GitHub organization (optional)',organization),
+      el('p','Leave blank for a personal repository.',{id:'organization-help',class:'field-help'}),
+      action('Create GitHub App',async()=>{
         const config=await json('/github/start',{organization:organization.value.trim()});
         const form=el('form','',{action:config.action,method:'POST'});
         const manifest=el('input','',{name:'manifest',type:'hidden'});
@@ -252,7 +265,6 @@ async function setup(){
   const {github,finished}=await json('/setup');
   if(finished){
     const card=section('Your instance is ready');
-    card.prepend(el('span','',{class:'ready-mark','aria-hidden':'true'}));
     const details=el('dl','',{class:'ready-details'});
     details.append(definition('Repository',github.repository),definition('Model',finished.selection.modelId));
     card.append(details);
@@ -281,15 +293,17 @@ function page(title: string, instance = ""): Response {
   const nonce = crypto.randomUUID().replaceAll("-", "");
   return new Response(
     `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Open a repository chat or set up a new pi-superagent instance.">
 <title>${title} · pi-superagent</title><style nonce="${nonce}">${onboardingStyle}</style></head>
 <body data-instance="${instance}" data-screen="${instance === "" ? "directory" : "setup"}"><main>
-<header><a class="brand" href="/setup"><span class="mark" aria-hidden="true">π</span>pi-superagent</a></header>
-<div class="hero">
-<div><h1>${title}</h1>${instance === "" ? "<p>Open a repository chat or set up a new instance.</p>" : ""}</div>
-<div id="hero-actions"></div>
+<header><a class="brand" href="/setup"><span class="mark" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none"><path d="M3 6h14M7 6v8m6-8v6a2 2 0 0 0 2 2h1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>pi-superagent</a></header>
+<div class="layout">
+<div class="page-heading">
+<h1>${title}</h1>${instance === "" ? "<p>Open a repository chat or set up a new instance.</p>" : ""}
+<div id="hero-actions"></div><div id="setup-progress"></div>
 </div>
-<p id="error" role="alert"></p><div id="content"><p>Loading…</p></div>
+<div><p id="error" role="alert"></p><div id="content"><p>Loading…</p></div></div>
+</div>
 </main><script nonce="${nonce}">${logic}</script></body></html>`,
     {
       headers: {

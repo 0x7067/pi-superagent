@@ -948,17 +948,14 @@ component App
                   input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search chats & messages" aria-label="Search chats and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=36 padding="0 12px" border-radius=10 border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" font-size=13 outline="none" testId="search-input"
               if onWeb
                 row padding="0 14px 8px" background-color="surface.sidebar"
-                  row position="relative" width="100%" align-items="center"
+                  row position="relative" width="100%" align-items="center" border-radius=8 border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well"
                     row position="absolute" left=11 pointer-events="none" color="text.tertiary" align-items="center" justify-content="center" aria-hidden=true
                       Icon(kind="search", size=14)
-                    input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search chats & messages" aria-label="Search chats and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=36 padding=(wide and searchDraft == "" ? "0 44px 0 32px" : "0 12px 0 32px") border-radius=10 border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" font-size=13 outline="none" transition="border-color 120ms ease, background-color 120ms ease" testId="search-input"
+                    input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search chats & messages" aria-label="Search chats and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=36 padding=(wide and searchDraft == "" ? "0 44px 0 32px" : "0 12px 0 32px") border-radius=7 border-width=2 border-style="solid" border-color="transparent" background-color="transparent" color="text.primary" font-size=13 outline="none" testId="search-input"
                       ::placeholder
                         color="text.tertiary"
-                      :hover
-                        border-color="line.strong"
                       :focus-visible
                         border-color="fill.accent"
-                        background-color="surface.card"
                     if wide and searchDraft == ""
                       row position="absolute" right=8 pointer-events="none" padding="2px 6px" border-radius=5 background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" font-size=11 font-weight=500 color="text.tertiary" aria-hidden=true testId="search-shortcut"
                         text "⌘K"
@@ -1009,7 +1006,6 @@ component App
                               row gap=4 font-size=12 color="text.tertiary"
                                 text h.who testId=`hit-who-${h.key}`
                                 if h.at != 0
-                                  text "·"
                                   Stamp(at=h.at, day=today, offset=time.utcOffset, dateId=`hit-date-${h.key}`, timeId="", seconds=false)
                           if searchMore
                             text "More messages match. Add a word to narrow it." font-size=12 color="text.tertiary" padding="2px 6px" testId="search-more"
@@ -1018,7 +1014,7 @@ component App
                     column gap=6 testId="sidebar-stuck"
                       text "Stuck" font-size=12 font-weight=600 color="signal.fail" padding="0 4px"
                       for w in stuckWork key=w.id
-                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" flex-direction="column" gap=2 padding="10px 12px" border-radius=12 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`stuck-card-${w.id}`
+                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" flex-direction="column" gap=2 padding="10px 12px" border-radius=6 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`stuck-card-${w.id}`
                           text w.title font-size=14 font-weight=600 color="text.primary" line-clamp=1
                           text w.doing font-size=12 color="signal.fail" line-clamp=2
                   // Placeholder cards while initial snapshot loads on a day that usually has items waiting.
@@ -1032,8 +1028,7 @@ component App
                     column gap=8 testId="attention"
                       row align-items="center" justify-content="space-between" padding="0 4px"
                         row gap=6 align-items="center"
-                          row width=7 height=7 border-radius=999 background-color="signal.wait-dot" flex-shrink=0 aria-hidden=true
-                          text (filteredNeeds.length > 1 ? `Needs you · ${filteredNeeds.length}` : "Needs you") font-size=12 font-weight=600 color="signal.wait" testId="attention-heading"
+                          text (filteredNeeds.length > 1 ? `Needs you (${filteredNeeds.length})` : "Needs you") font-size=12 font-weight=600 color="signal.wait" testId="attention-heading"
                       if phone and filteredNeeds.length > 1
                         scroll overflow-x="scroll" overflow-y="hidden" testId="attention-strip"
                           row gap=10 padding-bottom=4
@@ -1057,10 +1052,10 @@ component App
                       for k in range(3) key=`row-sk-${k}`
                         Skeleton()
                     for r in filteredRows key=r.id
-                      link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=10 background-color=(r.id == live.active and wide ? "surface.chip" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
+                      link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=6 background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="7px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
                         :hover
                           background-color="surface.hover"
-                        ConversationRow(r=r)
+                        ConversationRow(r=r, selected=(r.id == live.active and wide))
                   // Completed / closed work items folded neatly under Done.
                   if filteredDone.length > 0
                     column gap=3 testId="done"
@@ -1069,13 +1064,13 @@ component App
                           background-color="surface.hover"
                           color="text.primary"
                         Icon(kind=(doneOpen ? "chevron-down" : "chevron-right"), size=12)
-                        text `Done · ${filteredDone.length}` flex=1 text-align="left"
+                        text `Done (${filteredDone.length})` flex=1 text-align="left"
                       if doneOpen
                         for r in filteredDone key=r.id
-                          link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=10 background-color=(r.id == live.active and wide ? "surface.chip" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
+                          link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=6 background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="7px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
                             :hover
                               background-color="surface.hover"
-                            ConversationRow(r=r)
+                            ConversationRow(r=r, selected=(r.id == live.active and wide))
                       else
                         // A folded row keeps its room, so the fold changes only what is inside the section: the list's
                         // height, the toggle's place and the reader's scroll offset are the same open and closed, and
@@ -1151,7 +1146,7 @@ component App
                       dt color="text.secondary"
                         text "Usage"
                       dd font-family="Ioskeley Mono" font-size=12 color="text.primary" testId="runtime-usage"
-                        text `${live.tokens} tokens · ${live.cost}`
+                        text `${live.tokens} tokens, ${live.cost}`
                 if live.itemGrant != ""
                   text live.itemGrant font-size=12 color="text.tertiary" padding-top=4 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="item-grant"
               // Slim secondary status strip only when On hold, Corrected, or Forked from another item.
@@ -1189,8 +1184,8 @@ component App
                           row justify-content="center" font-size=12 color="text.tertiary" padding="2px 0" testId=`divider-${m.id}`
                             Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`divider-date-${m.id}`, timeId=`divider-time-${m.id}`, seconds=false)
                         if m.role == "user"
-                          // Speaker card: You anchored on the right in soft cobalt tint, teammates anchored on the left in neutral well.
-                          column gap=6 align-self=(m.mine ? "flex-end" : "flex-start") box-sizing="border-box" min-width=(phone ? "12rem" : "14.5rem") max-width=(phone ? "88%" : "80%") background-color=(m.mine ? "surface.mine" : "surface.well") border-width=1 border-style="solid" border-color=(m.mine ? "line.mine" : "line.hair") border-radius=(m.mine ? "16px 16px 6px 16px" : "16px 16px 16px 6px") padding="10px 14px" testId=`bubble-${m.id}`
+                          // Speaker blocks keep your messages on the right and teammates’ messages on the left.
+                          column gap=6 align-self=(m.mine ? "flex-end" : "flex-start") box-sizing="border-box" min-width=(phone ? "12rem" : "14.5rem") max-width=(phone ? "88%" : "80%") background-color=(m.mine ? "surface.mine" : "surface.well") border-width=1 border-style="solid" border-color=(m.mine ? "line.mine" : "line.hair") border-radius=8 padding="10px 14px" testId=`bubble-${m.id}`
                             row gap=8 align-items="center"
                               Monogram(initial=(m.mine ? initialOf(who) : m.initial), mine=m.mine)
                               if m.mine
@@ -1297,10 +1292,10 @@ component App
                         button press=jumpToLatest buttonStyle="glass" min-height=34 testId="jump-latest"
                           text "↓ Latest"
                     for d in pinned key=d.key
-                      column pointer-events="auto" border-radius=18 border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" overflow="hidden" animation="fadein 160ms ease both" testId="decision-box"
+                      column pointer-events="auto" border-radius=(onWeb ? 8 : 18) border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") overflow="hidden" animation="fadein 160ms ease both" testId="decision-box"
                         if isPassed
                           row position="relative" gap=12 align-items="center" min-height=46 padding="0 16px" testId="decision-passed"
-                            text "Put off · stays under Needs you" flex=1 min-width=0 font-size=14 color="text.secondary" line-clamp=1
+                            text "Put off. Stays under Needs you" flex=1 min-width=0 font-size=14 color="text.secondary" line-clamp=1
                             button press=undoPutOff(d.key) appearance="none" min-height=38 padding="0 10px" font-size=14 font-weight=600 color="fill.accent" testId="decision-undo"
                               text "Undo"
                             row position="absolute" left=0 right=0 bottom=0 height=2 overflow="hidden" aria-hidden=true testId="decision-drain"
@@ -1310,7 +1305,6 @@ component App
                             row gap=12 align-items=(wide and not answerKind ? "center" : "flex-start") flex-direction=(wide and not answerKind ? "row" : "column")
                               column flex=(wide and not answerKind ? 1 : "none") width=(wide and not answerKind ? "auto" : "100%") min-width=0 gap=4
                                 row gap=8 align-items="center" width="100%"
-                                  row width=7 height=7 border-radius=999 background-color="signal.wait-dot" flex-shrink=0 aria-hidden=true
                                   text (d.kind == "answer" ? "Question from worker" : (d.kind == "review" ? "Ready for review" : "Proposed work")) font-size=12 font-weight=600 color="signal.wait" flex=1
                                   if availableDecisions.length > 1
                                     row gap=4 align-items="center" testId="decision-stepper"
@@ -1348,8 +1342,8 @@ component App
                                         Icon(kind="external", size=13)
                                     else
                                       text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
-                    // Sleek single-row Messages Pill Composer (zero footer chrome).
-                    column pointer-events="auto" border-radius=24 border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 120ms ease" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
+                    // The web composer stands on the page while native uses the system material.
+                    column pointer-events="auto" border-radius=(onWeb ? 10 : 24) border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 120ms ease" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
                       if live.typing != ""
                         text live.typing font-size=12 color="text.secondary" padding="2px 8px 0" testId="typing"
                       if shots.length > 0
@@ -1390,25 +1384,25 @@ component App
                     column gap=6 testId="stuck"
                       text "Stuck" font-size=12 font-weight=600 color="signal.fail" testId="stuck-heading"
                       for w in stuckWork key=w.id
-                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`work-${w.id}`
+                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=6 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`work-${w.id}`
                           WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
                   if workingWork.length > 0
                     column gap=6 testId="working"
                       text "Working" font-size=12 font-weight=600 color="text.secondary" testId="working-heading"
                       for w in workingWork key=w.id
-                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
+                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=6 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
                           WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
                   if waitingWork.length > 0
                     column gap=6 testId="waiting"
                       text "Waiting" font-size=12 font-weight=600 color="text.secondary" testId="waiting-heading"
                       for w in waitingWork key=w.id
-                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
+                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=6 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
                           WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
                   if sheetScheduled.length > 0
                     column gap=6 testId="scheduled"
                       text "Scheduled" font-size=12 font-weight=600 color="text.secondary" testId="scheduled-heading"
                       for s in sheetScheduled key=s.id
-                        row gap=12 align-items="center" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`scheduled-${s.id}`
+                        row gap=12 align-items="center" padding="10px 12px" border-radius=6 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`scheduled-${s.id}`
                           row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
                             Icon(kind="clock", size=16)
                           column flex=1 min-width=0 gap=2
@@ -1430,7 +1424,7 @@ component App
                 if mintFailure != ""
                   text mintFailure role="alert" color="signal.fail" font-size=13 testId="token-error"
                 if shownToken != ""
-                  column gap=10 padding=12 border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="device-token-box"
+                  column gap=10 padding=12 border-radius=6 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="device-token-box"
                     text shownToken font-family="Ioskeley Mono" font-size=13 overflow-wrap="anywhere" testId="device-token"
                     button press=copyDeviceToken appearance="none" min-height=40 padding="0 16px" border-radius=999 background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 align-self="flex-start" testId="copy-device-token"
                       text (tokenCopied ? "Copied token" : "Copy token")
@@ -1447,7 +1441,7 @@ component App
                   text "Save"
               column gap=10 box-sizing="border-box" padding="16px 20px" max-width="26rem" width="100%" margin="0 auto"
                 text "Teammates and the agent see your messages under this name." font-size=14 color="text.secondary"
-                input value=renameDraft input=editRenameDraft submit=saveRename placeholder="Display name" aria-label="Display name" maxlength=40 autofocus=true min-height=44 padding="0 14px" border-radius=12 border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="profile-input"
+                input value=renameDraft input=editRenameDraft submit=saveRename placeholder="Display name" aria-label="Display name" maxlength=40 autofocus=true min-height=44 padding="0 14px" border-radius=6 border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="profile-input"
                 if renameError != ""
                   text renameError color="signal.fail" font-size=13 testId="profile-error"
 
@@ -1468,7 +1462,7 @@ component Gate
   view
     // A welcome card holds a field too: it centers in what the keys leave, not under them.
     column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding-top=`calc(var(--exact-safe-area-inset-top) + 24px)` padding-right=20 padding-bottom=`calc(var(--exact-safe-area-inset-bottom) + 24px + ${keys}px)` padding-left=20 background-color="surface.sidebar" testId=ident
-      column gap=14 box-sizing="border-box" width="100%" max-width="24rem" padding="28px 24px" border-radius=20 background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" box-shadow="0 10px 30px rgba(0,0,0,0.06)"
+      column gap=14 box-sizing="border-box" width="100%" max-width="24rem" padding="28px 24px" border-radius=8 background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair"
         children
 
 component LostBanner
@@ -1521,7 +1515,7 @@ component NeedCard
     canAct: bool
   derive hasInlineAct = n.kind == "start" or (n.kind == "review" and n.prUrl != "")
   view
-    column gap=4 padding="9px 11px" border-radius=12 background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" box-shadow="0 1px 4px rgba(0,0,0,0.03)" transition="background-color 120ms ease, border-color 120ms ease"
+    column gap=4 padding="9px 11px" border-radius=6 background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" border-left-color="signal.wait" transition="background-color 120ms ease, border-color 120ms ease"
       :hover
         background-color="surface.card-hover"
         border-color="line.strong"
@@ -1552,7 +1546,7 @@ component SkeletonCard
 component Skeleton
   view
     row gap=10 align-items="center" padding="6px 8px" aria-hidden=true
-      row width=28 height=28 border-radius=8 background-color="surface.chip" flex-shrink=0
+      row width=28 height=28 flex-shrink=0
       column flex=1 gap=5
         row height=12 width="55%" border-radius=999 background-color="surface.chip"
         row height=10 width="80%" border-radius=999 background-color="surface.chip"
@@ -1560,15 +1554,16 @@ component Skeleton
 component ConversationRow
   props
     r: Row
+    selected: bool
   view
     row gap=10 align-items="center" flex=1 min-width=0
-      row width=28 height=28 border-radius=8 background-color="surface.chip" color="text.secondary" align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true
+      row width=28 height=28 color=(selected ? "fill.accent" : "text.secondary") align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true
         Icon(kind=r.kind, size=15)
       column flex=1 min-width=0 gap=1
-        text r.title font-size=14 font-weight=500 color="text.primary" line-clamp=1 testId=`row-title-${r.id}`
+        text r.title font-size=14 font-weight=(selected ? 650 : 500) color="text.primary" line-clamp=1 testId=`row-title-${r.id}`
         text r.phrase font-size=12 color=(r.mark == "failed" ? "signal.fail" : "text.secondary") line-clamp=1 testId=`row-phrase-${r.id}`
       if r.mark == "wait"
-        row width=8 height=8 border-radius=999 background-color="signal.wait-dot" flex-shrink=0 aria-label="Needs you" testId=`mark-${r.id}`
+        row width=3 height=15 border-radius=2 background-color="signal.wait-dot" flex-shrink=0 aria-label="Needs you" testId=`mark-${r.id}`
       if r.mark == "running"
         row width=20 height=20 align-items="center" justify-content="center" flex-shrink=0 aria-label="Running" testId=`mark-${r.id}`
           Spin()
@@ -1591,7 +1586,7 @@ component WorkCapsule
   derive hidden = open and not full and tools.length > 6
   view
     column gap=6 padding="0 14px" testId=`tools-${mid}`
-      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=(tall ? 38 : 30) padding="0 12px" border-radius=999 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" transition="background-color 120ms ease, border-color 120ms ease" testId=`fold-${mid}`
+      button press=toggle aria-expanded=open appearance="none" align-self="stretch" min-height=(tall ? 38 : 30) padding="0 12px" border-radius=6 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" transition="background-color 120ms ease, border-color 120ms ease" testId=`fold-${mid}`
         :hover
           background-color="surface.hover"
           border-color="line.strong"
@@ -1606,7 +1601,7 @@ component WorkCapsule
           text label color=(hasFail ? "text.primary" : "text.secondary")
           Icon(kind=(open ? "chevron-down" : "chevron-right"), size=12)
       if open or failed.length > 0
-        column gap=6 margin-left=10 padding-left=12 border-left-width=2 border-left-style="solid" border-left-color="line.hair" animation="fadein 120ms ease both" id=`timeline-${mid}`
+        column gap=6 margin-left=10 padding-left=12 border-left-width=1 border-left-style="solid" border-left-color="line.hair" animation="fadein 120ms ease both" id=`timeline-${mid}`
           for x in tools key=x.key
             if x.status == "failed" or (open and (full or x.idx < 6))
               Step(mid=mid, x=x, open=open)
@@ -1672,7 +1667,7 @@ component WorkRow
     narrow: bool
   view
     row gap=10 align-items="center" flex=1 min-width=0 testId=`work-row-${w.id}`
-      row width=30 height=30 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+      row width=30 height=30 align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
         Icon(kind=w.kind, size=16)
       column flex=1 min-width=0 gap=2
         text w.title font-weight=600 line-clamp=1 color="text.primary" testId=`work-title-${w.id}`
@@ -1686,7 +1681,7 @@ component WorkRow
               if narrow
                 Icon(kind="clock", size=12)
               else
-                text "· next look"
+                text "Next look"
               Stamp(at=w.wakeAt, day=day, offset=offset, dateId=`work-wake-date-${w.id}`, timeId=`work-wake-${w.id}`, seconds=false)
       // The spinner's room is kept whether or not the work runs, so a row that starts or stops leaves its two lines
       // exactly where they are.

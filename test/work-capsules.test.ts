@@ -26,7 +26,7 @@ describe("work capsules", () => {
         { name: "deploy", status: "failed", args: {} },
         { name: "lint", status: "missing", args: {} },
       ]),
-    ).toBe("Read 1 file, ran checks, ran deploy · 1 failed");
+    ).toBe("Read 1 file, ran checks, ran deploy (1 failed)");
   });
 
   it("shows a live morphing heartbeat while running or waiting", () => {
@@ -36,7 +36,7 @@ describe("work capsules", () => {
         { name: "bash", status: "running", args: { command: "pnpm test" } },
         { name: "edit", status: "waiting", args: { path: "src/auth.ts" } },
       ]),
-    ).toBe("Running tests… · step 2 of 3");
+    ).toBe("Running tests… (step 2 of 3)");
 
     expect(
       summarizeWorkCapsule([{ name: "read", status: "running", args: { path: "src/auth.ts" } }]),
@@ -51,7 +51,7 @@ describe("work capsules", () => {
     expect(stepVerb("subagent_message", "failed", "gone")).toBe("Messaged subagent");
     expect(
       summarizeWorkCapsule([{ name: "subagent_message", status: "failed", args: { id: "gone" } }]),
-    ).toBe("Messaged subagent · 1 failed");
+    ).toBe("Messaged subagent (1 failed)");
     expect(
       summarizeWorkCapsule([
         { name: "work_items", status: "completed", args: {} },
