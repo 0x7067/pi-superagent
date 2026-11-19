@@ -657,7 +657,8 @@ export async function superviseSession(
     const mergeId = `merge:${key}`;
     // Ready, proven and green under a rule that lets the item merge — and resting, so no run of its own owns it.
     // What the harness does about it is the item's own delivery, once per head: `mergeDecision` decides it from the
-    // rule, the proof, the checks, the review state and whether the change is one a person sees.
+    // rule, the proof, the checks and the review state. A head whose checks had not settled is not this look's: the
+    // item's own watch proves it when they settle, and the delivery follows that.
     const ready =
       item.status === "done" &&
       item.prReady === true &&
