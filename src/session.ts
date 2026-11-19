@@ -24,6 +24,7 @@ import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import { Subagents } from "./subagents.ts";
 import { createChat, isChat, PersonChat, PERSON_CHAT_KIND } from "./person-chat.ts";
+import { clearDraft, readDraft, writeDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
 import { handleSlack } from "./slack/handle.ts";
@@ -1146,6 +1147,33 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "draft.save": {
+        // What the person is writing, kept where a reload or their other device finds it. It is the person's own
+        // document, so nobody else's snapshot carries it; nothing is broadcast, because only they can see it.
+        const person = connectionState(socket)?.username ?? "Guest";
+        await this.#harness.commit(
+          (tx) => writeDraft(tx, person, command.draft),
+          BACKGROUND_CONTEXT,
+        );
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+        });
+        return;
+      }
+      case "draft.clear": {
+        const person = connectionState(socket)?.username ?? "Guest";
+        await this.#harness.commit((tx) => clearDraft(tx, person), BACKGROUND_CONTEXT);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+        });
+        return;
+      }
       case "prompt.submit": {
         this.#setTyping(socket, false);
         // Refused before the session list hears of it: a prompt to a chat the session does not hold names nothing.
@@ -1269,9 +1297,13 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   async #sendSessionSnapshot(socket: WebSocket): Promise<void> {
-    this.#send(socket, await this.#sessionSnapshotEvent());
+    this.#send(socket, await this.#sessionSnapshotEvent(connectionState(socket)?.username));
   }
 
+  /**
+   * The snapshot everyone gets carries no draft: what a person is writing reaches them when they connect or reopen the
+   * session, and their own saves answer themselves. A broadcast reads nobody's draft, so nobody waits on another's.
+   */
   async #broadcastSessionSnapshot(): Promise<void> {
     this.#broadcast(await this.#sessionSnapshotEvent());
   }
@@ -1301,13 +1333,18 @@ export class Session extends DurableObject<SessionEnv> {
     return tagged;
   }
 
-  async #sessionSnapshotEvent(): Promise<ServerEvent> {
+  async #sessionSnapshotEvent(username?: string): Promise<ServerEvent> {
     const conversations = await this.#sessionSnapshot();
     const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
     const workItems = workItemSummaries(state);
     const proposals = proposalSummaries(state);
     const scheduled = this.#scheduled.list();
     const override = await this.#configOverride();
+    // One person's draft, for the snapshot that person receives: it is never part of a broadcast that everyone reads.
+    const draft =
+      username === undefined
+        ? undefined
+        : await readDraft(this.#harness, username, BACKGROUND_CONTEXT);
     return {
       type: "session.snapshot",
       session: {
@@ -1329,6 +1366,7 @@ export class Session extends DurableObject<SessionEnv> {
         ...(this.env.VERSION.tag === undefined || this.env.VERSION.tag === ""
           ? {}
           : { version: this.env.VERSION.tag }),
+        ...(draft === undefined ? {} : { draft }),
       },
     };
   }

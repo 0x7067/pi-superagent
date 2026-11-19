@@ -1,0 +1,82 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai";
+import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { describe, expect, it } from "vitest";
+import { createAgent } from "../src/chat.ts";
+import { clearDraft, DRAFT_KIND, readDraft, writeDraft } from "../src/drafts.ts";
+import type { Draft } from "../src/protocol.ts";
+
+const context = BACKGROUND_CONTEXT;
+
+/** A session with nothing in it, so a draft is the only thing these cases write. */
+const session = async () => {
+  const models = createModels();
+  const agent = createAgent({ mainModel: { provider: "faux", modelId: "faux-1" } });
+  const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
+  await harness.root(context);
+  return harness;
+};
+
+const draft = (text: string, over: Partial<Draft> = {}): Draft => ({
+  text,
+  quoteAuthor: "",
+  quoteText: "",
+  conversationId: 0,
+  images: [],
+  ...over,
+});
+
+describe("the draft a person leaves", () => {
+  it("comes back to the person who wrote it and to nobody else", async () => {
+    const harness = await session();
+    try {
+      await harness.commit(
+        (tx) => writeDraft(tx, "kim", draft("Half a thought", { conversationId: 7 })),
+        context,
+      );
+
+      expect(await readDraft(harness, "kim", context)).toEqual(
+        draft("Half a thought", { conversationId: 7 }),
+      );
+      // Another person's composer is theirs: the session holds no shared draft.
+      expect(await readDraft(harness, "ana", context)).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps the quote and the image references, and reads back as the same draft", async () => {
+    const harness = await session();
+    try {
+      const written = draft("I'll add the cleanup step.", {
+        quoteAuthor: "Agent",
+        quoteText: "The export ran out of room",
+        conversationId: 3,
+        images: [{ path: "/data/uploads/one.png", type: "image/png", name: "one.png", bytes: 12 }],
+      });
+      await harness.commit((tx) => writeDraft(tx, "kim", written), context);
+      expect(await readDraft(harness, "kim", context)).toEqual(written);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("leaves nothing behind when it is cleared, and an emptied composer is a clear", async () => {
+    const harness = await session();
+    try {
+      await harness.commit((tx) => writeDraft(tx, "kim", draft("Send me, not save me")), context);
+      await harness.commit((tx) => clearDraft(tx, "kim"), context);
+      expect(await readDraft(harness, "kim", context)).toBeUndefined();
+
+      await harness.commit((tx) => writeDraft(tx, "kim", draft("typed")), context);
+      await harness.commit((tx) => writeDraft(tx, "kim", draft("")), context);
+      expect(await readDraft(harness, "kim", context)).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("lives in a document kind of its own, so a sweep can find the ones abandoned", () => {
+    expect(DRAFT_KIND).toBe("app.draft");
+  });
+});
