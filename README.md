@@ -133,6 +133,17 @@ those checks in later turns. It skips a local suite only after confirming the re
 for this change. When CI is absent or filters out a required suite, the worker runs it locally and records its result;
 missing checks prove nothing.
 
+A change that touches behaviour only a device reports — the keyboard's inset, a rotation, a safe-area edge, focus
+after the keyboard closes, a connection that goes silent — is proven in two named halves, never as a whole, and the
+worker writes both into its pull request. The **logic** is what the app does with that input, proven in the web host
+by feeding the input the platform would to the app's own code path, with a contract test: the layout viewport the
+keys leave (`resize 390x508` for a 336-point keyboard on a 390x844 phone, iOS ending the page at the keyboard's top), a
+rotated size, or the test host's silent socket, a connection that stops delivering without closing. The **platform
+integration** is that the device reports it, which no test here can prove: the pull request names it in one line,
+what was not proven and the exact steps a person follows on a device to confirm it. The change is ready for review
+when the logic is green and that line is written; it is never described as fully proven, and its absence is a review
+failure.
+
 Nothing is proven by a run nobody saw: an item becomes ready for review only when the checks of its head commit are
 green, and a worker that says `VERIFIED` of a suite it did not run has proven nothing. It reads the repository's
 `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it has none, and works it out when they do
