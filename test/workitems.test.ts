@@ -12970,6 +12970,26 @@ describe("the session's model spend", () => {
     }
   });
 
+  it("does not retry a throttle in a tight loop", async () => {
+    const w = world();
+    const s = spend();
+    const { faux, harness, dispatch } = await opened(
+      refusing("429 Too Many Requests: rate limit reached"),
+      w,
+      s,
+    );
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      // The harness's own retry policy would ask twice more for a throttle; the pause is the wait, not the retry.
+      expect(faux.state.callCount).toBe(1);
+      expect(s.lines).toHaveLength(1);
+      expect(s.lines[0]).toContain("rate limit reached");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("says it once for one condition, however many turns it refuses", async () => {
     const w = world();
     const s = spend();
