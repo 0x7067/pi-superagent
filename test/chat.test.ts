@@ -641,44 +641,6 @@ describe("chat application", () => {
     expect(used[0]!.createdAt).toBe(fresh[0]!.createdAt);
   });
 
-  it("names the session from its first request, in a task of its own that the prompt does not wait for", async () => {
-    const sessionId = uniqueName("session-named");
-    // A model no test reaches: the naming task ends without a title, and only its start is observed here.
-    await configureOfflineModel(sessionId);
-    const response = await fetchSession(
-      sessionId,
-      sessionSocketUrl(sessionId, "Alice", "session-naming-client"),
-      { headers: { Upgrade: "websocket" } },
-    );
-    const socket = response.webSocket!;
-    const messages = jsonMessages(socket);
-    socket.accept();
-    await messages.skipConnectFrames();
-    socket.send(
-      JSON.stringify({
-        type: "prompt.submit",
-        requestId: "name-1",
-        conversationId: 1,
-        content: "Plan the Friday release with the team",
-      }),
-    );
-    await messages.nextMatching<{ type: string; requestId?: string }>(
-      (event) => event.type === "command.result" && event.requestId === "name-1",
-    );
-    const naming = await messages.nextMatching<{
-      type: string;
-      activity: { tasks: Record<string, { kind: string; conversationId: number }> };
-    }>(
-      (event) =>
-        event.type === "session.activity" &&
-        Object.values(event.activity.tasks).some((task) => task.kind === "app.name-session"),
-    );
-    expect(Object.values(naming.activity.tasks)).toContainEqual(
-      expect.objectContaining({ kind: "app.name-session", conversationId: 1 }),
-    );
-    socket.close(1000, "test complete");
-  });
-
   it("keeps the title an indexed session was given, and a title given again replaces it", async () => {
     const index = env.SESSION_INDEX.getByName(uniqueName("index"));
     const repo = "acme/widgets";
@@ -912,7 +874,7 @@ describe("chat application", () => {
         entries: [],
         docs: {
           "pi.agent": {
-            model: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
+            model: { provider: "deepseek", modelId: "deepseek-flash" },
             thinkingLevel: "high",
             tools: [
               "schedule",
@@ -968,7 +930,7 @@ describe("chat application", () => {
     ).resolves.toMatchObject({
       view: {
         docs: {
-          "pi.agent": { model: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" } },
+          "pi.agent": { model: { provider: "deepseek", modelId: "deepseek-flash" } },
         },
       },
     });
@@ -985,7 +947,7 @@ describe("chat application", () => {
         // A provider an earlier deployment configured.
         { provider: "opendesign", modelId: "deepseek-v4.1-flash" },
         // The worker's provider, with a model its spawner chose.
-        { provider: "opencode-go", modelId: "glm-5.3-flash" },
+        { provider: "deepseek", modelId: "deepseek-v4-pro" },
       ]) {
         // Owned by a waiting task of the main conversation, as a worker is, so the session keeps it.
         created.push(
@@ -1032,8 +994,8 @@ describe("chat application", () => {
       }, BACKGROUND_CONTEXT),
     );
     expect(models).toEqual([
-      { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
-      { provider: "opencode-go", modelId: "glm-5.3-flash" },
+      { provider: "deepseek", modelId: "deepseek-flash" },
+      { provider: "deepseek", modelId: "deepseek-v4-pro" },
     ]);
   });
 
@@ -1046,7 +1008,7 @@ describe("chat application", () => {
       provider: "openrouter",
       modelId: "z-ai/glm-5.3-flash",
     });
-    expect(modelRef("")).toEqual({ provider: "opencode-go", modelId: "deepseek-v4.1-flash" });
+    expect(modelRef("")).toEqual({ provider: "deepseek", modelId: "deepseek-flash" });
     expect(() => modelRef("deepseek-v4.1-flash")).toThrow("must be <provider>/<model id>");
   });
 

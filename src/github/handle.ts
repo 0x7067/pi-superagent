@@ -81,7 +81,7 @@ export async function handleGitHub(
     // and for issues the agent filed itself. Anyone else's issue is only proposed.
     const starts =
       config.triage === "start" &&
-      !config.dryRun &&
+      !config.record &&
       (own(event.issue.author) || (await admittedBy(event.issue.author)) !== undefined);
     if (own(event.issue.author) && !starts) return "ignored: own issue";
     return proposeWorkItem(
@@ -218,7 +218,7 @@ export async function handleGitHub(
               labels: [...event.trigger.labels],
             },
             config,
-            config.triage !== "start" || config.dryRun,
+            config.triage !== "start" || config.record,
           ),
         context,
       );

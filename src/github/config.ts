@@ -4,13 +4,15 @@ import type { SandboxKind } from "../sandbox/port.ts";
 export const CONFIG_PATH = ".pi/superagent.yml";
 
 export type Rule = {
-  /** Issue or PR label. */
+  /** An issue or PR label this rule matches. */
   readonly label?: string;
-  /** `work`: an allowed person's comment opens a work item without a mention. `ignore`: never act. */
+  /** What a matching label does: `work` opens work without a mention; `ignore` never acts. */
   readonly action: "work" | "ignore";
-  /** Stable rule id and the team's written admission instruction. Legacy label rules retain their label as id. */
+  /** A written rule's stable id; a legacy label rule keeps its label as the id. */
   readonly id?: string;
+  /** A written rule's instruction, in the team's words. */
   readonly instruction?: string;
+  /** `false` leaves the rule out. */
   readonly enabled?: boolean;
 };
 
@@ -20,26 +22,26 @@ export type SuperagentConfig = {
   readonly repo: string;
   /** The agent's GitHub account, such as `@my-agent-bot`. */
   readonly mention: string;
-  /** Lowercase GitHub logins allowed to dispatch work. */
+  /** Lowercase GitHub logins allowed to ask for work. */
   readonly allow: readonly string[];
-  /** Anyone with write access to the repository may dispatch work, besides `allow`. */
+  /** Anyone with write access to the repository may ask for work, besides `allow`. */
   readonly allowWriters: boolean;
   readonly baseBranch: string;
   /** Work items running at once; further ones queue. */
   readonly maxConcurrent: number;
   readonly rules: readonly Rule[];
   /** Record work items without acting on them. */
-  readonly dryRun: boolean;
+  readonly record: boolean;
   /** Where work items run: `nimbus` (default), or `linux` for any runtime and test runner. */
   readonly sandbox: SandboxKind;
   /**
-   * What the main agent does with unaddressed written-rule candidates. `propose`: record judgments only.
-   * `start`: also start accepted candidates from allowed authors; dryRun always observes.
+   * `off` (default), `ask` to offer written-rule candidates to a person first, or `start` to also start the
+   * accepted ones from allowed authors; `record` always observes.
    */
-  readonly triage: "off" | "propose" | "start";
+  readonly triage: "off" | "ask" | "start";
   /**
-   * `person` (default), or `auto`: the Linux worker may enable head-matched auto-merge for eligible ready work under
-   * the delivery policy (size, checks and required approvals), using the existing agent account.
+   * `person` (default), or `auto`: the Linux worker may auto-merge eligible ready work under the delivery policy
+   * (size, checks and required approvals), using the existing agent account.
    */
   readonly merge: "person" | "auto";
   /** Slack as a second message source; absent when the file has no `slack` key. */
@@ -119,17 +121,30 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
   if (merge !== "person" && merge !== "auto") {
     throw new ConfigError("superagent.yml: `merge` must be person or auto");
   }
-  // `true` and `false` are how the file said propose and off before `start` existed.
-  const triage =
-    config.triage === undefined || config.triage === "false" || config.triage === false
-      ? "off"
-      : config.triage === "true" || config.triage === true
-        ? "propose"
-        : config.triage;
-  if (triage !== "off" && triage !== "propose" && triage !== "start") {
-    throw new ConfigError("superagent.yml: `triage` must be false, true or start");
+  if (config.dryRun !== undefined) {
+    throw new ConfigError("superagent.yml: `dryRun` is no longer read; say `record` instead");
+  }
+  if (config.triage === "propose") {
+    throw new ConfigError(
+      "superagent.yml: `triage: propose` is no longer read; say `triage: ask` instead",
+    );
+  }
+  if (config.triage === "true" || config.triage === true) {
+    throw new ConfigError(
+      "superagent.yml: `triage: true` is no longer read; say `triage: ask` instead",
+    );
+  }
+  if (config.triage === "false" || config.triage === false) {
+    throw new ConfigError(
+      "superagent.yml: `triage: false` is no longer read; say `triage: off` instead",
+    );
+  }
+  const triage = config.triage ?? "off";
+  if (triage !== "off" && triage !== "ask" && triage !== "start") {
+    throw new ConfigError("superagent.yml: `triage` must be off, ask or start");
   }
   const maxConcurrent = Number(config.maxConcurrent ?? 1);
+  const record = config.record === true || config.record === "true";
   return {
     repo,
     mention,
@@ -138,7 +153,7 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     baseBranch: typeof config.baseBranch === "string" ? config.baseBranch : "main",
     maxConcurrent: Number.isInteger(maxConcurrent) && maxConcurrent >= 1 ? maxConcurrent : 1,
     rules: parsedRules,
-    dryRun: config.dryRun === true || config.dryRun === "true",
+    record,
     sandbox,
     triage,
     merge,

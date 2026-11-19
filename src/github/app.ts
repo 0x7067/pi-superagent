@@ -318,7 +318,7 @@ export async function previewPolicy(connection: GitHubConnection): Promise<Repos
       mention: `@${app.slug}`,
       allow: [login],
       baseBranch: repository.branch,
-      triage: false,
+      triage: "off",
       merge: "person",
     }),
   };

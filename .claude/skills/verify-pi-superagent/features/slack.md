@@ -68,7 +68,7 @@ Pass:
 
 ## Channel triage
 
-Set `triage: true` in `.pi/superagent.yml`. Send a signed `message` event (`"type":"message","channel_type":"channel"`,
+Set `triage: ask` in `.pi/superagent.yml`. Send a signed `message` event (`"type":"message","channel_type":"channel"`,
 a new event id, `ts` `200.1`, no `thread_ts`) from the mapped, allowed user, with text that states a small concrete
 change and mentions nobody. Send it again, and a copy with another event id and the same `ts`. Send one with
 `thread_ts` set to another value, and one from an unmapped user.
