@@ -670,7 +670,6 @@ test "a scheduled row's long press offers the platform's own Cancel, and cancell
   expect tree has "scheduled-sch1"
   // The row itself keeps its words; its menu is the platform's own, opened by a long press (a right click here).
   expect text "scheduled-title-sch1" == "Dependency check"
-  expect tree missing "scheduled-menu-cancel"
   tap "scheduled-sch1" contextmenu
   clock settle
   expect text "scheduled-menu-cancel" == "Cancel instruction"

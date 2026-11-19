@@ -971,6 +971,9 @@ describe("chat application", () => {
             thinkingLevel: "high",
             tools: [
               "schedule",
+              "list_schedules",
+              "cancel_schedule",
+              "change_schedule",
               "nothing_to_report",
               "search_history",
               "fetch_url",
