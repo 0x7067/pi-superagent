@@ -704,7 +704,7 @@ const clipped = (words: string, limit = 120): string => {
 };
 
 const named = (item: WorkItemSummary): string =>
-  item.issue === undefined ? item.title : `${item.title} · Issue #${item.issue}`;
+  item.issue === undefined ? item.title : `${item.title} (issue #${item.issue})`;
 
 const asked = (item: WorkItemSummary): string => {
   const words = item.question ?? item.wait ?? item.summary;
@@ -834,7 +834,7 @@ const eventOf = (
   said: string,
 ): { label: string; tone: "ready" | "failed" | ""; text: string; url: string } => {
   const item = /^work item (\S+) "(.*)"$/.exec(source);
-  const label = item === null ? source : `${item[2]} · ${item[1]}`;
+  const label = item === null ? source : `${item[2]} (${item[1]})`;
   const ready = /^ready for review:\s*(https?:\/\/\S+)$/.exec(said);
   if (ready !== null) {
     return { label, tone: "ready", text: "Ready for review", url: ready[1] ?? "" };
@@ -1027,7 +1027,7 @@ const messagesOf = (
         const id = typeof args.id === "string" ? args.id : "";
         const item = workItems.find((candidate) => candidate.id === id);
         const target = execution.name === "work_item_message" ? "worker" : "subagent";
-        relayStrings.push(item === undefined ? target : `${target} · ${item.title}`);
+        relayStrings.push(item === undefined ? target : `${target}: ${item.title}`);
         continue;
       }
       const idx = tools.length;
@@ -1183,21 +1183,21 @@ const kindOf = (item: WorkItemSummary): string =>
 
 const phraseOf = (item: WorkItemSummary): string => {
   const waiting = item.waiting?.length ?? 0;
-  return waiting === 0 ? stateWords(item) : `${stateWords(item, true)} · ${queuedWords(waiting)}`;
+  return waiting === 0 ? stateWords(item) : `${stateWords(item, true)} (${queuedWords(waiting)})`;
 };
 
 const stateWords = (item: WorkItemSummary, brief = false): string => {
   const issue = item.issue === undefined || brief ? "" : `Issue #${item.issue}`;
-  const plain = (word: string): string => (issue === "" ? word : `${word} · ${issue}`);
+  const plain = (word: string): string => (issue === "" ? word : `${word} (${issue})`);
   const stage = workStage(item);
   const held = holdersOf(item);
   if (held !== "" && stage !== "closed") return plain(held);
   switch (stage) {
     case "closed":
-      return issue === "" ? "Closed" : `${issue} · closed`;
+      return issue === "" ? "Closed" : `${issue} (closed)`;
     case "review": {
       const pull = pullRequestOf(item);
-      return `${pull[0]!.toUpperCase()}${pull.slice(1)} · ready`;
+      return `${pull[0]!.toUpperCase()}${pull.slice(1)} (ready)`;
     }
     case "answer":
       return plain("Needs your answer");
@@ -1307,7 +1307,7 @@ const needsOf = (
 ): Result<"follow">["needs"] => [
   ...proposals.map((proposal) => {
     const sentence = planned(proposal);
-    const sub = `${proposal.title} · proposed from ${proposalOrigin(proposal)}`;
+    const sub = `${proposal.title} (proposed from ${proposalOrigin(proposal)})`;
     return {
       key: `p-${proposal.id}`,
       kind: "start",
@@ -1352,7 +1352,7 @@ const decisionsOf = (
         identity: `p-${proposal.id}`,
         kind: "start",
         title: planned(proposal),
-        sub: `${proposal.title} · proposed from ${origin}. Nothing runs until you start it.`,
+        sub: `${proposal.title} (proposed from ${origin}). Nothing runs until you start it.`,
         label: "Start",
         prompt: startPrompt(proposal),
         url: "",
