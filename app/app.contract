@@ -1117,7 +1117,7 @@ component App
                     link href=path("chat", `${live.itemForkConv}`) color="fill.accent" font-weight=500 testId="item-fork"
                       text live.itemForkLabel
               column flex=1 min-height=0 position="relative"
-                scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding="18px 20px 0" scroll-padding-bottom=scrollRoom
+                scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding="18px 20px 0" scroll-padding-bottom=(scrollRoom)
                   column gap=18 width="100%" min-height="100%" max-width="48rem" margin="0 auto"
                     if live.error != ""
                       row padding="8px 12px" border-radius=10 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail"
@@ -1236,13 +1236,13 @@ component App
                     if live.failure != ""
                       row padding="8px 14px" border-radius=10 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail"
                         text live.failure role="alert" color="signal.fail" font-size=13 testId="failure"
-                    row id="transcript-end" flex-shrink=0 height=endRoom
+                    row id="transcript-end" flex-shrink=0 height=(endRoom)
 
                 // Soft bottom fade scrim so scrolling prose melts cleanly beneath the floating Liquid Glass controls.
-                row position="absolute" left=0 right=0 bottom=0 height=fadeRoom pointer-events="none" background-image="linear-gradient(to bottom, scrim.clear 0%, scrim.fade 72%, surface.page 100%)" aria-hidden=true
+                row position="absolute" left=0 right=0 bottom=0 height=(fadeRoom) pointer-events="none" background-image="linear-gradient(to bottom, scrim.clear 0%, scrim.fade 72%, surface.page 100%)" aria-hidden=true
 
                 // Floating Liquid Glass stack: Jump-to-Latest pill, Decision Card, and Single-Row Pill Composer.
-                column position="absolute" left=0 right=0 bottom=stackFoot z-index=1 padding="0 16px" align-items="center" pointer-events="none" resize=floatResized
+                column position="absolute" left=0 right=0 bottom=(stackFoot) z-index=1 padding="0 16px" align-items="center" pointer-events="none" resize=floatResized
                   column width="100%" max-width="48rem" gap=8 align-items="stretch" glassGroup=10
                     if not nearEnd and live.entries.length > 0
                       row justify-content="center" pointer-events="auto" animation="fadein 140ms ease both"

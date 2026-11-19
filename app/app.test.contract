@@ -841,13 +841,16 @@ test "the composer and the transcript's end keep clear of a keyboard the page it
   // the app clears none of its own and every number is the one the floating column measured.
   expect state keysUp == 0
   expect state stackFoot == 12
+  // The whole history, so the transcript is longer than the view.
+  tap "earlier"
+  clock until state live.earlier == false within 15000
   // The window shrinks under the layout, as a rotation or the keys do: the reader was at the end, so the end stays in
   // view and no ↓ Latest pill appears to say otherwise.
   resize 390x600
   clock +30
   expect tree missing "jump-latest"
   // A reader scrolled up keeps their place when the window changes: the keyboard never teleports them to the end.
-  tap "text-3-0" wheel 0 -600
+  tap "text-11-0" wheel 0 -900
   clock +30
   expect tree has "jump-latest"
   resize 390x700
