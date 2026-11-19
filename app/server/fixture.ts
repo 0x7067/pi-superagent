@@ -70,6 +70,8 @@
 // Chats: s-chats holds the main conversation, a work item whose worker asks a person a question (so Needs you shows) and
 // `conversation.create`, which makes chat 40 onward; the first message in a chat titles it "Retry the deploy", as the
 // Worker's naming task does.
+// s-long-repo serves a repository whose owner/name is 20 characters, the widest name a sidebar header must truncate:
+// s-chats holds the same rows, so only the name differs.
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 // s-deaf keeps its socket open and reads nothing a client sends, as a half-open connection does.
@@ -102,6 +104,8 @@ const mode = {
 };
 /** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */
 const SESSION_TITLE = "Fix the deploy's rollback";
+/** The repository `s-long-repo` serves: a 20-character `owner/name`, long enough to fill a 300-point sidebar's header. */
+const LONG_REPO = "0x7067/pi-superagent";
 
 let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
@@ -784,6 +788,7 @@ const conversationsOf = (id: string): ConversationRow[] => {
                 "s-waiting-many",
                 "s-blocked",
                 "s-chats",
+                "s-long-repo",
               ].includes(id)
             ? [1, 2]
             : [1];
@@ -1254,7 +1259,7 @@ const scenarioItems = (id: string): unknown[] =>
             ? multiItems()
             : id === "s-waiting"
               ? waitingItems()
-              : id === "s-blocked" || id === "s-chats"
+              : id === "s-blocked" || id === "s-chats" || id === "s-long-repo"
                 ? blockedItems()
                 : id === "s-waiting-many"
                   ? manyWaitingItems()
@@ -1411,8 +1416,8 @@ const handle = (socket: Socket, raw: string): void => {
     for (const each of sockets)
       send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
   } else if (command.type === "conversation.create") {
-    // The Worker makes an ownerless conversation the session lists: session s-chats is where a test drives it.
-    if (socket.data.id !== "s-chats") {
+    // The Worker makes an ownerless conversation the session lists: s-chats and s-long-repo are where a test drives it.
+    if (socket.data.id !== "s-chats" && socket.data.id !== "s-long-repo") {
       send(socket, {
         ...result,
         ok: false,
@@ -1832,7 +1837,7 @@ const server = Bun.serve<Data>({
                 id: "repo",
                 // What the agent named the session after the work it is for, and the repository it serves.
                 title: SESSION_TITLE,
-                repo: "acme/web",
+                repo: mode.scenario === "s-long-repo" ? LONG_REPO : "acme/web",
                 activeAt: 2000,
                 url: scoped === null ? "/chat/1" : `/i/${scoped[1]}/chat/1`,
               },

@@ -1136,19 +1136,23 @@ component App
         for e in stackEntries key=e.id
           if (instanceId == "" and e.name == "home") or e.name == "instanceHome"
             column navigationKey=`${e.id}` navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
-              header display="flex" flex-wrap="wrap" align-items="center" gap=6 padding="10px 14px 6px" border-bottom-width=0 background-color="surface.sidebar"
+              header display="flex" flex-wrap="wrap" align-items="center" gap=6 padding="10px 14px 6px" border-bottom-width=0 background-color="surface.sidebar" testId="sidebar-header"
                 if wideWeb
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
-                column display="flex" flex-direction="column" align-items="flex-start" gap=1 flex=1 min-width=0
+                // The name takes the row's leftover width and ellipsizes there, so a long owner/repo can never widen its
+                // own box over the actions: min-width=0 lets this column shrink, and overflow=hidden is the hard stop.
+                column display="flex" flex-direction="column" gap=1 flex=1 min-width=0 overflow="hidden" testId="header-title"
                   text (wide ? repoName : repoShort) font-size=17 font-weight=600 line-clamp=1 role="heading" aria-level=1 testId="repo-name"
                 // The platform's own create affordance, at the top where a person looks first: a 44-point target beside
-                // the ⋯ menu, on its own row above the search field so it displaces neither the field nor the list.
-                button press=newChat disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "text.secondary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="New chat" testId="new-chat"
+                // the ⋯ menu, in the accent that marks it as the action rather than a third glyph, on its own row above
+                // the search field so it displaces neither the field nor the list.
+                button press=newChat disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="New chat" testId="new-chat"
                   :hover
                     background-color="surface.hover"
-                    color="text.primary"
                   Icon(kind="compose", size=17)
-                button popovertarget="workspace-menu" appearance="none" width=32 height=32 padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
+                // The app's floors for a target: 44 points on a phone, 28 on a wide window. New chat already keeps 44 at
+                // every width; the menu takes 44 where a finger is and its wider-window 32, above that floor.
+                button popovertarget="workspace-menu" appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
                   :hover
                     background-color="surface.hover"
                     color="text.primary"
@@ -1164,7 +1168,7 @@ component App
                       ::placeholder
                         color="text.tertiary"
                       :focus-visible
-                        border-color="fill.accent"
+                        border-color="focus.ring"
                     if wide and searchDraft == ""
                       row position="absolute" right=8 pointer-events="none" padding="2px 6px" border-radius="radius.tag" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" font-size=11 font-weight=500 color="text.tertiary" aria-hidden=true testId="search-shortcut"
                         text "⌘K"
@@ -1644,7 +1648,7 @@ component App
 
                     if not forking
                       // The web composer stands on the page while native uses the system material.
-                      column pointer-events="auto" border-radius=(onWeb ? "radius.card" : "radius.float") border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 120ms ease" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
+                      column pointer-events="auto" border-radius=(onWeb ? "radius.card" : "radius.float") border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 140ms ease" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
                         // The quote this reply answers, inside the composer, above the person's draft.
                         if quoteAuthor != ""
                           row gap=8 align-items="flex-start" padding="4px 6px 0" testId="quote-draft"
@@ -1815,7 +1819,7 @@ component LostBanner
     retry: action
     ident: string
   view
-    row gap=8 align-items="center" margin="0 12px 6px" padding="6px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 160ms ease both" testId=`connection-row${ident}`
+    row gap=8 align-items="center" margin="0 12px 6px" padding="6px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 175ms ease both" testId=`connection-row${ident}`
       text label flex=1 min-width=0 font-size=13 font-weight=500 color="signal.wait" testId=`connection${ident}`
       button press=retry appearance="none" min-height=28 padding="0 10px" border-radius="radius.pill" background-color="surface.card" border-width=1 border-style="solid" border-color="line.strong" font-size=12 font-weight=600 color="text.primary" testId=`connection-retry${ident}`
         text "Retry"
@@ -1826,7 +1830,7 @@ component LostPill
     retry: action
     ident: string
   view
-    row gap=6 align-items="center" padding="4px 10px" border-radius="radius.pill" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 160ms ease both" testId=`connection-row${ident}`
+    row gap=6 align-items="center" padding="4px 10px" border-radius="radius.pill" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 175ms ease both" testId=`connection-row${ident}`
       text label font-size=12 font-weight=500 color="signal.wait" testId=`connection${ident}`
       button press=retry appearance="none" min-height=24 padding="0 8px" border-radius="radius.pill" background-color="surface.card" font-size=12 font-weight=600 color="text.primary" testId=`connection-retry${ident}`
         text "Retry"
