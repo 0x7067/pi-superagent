@@ -1241,7 +1241,7 @@ component App
                       for k in range(3) key=`row-sk-${k}`
                         Skeleton()
                     for r in filteredRows key=r.id
-                      link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=6 background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="7px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
+                      link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=6 background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
                         :hover
                           background-color="surface.hover"
                         ConversationRow(r=r, selected=(r.id == live.active and wide))
@@ -1250,7 +1250,7 @@ component App
                     column gap=3 testId="forks"
                       text "Forks" font-size=12 font-weight=600 color="text.secondary" padding="0 4px 2px"
                       for r in filteredForks key=r.id
-                        link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=6 background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="7px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
+                        link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=6 background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
                           :hover
                             background-color="surface.hover"
                           ConversationRow(r=r, selected=(r.id == live.active and wide))
@@ -1265,7 +1265,7 @@ component App
                         text `Done (${filteredDone.length})` flex=1 text-align="left"
                       if doneOpen
                         for r in filteredDone key=r.id
-                          link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=6 background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="7px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
+                          link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=6 background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
                             :hover
                               background-color="surface.hover"
                             ConversationRow(r=r, selected=(r.id == live.active and wide))
