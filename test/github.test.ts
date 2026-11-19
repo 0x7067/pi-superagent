@@ -371,8 +371,9 @@ it("reads the review state and the changed paths a merge decision needs", async 
       if (text.includes("/reviews"))
         return Response.json([
           { user: { login: "ada" }, state: "CHANGES_REQUESTED" },
-          { user: { login: "kim" }, state: "APPROVED" },
-          // The latest review of the same person is the one GitHub counts.
+          { user: { login: "kim" }, state: "CHANGES_REQUESTED" },
+          { user: { login: "kim" }, state: "COMMENTED" },
+          // A decision can replace a prior decision from the same reviewer.
           { user: { login: "ada" }, state: "APPROVED" },
         ]);
       return Response.json([{ filename: "app/app.ts" }, { filename: "src/workitems.ts" }]);
@@ -380,7 +381,7 @@ it("reads the review state and the changed paths a merge decision needs", async 
   });
   expect(await client.pullReview(12)).toEqual({
     reviewRequired: true,
-    changesRequested: false,
+    changesRequested: true,
     paths: ["app/app.ts", "src/workitems.ts"],
   });
 });
