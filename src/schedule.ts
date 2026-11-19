@@ -1,4 +1,13 @@
-import { type ConversationId, defineDoc, defineTask } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import {
+  type ConversationId,
+  type Cursor,
+  defineDoc,
+  defineTask,
+  type Harness,
+  type TaskId,
+  type Tx,
+} from "@earendil-works/pi-durable";
 import { formatScheduledInstruction, type ScheduledSummary, TASK_KIND } from "./protocol.ts";
 import { settledOrWait } from "./settle.ts";
 
@@ -327,6 +336,165 @@ export const scheduledSummary = (task: {
       : { every: cadence.interval === 1 ? cadence.unit : `${cadence.interval} ${cadence.unit}s` }),
   };
 };
+
+/** The statuses of a delivery task that has not ended: it waits for its time, or it is delivering. */
+const LIVE_DELIVERY_STATUSES = ["pending", "running", "sleeping", "waiting", "completing"] as const;
+const DELIVERY_SCAN_PAGE = 100;
+
+/** One delivery as a person's list, a cancellation and a change read it from its task. */
+export type LiveDelivery = {
+  readonly taskId: TaskId;
+  /** What it will carry out, and the id a person sees. */
+  readonly instruction: ScheduledInstruction;
+  /** Its input is in the conversation now, so it is no longer waiting for its time. */
+  readonly delivering: boolean;
+  /** It is in the active deliveries, so a recurring successor may still be derived from it. */
+  readonly active: boolean;
+  /** It is already abort-marked and on its way out: it never runs again. */
+  readonly cancelled: boolean;
+};
+
+type DeliveryTaskRecord = {
+  readonly id: TaskId;
+  readonly kind: string;
+  readonly input: unknown;
+  readonly state: { readonly status: string; readonly checkpoint?: unknown };
+};
+
+const deliveryKind = (): string => DeliverScheduledInstruction.definition.name;
+
+/**
+ * The deliveries that have not ended, from the task records the session keeps: with `conversationId` only that
+ * conversation's. A task is read the way the list reads it, so this costs no store of its own.
+ */
+export async function liveDeliveries(
+  tx: Tx,
+  conversationId?: ConversationId,
+): Promise<LiveDelivery[]> {
+  const active = new Set((await tx.doc(ScheduleDeliveries)).active.map((each) => each.scheduleId));
+  const found: LiveDelivery[] = [];
+  for (const status of LIVE_DELIVERY_STATUSES) {
+    let cursor: Cursor | undefined;
+    do {
+      const page = await tx.scanTasks(
+        {
+          kind: deliveryKind(),
+          status,
+          ...(conversationId === undefined ? {} : { conversationId }),
+        },
+        DELIVERY_SCAN_PAGE,
+        cursor,
+      );
+      for (const record of page.items) {
+        if (record.kind !== deliveryKind()) continue;
+        const instruction = record.input as ScheduledInstruction;
+        found.push({
+          taskId: record.id,
+          instruction,
+          delivering: scheduledSummary(record as DeliveryTaskRecord) === undefined,
+          active: active.has(instruction.id),
+          // Abort-marked: on its way out, so nothing cancels or changes it again.
+          cancelled: record.abortRequested === true,
+        });
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+  }
+  return found;
+}
+
+/** How a delivery that has ended did so: `undefined` while none with that id has. */
+export async function endedDelivery(
+  tx: Tx,
+  conversationId: ConversationId,
+  scheduleId: string,
+): Promise<"aborted" | "completed" | "failed" | undefined> {
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanTasks(
+      { kind: deliveryKind(), status: "terminal", conversationId },
+      DELIVERY_SCAN_PAGE,
+      cursor,
+    );
+    const ended = page.items.find(
+      (record) => (record.input as ScheduledInstruction).id === scheduleId,
+    );
+    if (ended !== undefined) {
+      const outcome = (ended.state as { outcome?: { status?: string } }).outcome?.status;
+      return outcome === "aborted" || outcome === "completed" ? outcome : "failed";
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return undefined;
+}
+
+/**
+ * Stops one live delivery, so it never runs again and a recurring one has no successor: a waiting delivery's task ends
+ * through its abort protocol, and a delivery already running loses its active entry, so no successor can be derived
+ * from it — the run it started may finish.
+ */
+export async function stopDelivery(
+  harness: Harness,
+  delivery: LiveDelivery,
+  context: Context,
+): Promise<void> {
+  if (delivery.delivering) {
+    await harness.commit(async (tx) => {
+      removeDelivery(await tx.doc(ScheduleDeliveries), delivery.instruction.id);
+    }, context);
+    return;
+  }
+  await harness.abortTask(delivery.taskId, context);
+}
+
+/** A person's cancel, by instruction id, across the session: true when something was stopped. */
+export async function cancelInstruction(
+  harness: Harness,
+  scheduleId: string,
+  context: Context,
+): Promise<boolean> {
+  const found = await harness.commit(async (tx) => {
+    const live = await liveDeliveries(tx);
+    return live.find(({ instruction }) => instruction.id === scheduleId);
+  }, context);
+  if (found === undefined) return false;
+  await stopDelivery(harness, found, context);
+  return true;
+}
+
+const pad = (value: number): string => String(value).padStart(2, "0");
+
+/** How long until `runAt`, in the words a person reads. */
+function untilWords(runAt: number, now: number): string {
+  const seconds = Math.max(0, Math.round((runAt - now) / 1000));
+  if (seconds < 60) return seconds <= 1 ? "now" : `in ${seconds} seconds`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `in ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `in ${hours} ${hours === 1 ? "hour" : "hours"}`;
+  const days = Math.floor(hours / 24);
+  return `in ${days} ${days === 1 ? "day" : "days"}`;
+}
+
+/** The deadline as a wall clock: a recurring instruction's own timezone, else UTC. */
+function deadlineWords(runAt: number, timezone: string): string {
+  const at = localDateTime(runAt, timezone);
+  return `${at.year}-${pad(at.month)}-${pad(at.day)} at ${pad(at.hour)}:${pad(at.minute)} ${timezone}`;
+}
+
+/** The cadence of one instruction, in words: `once`, `every day`, `every 2 weeks`. */
+export function cadenceWords(recurrence: ScheduleRecurrence | undefined): string {
+  if (recurrence === undefined) return "once";
+  const { interval, unit } = recurrence.cadence;
+  return interval === 1 ? `every ${unit}` : `every ${interval} ${unit}s`;
+}
+
+/** One line a person reads: what it will do, when it is next due, and its cadence. */
+export function describeScheduled(instruction: ScheduledInstruction, now: number): string {
+  const timezone = instruction.recurrence?.timezone ?? "UTC";
+  const when = `${untilWords(instruction.runAt, now)}, on ${deadlineWords(instruction.runAt, timezone)}`;
+  return `${instruction.id}: ${JSON.stringify(instruction.instruction)} — ${cadenceWords(instruction.recurrence)}, ${when}`;
+}
 
 /** The instructions waiting for their time, kept current from the task records as they are committed. */
 export class ScheduledList {

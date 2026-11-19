@@ -655,6 +655,31 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   expect tree missing "activity-screen"
   expect state routed == "5"
 
+
+test "a scheduled row's long press offers the platform's own Cancel, and cancelling takes the row away at once"
+  time-zone "UTC"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.scheduled.length == 2 within 15000
+  tap "background-pulse"
+  clock settle
+  expect tree has "scheduled-sch1"
+  // The row itself keeps its words; its menu is the platform's own, opened by a long press (a right click here).
+  expect text "scheduled-title-sch1" == "Dependency check"
+  expect tree missing "scheduled-menu-cancel"
+  tap "scheduled-sch1" contextmenu
+  clock settle
+  expect text "scheduled-menu-cancel" == "Cancel instruction"
+  tap "scheduled-menu-cancel"
+  clock settle
+  expect tree missing "scheduled-sch1"
+  expect tree has "scheduled-sch2"
+  request GET "/test/cancelled/sch1"
+
 test "unified sidebar Search filters Workspace items live, searches messages across conversations, and jumps to + highlights the matched entry"
   at "/"
   size 1280x840

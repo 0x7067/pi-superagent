@@ -1,11 +1,23 @@
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { defineDoc, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
+import {
+  type ConversationId,
+  defineDoc,
+  type Harness,
+  LiveDoc,
+  type ToolRegistration,
+  type Tx,
+} from "@earendil-works/pi-durable";
 import {
   DeliverScheduledInstruction,
+  describeScheduled,
+  endedDelivery,
+  type LiveDelivery,
+  liveDeliveries,
   nextRecurrenceRunAt,
   type ScheduleRecurrence,
   type ScheduledInstruction,
   ScheduleDeliveries,
+  stopDelivery,
 } from "./schedule.ts";
 import { MAX_PROMPT_CHARACTERS } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -58,7 +70,9 @@ type ScheduleArguments = {
   readonly sourceScheduleId?: string;
 };
 
-function resolveRunAt({ delaySeconds, at }: ScheduleArguments, now: number): number {
+type DeadlineArguments = { readonly delaySeconds?: number; readonly at?: string };
+
+function resolveRunAt({ delaySeconds, at }: DeadlineArguments, now: number): number {
   if ((delaySeconds === undefined) === (at === undefined)) {
     throw new Error("Provide exactly one of delaySeconds or at");
   }
@@ -258,6 +272,291 @@ export const scheduleTool: ToolRegistration = {
     return scheduleResult(persisted, now);
   },
 };
+
+export const LIST_SCHEDULES_TOOL_NAME = "list_schedules";
+
+/** Every instruction waiting in this conversation, with the id a cancellation or a change takes. */
+export const listSchedulesTool: ToolRegistration = {
+  name: LIST_SCHEDULES_TOOL_NAME,
+  description:
+    "List this conversation's scheduled instructions: the id cancel_schedule and change_schedule take, what each will do, when it is next due and whether it repeats. Use it when someone asks what is scheduled, or to find an id before changing one.",
+  parameters: obj({}),
+  replay: "safe",
+  execute: async (_args: Record<string, never>, api, context) => {
+    const now = api.now();
+    const waiting = await api.commit(
+      async (tx) =>
+        (await liveDeliveries(tx, api.conversationId))
+          .filter(({ delivering, cancelled }) => !delivering && !cancelled)
+          .map(({ instruction }) => instruction),
+      context,
+    );
+    const ordered = waiting.sort(
+      (left, right) => left.runAt - right.runAt || left.id.localeCompare(right.id),
+    );
+    const lines = ordered.map((instruction) => `- ${describeScheduled(instruction, now)}.`);
+    return {
+      output: [
+        {
+          type: "text" as const,
+          text:
+            ordered.length === 0
+              ? "Nothing is scheduled in this conversation."
+              : `${ordered.length === 1 ? "One instruction is" : `${ordered.length} instructions are`} scheduled in this conversation:\n${lines.join("\n")}`,
+        },
+      ],
+      details: {
+        scheduled: ordered.map((instruction) => ({
+          id: instruction.id,
+          instruction: instruction.instruction,
+          runAt: new Date(instruction.runAt).toISOString(),
+          ...(instruction.recurrence === undefined ? {} : { recurrence: instruction.recurrence }),
+        })),
+      },
+    };
+  },
+};
+
+export const CANCEL_SCHEDULE_TOOL_NAME = "cancel_schedule";
+export const CHANGE_SCHEDULE_TOOL_NAME = "change_schedule";
+
+/**
+ * The session's open Harness, which only its host holds: a tool's own transaction cannot end another task, so the
+ * tools that stop or move a delivery ask the session for it.
+ */
+export type HarnessAccess = () => Harness | undefined;
+
+/** The live delivery of that instruction id, as a cancel or a change acts on it; a cancelled one is gone. */
+const liveInstruction = (
+  tx: Tx,
+  conversationId: ConversationId,
+  id: string,
+): Promise<LiveDelivery | undefined> =>
+  liveDeliveries(tx, conversationId).then((live) =>
+    live.find(({ instruction, cancelled }) => instruction.id === id && !cancelled),
+  );
+
+/** How that id ended, counting a delivery already abort-marked and on its way out as cancelled. */
+const endedInstruction = async (
+  tx: Tx,
+  conversationId: ConversationId,
+  id: string,
+): Promise<"aborted" | "completed" | "failed" | undefined> => {
+  const live = await liveDeliveries(tx, conversationId);
+  if (live.some((each) => each.cancelled && each.instruction.id === id)) return "aborted";
+  return endedDelivery(tx, conversationId, id);
+};
+
+/** Why an id names no live instruction: already cancelled, already run, or never one here. */
+const endedError = (id: string, ended: "aborted" | "completed" | "failed" | undefined): Error =>
+  ended === "completed"
+    ? new Error(`${JSON.stringify(id)} already ran, so it is no longer scheduled`)
+    : new Error(
+        `${JSON.stringify(id)} names no scheduled instruction in this conversation; call ${LIST_SCHEDULES_TOOL_NAME} for the ids that are scheduled`,
+      );
+
+/** Stops one instruction for good: a recurring one gets no further occurrence. */
+export const createCancelScheduleTool = (harness: HarnessAccess): ToolRegistration => ({
+  name: CANCEL_SCHEDULE_TOOL_NAME,
+  description:
+    "Cancel one of this conversation's scheduled instructions by the id schedule or list_schedules reports, so it never runs again and a recurring one stops for good. Cancelling one that is being delivered now stops its chain; the current run may finish. It refuses an id that is not scheduled, and says so when it was already cancelled.",
+  parameters: obj({
+    id: str({
+      minLength: 1,
+      maxLength: 200,
+      description: "The schedule id to cancel, such as schedule:12",
+    }),
+  }),
+  replay: "safe",
+  execute: async ({ id }, api, context) => {
+    const session = harness();
+    if (session === undefined) throw new Error("This session has no Harness to cancel with");
+    const found = await api.commit(
+      async (tx) => liveInstruction(tx, api.conversationId, id),
+      context,
+    );
+    if (found === undefined) {
+      const ended = await api.commit(
+        async (tx) => endedInstruction(tx, api.conversationId, id),
+        context,
+      );
+      // Cancelling twice is not a failure: nothing is scheduled under that id, which is what was asked for.
+      if (ended !== "aborted") throw endedError(id, ended);
+      return {
+        output: [
+          {
+            type: "text" as const,
+            text: `${JSON.stringify(id)} was already cancelled; nothing is scheduled under it.`,
+          },
+        ],
+        details: { id, cancelled: false, delivering: false },
+      };
+    }
+    // Already delivering and no longer active: an earlier call stopped its chain and this one only arrives again.
+    if (found.delivering && !found.active) {
+      return {
+        output: [
+          {
+            type: "text" as const,
+            text: `${JSON.stringify(id)} was already cancelled; the delivery running now is the last`,
+          },
+        ],
+        details: { id, cancelled: false, delivering: true },
+      };
+    }
+    await stopDelivery(session, found, context);
+    return {
+      output: [
+        {
+          type: "text" as const,
+          text: found.delivering
+            ? `Cancelled ${JSON.stringify(id)}. The delivery running now may finish, and nothing follows it.`
+            : `Cancelled ${JSON.stringify(id)}. It will not run again.`,
+        },
+      ],
+      details: { id, cancelled: true, delivering: found.delivering },
+    };
+  },
+});
+
+type ChangeArguments = {
+  readonly id: string;
+  readonly delaySeconds?: number;
+  readonly at?: string;
+  readonly recurrence?: ScheduleRecurrence;
+};
+
+const changeResult = (scheduled: ScheduledInstruction, now: number) => ({
+  output: [
+    {
+      type: "text" as const,
+      text: `Changed. ${describeScheduled(scheduled, now)}. It runs under that id from now on.`,
+    },
+  ],
+  details: {
+    id: scheduled.id,
+    instruction: scheduled.instruction,
+    runAt: new Date(scheduled.runAt).toISOString(),
+    ...(scheduled.recurrence === undefined ? {} : { recurrence: scheduled.recurrence }),
+  },
+});
+
+/** Moves one instruction's deadline or recurrence, keeping its words. */
+export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistration => ({
+  name: CHANGE_SCHEDULE_TOOL_NAME,
+  description:
+    "Change when one of this conversation's scheduled instructions runs next, or how often it repeats, without rewriting what it does. Give the new deadline as at or delaySeconds, or the new recurrence, or both. It refuses a deadline in the past and an instruction being delivered right now, and reports the id the instruction runs under afterwards.",
+  parameters: obj({
+    id: str({
+      minLength: 1,
+      maxLength: 200,
+      description: "The schedule id to change, such as schedule:12",
+    }),
+    delaySeconds: opt(
+      int({
+        minimum: 1,
+        maximum: MAX_DELAY_SECONDS,
+        description: "Run again after this many seconds from now, for a relative time",
+      }),
+    ),
+    at: opt(
+      str({
+        description:
+          "Run again at this ISO 8601 date-time with a timezone offset, such as 2026-10-01T10:00:00+02:00",
+      }),
+    ),
+    recurrence: opt(
+      obj({
+        cadence: obj({
+          unit: oneOf(["minute", "hour", "day", "week", "month"]),
+          interval: int({ minimum: 1, maximum: 10_000 }),
+        }),
+        timezone: str({
+          minLength: 1,
+          maxLength: 100,
+          description: "IANA timezone, e.g. Europe/Vienna or America/New_York",
+        }),
+      }),
+    ),
+  }),
+  replay: "safe",
+  execute: async (args: ChangeArguments, api, context) => {
+    const session = harness();
+    if (session === undefined)
+      throw new Error("This session has no Harness to change a schedule with");
+    // The id this change gives the instruction: the tool call's own task, so a rerun finds what it made and starts no
+    // second delivery.
+    const changedId = `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`;
+    const [found, made] = await api.commit(async (tx) => {
+      const live = await liveDeliveries(tx, api.conversationId);
+      return [
+        live.find(({ instruction }) => instruction.id === args.id),
+        live.find(({ instruction }) => instruction.id === changedId),
+      ] as const;
+    }, context);
+    if (found === undefined) {
+      // A rerun after the change was made finds the new delivery under the id this call gave it.
+      if (made !== undefined) return changeResult(made.instruction, api.now());
+      const ended = await api.commit(
+        async (tx) => endedInstruction(tx, api.conversationId, args.id),
+        context,
+      );
+      throw endedError(args.id, ended);
+    }
+    if (args.delaySeconds !== undefined && args.at !== undefined) {
+      throw new Error("Provide at most one of delaySeconds or at");
+    }
+    if (args.delaySeconds === undefined && args.at === undefined && args.recurrence === undefined) {
+      throw new Error(
+        "Provide the new deadline as at or delaySeconds, the new recurrence, or both",
+      );
+    }
+    if (found.delivering) {
+      throw new Error(
+        `${JSON.stringify(args.id)} is being delivered right now; change it once that delivery finishes`,
+      );
+    }
+    // A change of deadline alone keeps the cadence the instruction already had.
+    const recurrence =
+      args.recurrence === undefined
+        ? found.instruction.recurrence
+        : validateRecurrence(args.recurrence);
+    const now = api.now();
+    const runAt =
+      args.delaySeconds === undefined && args.at === undefined
+        ? found.instruction.runAt
+        : resolveRunAt(args, now);
+    if (runAt <= now) throw new Error("the new deadline must be in the future");
+    const scheduled: ScheduledInstruction = {
+      id: changedId,
+      conversationId: api.conversationId,
+      instruction: found.instruction.instruction,
+      runAt,
+      ...(recurrence === undefined ? {} : { recurrence }),
+    };
+    // The new delivery first, then the old one ends: a rerun after a crash finds both and finishes the same way,
+    // rather than leaving the instruction unscheduled.
+    if (made === undefined) {
+      await api.commit(async (tx) => {
+        const taken = await liveInstruction(tx, api.conversationId, changedId);
+        if (taken !== undefined) return;
+        await tx.createTask(DeliverScheduledInstruction, scheduled, {
+          ownership: { kind: "conversation" },
+          conversationId: api.conversationId,
+          background: true,
+        });
+      }, context);
+    }
+    const stillWaiting = await api.commit(
+      async (tx) => liveInstruction(tx, api.conversationId, args.id),
+      context,
+    );
+    if (stillWaiting !== undefined && !stillWaiting.delivering) {
+      await session.abortTask(stillWaiting.taskId, context);
+    }
+    return changeResult(scheduled, now);
+  },
+});
 
 export const DEPLOYED_VERSION_TOOL_NAME = "deployed_version";
 
