@@ -8,8 +8,8 @@ baseBranch: main
 maxConcurrent: 5
 dryRun: false
 sandbox: linux
-# As in dsh-superagent, work nobody asked for only records what the agent would take until a written rule allows it.
-triage: propose
+# An issue one small pull request settles starts itself for whoever may ask for work or the agent filed it; anyone else's is only proposed.
+triage: start
 # As in dsh-superagent, the agent never merges its own work: a person merges, the merge deploys, and a deploy that
 # fails its own check rolls back (.github/workflows/deploy.yml).
 merge: person

@@ -294,9 +294,11 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
   the pull request's link, or with its answer when the comment only asked something. A teammate with write access
   who mentions the agent without being on the allow list is told once why nothing happened; anyone else gets
   nothing.
-- **From written rules.** With `triage: true` (or `propose`), the main conversation records judgments about
-  unaddressed GitHub issues, comments and Slack discussion. With `triage: start`, an accepted candidate starts work
-  when its author may ask for it; `dryRun: true` always observes. No enabled written rules means no proactive work.
+- **From written rules.** `triage: true` (or `propose`) is the record-only mode the philosophy asks a team to
+  begin with: the main conversation records judgments about unaddressed GitHub issues, comments and Slack
+  discussion. With `triage: start`, an accepted candidate starts work when its author may ask for it, as this
+  repository's own rule does, so an allowed person's issue is a request; `dryRun: true` always observes. No enabled
+  written rules means no proactive work.
   The main agent reads the thread, assesses every enabled rule once and quotes three independent facts: this project,
   intent to implement a concrete change, and a settled target. Active acceptance posts one specific acknowledgement
   at the source and opens one work item with an English branch name. Observe, ignore and unavailable judgments post
