@@ -4,6 +4,7 @@ import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generati
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
+import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
 import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/opencode-headers";
@@ -74,15 +75,16 @@ function opendesignOnOpencodeGo() {
 }
 
 const models = createModels();
+models.setProvider(deepseekProvider());
 models.setProvider(openrouterProvider());
 models.setProvider(opencodeGoProvider());
 models.setProvider(opendesignOnOpencodeGo());
 
-export const DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash";
+export const DEFAULT_MODEL = "deepseek/deepseek-flash";
 export const DEFAULT_MAX_SUBAGENTS = 3;
 
 /**
- * A model named `<provider>/<model id>`, such as `opencode-go/deepseek-v4.1-flash` or
+ * A model named `<provider>/<model id>`, such as `deepseek/deepseek-flash` or
  * `openrouter/z-ai/glm-5.3-flash`; empty or absent names the default.
  */
 export function modelRef(name: string | undefined): ModelRef {

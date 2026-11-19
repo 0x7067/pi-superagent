@@ -42,9 +42,9 @@
   // The deployed version: its tag is the commit, which the deploy workflow reads back before it trusts a deploy.
   "version_metadata": { "binding": "VERSION" },
   "vars": {
-    // <provider>/<model id>, provider opencode-go (OpenCode Go) or openrouter; opencode-go/glm-5.3-flash is the cheaper alternative.
-    "MAIN_MODEL": "opencode-go/deepseek-v4.1-flash",
-    "WORKER_MODEL": "opencode-go/deepseek-v4.1-flash",
+    // <provider>/<model id>; DeepSeek V4.1 Flash runs directly through DeepSeek.
+    "MAIN_MODEL": "deepseek/deepseek-flash",
+    "WORKER_MODEL": "deepseek/deepseek-flash",
     // Cloudflare Access in front of the chat: the team domain (name.cloudflareaccess.com) and the application's
     // audience tag. Empty leaves only the admin token as the way in.
     "ACCESS_TEAM_DOMAIN": "pedroguimaraes.cloudflareaccess.com",
@@ -130,8 +130,8 @@
       },
       "version_metadata": { "binding": "VERSION" },
       "vars": {
-        "MAIN_MODEL": "opencode-go/deepseek-v4.1-flash",
-        "WORKER_MODEL": "opencode-go/deepseek-v4.1-flash",
+        "MAIN_MODEL": "deepseek/deepseek-flash",
+        "WORKER_MODEL": "deepseek/deepseek-flash",
         "ACCESS_TEAM_DOMAIN": "",
         "ACCESS_AUD": "",
         "GITHUB_REPO": "0x7067/pi-superagent-local",
