@@ -707,7 +707,7 @@ component App
     match files.at(0)
       case some(f)
         shotError = ""
-        send prepared = prepareShot(f.path, f.type, f.name, shots.length)
+        send prepared = prepareShot(f.path, f.name, shots.length)
       case none
         shotError = ""
   action attachCancelled
