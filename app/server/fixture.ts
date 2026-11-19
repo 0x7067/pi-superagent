@@ -1398,13 +1398,17 @@ const server = Bun.serve<Data>({
       minted += 1;
       return json({ token: `pst_minted_${minted}`, expiresAt: 1_900_000_000 });
     }
-    if (url.pathname === "/api/identity") {
+    const scoped = /^\/api\/instances\/([0-9a-f-]+)(\/.*)$/u.exec(url.pathname);
+    if (scoped !== null && scoped[1] !== "294eceac-3fd0-4502-a25a-88976d40a457")
+      return json({ error: "Not found" }, 404);
+    const apiPath = scoped === null ? url.pathname : "/api" + scoped[2];
+    if (apiPath === "/api/identity") {
       received.set("identity", (received.get("identity") ?? 0) + 1);
       return mode.identity === ""
         ? json({ error: "No signed-in identity" }, 404)
         : json({ username: mode.identity });
     }
-    if (url.pathname === "/api/sessions") {
+    if (apiPath === "/api/sessions") {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
       if (mode.sessions === "redirect")
         return new Response(null, {
@@ -1421,13 +1425,13 @@ const server = Bun.serve<Data>({
                 title: SESSION_TITLE,
                 repo: "acme/web",
                 activeAt: 2000,
-                url: "/chat/1",
+                url: scoped === null ? "/chat/1" : `/i/${scoped[1]}/chat/1`,
               },
             ]
           : [],
       });
     }
-    const match = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname);
+    const match = /^\/api\/sessions\/([^/]+)$/.exec(apiPath);
     if (match !== null) {
       if (mode.offline) return json({ error: "offline" }, 503);
       if (mode.socket === "stall") return new Promise<Response>(() => {});

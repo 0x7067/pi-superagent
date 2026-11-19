@@ -93,6 +93,8 @@ pi-superagent-verify` and `pnpm exec wrangler delete pi-superagent-sandboxes-ver
 
 ## Features
 
+- [features/onboarding.md](features/onboarding.md): Ravn sign-in, isolated GitHub and provider setup, and scoped chat.
+
 - [features/admission.md](features/admission.md): main-conversation written-rule judgments, observe mode and active admission.
 
 - [features/sandbox.md](features/sandbox.md): the Nimbus sandbox, in the sandbox Worker, runs node, git, Python, files and

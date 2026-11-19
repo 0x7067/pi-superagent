@@ -1,5 +1,21 @@
 import { DurableObject } from "cloudflare:workers";
 import type { InstanceId, InstanceOwner, InstanceSummary } from "./instances.ts";
+import type { GitHubSetup } from "./instance-github.ts";
+import {
+  GitHubSetupError,
+  installationToken,
+  writePolicy,
+  type GitHubConnection,
+} from "./github/app.ts";
+import {
+  durableCredentials,
+  instanceModels,
+  providerChoices,
+  ProviderSetup,
+  type InstanceModel,
+} from "./instance-inference.ts";
+import type { Credential } from "@earendil-works/pi-ai";
+import { KeyedSerialQueue } from "./serial.ts";
 
 /** One session as the landing page lists it. */
 export type SessionListing = {
@@ -39,6 +55,11 @@ export function namesAnotherRepository(title: string, repo: string): boolean {
     return `${name[1]}/${name[2]}`.toLowerCase() !== served;
   });
 }
+
+export type FinishedSetup = {
+  readonly selection: InstanceModel;
+  readonly policyPull?: string;
+};
 
 /** A row of the index, as it is kept. */
 type StoredSession = {
@@ -126,6 +147,192 @@ export class SessionIndex extends DurableObject<Env> {
         owner,
       )
       .toArray();
+  }
+
+  reserveInstanceRepository(id: string, repository: number): boolean {
+    const sql = this.#instanceDirectory();
+    sql.exec(`CREATE TABLE IF NOT EXISTS instance_repositories (
+      id TEXT PRIMARY KEY,
+      repository INTEGER NOT NULL UNIQUE
+    )`);
+    sql.exec(
+      "INSERT INTO instance_repositories (id, repository) VALUES (?, ?) ON CONFLICT DO NOTHING",
+      id,
+      repository,
+    );
+    return (
+      sql
+        .exec("SELECT 1 FROM instance_repositories WHERE id = ? AND repository = ?", id, repository)
+        .toArray().length === 1
+    );
+  }
+
+  #installation: { token: string; expiresAt: number } | undefined;
+  readonly #githubOperations = new KeyedSerialQueue<string>();
+
+  githubSetup(): Promise<GitHubSetup | undefined> {
+    return this.ctx.storage.get("github-setup");
+  }
+
+  updateGitHubSetup(expected: string | undefined, next: GitHubSetup): Promise<boolean> {
+    return this.ctx.storage.transaction(async (tx) => {
+      const current = await tx.get<GitHubSetup>("github-setup");
+      if (current?.revision !== expected) return false;
+      await tx.put("github-setup", next);
+      return true;
+    });
+  }
+
+  instanceGitHub(): Promise<GitHubConnection | undefined> {
+    return this.githubSetup().then((setup) =>
+      setup?.kind === "connected" ? setup.connection : undefined,
+    );
+  }
+
+  instanceGitToken(): Promise<string> {
+    return this.#githubOperations.run("installation-token", async () => {
+      if (this.#installation !== undefined && this.#installation.expiresAt > Date.now() + 120_000)
+        return this.#installation.token;
+      const connection = await this.instanceGitHub();
+      if (connection === undefined) throw new Error("GitHub is not connected");
+      this.#installation = await installationToken(
+        connection.app,
+        connection.installation,
+        connection.repository,
+      );
+      return this.#installation.token;
+    });
+  }
+
+  readonly #credentials = durableCredentials(this.ctx.storage);
+  #models: ReturnType<typeof instanceModels> | undefined;
+  #providerSetup: ProviderSetup | undefined;
+  readonly #finish = new KeyedSerialQueue<string>();
+  #finishing = false;
+
+  setupResult(): Promise<FinishedSetup | undefined> {
+    return this.ctx.storage.get("finished-setup");
+  }
+
+  inferenceCredential(provider: string): Promise<Credential | undefined> {
+    return this.#credentials.read(provider);
+  }
+
+  inferenceCredentials() {
+    return this.#credentials.list();
+  }
+
+  deleteInferenceCredential(provider: string): Promise<void> {
+    return this.#credentials.delete(provider);
+  }
+
+  async writeInferenceCredential(provider: string, credential: Credential): Promise<void> {
+    await this.#credentials.modify(provider, async () => credential);
+  }
+
+  #inference() {
+    const models = (this.#models ??= instanceModels(this.#credentials));
+    return (this.#providerSetup ??= new ProviderSetup(models));
+  }
+
+  inferenceProviders() {
+    return providerChoices((this.#models ??= instanceModels(this.#credentials)));
+  }
+
+  async availableModels(provider: string) {
+    return this.#inference().modelChoices(provider);
+  }
+
+  async finishInstance(
+    selection: InstanceModel,
+    instance: string,
+  ): Promise<
+    | { readonly ok: true; readonly result: FinishedSetup }
+    | { readonly ok: false; readonly message: string }
+  > {
+    return this.#finish.run("finish", async () => {
+      const existing = await this.setupResult();
+      if (existing !== undefined) return { ok: true, result: existing };
+      const github = await this.instanceGitHub();
+      if (github === undefined) return { ok: false, message: "Connect a GitHub repository first." };
+      if (this.#inference().busy)
+        return { ok: false, message: "Wait for the provider sign-in to finish." };
+      this.#finishing = true;
+      try {
+        if (
+          !(await this.#inference()
+            .probe(selection, AbortSignal.timeout(25_000))
+            .catch(() => false))
+        )
+          return {
+            ok: false,
+            message:
+              "The selected model did not respond. Check your provider account or choose another model.",
+          };
+        const reserved = await this.env.SESSION_INDEX.getByName(
+          "instance-directory",
+        ).reserveInstanceRepository(instance, github.repository.id);
+        if (!reserved)
+          return {
+            ok: false,
+            message: "This repository is already connected to a shared instance.",
+          };
+        let policyPull: string | undefined;
+        try {
+          policyPull = await writePolicy(github, instance);
+        } catch (error) {
+          return {
+            ok: false,
+            message:
+              error instanceof GitHubSetupError
+                ? error.message
+                : "Could not set up the repository policy. Try again.",
+          };
+        }
+        const result = { selection, ...(policyPull === undefined ? {} : { policyPull }) };
+        await this.ctx.storage.put("finished-setup", result);
+        return { ok: true, result };
+      } finally {
+        this.#finishing = false;
+      }
+    });
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const operation = new URL(request.url).pathname;
+    if (request.method !== "POST")
+      return Response.json({ error: "Method not allowed" }, { status: 405 });
+    const data: unknown = await request.json().catch(() => null);
+    if (typeof data !== "object" || data === null)
+      return Response.json({ error: "Invalid sign-in request" }, { status: 400 });
+    if (
+      operation === "/answer" &&
+      "flowId" in data &&
+      "promptId" in data &&
+      "answer" in data &&
+      typeof data.flowId === "string" &&
+      typeof data.promptId === "string" &&
+      typeof data.answer === "string" &&
+      data.answer.length <= 16_384
+    ) {
+      return this.#inference().answer(data.flowId, data.promptId, data.answer)
+        ? new Response(null, { status: 204 })
+        : Response.json({ error: "This sign-in prompt expired" }, { status: 409 });
+    }
+    if (
+      operation === "/start" &&
+      "provider" in data &&
+      "method" in data &&
+      "id" in data &&
+      typeof data.provider === "string" &&
+      typeof data.method === "string" &&
+      typeof data.id === "string"
+    ) {
+      if ((await this.setupResult()) !== undefined || this.#finishing)
+        return Response.json({ error: "Setup is complete or finishing" }, { status: 409 });
+      return this.#inference().start(data.provider, data.method, data.id);
+    }
+    return Response.json({ error: "Invalid sign-in request" }, { status: 400 });
   }
 
   /** Records that the session was used at `at`. The first title given stays. */

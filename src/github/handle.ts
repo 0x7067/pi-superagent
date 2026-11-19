@@ -61,7 +61,7 @@ export async function handleGitHub(
     }
   };
   const own = (author: string): boolean =>
-    author.toLowerCase() === config.mention.slice(1).toLowerCase();
+    author.toLowerCase().replace(/\[bot\]$/u, "") === config.mention.slice(1).toLowerCase();
   /**
    * A message that asked nothing of the agent reaches the open work items subscribed to its thread as context;
    * `otherwise` is the answer when none is.

@@ -1,0 +1,66 @@
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import { expect, it } from "vitest";
+import { appManifest } from "../src/github/app.ts";
+import { instanceModels, ProviderSetup, providerChoices } from "../src/instance-inference.ts";
+
+it("registers the private GitHub App under the repository owner with instance-specific endpoints", () => {
+  const origin = "https://agent.example";
+  const apiPath = "/api/instances/be444783-f552-428f-a88c-22775bb4bda1";
+  const form = appManifest({
+    origin,
+    apiPath,
+    id: "be444783-f552-428f-a88c-22775bb4bda1",
+    state: "state-returned-by-github",
+    organization: "ravn",
+  });
+  const action = new URL(form.action);
+  expect(action.origin + action.pathname).toBe(
+    "https://github.com/organizations/ravn/settings/apps/new",
+  );
+  expect(action.searchParams.get("state")).toBe("state-returned-by-github");
+  expect(JSON.parse(form.manifest)).toMatchObject({
+    public: false,
+    hook_attributes: { active: true, url: `${origin}${apiPath}/github/webhook` },
+    redirect_url: `${origin}${apiPath}/github/registered`,
+    setup_url: `${origin}${apiPath}/github/installed`,
+    callback_urls: [`${origin}${apiPath}/github/authorized`],
+    default_permissions: { contents: "write", issues: "write", pull_requests: "write" },
+  });
+});
+
+it("lets the browser drive Pi's built-in key sign-in and never echoes the secret back", async () => {
+  const credentials = new InMemoryCredentialStore();
+  const models = instanceModels(credentials);
+  const setup = new ProviderSetup(models);
+  const choice = providerChoices(models);
+  expect(choice.find(({ id }) => id === "opencode-go")?.methods.map(({ id }) => id)).toEqual([
+    "api_key",
+  ]);
+  expect(
+    choice.find(({ id }) => id === "github-copilot")?.methods.some(({ id }) => id === "oauth"),
+  ).toBe(true);
+  const response = setup.start("opencode-go", "api_key", "test-device");
+  const reader = response.body?.getReader();
+  if (reader === undefined) throw new Error("Expected an interactive response");
+  const decoder = new TextDecoder();
+  const first = await reader.read();
+  const next = await reader.read();
+  const ready: { flowId: string } = JSON.parse(decoder.decode(first.value));
+  const prompt: { promptId: string; details: { type: string } } = JSON.parse(
+    decoder.decode(next.value),
+  );
+  expect(prompt.details.type).toBe("secret");
+  expect(setup.answer(ready.flowId, "stale-prompt", "wrong")).toBe(false);
+  expect(setup.answer(ready.flowId, prompt.promptId, "test-key-secret")).toBe(true);
+  expect(setup.answer(ready.flowId, prompt.promptId, "late")).toBe(false);
+  let rest = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    rest += decoder.decode(value, { stream: true });
+  }
+  expect(rest).not.toContain("test-key-secret");
+  expect(rest).toContain('"event":"complete"');
+  expect(rest).toContain("deepseek-v4.1-flash");
+  expect(await credentials.read("opencode-go")).toMatchObject({ type: "api_key" });
+});

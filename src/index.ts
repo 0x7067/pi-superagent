@@ -31,7 +31,12 @@ export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
 
-    if (env.SHARED_INSTANCES === "true") return sharedInstances(request, env);
+    if (env.SHARED_INSTANCES === "true") {
+      if (url.pathname === "/" && request.method === "GET")
+        return new Response(null, { status: 303, headers: { Location: "/setup" } });
+      return sharedInstances(request, env);
+    }
+    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
 
     // GitHub signs its deliveries; Cloudflare Access must let this one path through.
     if (url.pathname === "/api/github/webhook") {
