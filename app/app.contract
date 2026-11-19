@@ -20,7 +20,9 @@ shape SessionList
 
 shape Viewport
   width: number
+  height: number
   pointer: string
+  keyboardHeight: number
 
 shape Identity
   name: string
@@ -387,6 +389,15 @@ component App
   derive wide = viewport.width >= 900 or mac
   derive phone = viewport.width < 600 and not mac
   derive repoShort = match repoName.split("/").at(-1) { case some(n) => n, case none => repoName }
+  // The software keyboard's height on a native host, which draws the keys over the page and reports them there. The
+  // browser shrinks the page itself (`resizes-content`) and reports none, so the app clears only what it is told:
+  // with no keyboard, and on macOS, this is 0 and every number below is the one it was.
+  derive keysUp = max(0, viewport.keyboardHeight)
+  // What the floating column, the fade under it and the space under the last message keep clear of the keys.
+  derive stackFoot = 12 + keysUp
+  derive endRoom = floatH + 28 + keysUp
+  derive fadeRoom = floatH + 30 + keysUp
+  derive scrollRoom = floatH + 24 + keysUp
   derive body = wide or viewport.width >= 600 ? 15 : 16
   derive wideWeb = wide and onWeb
   derive sidebarHidden = wideWeb and folded
@@ -462,7 +473,7 @@ component App
   task unstarting when starting != "" key=starting
     after(4000, clearStarting)
   // Smart auto-scroll: follow new messages and streaming text only while nearEnd is true and no search hit is targeted.
-  task latest when live.loaded and nearEnd and targetEntry == 0 key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${live.liveSteps} ${floatH} ${top(nav).id}`
+  task latest when live.loaded and nearEnd and targetEntry == 0 key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${live.liveSteps} ${floatH} ${keysUp} ${viewport.height} ${top(nav).id}`
     after(1, toEnd)
   // Jump to and highlight a searched message once its conversation and entry are loaded (paging across 50-entry windows).
   task loadingTarget when live.loaded and canSend and live.error == "" and targetEntry != 0 and live.active == targetConv and not targetMounted key=`load-${targetConv}-${targetEntry}-${live.entries.length}-${live.earlier}-${live.gaps}`
@@ -741,7 +752,7 @@ component App
     match files.at(0)
       case some(f)
         shotError = ""
-        send prepared = prepareShot(f.path, f.type, f.name, shots.length)
+        send prepared = prepareShot(f.path, f.name, shots.length)
       case none
         shotError = ""
   action attachCancelled
@@ -868,9 +879,9 @@ component App
     minted = none
 
   view
-    main testId="root" key=globalKey interactive-widget="resizes-content" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" display="flex" flex-direction="column" background-color="surface.sidebar" color="text.primary" font-family="Geist" font-size=body position="relative" -exact-layout-transition="160ms ease"
+    main testId="root" key=globalKey interactive-widget=(onWeb ? "resizes-content" : "overlays-content") navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" display="flex" flex-direction="column" background-color="surface.sidebar" color="text.primary" font-family="Geist" font-size=body position="relative" -exact-layout-transition="160ms ease"
       if blocked
-        Gate(ident="token-screen")
+        Gate(ident="token-screen", keys=keysUp)
           text "Sign in to pi-superagent" font-size=22 font-weight=600 role="heading" aria-level=1
           if needsSignin
             text "Your sign-in could not be confirmed." color="text.secondary" testId="signin-hint"
@@ -888,20 +899,20 @@ component App
             button press=saveToken appearance="none" min-height=44 padding="0 20px" border-radius=999 background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="token-save"
               text "Save token"
       else if list.state == "error"
-        Gate(ident="list-screen")
+        Gate(ident="list-screen", keys=keysUp)
           text "Connection unavailable" font-size=22 font-weight=600 role="heading" aria-level=1
           text "Could not load sessions." color="signal.fail" testId="list-error"
           button press=retryList appearance="none" min-height=44 padding="0 20px" border-radius=999 background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="list-retry"
             text "Retry"
       else if pending(list)
-        Gate(ident="list-screen")
+        Gate(ident="list-screen", keys=keysUp)
           text "Loading…" color="text.secondary" testId="loading-list"
       else if noRepo
-        Gate(ident="no-repo-screen")
+        Gate(ident="no-repo-screen", keys=keysUp)
           text "No repository configured" font-size=22 font-weight=600 role="heading" aria-level=1
           text "No repository is served by this agent." color="text.secondary" testId="no-repo"
       else if askName
-        Gate(ident="name-screen")
+        Gate(ident="name-screen", keys=keysUp)
           text "Welcome" font-size=22 font-weight=600 role="heading" aria-level=1
           text "Choose the name others in this session see you as." color="text.secondary" testId="name-hint"
           input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" aria-label="Display name" maxlength=40 autofocus=true min-height=44 padding="0 14px" border-radius=12 border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="name-input"
@@ -1144,7 +1155,7 @@ component App
                     link href=instancePath(instanceId, `/chat/${live.itemForkConv}`) color="fill.accent" font-weight=500 testId="item-fork"
                       text live.itemForkLabel
               column flex=1 min-height=0 position="relative"
-                scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding="18px 20px 0" scroll-padding-bottom=(floatH + 24)
+                scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding="18px 20px 0" scroll-padding-bottom=(scrollRoom)
                   column gap=18 width="100%" min-height="100%" max-width="48rem" margin="0 auto"
                     if live.error != ""
                       row padding="8px 12px" border-radius=10 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail"
@@ -1263,13 +1274,13 @@ component App
                     if live.failure != ""
                       row padding="8px 14px" border-radius=10 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail"
                         text live.failure role="alert" color="signal.fail" font-size=13 testId="failure"
-                    row id="transcript-end" flex-shrink=0 height=(floatH + 28)
+                    row id="transcript-end" flex-shrink=0 height=(endRoom)
 
                 // Soft bottom fade scrim so scrolling prose melts cleanly beneath the floating Liquid Glass controls.
-                row position="absolute" left=0 right=0 bottom=0 height=(floatH + 30) pointer-events="none" background-image="linear-gradient(to bottom, scrim.clear 0%, scrim.fade 72%, surface.page 100%)" aria-hidden=true
+                row position="absolute" left=0 right=0 bottom=0 height=(fadeRoom) pointer-events="none" background-image="linear-gradient(to bottom, scrim.clear 0%, scrim.fade 72%, surface.page 100%)" aria-hidden=true
 
                 // Floating Liquid Glass stack: Jump-to-Latest pill, Decision Card, and Single-Row Pill Composer.
-                column position="absolute" left=0 right=0 bottom=12 z-index=1 padding="0 16px" align-items="center" pointer-events="none" resize=floatResized
+                column position="absolute" left=0 right=0 bottom=(stackFoot) z-index=1 padding="0 16px" align-items="center" pointer-events="none" resize=floatResized
                   column width="100%" max-width="48rem" gap=8 align-items="stretch" glassGroup=10
                     if not nearEnd and live.entries.length > 0
                       row justify-content="center" pointer-events="auto" animation="fadein 140ms ease both"
@@ -1442,9 +1453,11 @@ component App
 component Gate
   props
     ident: string
+    keys: number
   slot
   view
-    column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding="calc(var(--exact-safe-area-inset-top) + 24px) 20px calc(var(--exact-safe-area-inset-bottom) + 24px)" background-color="surface.sidebar" testId=ident
+    // A welcome card holds a field too: it centers in what the keys leave, not under them.
+    column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding-top=`calc(var(--exact-safe-area-inset-top) + 24px)` padding-right=20 padding-bottom=`calc(var(--exact-safe-area-inset-bottom) + 24px + ${keys}px)` padding-left=20 background-color="surface.sidebar" testId=ident
       column gap=14 box-sizing="border-box" width="100%" max-width="24rem" padding="28px 24px" border-radius=20 background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" box-shadow="0 10px 30px rgba(0,0,0,0.06)"
         children
 
