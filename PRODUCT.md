@@ -63,8 +63,12 @@ everything else stays quiet and legible without competing for attention.
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
   person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
-  conversation and one per work item, and the app offers no way to start or fork another. A fork or correction of a
-  work item's message is work asked for in the main conversation and carried out by the worker.
+  conversation and one per work item, and the app starts no third kind of conversation. A message carries its own
+  fork instead: **Correct from here** continues a work item from that message on the same branch and pull request,
+  **New item from here** opens a work item of its own, and a main-chat message forks into a work item carrying the
+  history up to it, so a direction can be tried without disturbing the chat it came from. The fork asks for its
+  direction before anything runs. What it makes is still the worker's work, not a new chat: the item says
+  `Corrected from message …` or `From #N`, as a correction asked for in the main conversation does.
 - A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
   Copy link control places on the clipboard with a 2-second `Copied` confirmation. An address no work item answers
   opens the main chat, as does an unknown `/chat/<id>`.
@@ -127,6 +131,10 @@ everything else stays quiet and legible without competing for attention.
     already carry an inline header timestamp.
   - Reports from the agent's own background work render as one-line milestone callouts (linking a ready pull request,
     or showing a failure in crimson), and model-only time notes stay hidden.
+  - Every message carries a quiet `⋯` that reveals the row belonging to it: its exact time, and the fork it offers —
+    `Correct from here` and `New item from here` on a work item's message, `New item from here` in the main chat.
+    A message that cannot be forked (a tool result shown alone, a tool call with no words of its own, a line the host
+    wrote) reveals its time and offers no fork.
 - **Inline Work Capsules**: Consecutive tool calls fold into one tactile neutral capsule on the reading spine:
   - While running, the capsule morphs live with a spinner and the active step (`Running pnpm test… · step 4`).
   - Once settled, it summarizes what happened in plain human words (`Read 3 files, edited 2, ran tests`, or
@@ -155,6 +163,10 @@ everything else stays quiet and legible without competing for attention.
     can be picked, pasted from the clipboard, or dragged and dropped. On desktop pointers `Enter` sends and
     `Shift+Enter` inserts a newline (`Cmd+Enter` / `Ctrl+Enter` also sends). Subtle haptics accompany Send, Copy, and
     Decision actions on supported devices.
+  - **Fork Field**: While a fork waits for its direction, the field takes the composer's place in the same stack: the
+    message it forks in plain words, which kind it makes (a work item's message offers `Correct` and `New item`; the
+    main chat only `New item`), what should be different, and `Cancel` beside the kind's own primary action. The
+    primary action stays disabled until the direction has words, so a fork with none starts nothing.
 
 ### Colour, Type and Material
 

@@ -378,12 +378,21 @@ and one is the default because it is the smaller change and the common retry:
   forked and from which item and message. Both items may be alive at once, with
   two branches from the same base that will probably conflict, and the pull request says so.
 
-Both kinds are asked for in words: a person says in the main conversation that the work should go another way, and the
-main agent forks with `work_item_fork`. The app has no control for it, because a session is the main conversation and
-one per work item: a button on a message would put a second way to start work beside the one place a person talks to
-the agent, and every tap on a message would cost a decision. The item that a correction replaced says so in the row
-of its links ("Corrected from message N"). A fork with no direction runs nothing until the person writes in its
-conversation: the message is then the item's request, as one passed on from the chat is.
+Both kinds are asked for either way. A person taps the quiet `⋯` on a message, which reveals its exact time and the
+fork it offers, and picks `Correct from here` or `New item from here`; or they say in the main conversation that the
+work should go another way, and the main agent forks with `work_item_fork`. The main chat's message offers only
+`New item from here`: a fork of it becomes a chat-style item (`c…`) carrying the history up to the message, so a
+direction can be tried without disturbing the chat it came from, and the item is named by the direction that opened
+it.
+
+Either way the fork opens a field for what to do differently, in the place the composer sits, with `Cancel` beside
+the primary action; the primary action stays disabled until the direction has words, so a fork with no direction
+starts nothing. The item that a correction replaced says so in the row of its links ("Corrected from message N"),
+and an item forked from another says where it came from ("From #7", or "From the main chat"). A message a fork
+cannot take — a tool result shown alone, a tool call with no words of its own, a line the host wrote — reveals its
+time and offers no fork, and a fork the server refuses says why in the app's own error line. A fork taken from the
+app is the same fork the tool makes: from the chat it runs nothing until the person writes in the fork's
+conversation, and the direction the app sends is that first request.
 
 ## Run it locally
 

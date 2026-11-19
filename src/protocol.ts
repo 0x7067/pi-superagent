@@ -429,6 +429,9 @@ export const CLIENT_REPORT_KINDS = ["error", "hidden-transcript"] as const;
 export type ClientReportKind = (typeof CLIENT_REPORT_KINDS)[number];
 export const MAX_CLIENT_REPORT = { message: 500, detail: 4000, build: 80, route: 200 } as const;
 
+/** The two kinds of fork a message offers: continue the same work item, or open one of its own. */
+export type ForkKind = "correct" | "new";
+
 export type ClientCommand =
   | {
       /**
@@ -472,6 +475,22 @@ export type ClientCommand =
       readonly content: string;
       /** The images attached to the message, in the order they were attached. */
       readonly images?: readonly PromptImage[];
+    }
+  | {
+      /**
+       * A person forks one of a conversation's messages: a work item's message either a correction that continues the
+       * item or a new item of its own, and the main chat's a new conversation, both carrying the history up to the
+       * message. `direction` is what to do differently; without it the caller starts nothing, so it is required.
+       */
+      readonly type: "fork.submit";
+      readonly requestId: string;
+      readonly conversationId: number;
+      /** The message's id in the conversation, as the transcript shows it. */
+      readonly entryId: number;
+      /** `correct` continues the same item; `new` opens one of its own. The main chat takes only `new`. */
+      readonly kind: ForkKind;
+      /** What the new try should do differently, in the person's words. */
+      readonly direction: string;
     }
   | {
       /** Search main-chat and work-item messages for `term`, ignoring case. */
@@ -669,6 +688,7 @@ const commandTypes = new Set<ClientCommandType>([
   "conversation.open",
   "conversation.entries",
   "prompt.submit",
+  "fork.submit",
   "session.search",
 ]);
 
@@ -1039,6 +1059,27 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(maxEntryId === undefined ? {} : { maxEntryId }),
         order: value.order,
         limit: value.limit,
+      };
+    }
+    case "fork.submit": {
+      if (value.kind !== "correct" && value.kind !== "new") {
+        throw new InvalidClientCommand("kind must be correct or new");
+      }
+      if (typeof value.direction !== "string" || value.direction.trim().length === 0) {
+        throw new InvalidClientCommand("direction must say what to do differently");
+      }
+      if (value.direction.length > MAX_PROMPT_CHARACTERS) {
+        throw new InvalidClientCommand(
+          `direction cannot exceed ${MAX_PROMPT_CHARACTERS} characters`,
+        );
+      }
+      return {
+        type: value.type,
+        requestId,
+        conversationId: requireId(value.conversationId, "conversationId"),
+        entryId: requireId(value.entryId, "entryId"),
+        kind: value.kind,
+        direction: value.direction,
       };
     }
     case "session.search": {

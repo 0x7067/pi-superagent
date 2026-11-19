@@ -94,6 +94,7 @@ type Runtime = {
   windows: Map<number, TranscriptWindow>;
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
+  forks: Map<string, (forked: Result<"forkMessage">) => void>;
   outbox: CommandOutbox;
   connection: Connection;
   generation: number;
@@ -241,6 +242,7 @@ const newRuntime = (
   windows: new Map(),
   pages: new Map(),
   searches: new Map(),
+  forks: new Map(),
   outbox: new CommandOutbox(),
   connection: { kind: "connecting" },
   generation: 0,
@@ -408,6 +410,19 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
         ? foundOf(runtime, asked.term, parsed.matches, parsed.truncated === true)
         : { term: asked.term, error: parsed.error.message, truncated: false, results: [] },
     );
+    return;
+  }
+  if (parsed.type === "command.result" && parsed.command === "fork.submit") {
+    const settle = runtime.forks.get(parsed.requestId);
+    runtime.forks.delete(parsed.requestId);
+    if (settle === undefined) return;
+    if (!parsed.ok) {
+      // The server's refusal is the app's own error line: a fork that cannot be made says why.
+      dispatch(runtime, { type: "error", message: parsed.error.message });
+      settle({ ok: false, conversationId: 0, error: parsed.error.message });
+      return;
+    }
+    settle({ ok: true, conversationId: parsed.conversationId ?? 0, error: "" });
     return;
   }
   if (parsed.type === "command.result" && parsed.command === "conversation.entries") {
@@ -747,6 +762,13 @@ const failSearches = (runtime: Runtime): void => {
   runtime.searches.clear();
 };
 
+/** Settles every fork waiting for an answer with the reason it got none: a lost socket answers none of them. */
+const failForks = (runtime: Runtime, reason: string): void => {
+  for (const settle of runtime.forks.values())
+    settle({ ok: false, conversationId: 0, error: reason });
+  runtime.forks.clear();
+};
+
 const plainMarkdown = (text: string): string => text.replace(/[\\`*_{}[\]()#+!|<>~&-]/g, "\\$&");
 
 const boldTerm = (snippet: string, term: string): string => {
@@ -906,6 +928,13 @@ const messagesOf = (
     const toolsFailed = tools.some(({ status }) => status === "failed");
     const prevAt = before;
     if (row.at !== 0) before = row.at;
+    // A fork of a message takes the history up to it: a tool result, a tool call alone, or a line the host wrote has
+    // no message of its own to fork.
+    const forkable =
+      row.id > 0 &&
+      (role === "user" || role === "assistant") &&
+      label !== "" &&
+      detail !== "Tool request";
     messages.push({
       id: row.id,
       entryIds: [...row.entryIds],
@@ -929,6 +958,7 @@ const messagesOf = (
       timeIso: row.timeIso,
       diagnostics: row.diagnostics.map((d, dIdx) => ({ key: `${dIdx}`, ...d })),
       gapBefore,
+      forkable,
     });
   }
   return { messages, gapEnd: gaps[next]?.after ?? 0 };
@@ -1351,6 +1381,7 @@ const follow = (
         const was = current.connection;
         current.pages.clear();
         failSearches(current);
+        failForks(current, "The session is not connected");
         const reason = event.type === "close" ? (event.reason ?? "") : "";
         const ended =
           was.kind === "open" && was.ending !== undefined
@@ -1450,6 +1481,40 @@ const sources: Sources = {
         },
         accepted,
       );
+    });
+  },
+  /**
+   * Forks one message: a work item's into a correction or a new item, the main chat's into a conversation of its own.
+   * The direction is required, so a fork with none starts nothing; the server's refusal is the app's error line.
+   */
+  forkMessage: ([id, conversationId, entryId, kind, direction]) => {
+    const runtime = runtimes.get(id);
+    const refuse = (message: string): Result<"forkMessage"> => {
+      if (runtime !== undefined) dispatch(runtime, { type: "error", message });
+      return { ok: false, conversationId: 0, error: message };
+    };
+    if (runtime === undefined) return refuse("The session is not connected");
+    const wanted = direction.trim();
+    if (wanted === "") return refuse("Say what should be different before forking");
+    if (wanted.length > MAX_PROMPT_CHARACTERS)
+      return refuse(
+        `A direction cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`,
+      );
+    if (entryId < 1) return refuse("That message cannot be forked");
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      runtime.forks.set(requestId, resolve);
+      const sent = sendFrame(runtime, {
+        type: "fork.submit",
+        requestId,
+        conversationId,
+        entryId,
+        kind: kind === "new" ? "new" : "correct",
+        direction: wanted,
+      });
+      if (sent) return;
+      runtime.forks.delete(requestId);
+      resolve({ ok: false, conversationId: 0, error: runtime.state.error ?? "" });
     });
   },
   setTyping: ([id, conversationId, typing]) => {

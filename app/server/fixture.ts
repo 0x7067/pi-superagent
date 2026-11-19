@@ -80,6 +80,15 @@ const usernames = new Set<string>();
 let lastPrompt: string | undefined;
 let lastPromptImages = 0;
 let lastOpened: number | undefined;
+/** The last fork the app asked for, as `/test/forked/<command>/<kind>/<direction>` reads it. */
+let lastFork:
+  | { conversationId: number; entryId: number; kind: string; direction: string }
+  | undefined;
+// The conversations forked from a message in this run, and the work items a fork left behind: what every socket of a
+// scenario sees, as the session's real store would.
+const forkedViews = new Map<number, unknown[]>();
+let forkedItems: unknown[] | undefined;
+let forkSeq = 0;
 const received = new Map<string, number>();
 let credentials = 0;
 // Each mint returns a distinct token so a test can tell an old one from a new one.
@@ -116,6 +125,10 @@ let personReplyCommitted = false;
 function selectScenario(scenario: string) {
   personReplyCommitted = scenario === "s-person-committed";
   mode.scenario = personReplyCommitted ? "s-waiting-many" : scenario;
+  lastFork = undefined;
+  forkedViews.clear();
+  forkedItems = undefined;
+  forkSeq = 0;
 }
 selectScenario(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
 const personReplyEntry = () => ({
@@ -232,6 +245,9 @@ const view = (socket: Socket, conversationId: number): unknown => {
       : conversationId > 2
         ? []
         : [user(2, 1, "Hello agent"), assistant(3, 1, "Hello, I am here.")];
+  // A conversation a fork made: the history up to its message, then the direction that opened it.
+  const forked = forkedViews.get(conversationId);
+  if (forked !== undefined) entries = forked;
   const docs: Record<string, unknown> = {};
   if (socket.data.id === "s-stream" && conversationId === 1) {
     entries = [user(2, 1, "Run the work")];
@@ -1071,37 +1087,55 @@ const append = (socket: Socket, conversationId: number, entry: unknown): void =>
   });
 };
 
+/** The work items a scenario starts with, before any fork changed them; [] for a session that has none. */
+const scenarioItems = (id: string): unknown[] =>
+  id === "s-work" || isWorkHistory(id)
+    ? workItems("first", id === "s-work-preparing")
+    : id === "s-shot"
+      ? shotItems()
+      : id === "s-quiet" || id === "s-people"
+        ? quietItems()
+        : id === "s-fork"
+          ? forkItems()
+          : id === "s-multi"
+            ? multiItems()
+            : id === "s-waiting"
+              ? waitingItems()
+              : id === "s-blocked"
+                ? blockedItems()
+                : id === "s-waiting-many"
+                  ? manyWaitingItems()
+                  : id === "s-activity"
+                    ? activityItems()
+                    : [];
+
+/** The session's work items now: what a fork in this run left, or the scenario's own. */
+const itemsOf = (socket: Socket): unknown[] => forkedItems ?? scenarioItems(socket.data.id);
+
+type ForkedItem = {
+  id?: string;
+  issue?: number;
+  title: string;
+  conversationId: number;
+  [key: string]: unknown;
+};
+
 const connect = (socket: Socket): void => {
   send(socket, {
     type: "session.snapshot",
     session: {
       conversations: conversationsOf(socket.data.id),
       ...(socket.data.id === "s-work" || isWorkHistory(socket.data.id)
-        ? {
-            workItems: workItems("first", socket.data.id === "s-work-preparing"),
-            proposals: workProposals("first"),
-          }
+        ? { proposals: workProposals("first") }
         : {}),
       ...(socket.data.id === "s-shot"
-        ? {
-            workItems: shotItems(),
-            proposals: shotProposals(),
-            activity: activityGraph(),
-            scheduled: scheduledTwo(),
-          }
+        ? { proposals: shotProposals(), activity: activityGraph(), scheduled: scheduledTwo() }
         : {}),
       ...(socket.data.id === "s-many" ? { proposals: manyProposals() } : {}),
-      ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
-        ? { workItems: quietItems() }
-        : {}),
-      ...(socket.data.id === "s-fork" ? { workItems: forkItems() } : {}),
-      ...(socket.data.id === "s-multi" ? { workItems: multiItems() } : {}),
-      ...(socket.data.id === "s-waiting" ? { workItems: waitingItems() } : {}),
-      ...(socket.data.id === "s-blocked" ? { workItems: blockedItems() } : {}),
-      ...(socket.data.id === "s-waiting-many" ? { workItems: manyWaitingItems() } : {}),
       ...(socket.data.id === "s-activity"
-        ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
+        ? { activity: activityGraph(), scheduled: scheduledTwo() }
         : {}),
+      ...(itemsOf(socket).length === 0 ? {} : { workItems: itemsOf(socket) }),
     },
   });
   send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
@@ -1241,6 +1275,66 @@ const handle = (socket: Socket, raw: string): void => {
       user(100 + socket.data.next, command.conversationId, content),
     );
     send(socket, { ...result, ok: true, submissionId: 1 });
+  } else if (command.type === "fork.submit") {
+    if (command.direction === "fail") {
+      // What the server refuses: a fork it cannot make says why, in the app's own error line.
+      send(socket, {
+        ...result,
+        ok: false,
+        error: { code: "not_forkable", message: "That message cannot be forked." },
+      });
+      return;
+    }
+    lastFork = {
+      conversationId: command.conversationId,
+      entryId: command.entryId,
+      kind: command.kind,
+      direction: command.direction,
+    };
+    forkSeq += 1;
+    const forkedId = 900 + forkSeq;
+    const parent = view(socket, command.conversationId) as { entries?: { id: number }[] };
+    const history = (parent.entries ?? []).filter((entry) => entry.id <= command.entryId);
+    const nextEntry = Math.max(command.entryId, ...history.map((entry) => entry.id)) + 1;
+    // The fork carries the history up to the message, then the direction that opened it.
+    forkedViews.set(forkedId, [...history, user(nextEntry, forkedId, command.direction)]);
+    const items = itemsOf(socket).map((each) => ({ ...(each as ForkedItem) }));
+    const owner = items.find((each) => each.conversationId === command.conversationId);
+    if (command.kind === "correct" && owner !== undefined) {
+      // A correction continues the item: the fork becomes its conversation, and the tail stays in storage.
+      owner.correctedFrom = { entry: command.entryId, conversationId: command.conversationId };
+      owner.conversationId = forkedId;
+      owner.status = "queued";
+    } else {
+      const key = `c${items.filter((each) => each.issue === undefined).length + 1}`;
+      items.push({
+        id: key,
+        title: command.direction.split("\n")[0]!.trim() || `A try from the main chat`,
+        conversationId: forkedId,
+        repo: "acme/web",
+        status: "queued",
+        grant: {
+          source: "chat",
+          by: "kim",
+          strength: "explicit",
+          allowedBy: "access",
+          fork: {
+            item:
+              owner === undefined
+                ? "the main chat"
+                : owner.issue === undefined
+                  ? String(owner.id)
+                  : `#${owner.issue}`,
+            conversationId: command.conversationId,
+            entry: command.entryId,
+          },
+        },
+      });
+    }
+    forkedItems = items;
+    send(socket, { type: "conversation.created", conversation: { id: forkedId } });
+    send(socket, { type: "session.work-items", workItems: items, proposals: [] });
+    send(socket, { ...result, ok: true, conversationId: forkedId });
   }
 };
 
@@ -1358,6 +1452,16 @@ const server = Bun.serve<Data>({
     const prompted = /^\/test\/prompt\/(.+)$/.exec(url.pathname);
     if (prompted !== null && request.method === "GET") {
       const holds = lastPrompt === decodeURIComponent(prompted[1]!);
+      return json({ holds }, holds ? 200 : 409);
+    }
+    // The last fork the app asked for, as conversation/entry/kind/direction.
+    const forked = /^\/test\/forked\/(.+)$/.exec(url.pathname);
+    if (forked !== null && request.method === "GET") {
+      const asked = decodeURIComponent(forked[1]!);
+      const holds =
+        lastFork !== undefined &&
+        asked ===
+          `${lastFork.conversationId}/${lastFork.entryId}/${lastFork.kind}/${lastFork.direction}`;
       return json({ holds }, holds ? 200 : 409);
     }
     const counted = /^\/test\/prompt-images\/(\d+)$/.exec(url.pathname);

@@ -50,6 +50,7 @@ import {
   WORKER_INPUT_KIND,
   WORK_ITEM_FAILURE_KIND,
   WORK_ITEM_NOTE_KIND,
+  type ForkKind,
   type PromptImage,
   TASK_KIND,
   workStage,
@@ -705,6 +706,10 @@ export const itemKey = (item: WorkItem): string => item.id ?? String(item.issue)
 /** How an item reads in a sentence: `#7`, or `c2` for work asked for in the chat. */
 export const itemName = (item: WorkItem): string =>
   item.issue === undefined ? itemKey(item) : `#${item.issue}`;
+
+/** A fork of the main chat's title: its first request's first line, as work asked for in the chat is named. */
+export const directionTitle = (direction: string): string =>
+  direction.split("\n")[0]!.trim().slice(0, 80) || "A try from the main chat";
 
 export const WORK_ITEMS_KIND = "app.work-items";
 
@@ -5033,10 +5038,19 @@ export async function promoteNow(
   }, context);
 }
 
-/** What a fork of a work item's conversation is taken from, and what the person wants done differently. */
+/**
+ * What a fork of a work item's conversation is taken from, and what the person wants done differently. The parent is a
+ * work item's conversation, or the main conversation: a fork of the main chat is a new item of its own, since no item
+ * owns it to correct.
+ */
 export type ForkInput = {
   readonly parentConversationId: ConversationId;
   readonly entryId: EntryId;
+  /**
+   * Where a fork of the main conversation's item works: the repository, base branch, sandbox and merge policy the file
+   * names. A work item's fork takes the item's own and ignores this.
+   */
+  readonly placement?: Placement;
   /** The new direction, in the person's words. Without it the item waits for the person's next message. */
   readonly direction?: string;
   /** The person's display name, for the worker and the pull request. */
@@ -5056,8 +5070,8 @@ export type ForkInput = {
   readonly kind?: ForkKind;
 };
 
-/** The two kinds of fork a work item's message offers. */
-export type ForkKind = "correct" | "new";
+/** The two kinds of fork a work item's message offers, as `fork.submit` names them. */
+export type { ForkKind };
 
 /** What a fork opened: its conversation, its kind, and the item's key and title when it has one. */
 export type ForkResult = {
@@ -5088,16 +5102,29 @@ export async function forkWorkItemInTx(
   const parent = Object.values(state.items).find(
     (candidate) => candidate.conversationId === input.parentConversationId,
   );
-  // Every conversation of the session is the main one or one a task owns: a fork of a chat is no work item's message.
-  if (parent === undefined) {
+  // A conversation is the main one, one a task owns (a subagent's), or one a work item's fork gave the session.
+  const main = parent === undefined && input.parentConversationId === ROOT_CONVERSATION_ID;
+  if (parent === undefined && !main) {
     throw new Error("no work item owns that conversation");
   }
-  if (kind === "correct" && parent.stopped === true)
+  // The main chat has no item to continue: a fork of it is a conversation of its own.
+  if (main && kind === "correct") {
+    throw new Error("The main chat has no work item to correct: fork it into an item of its own.");
+  }
+  const placement = parent ?? input.placement;
+  if (placement === undefined) {
+    throw new Error(`${CONFIG_PATH} names no repository to fork the main chat into`);
+  }
+  if (kind === "correct" && parent?.stopped === true)
     throw new Error(
       "This work item was stopped by a person. Start separate work only if the person asks.",
     );
   const atEntry = await tx.entry(input.entryId);
-  const request = atEntry?.model === undefined ? personInput(atEntry) : undefined;
+  if (atEntry === undefined) throw new Error("That message is not in this conversation.");
+  // A result stands for no message of its own: a fork from it would end the history on a call nobody answered.
+  if (atEntry.kind === "pi.tool-result")
+    throw new Error("A tool result is not a message: fork the message it answers.");
+  const request = atEntry.model === undefined ? personInput(atEntry) : undefined;
   const stopping: TaskId[] = [];
   for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
     let cursor: Cursor | undefined;
@@ -5105,7 +5132,9 @@ export async function forkWorkItemInTx(
       const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
       stopping.push(
         ...page.items
-          .filter((task) => keyOf(task.input as RunInput) === itemKey(parent))
+          .filter(
+            (task) => parent !== undefined && keyOf(task.input as RunInput) === itemKey(parent),
+          )
           .map((task) => task.id),
       );
       cursor = page.next;
@@ -5134,7 +5163,7 @@ export async function forkWorkItemInTx(
   }
   const direction = input.direction?.trim() ?? "";
   const login = input.login ?? state.logins?.[input.by.toLowerCase()];
-  if (kind === "correct") {
+  if (kind === "correct" && parent !== undefined) {
     const replaced = parent.conversationId;
     if (parent.status === "closed") await reopen(tx, parent);
     parent.pending = [];
@@ -5158,7 +5187,7 @@ export async function forkWorkItemInTx(
       entry: input.entryId,
       conversationId: replaced,
       needsBrief: true,
-      stopping: kind === "correct" ? stopping : [],
+      stopping,
       ...(input.byTask === undefined ? {} : { byTask: input.byTask }),
     };
     if (direction !== "") {
@@ -5185,7 +5214,7 @@ export async function forkWorkItemInTx(
   const sandboxId = `${deps.sessionKey}-${fork.id}`;
   const assignment = await tx.doc(SandboxAssignment, fork.id);
   assignment.id = sandboxId;
-  assignment.kind = parent.sandbox ?? "nimbus";
+  assignment.kind = placement.sandbox;
   assignment.github = true;
   const base = input.grant ?? {
     source: "chat" as const,
@@ -5196,25 +5225,29 @@ export async function forkWorkItemInTx(
   const grant: Grant = {
     ...base,
     fork: {
-      item: itemName(parent),
-      conversationId: parent.conversationId,
+      item: parent === undefined ? "the main chat" : itemName(parent),
+      conversationId: parent?.conversationId ?? ROOT_CONVERSATION_ID,
       entry: input.entryId,
       ...(input.byTask === undefined ? {} : { byTask: input.byTask }),
     },
   };
   state.items[key] = {
     id: key,
+    // A fork of a work item says what it is a second try at; one of the main chat is named by the direction that
+    // opened it, as work asked for in the chat is named by its first request.
     title:
-      parent.issue === undefined
-        ? `A second try at "${parent.title}"`
-        : `A second try at #${parent.issue}`,
-    repo: parent.repo,
-    baseBranch: parent.baseBranch,
+      parent === undefined
+        ? directionTitle(direction)
+        : parent.issue === undefined
+          ? `A second try at "${parent.title}"`
+          : `A second try at #${parent.issue}`,
+    repo: placement.repo,
+    baseBranch: placement.baseBranch,
     branch: `superagent/chat-${number}`,
     conversationId: fork.id,
     sandboxId,
-    sandbox: parent.sandbox ?? "nimbus",
-    ...(parent.merge === "auto" ? { merge: "auto" as const } : {}),
+    sandbox: placement.sandbox,
+    ...(placement.merge === "auto" ? { merge: "auto" as const } : {}),
     status: "queued",
     prepared: false,
     // Its worker is new, so its first request is the one with the rules, as any item's is.
@@ -5302,7 +5335,15 @@ export async function forkWorkItem(
   const config = await workItems.currentConfig();
   const result = await harness.commit(async (tx) => {
     const state = await tx.doc(WorkItems);
-    return forkWorkItemInTx(tx, state, deps, workItems.promote, input, config);
+    return forkWorkItemInTx(
+      tx,
+      state,
+      deps,
+      workItems.promote,
+      // A fork of the main chat has no item to take its placement from: the file names the repository it works in.
+      { ...input, ...(config === undefined ? {} : { placement: placementOf(config) }) },
+      config,
+    );
   }, context);
   if (result.cleanup !== undefined) await harness.waitForTask(result.cleanup, context);
   return result;

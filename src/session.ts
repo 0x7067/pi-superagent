@@ -44,6 +44,7 @@ import {
   closeWorkItem,
   dispatchChatPrompt,
   finishInterruptedCloses,
+  forkWorkItem,
   promoteNow,
   WORK_ITEMS_KIND,
   WorkItems,
@@ -886,6 +887,48 @@ export class Session extends DurableObject<SessionEnv> {
           ok: true,
           matches: found.matches,
           ...(found.truncated ? { truncated: true } : {}),
+        });
+        return;
+      }
+      case "fork.submit": {
+        // A work item's message forks into a correction or a new item; the main chat's into an item of its own.
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        const deps = this.#agent.workItemDeps;
+        if (deps === undefined) throw new Error("GitHub is not configured for this session");
+        const connection = connectionState(socket);
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        const forked = await forkWorkItem(
+          this.#harness,
+          this.#agent.workItems,
+          deps,
+          {
+            parentConversationId: conversation.id,
+            entryId: command.entryId as EntryId,
+            kind: command.kind,
+            direction: command.direction,
+            by: connection?.username ?? "Guest",
+            ...(connection?.identity === undefined
+              ? {}
+              : {
+                  grant: {
+                    source: "chat" as const,
+                    by: connection.identity,
+                    strength: "explicit" as const,
+                    allowedBy: "access" as const,
+                  },
+                }),
+          },
+          BACKGROUND_CONTEXT,
+        );
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: forked.conversationId,
         });
         return;
       }
