@@ -210,6 +210,12 @@ class FakeGitHub implements GitHubPort {
   };
   /** What the checks say each time the pull request is read; once used up, they pass. */
   readonly checkResults: Array<PullRequest["checks"]> = [];
+  /** The size of a pull request's change, as GitHub reports it: one added and one deleted line unless a test says more. */
+  size: { additions: number; deletions: number; files: number } = {
+    additions: 1,
+    deletions: 1,
+    files: 1,
+  };
   pullRequest: GitHubPort["pullRequest"] = async (number) => {
     const found = [...this.pulls].find(([, pull]) => pull.url.endsWith(`/pull/${number}`));
     if (found === undefined) return null;
@@ -227,9 +233,9 @@ class FakeGitHub implements GitHubPort {
       branch,
       // GitHub reports the tip of the branch as the head, which is the commit the checks below belong to.
       head: this.headOf(number),
-      additions: 1,
-      deletions: 1,
-      files: 1,
+      additions: this.size.additions,
+      deletions: this.size.deletions,
+      files: this.size.files,
       checks: this.checkResults.shift() ?? [{ name: "test", result: "success" }],
     };
   };
@@ -2052,7 +2058,7 @@ describe("GitHub work items", () => {
         expect(refused.length).toBeGreaterThan(0);
         expect(refused[0]).toContain("the work item merges its own ready pull request");
         expect(prompts[0]).toContain("The harness merges this item's own ready pull request");
-        expect(prompts[0]).toContain("changes fewer than 200 lines");
+        expect(prompts[0]).toContain("the size of the change decides nothing");
         const mainReports = (await (await harness.root(context)).context(context)).messages.filter(
           (message) => message.role === "user" && isReport(textOf(message)),
         );
@@ -2143,6 +2149,65 @@ describe("GitHub work items", () => {
       expect(w.github.mergeCalls).toHaveLength(1);
     } finally {
       await harness.close(context);
+    }
+  });
+
+  it("merges a large proven change itself, and none that is unproven or red", async () => {
+    // The owner removed the size rule: a change of thousands of lines with green checks merges as a small one does.
+    const large = linuxWorld();
+    large.github.size = { additions: 4200, deletions: 900, files: 61 };
+    const first = await open(proven, large);
+    try {
+      await first.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(first.harness);
+      expect(large.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(first.harness)).toMatchObject({
+        status: "closed",
+        merged: true,
+        mergedSha: "merge-1",
+      });
+    } finally {
+      await first.harness.close(context);
+    }
+
+    // The same size, unproven: nothing merges, whatever the checks say.
+    const unproven = linuxWorld();
+    unproven.github.size = { additions: 4200, deletions: 900, files: 61 };
+    const second = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.startsWith("Your commits are pushed"))
+        return say("UNVERIFIED: the new screen has no capture");
+      if (role === "user")
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+      return say("Changed it.\nUNVERIFIED: the new screen has no capture");
+    }, unproven);
+    try {
+      await second.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(second.harness);
+      expect(unproven.github.mergeCalls).toEqual([]);
+      expect(await item(second.harness)).toMatchObject({ status: "needs-human" });
+    } finally {
+      await second.harness.close(context);
+    }
+
+    // The same size, one red check: nothing merges either.
+    const red = linuxWorld();
+    red.github.size = { additions: 4200, deletions: 900, files: 61 };
+    red.github.checkResults.push(
+      [{ name: "test", result: "success" }],
+      [{ name: "test", result: "failure" }],
+    );
+    const third = await open(proven, red);
+    try {
+      await third.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(third.harness);
+      expect(red.github.mergeCalls).toEqual([]);
+      expect(await item(third.harness)).toMatchObject({
+        status: "needs-human",
+        wait: expect.stringContaining("the check test failed on commit1"),
+      });
+    } finally {
+      await third.harness.close(context);
     }
   });
 

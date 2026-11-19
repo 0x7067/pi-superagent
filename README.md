@@ -174,18 +174,20 @@ reviewer is recorded as uncredited.
 
 People merge by default. With `merge: auto` and `sandbox: linux`, the item merges its own ready pull request: a
 delivery step that runs after the verified ready result reaches the person reads the item's rule, the proof it recorded
-for its head commit, the checks GitHub reports for that head, and the size of the change, and asks GitHub to merge that
-head when they allow it. The worker never merges and never approves: `gh pr merge` and `gh pr review` are refused in
-its sandbox. The owner approved using the existing agent account; no separate merge token is needed. Production runs
-`merge: auto`, so a work item that stays under those bounds lands without a person.
+for its head commit and the checks GitHub reports for that head, and asks GitHub to merge that head when they allow it.
+The worker never merges and never approves: `gh pr merge` and `gh pr review` are refused in its sandbox. The owner
+approved using the existing agent account; no separate merge token is needed. Production runs `merge: auto`, so a
+proven work item lands without a person, whatever the size of its change.
 
 The merge is decided by `mergeDecision` and performed once per head commit: the attempt is written on the item before
 GitHub is asked, so a restarted or re-run delivery never asks twice, and a merge found afterwards is the item's own.
 A head merges only when it is proven and every check on it passed. A check GitHub reports as `skipped` or `neutral`
 did not run: it never blocks a merge and never counts for one, so a head whose checks were all filtered out waits for a
-person, and one green check beside a skipped suite merges. Anything else — a change of 200 lines or more, a check that
-failed or has not finished, a merge GitHub refuses — waits for a person, and the item says in one sentence why. A
-merge that happens adds no message: the person already read the result, and GitHub shows the merge.
+person, and one green check beside a skipped suite merges. There is no size bound: the owner removed it deliberately, so
+a large change merges itself exactly as a small one does, and what protects a large change is its proof, its checks, and
+a person's review where the team sets `merge: person`. Anything else — a check that failed or has not finished, an
+unproven change, a merge GitHub refuses — waits for a person, and the item says in one sentence why. A merge that
+happens adds no message: the person already read the result, and GitHub shows the merge.
 
 New input and every push withdraw an auto-merge a person may have enabled, including a reviewer's credit rewrite. A
 failed withdrawal stops the push. The ready result is delivered before any merge, so a close webhook cannot lose that

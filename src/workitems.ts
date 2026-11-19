@@ -1329,9 +1329,6 @@ const FAILED_CHECKS = new Set([
  */
 const NOT_RUN_CHECKS = new Set(["skipped", "neutral"]);
 
-/** How many changed lines a pull request may have for its item to merge it without a person. */
-export const MERGE_LINE_LIMIT = 200;
-
 /**
  * What the item does with its ready pull request. `merge` names the head the item asks GitHub to merge; `quiet`
  * leaves the item as it stands, since nothing is owed to a person; `person` says what a person must know, as the
@@ -1345,9 +1342,11 @@ export type MergeDecision =
 /**
  * The function that decides an automatic merge, and the only one: it runs in the delivery phase, after the ready
  * result has reached the person, on the item's own rule (`merge: auto`), the proof the item recorded for its head
- * commit (`prReady`, `unproven`), the checks GitHub reports for that head, the size of the change, and the attempt
- * already made. It merges nothing unproven, nothing whose check failed or has not finished, and nothing whose only
- * checks did not run; each head commit is asked for at most once.
+ * commit (`prReady`, `unproven`), the checks GitHub reports for that head, and the attempt already made. It merges
+ * nothing unproven, nothing whose check failed or has not finished, and nothing whose only checks did not run; each
+ * head commit is asked for at most once. It weighs neither the size of the change nor the number of files: a proven
+ * change whose checks passed merges itself however large it is, and `merge: person` is where a team asks for a person
+ * to look at every one of them.
  */
 export function mergeDecision(item: WorkItem, pull: PullRequest, number: number): MergeDecision {
   const head = pull.head;
@@ -1384,11 +1383,6 @@ export function mergeDecision(item: WorkItem, pull: PullRequest, number: number)
         : `no check ran on ${head.slice(0, 7)}, only ${[
             ...new Set(pull.checks.map((check) => check.result)),
           ].join(", ")}`,
-    );
-  const changed = pull.additions + pull.deletions;
-  if (changed >= MERGE_LINE_LIMIT)
-    return person(
-      `it changes ${changed} lines, over the ${MERGE_LINE_LIMIT} an item merges on its own`,
     );
   return { merge: true, number, head };
 }
@@ -3980,8 +3974,8 @@ export function createWorkItemExtension(
        * The delivery of a ready pull request: the item merges it itself, from `mergeDecision`, and GitHub's answer
        * decides what happens next. It runs after the ready result has reached the person, so the merge's own close can
        * never take that result, and it records the attempt before GitHub is asked, so each head commit is asked for
-       * once. A refusal, a change over the size bound, checks that are not green and checks that never ran are said to
-       * a person, once: nothing here is left as a silence.
+       * once. A refusal, checks that are not green and checks that never ran are said to a person, once: nothing here
+       * is left as a silence. The size of the change decides nothing.
        */
       deliver: async (task, runtime, context) => {
         const delivering = task.state.checkpoint as Extract<RunState, { phase: "deliver" }>;
