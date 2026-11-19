@@ -537,7 +537,7 @@ async function open(
       context,
     );
   };
-  /** A fork of a message of a work item's conversation, as `work_item_fork` makes it. */
+  /** A fork of a message of a work item's conversation, as `conversation_fork` makes it. */
   const fork = (
     parentConversationId: number,
     entryId: number,
@@ -8798,11 +8798,16 @@ describe("forking a work item's message", () => {
       let now = 1_800_000_000_000;
       const entered = Promise.withResolvers<void>();
       const gate = Promise.withResolvers<void>();
+      let conversation = 0;
       if (sleeping) w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
       const { harness, dispatch } = await open(
         async (last) => {
           if (last.role === "user" && last.text === "Correct without a direction")
-            return call("work_item_fork", { id: "7", kind: "correct", requestedBy: "kim" });
+            return call("conversation_fork", {
+              conversation,
+              kind: "correct",
+              requestedBy: "kim",
+            });
           if (!sleeping && last.role === "user" && last.text.startsWith("You are pi-superagent")) {
             entered.resolve();
             await gate.promise;
@@ -8823,6 +8828,7 @@ describe("forking a work item's message", () => {
         if (sleeping) await drain(harness);
         else await entered.promise;
         const before = (await item(harness))!;
+        conversation = before.conversationId;
         const stopped = Promise.withResolvers<void>();
         watch = await harness.watchDoc(WorkItems, context);
         watch!.start(async (call) => {
@@ -9260,6 +9266,300 @@ describe("forking a work item's message", () => {
         }
       },
     );
+  });
+});
+
+describe("a conversation's entries, and forking any conversation at any entry", () => {
+  /** The base64 a client sends for an image: an image part carries its bytes, not a file. */
+  const base64 = (bytes: number[]): string => btoa(String.fromCharCode(...bytes));
+  /** JPEG bytes declared as PNG: what a provider refuses, and what a reader must be able to show. */
+  const LYING_PNG = base64([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a]);
+
+  const history = async (harness: Harness, conversationId: number) =>
+    (
+      await harness.commit(
+        (tx) =>
+          tx.scanEntries({ conversationId: conversationId as never, order: "ascending" }, 100),
+        context,
+      )
+    ).items;
+
+  /** The conversations forked from `parent`, as the session stores them. */
+  const forksOf = async (harness: Harness, parent: number) =>
+    (await harness.commit((tx) => tx.scanConversations({}, 100), context)).items.filter(
+      (record) => record.parent?.conversationId === parent,
+    );
+
+  /** A person's message in a conversation: their words, and their image when they attached one. */
+  const tell = async (
+    harness: Harness,
+    conversationId: number,
+    content: string | Array<Record<string, string>>,
+    requestId: string,
+  ) => {
+    const conversation =
+      conversationId === ROOT_CONVERSATION_ID
+        ? await harness.root(context)
+        : (await harness.conversation(conversationId as never, context))!;
+    await (
+      await conversation.submit({ type: "input", content: content as never, requestId }, context)
+    ).wait(context);
+    await drain(harness);
+  };
+
+  it("reads a window of a conversation's entries: their ids, and what each image actually is", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const root = ROOT_CONVERSATION_ID;
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && text === "[kim]\nRead its entries")
+        return call("conversation_entries", { conversation: root, order: "oldest", limit: 50 });
+      if (role === "toolResult") {
+        answers.push(text);
+        return say("Read them.");
+      }
+      return say("Noted.");
+    }, w);
+    try {
+      await tell(
+        harness,
+        root,
+        [
+          { type: "text", text: "[kim]\nlook at this" },
+          { type: "image", data: LYING_PNG, mimeType: "image/png" },
+        ],
+        "with-image",
+      );
+      const entries = await history(harness, root);
+      const image = entries.find((entry) =>
+        entry.model?.some(
+          (message) =>
+            typeof message.content !== "string" &&
+            message.content.some((part) => part.type === "image"),
+        ),
+      );
+      expect(image).toBeDefined();
+      await tell(harness, root, "[kim]\nRead its entries", "read-entries");
+      const lines = answers.at(-1)!.split("\n");
+      // The heading counts the entries it holds, and every other line is one of them.
+      expect(lines[0]).toBe(
+        `Conversation ${root}, oldest ${lines.length - 1} entries first, ids ascending:`,
+      );
+      // The entry's id, who wrote it, its words, and the image's declaration against its bytes.
+      expect(lines).toContainEqual(
+        expect.stringMatching(
+          new RegExp(
+            `^#${image!.id} user \\(kim\\) · \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}Z · "look at this" · image declared image/png, 7 bytes, bytes are image/jpeg — they are not what the entry declares$`,
+          ),
+        ),
+      );
+      // The tool call this read answers is in the window too, with the tool it called.
+      expect(answers.at(-1)).toContain('calls conversation_entries({"conversation":');
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("refuses plainly for a conversation that does not exist", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && text === "[kim]\nRead chat 999")
+        return call("conversation_entries", { conversation: 999 });
+      if (role === "toolResult") {
+        answers.push(text);
+        return say("No such chat.");
+      }
+      return say("Noted.");
+    }, w);
+    try {
+      const root = ROOT_CONVERSATION_ID;
+      await tell(harness, root, "[kim]\nRead chat 999", "missing");
+      expect(answers.at(-1)).toBe("Conversation 999 does not exist.");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("forks before an entry, and the fork's history ends at the one before it", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const root = ROOT_CONVERSATION_ID;
+    let third: number | undefined;
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && text === "[kim]\nFork before it")
+        return call("conversation_fork", {
+          conversation: root,
+          entry: third!,
+          before: true,
+          requestedBy: "kim",
+        });
+      if (role === "toolResult") {
+        answers.push(text);
+        return say("Forked.");
+      }
+      return say("Noted.");
+    }, w);
+    try {
+      await tell(harness, root, "[kim]\nfirst", "one");
+      await tell(harness, root, "[kim]\nsecond", "two");
+      const asking = await history(harness, root);
+      third = asking.filter((entry) => entry.model?.[0]?.role === "user").at(-1)!.id;
+      const before = asking[asking.findIndex((entry) => entry.id === third) - 1]!;
+      await tell(harness, root, "[kim]\nFork before it", "fork-before");
+      const [forked] = await forksOf(harness, root);
+      expect(forked).toBeDefined();
+      // The fork lands on the entry before the one asked for, and says so with that entry's id.
+      expect(answers.at(-1)).toBe(
+        `Forked conversation ${root} at entry ${before.id}: chat /chat/${forked!.id}.`,
+      );
+      // The fork keeps the history up to the entry before, and nothing after it.
+      const child = (await harness.conversation(forked!.id, context))!;
+      const kept = (await child.entries({ order: "ascending" }, 100, undefined, context)).items;
+      const said = kept
+        .flatMap((entry) => entry.model ?? [])
+        .map((message) => textOf(message as never));
+      // The history ends at the entry before the one asked for: that one, and everything after, is left out.
+      expect(kept.at(-1)!.id).toBe(before.id);
+      expect(said).toContain("[kim]\nfirst");
+      expect(said.join("\n")).not.toContain("[kim]\nsecond");
+      expect(said.join("\n")).not.toContain("[kim]\nFork before it");
+      expect(kept.map((entry) => entry.id)).not.toContain(third);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("leaves the image of the entry it cuts before out of the fork", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const root = ROOT_CONVERSATION_ID;
+    let poisoned: number | undefined;
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && text === "[kim]\nFork before the image")
+        return call("conversation_fork", {
+          conversation: root,
+          entry: poisoned!,
+          before: true,
+          requestedBy: "kim",
+        });
+      if (role === "toolResult") {
+        answers.push(text);
+        return say("Forked.");
+      }
+      return say("Noted.");
+    }, w);
+    try {
+      await tell(harness, root, "[kim]\nfirst", "one");
+      await tell(
+        harness,
+        root,
+        [
+          { type: "text", text: "[kim]\nlook at this" },
+          { type: "image", data: LYING_PNG, mimeType: "image/png" },
+        ],
+        "the-image",
+      );
+      const entries = await history(harness, root);
+      const at = entries.findIndex((entry) =>
+        entry.model?.some(
+          (message) =>
+            typeof message.content !== "string" &&
+            message.content.some((part) => part.type === "image"),
+        ),
+      );
+      poisoned = entries[at]!.id;
+      await tell(harness, root, "[kim]\nFork before the image", "fork-image");
+      const [forked] = await forksOf(harness, root);
+      expect(answers.at(-1)).toBe(
+        `Forked conversation ${root} at entry ${entries[at - 1]!.id}: chat /chat/${forked!.id}.`,
+      );
+      const child = (await harness.conversation(forked!.id, context))!;
+      const kept = (await child.entries({ order: "ascending" }, 100, undefined, context)).items;
+      const images = kept.flatMap((entry) =>
+        (entry.model ?? []).flatMap((message) =>
+          typeof message.content === "string"
+            ? []
+            : message.content.filter((part) => part.type === "image"),
+        ),
+      );
+      expect(images).toEqual([]);
+      expect(kept.map((entry) => entry.id)).not.toContain(poisoned);
+      expect(kept.length).toBeGreaterThan(0);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("forks a work item's conversation as a correction and as an item of its own", async () => {
+    const w = world();
+    const answers: string[] = [];
+    let conversation: number | undefined;
+    let entry: number | undefined;
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && text === "[kim]\nFork it as a second try")
+        return call("conversation_fork", {
+          conversation: conversation!,
+          entry: entry!,
+          kind: "new",
+          direction: "Try the charge path instead.",
+          requestedBy: "kim",
+        });
+      if (role === "user" && text === "[kim]\nCorrect it")
+        return call("conversation_fork", {
+          conversation: conversation!,
+          entry: entry!,
+          kind: "correct",
+          direction: "Try the charge path instead.",
+          requestedBy: "kim",
+        });
+      if (role === "toolResult" && text.startsWith("Started c")) {
+        answers.push(text);
+        return say("Started a second try.");
+      }
+      if (role === "toolResult" && text.startsWith("Corrected")) {
+        answers.push(text);
+        return say("Corrected it.");
+      }
+      return fixer({ role, text });
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      conversation = parent.conversationId;
+      entry = (await harness.commit((tx) => tx.latestEntryId(conversation as never), context))!;
+      const root = ROOT_CONVERSATION_ID;
+      await tell(harness, root, "[kim]\nFork it as a second try", "fork-new");
+      const second = (await item(harness, "c1"))!;
+      expect(answers.at(-1)).toBe('Started c1 "A second try at #7" from entry ' + entry + ".");
+      expect(second.grant?.fork).toMatchObject({
+        item: "#7",
+        conversationId: parent.conversationId,
+        entry,
+      });
+      await settle(harness, "c1");
+      // The item's own branch and pull request are untouched, and one item per issue still holds.
+      expect((await item(harness, 7))!.conversationId).toBe(parent.conversationId);
+      expect(w.github.pulls.size).toBe(2);
+      // A correction of the same item continues it on the same branch and pull request.
+      await tell(harness, root, "[kim]\nCorrect it", "fork-correct");
+      const corrected = (await item(harness, 7))!;
+      expect(answers.at(-1)).toBe(`Corrected 7 from entry ${entry}.`);
+      expect(corrected.conversationId).not.toBe(parent.conversationId);
+      expect(corrected.branch).toBe("superagent/7");
+      expect(corrected.prUrl).toBe("https://github.com/acme/widgets/pull/1");
+      expect(corrected.correctedFrom).toMatchObject({
+        entry,
+        conversationId: parent.conversationId,
+      });
+      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items).sort()).toEqual([
+        "7",
+        "c1",
+      ]);
+    } finally {
+      await harness.close(context);
+    }
   });
 });
 
