@@ -186,12 +186,17 @@ attaches no new evidence unless the worker commits on top of it. Bots and the ag
 reviewer is recorded as uncredited.
 
 People merge by default. With `merge: auto` and `sandbox: linux`, the worker gets a delivery turn after the verified
-ready result reaches the person. It may then run `gh pr merge --auto --merge --match-head-commit <sha>` for its own
+ready result reaches the person, and may then run `gh pr merge --auto --merge --match-head-commit <sha>` for its own
 ready PR only when it changes fewer than 200 lines and every approval required by the assignment, rules and repository
 instructions covers that head. A user-visible change also needs the approver those instructions name. Otherwise a
 person merges. Readiness is reported without waiting for approvals. The owner approved using the existing agent
 account; no separate merge token is needed. Production runs `merge: auto`, so a work item that stays under
 those bounds lands without a person; anything else still waits for one.
+
+Who merges is read when the item is ready to merge, not when it opened: a rule the team changes on the base branch
+reaches the pull requests already waiting for a person, because the session reads the file as it opens and gives each
+ready item the delivery turn its rule calls for, once. A rule the file cannot give, because it cannot be read, leaves
+the rule the item opened under in force, and never turns an item into one that merges itself.
 
 New input and every push withdraw auto-merge first, including a reviewer's credit rewrite. A failed withdrawal stops
 the push. The worker reassesses the new head before enabling it again. The ready result is delivered before any
@@ -647,11 +652,12 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
    its parse error, once however many decisions meet it, and `pnpm check`, which CI runs, refuses a broken file, so
    one cannot reach the base branch in the first place.
 
-   An item keeps four values as its own, written once as it opens, because an edit never changes running work: the
-   repository it belongs to, its `baseBranch`, its `sandbox` and its `merge` rule. `work_items` names each item's
-   branch and base branch, its sandbox kind and its merge rule, so a person can read what an item runs with.
-   Everything else — `allow`, `allowWriters`, `mention`, `rules`, `record`, `triage`, `maxConcurrent` and the `slack`
-   mapping — is read at every decision and kept nowhere: no stored work item carries a copy of it.
+   An item keeps three values as its own, written once as it opens, because an edit never changes running work: the
+   repository it belongs to, its `baseBranch` and its `sandbox`. `work_items` names each item's branch and base
+   branch, its sandbox kind and the merge rule in force, so a person can read what an item runs with. Everything
+   else — `allow`, `allowWriters`, `mention`, `rules`, `record`, `triage`, `maxConcurrent`, `merge` and the `slack`
+   mapping — is read at the decision it decides and kept nowhere: no stored work item carries a copy of it. An item
+   does record the `merge` rule it opened under, which stands only while neither the file nor the override gives one.
 
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
    webhook secret, and the events Issue comments, Issues, Pull requests, Pull request reviews and Pull request
