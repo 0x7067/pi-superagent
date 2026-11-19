@@ -1,6 +1,6 @@
 # This repository is the one production serves (GITHUB_REPO in wrangler.jsonc).
-repo: ***
-mention: "@***"
+repo: 0x7067/pi-superagent
+mention: "@0x7067-superagent"
 # Who may ask for work: the GitHub logins listed, and anyone with write access when `allowWriters` is true.
 allow:
   - 0x7067
