@@ -133,6 +133,10 @@ shape Time
 shape Stall
   retryMs: number
 
+shape Watch
+  stalled: bool
+  retryMs: number
+
 shape Hit
   key: string
   conversationId: number
@@ -340,6 +344,8 @@ component App
   state shownToken = ""
   state mintFailure = ""
   state stalled = false
+  // A silence the app itself measured (a probe or a submission left unanswered), not one the handshake gave up on.
+  state silent = false
   state stallMs = 0
   state offlineShown = false
   state nearEnd = true
@@ -376,6 +382,7 @@ component App
   mutation found as shape Found
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
+  mutation checked as shape Watch then afterChecked
 
   derive stackEntries = stack(nav)
   derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => "" }
@@ -402,7 +409,8 @@ component App
   resource live = follow(openId, token, who, attempt, linked, launchWork) when started and who != "" and not pending(list) and list.state == "ok" as shape Live else empty()
 
   derive waiting = live.status == "" or live.status == "connecting"
-  derive down = started and (live.status == "offline" or (stalled and waiting))
+  // Down while the session said so, and while the app itself gave up on a socket that stayed open and went quiet.
+  derive down = started and (live.status == "offline" or (stalled and live.status != "failed"))
   derive connection = not started ? "" : (down ? "offline" : (live.status == "" ? "connecting" : live.status))
   derive lostImmediate = connection == "offline" or connection == "failed"
   // Terminal failures show at once; transient offline waits 1.5 s before surfacing so brief hiccups never flash.
@@ -478,8 +486,18 @@ component App
     after(4000, giveUp)
   task steady when live.status == "live" key=`${attempt}`
     after(5000, confirmOpen)
+  // A socket that stays open and stops answering is a half-open one: nothing arrives, nothing closes, and a send would
+  // wait forever. One cheap read every 10 s must be answered, and a submission that waits 10 s for its answer means the
+  // same: the app gives up on the connection and the reconnect below replays what the outbox still holds.
+  task beating when live.status == "live" key=`beat-${attempt}`
+    every(10000, beat)
+  task waitingSubmit when pending(submitted) key="submit-wait"
+    after(10000, declareStall)
   task offlineGrace when connection == "offline" and not offlineShown key=`offline-${attempt}`
     after(1500, showOfflineNow)
+  // A silence the app found itself is not a network blip: it says so at once rather than keeping the field locked.
+  task stallNotice when down and silent and not offlineShown key=`stall-${attempt}`
+    after(1, showOfflineNow)
   task offlineClear when connection != "offline" and offlineShown key="online"
     after(1, hideOfflineNow)
   task folding when foldLast != 0 key=`${foldSeq}`
@@ -667,6 +685,7 @@ component App
       attempt = attempt + 1
       waited = 0
       stalled = false
+      silent = false
   action giveUp
     send abandoned = abandon(openId, attempt)
   action afterAbandon
@@ -675,6 +694,16 @@ component App
     waited = 0
   action confirmOpen
     send confirmed = confirmOpen(openId, attempt)
+  action beat
+    send checked = watchdog(openId, attempt, true)
+  action declareStall
+    send checked = watchdog(openId, attempt, false)
+  action afterChecked
+    if match checked { case some(r) => r.stalled, case none => false }
+      stallMs = match checked { case some(r) => r.retryMs, case none => 0 }
+      stalled = true
+      silent = true
+      waited = 0
   action reloadPage
     reload()
   action retryList
@@ -928,6 +957,7 @@ component App
     attempt = attempt + 1
     waited = 0
     stalled = false
+    silent = false
   action editSearch(v: string)
     searchDraft = v
   action clearSearch

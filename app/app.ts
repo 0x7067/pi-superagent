@@ -102,6 +102,8 @@ type Runtime = {
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
   outbox: CommandOutbox;
+  /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
+  probes: Set<string>;
   connection: Connection;
   generation: number;
   failures: number;
@@ -344,6 +346,7 @@ const newRuntime = (
   pages: new Map(),
   searches: new Map(),
   outbox: new CommandOutbox(),
+  probes: new Set(),
   connection: { kind: "connecting" },
   generation: 0,
   failures: 0,
@@ -492,6 +495,8 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     socket.close(3000, "Invalid protocol frame");
     return;
   }
+  // Any answer proves the socket carries both ways: the probe that asked for it is done.
+  if (parsed.type === "command.result") runtime.probes.delete(parsed.requestId);
   if (parsed.type === "conversation.view") {
     showView(runtime, parsed.conversationId, parsed.view);
     return;
@@ -1399,6 +1404,30 @@ const BAD_LINK = "not a conversation";
 
 const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
 
+/**
+ * Gives up on a socket that stayed open and stopped answering. A half-open connection never closes, so a command the
+ * app sent would wait forever and the composer would stay read-only; dropping it here hands the wait to the reconnect,
+ * which replays what the outbox still holds. The close is counted as a failure, as any lost connection is, so the next
+ * attempt waits a little longer.
+ */
+const dropConnection = (runtime: Runtime, attempt: number): void => {
+  const socket = openSocket(runtime);
+  runtime.connection = { kind: "lost" };
+  runtime.pages.clear();
+  runtime.probes.clear();
+  failSearches(runtime);
+  if (runtime.countedAttempt !== attempt) {
+    runtime.failures += 1;
+    runtime.countedAttempt = attempt;
+  }
+  if (socket !== undefined) socket.close(4000, "The session stopped answering");
+};
+
+const stalledNow = (runtime: Runtime, attempt: number): Result<"watchdog"> => {
+  dropConnection(runtime, attempt);
+  return { stalled: true, retryMs: retryDelay(runtime.failures) };
+};
+
 const follow = (
   id: string,
   token: string,
@@ -1425,6 +1454,7 @@ const follow = (
         current.generation = attempt;
         current.heard = false;
         current.connection = { kind: "open", socket };
+        current.probes.clear();
         flushReports(current);
         current.conversationOpened = false;
         dispatch(current, { type: "clear-error" });
@@ -1440,6 +1470,7 @@ const follow = (
       if (event.type === "close" || event.type === "error") {
         const was = current.connection;
         current.pages.clear();
+        current.probes.clear();
         failSearches(current);
         const reason = event.type === "close" ? (event.reason ?? "") : "";
         const ended =
@@ -1497,6 +1528,27 @@ const sources: Sources = {
       currentAttemptCounted(runtime, attempt);
     }
     return { retryMs: retryDelay(runtime.failures) };
+  },
+  // The app's own liveness check. A probe asks the session for one entry, a round trip it must answer: the socket
+  // that stays open and skips the answer is a half-open one, and a submission that waited too long means the same.
+  watchdog: ([id, attempt, probe]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return { stalled: false, retryMs: 0 };
+    const socket = openSocket(runtime);
+    if (socket === undefined || !probe || runtime.probes.size > 0)
+      return stalledNow(runtime, attempt);
+    const requestId = crypto.randomUUID();
+    runtime.probes.add(requestId);
+    socket.send(
+      JSON.stringify({
+        type: "conversation.entries",
+        requestId,
+        conversationId: runtime.state.activeConversationId ?? ROOT_CONVERSATION_ID,
+        order: "descending",
+        limit: 1,
+      } satisfies ClientCommand),
+    );
+    return { stalled: false, retryMs: 0 };
   },
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
   follow: ([id, token, username, attempt, deepLink, wanted]) =>
