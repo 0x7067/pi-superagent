@@ -1,4 +1,5 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxAssistantMessage,
@@ -11,27 +12,48 @@ import {
   defineExtension,
   Harness,
   MemoryStorage,
+  type TaskId,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { formatScheduledInstruction } from "../src/protocol.ts";
-import { DeliverScheduledInstruction, ScheduleDeliveries, ScheduledList } from "../src/schedule.ts";
-import { nothingToReportTool, scheduleTool } from "../src/tools.ts";
+import {
+  DeliverScheduledInstruction,
+  ScheduleDeliveries,
+  ScheduledList,
+  type ScheduleRecurrence,
+  type ScheduledInstruction,
+} from "../src/schedule.ts";
+import { MAX_FOLLOW_UP_DEPTH, nothingToReportTool, scheduleTool } from "../src/tools.ts";
 
 const context = BACKGROUND_CONTEXT;
 /** The instant the harness clock reads unless a test names another. */
 const NOW = Date.parse("2026-01-01T00:00:00.000Z");
 
+/** The tool results among a conversation's messages, as a scheduled run leaves them. */
+const toolResults = (view: { readonly messages: readonly Message[] }) =>
+  view.messages.filter(
+    (message): message is Extract<Message, { role: "toolResult" }> => message.role === "toolResult",
+  );
+
+/** The words a message carries: a tool result's text, or an answer's. */
+const wordsIn = (message: Message): string => {
+  const content: unknown = message.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part: unknown) =>
+      part !== null && typeof part === "object" && "text" in part
+        ? String((part as { text: unknown }).text)
+        : "",
+    )
+    .join("");
+};
+
 describe("scheduled instructions", () => {
-  it("delivers a due instruction without recursively scheduling it", async () => {
-    const now = NOW;
+  /** A session that carries out scheduled instructions, with a clock the test moves to reach a waiting deadline. */
+  const openScheduledSession = async (responses: AssistantMessage[]) => {
     const faux = fauxProvider();
-    faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall("schedule", { instruction: "Check the oven", delaySeconds: 5 })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage([fauxText("Check the oven.")]),
-    ]);
+    faux.setResponses(responses);
     const models = createModels();
     models.setProvider(faux.provider);
     const registry = createRegistry();
@@ -39,53 +61,320 @@ describe("scheduled instructions", () => {
       defineExtension({
         name: "schedule",
         tasks: [DeliverScheduledInstruction],
-        tools: [scheduleTool],
+        tools: [scheduleTool, nothingToReportTool],
       }),
     );
-
+    let clock = NOW;
     const harness = await Harness.open(
       new MemoryStorage(),
-      { models, registry, now: () => NOW },
+      { models, registry, now: () => clock },
       context,
     );
-    try {
-      const root = await harness.root(context);
-      await root.configure(
-        { model: { provider: "faux", modelId: "faux-1" }, tools: [scheduleTool] },
-        context,
-      );
-      const scheduled = {
-        id: "schedule:due",
-        conversationId: root.id,
-        instruction: "Check the oven",
-        runAt: now - 1,
-      };
-      const delivery = await root.commit(
+    const root = await harness.root(context);
+    await root.configure(
+      {
+        model: { provider: "faux", modelId: "faux-1" },
+        tools: [scheduleTool, nothingToReportTool],
+      },
+      context,
+    );
+    /** A delivery due at once, as one leaves the instruction it scheduled waiting. */
+    const deliver = (scheduled: {
+      readonly id: string;
+      readonly instruction: string;
+      readonly recurrence?: ScheduleRecurrence;
+      readonly followUpDepth?: number;
+    }) =>
+      root.commit(
         (tx) =>
-          tx.createTask(DeliverScheduledInstruction, scheduled, {
-            ownership: { kind: "conversation" },
-            background: true,
-          }),
+          tx.createTask(
+            DeliverScheduledInstruction,
+            { conversationId: root.id, runAt: NOW - 1, ...scheduled },
+            { ownership: { kind: "conversation" }, background: true },
+          ),
         context,
       );
+    /** The one delivery waiting that the instruction `from` created. */
+    const followUpOf = async (from: string) => {
+      const waiting = (await harness.inspect(context)).tasks.filter(
+        ({ record }) => (record.input as ScheduledInstruction).from === from,
+      );
+      expect(waiting).toHaveLength(1);
+      return waiting[0]!;
+    };
+    /** Move the clock past a waiting deadline and wake the session, as the host's alarm would. */
+    const reach = async (task: TaskId) => {
+      clock += 24 * 60 * 60 * 1000;
+      harness.resume();
+      return await harness.waitForTask(task, context);
+    };
+    return { harness, root, deliver, followUpOf, reach };
+  };
 
-      await harness.waitForTask(delivery, context);
+  it("lets a scheduled check schedule one follow-up, and runs it at its own deadline", async () => {
+    const world = await openScheduledSession([
+      // The check must look again later: one run cannot wait, so it schedules the next look.
+      fauxAssistantMessage(
+        [
+          fauxToolCall("schedule", {
+            instruction: "Look again at whether the auto-merge fired",
+            delaySeconds: 1800,
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Looking again in thirty minutes.")]),
+      // The follow-up's own run, with something to tell.
+      fauxAssistantMessage([fauxText("The auto-merge fired.")]),
+    ]);
+    try {
+      const delivery = await world.deliver({
+        id: "schedule:due",
+        instruction: "Check whether the auto-merge fired",
+      });
+      await world.harness.waitForTask(delivery, context);
 
-      expect(await harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
-      expect((await root.context(context)).messages).toEqual(
+      const followUp = await world.followUpOf("schedule:due");
+      expect(followUp.state.kind).toBe("sleeping");
+      expect(followUp.record.input).toEqual({
+        id: expect.stringMatching(/^schedule:\d+$/),
+        conversationId: world.root.id,
+        instruction: "Look again at whether the auto-merge fired",
+        runAt: NOW + 1_800_000,
+        from: "schedule:due",
+        followUpDepth: 1,
+      });
+      // Handed over rather than multiplied: nothing is delivering, and the follow-up waits like any other instruction.
+      expect(await world.harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+      const created = toolResults(await world.root.context(context)).map(wordsIn);
+      expect(created).toHaveLength(1);
+      expect(created[0]).toContain("Look again at whether the auto-merge fired");
+
+      await world.reach(followUp.record.id);
+
+      const messages = (await world.root.context(context)).messages;
+      expect(messages).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             role: "user",
-            content: "Scheduled instruction due now: Check the oven",
+            content: "Scheduled instruction due now: Look again at whether the auto-merge fired",
           }),
           expect.objectContaining({
-            role: "toolResult",
-            isError: true,
+            role: "assistant",
+            content: [expect.objectContaining({ text: "The auto-merge fired." })],
           }),
         ]),
       );
+      expect(
+        toolResults(await world.root.context(context)).every((result) => result.isError !== true),
+      ).toBe(true);
+      expect(await world.harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
     } finally {
-      await harness.close(context);
+      await world.harness.close(context);
+    }
+  });
+
+  it("refuses a second follow-up in the same run", async () => {
+    const world = await openScheduledSession([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("schedule", { instruction: "Look again soon", delaySeconds: 600 }),
+          fauxToolCall("schedule", { instruction: "And once more", delaySeconds: 1200 }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Looking again soon.")]),
+    ]);
+    try {
+      const delivery = await world.deliver({
+        id: "schedule:due",
+        instruction: "Check whether the auto-merge fired",
+      });
+      await world.harness.waitForTask(delivery, context);
+
+      // One follow-up, whichever call won; the other is refused in a sentence that names the bound.
+      const followUps = (await world.harness.inspect(context)).tasks.filter(
+        ({ record }) => (record.input as ScheduledInstruction).from === "schedule:due",
+      );
+      expect(followUps).toHaveLength(1);
+      const results = toolResults(await world.root.context(context));
+      expect(results).toHaveLength(2);
+      const refused = results.filter((result) => result.isError === true).map(wordsIn);
+      expect(refused).toHaveLength(1);
+      expect(refused[0]).toContain("one follow-up in its run");
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("refuses a follow-up chain deeper than the limit, naming the limit", async () => {
+    const responses: AssistantMessage[] = [];
+    // Four looks: each schedules the next, and the fourth is refused a fifth.
+    for (let look = 0; look < 4; look += 1) {
+      responses.push(
+        fauxAssistantMessage(
+          [
+            fauxToolCall("schedule", {
+              instruction: "Check the oven again",
+              delaySeconds: 600,
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage([fauxText("Looking again in ten minutes.")]),
+      );
+    }
+    const world = await openScheduledSession(responses);
+    try {
+      const delivery = await world.deliver({ id: "schedule:due", instruction: "Check the oven" });
+      await world.harness.waitForTask(delivery, context);
+
+      let from = "schedule:due";
+      for (const depth of [1, 2, 3]) {
+        const followUp = await world.followUpOf(from);
+        expect(followUp.record.input).toMatchObject({ from, followUpDepth: depth });
+        from = (followUp.record.input as ScheduledInstruction).id;
+        await world.reach(followUp.record.id);
+      }
+
+      const refused = toolResults(await world.root.context(context))
+        .filter((result) => result.isError === true)
+        .map(wordsIn);
+      expect(refused).toHaveLength(1);
+      expect(refused[0]).toContain(`may go ${MAX_FOLLOW_UP_DEPTH} deep at most`);
+      const scheduled = (
+        await world.root.commit(
+          (tx) => tx.scanTasks({ kind: DeliverScheduledInstruction.definition.name }, 20),
+          context,
+        )
+      ).items.map((task) => (task.input as ScheduledInstruction).id);
+      // The check and its three follow-ups: the fourth look was refused, so no fifth instruction exists.
+      expect(scheduled).toEqual(expect.arrayContaining(["schedule:due"]));
+      expect(scheduled).toHaveLength(1 + MAX_FOLLOW_UP_DEPTH);
+      expect(await world.harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("refuses work a scheduled delivery does not own", async () => {
+    const world = await openScheduledSession([
+      // A check reaching for work that is not a follow-up of itself: another instruction's recurrence, and one of
+      // its own.
+      fauxAssistantMessage(
+        [
+          fauxToolCall(
+            "schedule",
+            { instruction: "Check the oven", sourceScheduleId: "schedule:elsewhere" },
+            { id: "stray-source" },
+          ),
+          fauxToolCall(
+            "schedule",
+            {
+              instruction: "Check the oven",
+              delaySeconds: 600,
+              recurrence: { cadence: { unit: "hour", interval: 1 }, timezone: "UTC" },
+            },
+            { id: "recurring-follow-up" },
+          ),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("I could not schedule that.")]),
+      // A person's own turn while a delivery is active still may not start one.
+      fauxAssistantMessage(
+        [fauxToolCall("schedule", { instruction: "Check the oven", delaySeconds: 600 })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Here is your answer.")]),
+    ]);
+    try {
+      const delivery = await world.deliver({ id: "schedule:due", instruction: "Check the oven" });
+      await world.harness.waitForTask(delivery, context);
+
+      // The delivery recorded as running, as it is before its input runs, and a person's turn running beside it.
+      await world.root.commit(async (tx) => {
+        const deliveries = await tx.doc(ScheduleDeliveries);
+        deliveries.active.push({
+          scheduleId: "schedule:due",
+          conversationId: world.root.id,
+          instruction: "Check the oven",
+          runAt: NOW - 1,
+        });
+      }, context);
+      const submission = await world.root.submit(
+        { type: "input", content: "What is the answer?" },
+        context,
+      );
+      await submission.wait(context);
+
+      const refused = toolResults(await world.root.context(context))
+        .filter((result) => result.isError === true)
+        .map(wordsIn);
+      expect(refused).toHaveLength(3);
+      expect(refused[0]).toContain("does not identify an active scheduled delivery");
+      expect(refused.some((text) => text.includes("A follow-up runs once"))).toBe(true);
+      expect(
+        refused.some((text) =>
+          text.includes("only to create its recurring successor or a follow-up of itself"),
+        ),
+      ).toBe(true);
+      // Nothing was scheduled behind the delivery's back: no follow-up, and nothing from the person's turn.
+      const scheduled = (
+        await world.root.commit(
+          (tx) => tx.scanTasks({ kind: DeliverScheduledInstruction.definition.name }, 20),
+          context,
+        )
+      ).items.map((task) => (task.input as ScheduledInstruction).id);
+      expect(scheduled).toEqual(["schedule:due"]);
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("cancels a follow-up like any other instruction, leaving nothing behind", async () => {
+    const world = await openScheduledSession([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("schedule", {
+            instruction: "Look again at whether the auto-merge fired",
+            delaySeconds: 1800,
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Looking again in thirty minutes.")]),
+    ]);
+    try {
+      const delivery = await world.deliver({
+        id: "schedule:due",
+        instruction: "Check whether the auto-merge fired",
+      });
+      await world.harness.waitForTask(delivery, context);
+      const followUp = await world.followUpOf("schedule:due");
+
+      expect(await world.harness.abortTask(followUp.record.id, context)).toBe("marked");
+      const settled = await world.harness.waitForTask(followUp.record.id, context);
+      expect(settled.state).toMatchObject({
+        status: "terminal",
+        outcome: { status: "aborted" },
+      });
+      expect(await world.harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+      // A cancelled instruction delivers nothing, even once its deadline passes.
+      world.harness.resume();
+      expect((await world.harness.getTask(followUp.record.id, context))?.state.status).toBe(
+        "terminal",
+      );
+      expect(
+        (await world.root.context(context)).messages.some(
+          (message) =>
+            message.role === "user" &&
+            typeof message.content === "string" &&
+            message.content.includes("Look again at whether the auto-merge fired"),
+        ),
+      ).toBe(false);
+    } finally {
+      await world.harness.close(context);
     }
   });
 

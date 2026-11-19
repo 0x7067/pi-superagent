@@ -645,6 +645,17 @@ failed, so automatic feedback waits for a person), its `holds` (each person who 
 and when its pull request is `prReady` (the worker finished and the pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions
 waiting to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
 
+A scheduled instruction is the session's own reminder: at its deadline the conversation resumes with the instruction as
+its input, carries it out, and either answers in the conversation or, by calling `nothing_to_report` on its own, ends
+without a word — so a check that finds nothing costs a person nothing. A recurring instruction schedules its next
+occurrence as it runs, with the same text and cadence. A check that must look again — whether the auto-merge fired,
+then whether the deploy landed — may instead schedule one follow-up of itself: one instruction that runs once, at its
+own deadline, carrying `from`, the id of the instruction whose run created it, so a chain reads back. The bound is
+small and fixed: one follow-up per run, and three follow-ups in a chain, after which `schedule` refuses in a sentence
+that names the limit. A scheduled run may start no other work. In everything else a follow-up is an ordinary
+instruction: `session.scheduled` lists it while it waits, and it is cancelled with its conversation like any other
+waiting task.
+
 ### A message with an image
 
 A person can attach an image to a message in the app: the platform's picker from the composer (the photo library on
