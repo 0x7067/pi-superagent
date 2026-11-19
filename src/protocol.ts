@@ -426,6 +426,9 @@ export interface ScheduledSummary {
 /** The longest term `session.search` takes. */
 export const MAX_SEARCH_TERM_CHARACTERS = 200;
 
+/** The longest schedule id `schedule.cancel` takes. */
+export const MAX_SCHEDULE_ID_CHARACTERS = 200;
+
 /** One message that contains the searched term, with the text around it. */
 export interface SearchMatch {
   readonly conversationId: number;
@@ -492,6 +495,12 @@ export type ClientCommand =
       readonly type: "session.search";
       readonly requestId: string;
       readonly term: string;
+    }
+  | {
+      /** Cancel one scheduled instruction of the session, by the id the Activity list shows. */
+      readonly type: "schedule.cancel";
+      readonly requestId: string;
+      readonly scheduleId: string;
     };
 export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing" | "client.report">;
 
@@ -713,6 +722,7 @@ const commandTypes = new Set<ClientCommandType>([
   "conversation.entries",
   "prompt.submit",
   "session.search",
+  "schedule.cancel",
 ]);
 
 const requireCommandType = (value: unknown): ClientCommandType => {
@@ -1094,6 +1104,17 @@ export function parseClientCommand(message: string): ClientCommand {
         );
       }
       return { type: value.type, requestId, term: value.term };
+    }
+    case "schedule.cancel": {
+      if (typeof value.scheduleId !== "string" || value.scheduleId.trim().length === 0) {
+        throw new InvalidClientCommand("scheduleId must name a scheduled instruction");
+      }
+      if (value.scheduleId.length > MAX_SCHEDULE_ID_CHARACTERS) {
+        throw new InvalidClientCommand(
+          `scheduleId cannot exceed ${MAX_SCHEDULE_ID_CHARACTERS} characters`,
+        );
+      }
+      return { type: value.type, requestId, scheduleId: value.scheduleId };
     }
     default:
       throw new InvalidClientCommand(`Unknown command type: ${value.type}`);

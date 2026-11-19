@@ -325,6 +325,7 @@ component App
   state targetConv = 0
   state highlighted = 0
   state lightboxSrc = ""
+  state scheduleAimed = ""
   state clock = 0
   // What the Activity sheet showed last, kept through a momentary gap in the session's tasks so the tab never blanks.
   state heldWork: Work[] = []
@@ -341,6 +342,7 @@ component App
   mutation prepared as shape Prepared then afterPrepared
   mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
   mutation typed as shape Ack queue
+  mutation cancelled as shape Ack
   mutation opened as shape Ack then afterOpened
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
@@ -677,6 +679,13 @@ component App
       nameDraft = ""
   action openActivity
     nav = push(nav, instancePath(instanceId, "/activity"))
+  // A scheduled row's long press (a right click elsewhere) opens the platform's menu for that one instruction.
+  action aimSchedule(id: string)
+    scheduleAimed = id
+  action cancelScheduled
+    if scheduleAimed != ""
+      send cancelled = cancelSchedule(openId, scheduleAimed)
+      scheduleAimed = ""
   action openDevice
     shownToken = ""
     mintFailure = ""
@@ -1408,7 +1417,7 @@ component App
                     column gap=6 testId="scheduled"
                       text "Scheduled" font-size=12 font-weight=600 color="text.secondary" testId="scheduled-heading"
                       for s in sheetScheduled key=s.id
-                        row gap=12 align-items="center" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`scheduled-${s.id}`
+                        row gap=12 align-items="center" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimSchedule(s.id) contextPopover="scheduled-menu" testId=`scheduled-${s.id}`
                           row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
                             Icon(kind="clock", size=16)
                           column flex=1 min-width=0 gap=2
@@ -1416,6 +1425,11 @@ component App
                             text s.cadence font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
                           row font-size=12 color="text.secondary"
                             Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
+              // The scheduled row's own menu: a long press on iOS, a right click elsewhere. Cancelling asks nothing,
+              // because scheduling the instruction again undoes it.
+              column id="scheduled-menu" popover="auto" role="menu" aria-label="Scheduled instruction"
+                button press=cancelScheduled destructive=true popovertarget="scheduled-menu" popovertargetaction="hide" testId="scheduled-menu-cancel"
+                  text "Cancel instruction"
 
           if routeView(e.name) == "device"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="device-screen"

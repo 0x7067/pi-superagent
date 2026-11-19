@@ -14,6 +14,7 @@ import {
   configure,
   createRegistry,
   defineExtension,
+  type Harness,
   ROOT_CONVERSATION_ID,
   section,
   type HarnessOptions,
@@ -39,8 +40,11 @@ import {
   type SessionTitlePort,
 } from "./session-title.ts";
 import {
+  createCancelScheduleTool,
+  createChangeScheduleTool,
   DEPLOYED_VERSION_TOOL_NAME,
   deployedVersionTool,
+  listSchedulesTool,
   nothingToReportTool,
   scheduleTool,
 } from "./tools.ts";
@@ -122,6 +126,11 @@ export type AgentConfig = {
   readonly sessionTitles?: SessionTitlePort;
   /** The commit the deployed Worker runs, as `/api/sessions` reports it; empty when its build has no tag. */
   readonly version?: string;
+  /**
+   * The session's Harness, read when a tool needs it: `cancel_schedule` and `change_schedule` end and move delivery
+   * tasks, which a tool's own transaction cannot reach. The session hands it in as it opens one.
+   */
+  readonly harness?: () => Harness | undefined;
 };
 
 export type Agent = {
@@ -177,6 +186,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     coding,
   );
   const versionTool = deployedVersionTool(config.version ?? "");
+  const sessionHarness = (): Harness | undefined => config.harness?.();
+  const cancelScheduleTool = createCancelScheduleTool(sessionHarness);
+  const changeScheduleTool = createChangeScheduleTool(sessionHarness);
   const deployedVersionExtension = defineExtension({
     name: "deployed-version",
     tools: [versionTool],
@@ -184,7 +196,15 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const chatExtension = defineExtension({
     name: "chat",
     tasks: [DeliverScheduledInstruction],
-    tools: [scheduleTool, nothingToReportTool, searchHistoryTool, fetchUrlTool],
+    tools: [
+      scheduleTool,
+      listSchedulesTool,
+      cancelScheduleTool,
+      changeScheduleTool,
+      nothingToReportTool,
+      searchHistoryTool,
+      fetchUrlTool,
+    ],
     // This conversation is where a person's images arrive: each one is checked before a request carries it.
     hooks: imageGuardHooks,
     sections: [
@@ -263,6 +283,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     ],
     tools: [
       scheduleTool,
+      listSchedulesTool,
+      cancelScheduleTool,
+      changeScheduleTool,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,

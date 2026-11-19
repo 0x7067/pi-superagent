@@ -108,7 +108,9 @@ everything else stays quiet and legible without competing for attention.
   height whatever it says (the next-look time takes no more room than the words it follows), a row keeps its place
   while the work it stands for stays in its section and only moves when that work moves to another one, an update
   that changes nothing a person sees draws nothing, and a graph that empties for a moment neither blanks the sheet
-  nor blinks the pulse away — the empty line and the idle foot come once the gap outlasts its grace.
+  nor blinks the pulse away — the empty line and the idle foot come once the gap outlasts its grace. A scheduled
+  row's long press (a right click on the web) opens the platform's own menu with `Cancel instruction`: it stops
+  there and then, with no confirmation, because scheduling the instruction again undoes it.
 
 ### Conversation Header and Editorial Thread
 

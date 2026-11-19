@@ -1447,6 +1447,18 @@ const sources: Sources = {
       );
     });
   },
+  // A person cancelled a scheduled instruction from the Activity list: the session ends its delivery and sends the
+  // list without it, so nothing is drawn away before the server has it.
+  cancelSchedule: ([id, scheduleId]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const sent = sendFrame(runtime, {
+      type: "schedule.cancel",
+      requestId: crypto.randomUUID(),
+      scheduleId,
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
   setTyping: ([id, conversationId, typing]) => {
     const runtime = runtimes.get(id);
     const socket = runtime === undefined ? undefined : openSocket(runtime);
