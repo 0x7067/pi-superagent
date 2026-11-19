@@ -261,8 +261,9 @@ fn initialOf(name: string): string = name.trim() == "" ? "•" : name.trim().sli
 // person and the agent see the excerpt that was sent and the cut is never silent.
 fn quoteLines(body: string): string[] = body.split("\n").map(l => l.trim()).filter(l => l != "")
 fn quoteHead(body: string): string = quoteLines(body).slice(0, 2).join(" ")
-fn quoteCut(body: string): string = quoteHead(body).length > 200 ? quoteHead(body).slice(0, 201).split(" ").slice(0, -1).join(" ") : quoteHead(body)
-fn quoteExcerpt(body: string): string = quoteCut(body) + ((quoteCut(body) != quoteHead(body) or quoteLines(body).length > 2) ? "…" : "")
+fn quoteHard(body: string): string = quoteHead(body).length > 200 ? quoteHead(body).slice(0, 201).split(" ").slice(0, -1).join(" ") : quoteHead(body)
+fn quoteCut(body: string): string = quoteHard(body) == "" ? quoteHead(body).slice(0, 200) : quoteHard(body)
+fn quoteExcerpt(body: string): string = quoteCut(body) + ((quoteHard(body) != quoteHead(body) or quoteLines(body).length > 2) ? "…" : "")
 
 routes nav
   home "/"
@@ -1342,7 +1343,7 @@ component App
                         row gap=8 align-items="flex-start" padding="4px 6px 0" testId="quote-draft"
                           column flex=1 min-width=0 gap=1 padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair"
                             text `Quoted from ${quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId="quote-draft-author"
-                            text quoteText font-size=12 line-height="17px" color="text.secondary" overflow-wrap="break-word" line-clamp=2 testId="quote-draft-text"
+                            text quoteText font-size=12 line-height="17px" color="text.secondary" overflow-wrap="break-word" testId="quote-draft-text"
                           button press=clearQuote appearance="none" retainFocus=true flex-shrink=0 min-width=(phone ? 44 : 28) min-height=(phone ? 44 : 28) border-radius=999 display="flex" align-items="center" justify-content="center" color="text.tertiary" transition="background-color 120ms ease, color 120ms ease" aria-label="Dismiss the quote" testId="quote-dismiss"
                             :hover
                               background-color="surface.hover"
