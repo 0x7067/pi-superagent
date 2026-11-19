@@ -947,6 +947,11 @@ export type WorkItemDeps = {
    * the worker's own `git` and `gh`, as in dsh-superagent. A default, not a security boundary.
    */
   readonly git: { readonly username: string; readonly token: string | (() => Promise<string>) };
+  /**
+   * The configuration a decision reads: `.pi/superagent.yml` with the session's override merged over it, read at the
+   * decision that depends on it; `undefined` when it gives no keys. Without it the file alone decides, as before.
+   */
+  readonly readConfig?: (ref?: string) => Promise<SuperagentConfig | undefined>;
 };
 
 export const workGitToken = (git: WorkItemDeps["git"]): string | Promise<string> =>
@@ -4763,6 +4768,7 @@ export function createWorkItemExtension(
    */
   async function currentConfig(): Promise<SuperagentConfig | undefined> {
     if (deps === undefined) return undefined;
+    if (deps.readConfig !== undefined) return deps.readConfig();
     try {
       const file = await deps.github.readFile(CONFIG_PATH);
       return file === null ? undefined : parseConfig(file);
@@ -6379,6 +6385,8 @@ export function createRepositoryExtension(options: {
   readonly deps: WorkItemDeps | undefined;
   readonly promote: WorkItemExtension["promote"];
   readonly currentConfig: WorkItemExtension["currentConfig"];
+  /** The session's configuration read, override included; without it the file alone decides. */
+  readonly readConfig?: WorkItemDeps["readConfig"];
   readonly worker: WorkerAgent;
   readonly decideAdmission: WorkItemExtension["decideAdmission"];
   readonly reconcileMerged?: (
@@ -6394,6 +6402,15 @@ export function createRepositoryExtension(options: {
   const hub = (): GitHubPort => {
     if (options.github === undefined) throw new Error("GitHub is not configured for this session");
     return options.github;
+  };
+  /**
+   * The configuration a decision reads: the session's override over `.pi/superagent.yml`, or the file alone in a
+   * session that keeps no override.
+   */
+  const readConfig = async (ref?: string): Promise<SuperagentConfig | undefined> => {
+    if (options.readConfig !== undefined) return options.readConfig(ref);
+    const file = await hub().readFile(CONFIG_PATH, ref);
+    return file === null ? undefined : parseConfig(file);
   };
   const need = (): WorkItemDeps => {
     if (options.deps === undefined)
@@ -6586,9 +6603,8 @@ export function createRepositoryExtension(options: {
       const { trigger_id: id, ...decision } = args as AdmissionDecision & { trigger_id: string };
       const candidate = await candidateOf(api, id, context);
       if (candidate.decision !== undefined) return text("Judgment already recorded.");
-      const raw = await hub().readFile(CONFIG_PATH, candidate.baseBranch);
-      if (raw === null) throw new Error("Admission configuration no longer exists.");
-      const config = parseConfig(raw);
+      const config = await readConfig(candidate.baseBranch);
+      if (config === undefined) throw new Error("Admission configuration no longer exists.");
       if (
         candidate.source.kind === "github" &&
         (await hub().issue(candidate.source.issue))?.closed === true
@@ -6815,9 +6831,8 @@ export function createRepositoryExtension(options: {
         throw new Error("give the request and who asked, or a handed-back message");
       }
       const deps = need();
-      const file = await hub().readFile(CONFIG_PATH);
-      if (file === null) throw new Error(`the repository has no ${CONFIG_PATH}`);
-      const config = parseConfig(file);
+      const config = await readConfig();
+      if (config === undefined) throw new Error(`the repository has no ${CONFIG_PATH}`);
       const issueTitle = issue === undefined ? undefined : await hub().issueTitle(issue);
       if (issue !== undefined && issueTitle === null) throw new Error(`no issue #${issue}`);
       const heading = issueTitle ?? title?.trim();

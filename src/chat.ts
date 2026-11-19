@@ -119,7 +119,7 @@ export type AgentConfig = {
   /** Minimum time between progress reports delivered per subagent. */
   readonly progressThrottleMs?: number;
   /** The GitHub side of work items; without it the session opens none. */
-  readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack">;
+  readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack" | "readConfig">;
   /** `owner/name` of the served repository, for the `gh` of a work item's worker. */
   readonly repo?: string;
   /** The session list that keeps the title the agent gives the session; without it a session keeps none. */
@@ -258,6 +258,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     deps: workItemDeps,
     promote: workItems.promote,
     currentConfig: workItems.currentConfig,
+    ...(config.workItems?.readConfig === undefined
+      ? {}
+      : { readConfig: config.workItems.readConfig }),
     worker: workItems.worker,
     decideAdmission: workItems.decideAdmission,
     ...(config.conversations === undefined
