@@ -513,6 +513,15 @@ export type ServerEvent =
          * for a build without a tag.
          */
         readonly version?: string;
+        /** The config override in force over `.pi/superagent.yml`; absent while there is none. */
+        readonly config?: {
+          /** The keys it sets. */
+          readonly keys: readonly string[];
+          /** Who set it. */
+          readonly by: string;
+          /** When, in Unix milliseconds. */
+          readonly at: number;
+        };
       };
     }
   | {
