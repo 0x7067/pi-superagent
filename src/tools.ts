@@ -1,8 +1,17 @@
-import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type { JsonValue } from "@earendil-works/chord/json";
+import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { defineDoc, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import {
+  cancelScheduledInstruction,
+  changeScheduledInstruction,
   DeliverScheduledInstruction,
+  deliveryWaits,
+  describeCadence,
+  describeDeadline,
+  liveDeliveries,
   nextRecurrenceRunAt,
+  type ScheduleCancel,
+  type ScheduleChange,
   type ScheduleRecurrence,
   type ScheduledInstruction,
   ScheduleDeliveries,
@@ -40,8 +49,28 @@ export const SCHEDULE_TOOL_NAME = "schedule";
 const MAX_DELAY_SECONDS = 366 * 24 * 60 * 60;
 const TIMEZONE_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/i;
 
-/** The schedule a tool task created, so a safe replay returns it instead of creating another. */
-const ScheduleIntent = defineDoc<{ scheduled?: ScheduledInstruction }>({
+/** One instruction as the list tells it, and as the Activity sheet shows it too. */
+const LISTED_INSTRUCTION_CHARS = 240;
+
+/** The schedule a tool task created or moved, so a safe replay returns it instead of acting twice. */
+const ScheduleIntent = defineDoc<{
+  scheduled?: ScheduledInstruction;
+  /** The answer a cancel gave: the instruction it stopped, and when that one would have run. */
+  cancelled?: {
+    kind: "cancelled";
+    instruction: string;
+    runAt: number;
+    recurrence?: ScheduleRecurrence;
+  };
+  /** The delivery a change moved the instruction to. */
+  changed?: {
+    kind: "changed";
+    from: string;
+    instruction: string;
+    runAt: number;
+    recurrence?: ScheduleRecurrence;
+  };
+}>({
   kind: "app.schedule-intent",
   version: 1,
   scope: "task",
@@ -58,7 +87,10 @@ type ScheduleArguments = {
   readonly sourceScheduleId?: string;
 };
 
-function resolveRunAt({ delaySeconds, at }: ScheduleArguments, now: number): number {
+function resolveRunAt(
+  { delaySeconds, at }: { readonly delaySeconds?: number; readonly at?: string },
+  now: number,
+): number {
   if ((delaySeconds === undefined) === (at === undefined)) {
     throw new Error("Provide exactly one of delaySeconds or at");
   }
@@ -178,7 +210,7 @@ export const scheduleTool: ToolRegistration = {
 
     // Deadlines are stored on the Harness clock, which the sleeping delivery task wakes on.
     const now = api.now();
-    let persisted: ScheduledInstruction;
+    let persisted: ScheduledInstruction | undefined;
     if (args.sourceScheduleId !== undefined) {
       if (
         args.delaySeconds !== undefined ||
@@ -189,7 +221,7 @@ export const scheduleTool: ToolRegistration = {
           "A recurring successor derives its deadline and recurrence from sourceScheduleId; omit delaySeconds, at, and recurrence",
         );
       }
-      persisted = await api.commit(async (tx) => {
+      const created = await api.commit(async (tx) => {
         const deliveries = await tx.doc(ScheduleDeliveries);
         const source = deliveries.active.find(
           (delivery) =>
@@ -199,6 +231,8 @@ export const scheduleTool: ToolRegistration = {
         if (source === undefined) {
           throw new Error("sourceScheduleId does not identify an active scheduled delivery");
         }
+        // A person cancelled this chain while it ran: the successor is not created, and the run is told so plainly.
+        if (source.cancelled === true) return undefined;
         if (source.recurrence === undefined) {
           throw new Error("the source schedule has no structured recurrence policy");
         }
@@ -225,6 +259,7 @@ export const scheduleTool: ToolRegistration = {
         });
         return scheduled;
       }, context);
+      persisted = created;
     } else {
       const recurrence = validateRecurrence(args.recurrence);
       const requested: ScheduledInstruction = {
@@ -255,7 +290,305 @@ export const scheduleTool: ToolRegistration = {
         return requested;
       }, context);
     }
+    // The chain ended: a person cancelled this instruction while this run was carrying it out.
+    if (persisted === undefined) {
+      const source = args.sourceScheduleId ?? "";
+      return {
+        output: [
+          {
+            type: "text" as const,
+            text: `No successor was scheduled: the scheduled instruction ${JSON.stringify(source)} was cancelled while it was being carried out, and a cancelled instruction does not repeat again. Nothing further is scheduled.`,
+          },
+        ],
+        details: { id: source, cancelled: true },
+      };
+    }
     return scheduleResult(persisted, now);
+  },
+};
+
+export const LIST_SCHEDULES_TOOL_NAME = "list_schedules";
+
+export const CANCEL_SCHEDULE_TOOL_NAME = "cancel_schedule";
+
+export const CHANGE_SCHEDULE_TOOL_NAME = "change_schedule";
+
+/** What a listed instruction says it will do: its first line, shortened when it is long. */
+const listedInstruction = (instruction: string): string => {
+  const line = instruction.trim().split("\n", 1)[0] ?? "";
+  return line.length > LISTED_INSTRUCTION_CHARS
+    ? line.slice(0, LISTED_INSTRUCTION_CHARS - 1) + "…"
+    : line;
+};
+
+const scheduleIdParameter = str({
+  minLength: 1,
+  maxLength: 200,
+  description:
+    "The schedule id, as schedule reported it and as a recurring delivery carries it, e.g. schedule:42",
+});
+
+/**
+ * What this session will deliver later, read from the deliveries it keeps: the same list the Activity sheet shows, with
+ * the id a cancel or change names.
+ */
+export const listSchedulesTool: ToolRegistration = {
+  name: LIST_SCHEDULES_TOOL_NAME,
+  description:
+    "List the scheduled instructions of this session, soonest first: each one's id, what it will do, when it is next due in plain words, and whether it repeats. Use it when someone asks what is scheduled, and before cancelling or changing one.",
+  parameters: obj({}),
+  replay: "safe",
+  execute: async (_args: Record<string, never>, api, context) => {
+    const now = api.now();
+    const waiting = await api.commit(
+      async (tx) =>
+        (await liveDeliveries(tx))
+          .filter(deliveryWaits)
+          .sort(
+            (left, right) =>
+              left.input.runAt - right.input.runAt || left.input.id.localeCompare(right.input.id),
+          ),
+      context,
+    );
+    const listed = waiting.map(({ input }) => ({
+      id: input.id,
+      instruction: input.instruction,
+      title: listedInstruction(input.instruction),
+      nextAt: new Date(input.runAt).toISOString(),
+      due: describeDeadline(input.runAt, now),
+      every: describeCadence(input.recurrence),
+      ...(input.recurrence === undefined ? {} : { recurrence: input.recurrence }),
+    }));
+    if (listed.length === 0) {
+      return {
+        output: [{ type: "text" as const, text: "Nothing is scheduled in this session." }],
+        details: { scheduled: listed } as Record<string, JsonValue>,
+      };
+    }
+    const lines = listed.map(
+      ({ id, title, due, every }) => `- ${id}: ${JSON.stringify(title)} — ${due}, ${every}`,
+    );
+    return {
+      output: [
+        {
+          type: "text" as const,
+          text: `${listed.length === 1 ? "One instruction is" : `${listed.length} instructions are`} scheduled in this session:\n${lines.join("\n")}`,
+        },
+      ],
+      details: { scheduled: listed } as Record<string, JsonValue>,
+    };
+  },
+};
+
+/**
+ * Stops one instruction by its id. A waiting delivery is abort-marked, so it never runs; a recurring one that was
+ * already in flight has its chain stopped instead, so the check finishing now is the last of it.
+ */
+export const cancelScheduleTool: ToolRegistration = {
+  name: CANCEL_SCHEDULE_TOOL_NAME,
+  description:
+    "Cancel one scheduled instruction by the id schedule reported, so it never runs again and a recurring one stops repeating for good. Cancelling an instruction that is being carried out right now stops its chain: the check in flight may finish, and nothing further is scheduled. An id that is not an active schedule here is refused.",
+  parameters: obj({ scheduleId: scheduleIdParameter }),
+  replay: "safe",
+  execute: async ({ scheduleId }: { scheduleId: string }, api, context) => {
+    const now = api.now();
+    const stored = (await api.snapshot(ScheduleIntent, api.taskId, context))?.cancelled;
+    const outcome: ScheduleCancel =
+      stored !== undefined
+        ? { ...stored, kind: "cancelled" }
+        : await api.commit(async (tx) => {
+            const intent = await tx.doc(ScheduleIntent, api.taskId);
+            if (intent.cancelled !== undefined) return { ...intent.cancelled, kind: "cancelled" };
+            const result = await cancelScheduledInstruction(tx, scheduleId);
+            if (result.kind === "cancelled") {
+              intent.cancelled = {
+                kind: "cancelled",
+                instruction: result.instruction,
+                runAt: result.runAt,
+                ...(result.recurrence === undefined ? {} : { recurrence: result.recurrence }),
+              };
+            }
+            return result;
+          }, context);
+    switch (outcome.kind) {
+      case "cancelled":
+        return {
+          output: [
+            {
+              type: "text" as const,
+              text: `Cancelled ${scheduleId}: ${JSON.stringify(listedInstruction(outcome.instruction))} will not run${outcome.recurrence === undefined ? "" : " again"}. It was due ${describeDeadline(outcome.runAt, now)}. Nothing further is scheduled.`,
+            },
+          ],
+          details: {
+            id: scheduleId,
+            cancelled: true,
+            runAt: new Date(outcome.runAt).toISOString(),
+          } as Record<string, JsonValue>,
+        };
+      case "stopped":
+        return {
+          output: [
+            {
+              type: "text" as const,
+              text: `Cancelled ${scheduleId} while it was being carried out: the check already running may finish, and nothing further is scheduled${outcome.successor ? ", including the next occurrence it had already scheduled" : ""}.`,
+            },
+          ],
+          details: { id: scheduleId, cancelled: true, carrying: true } as Record<string, JsonValue>,
+        };
+      case "already":
+        return {
+          output: [
+            {
+              type: "text" as const,
+              text: `${scheduleId} was already cancelled: nothing is scheduled under that id.`,
+            },
+          ],
+          details: { id: scheduleId, cancelled: true, already: true } as Record<string, JsonValue>,
+        };
+      case "ran":
+        throw new Error(
+          `${scheduleId} already ran: it is not an active schedule here, so there was nothing to cancel.`,
+        );
+      case "gone":
+        throw new Error(
+          `${scheduleId} is no longer scheduled: its delivery ended without running, so there was nothing to cancel.`,
+        );
+      default:
+        throw new Error(
+          `${scheduleId} is not an active schedule here: check list_schedules for the ids this session holds.`,
+        );
+    }
+  },
+};
+
+type ChangeArguments = {
+  readonly scheduleId: string;
+  readonly delaySeconds?: number;
+  readonly at?: string;
+  readonly recurrence?: ScheduleRecurrence;
+  readonly once?: boolean;
+};
+
+const changedResult = (
+  changed: {
+    readonly from: string;
+    readonly id: string;
+    readonly instruction: string;
+    readonly runAt: number;
+    readonly recurrence?: ScheduleRecurrence;
+  },
+  now: number,
+) => {
+  const id = changed.id;
+  return {
+    output: [
+      {
+        type: "text" as const,
+        text: `Moved ${JSON.stringify(listedInstruction(changed.instruction))} to ${describeDeadline(changed.runAt, now)}, ${describeCadence(changed.recurrence)}. A delivery's time is fixed once it is scheduled, so it now has the id ${id} and the one it had (${changed.from}) is cancelled. It will do the same thing when it runs.`,
+      },
+    ],
+    details: {
+      id,
+      changedFrom: changed.from,
+      instruction: changed.instruction,
+      runAt: new Date(changed.runAt).toISOString(),
+      ...(changed.recurrence === undefined ? {} : { recurrence: changed.recurrence }),
+    } as Record<string, JsonValue>,
+  };
+};
+
+/**
+ * Moves one instruction's deadline, and how often it repeats when that is what changed, without losing what it does.
+ * The delivery's input is fixed once created, so a change stops the old delivery and creates the new one in the same
+ * commit, and says which id carries the instruction from then on.
+ */
+export const changeScheduleTool: ToolRegistration = {
+  name: CHANGE_SCHEDULE_TOOL_NAME,
+  description:
+    "Move a scheduled instruction to another time, or change how often it repeats, keeping what it will do. Use it when someone says a scheduled thing should happen at a different time, such as 'not 9, make it 10'. A delivery's time is fixed once it is scheduled, so the instruction moves to a new delivery and the answer names the id that now carries it. An instruction being carried out at this moment is refused rather than raced.",
+  parameters: obj({
+    scheduleId: scheduleIdParameter,
+    delaySeconds: opt(
+      int({
+        minimum: 1,
+        maximum: MAX_DELAY_SECONDS,
+        description:
+          "Run after this many seconds from now. Use for relative times such as 'in 10 minutes'",
+      }),
+    ),
+    at: opt(
+      str({
+        description:
+          "Run at this ISO 8601 date-time with a timezone offset, e.g. 2026-10-01T10:00:00+02:00. Use for absolute times; provide exactly one of delaySeconds or at",
+      }),
+    ),
+    recurrence: opt(
+      obj({
+        cadence: obj({
+          unit: oneOf(["minute", "hour", "day", "week", "month"]),
+          interval: int({ minimum: 1, maximum: 10_000 }),
+        }),
+        timezone: str({
+          minLength: 1,
+          maxLength: 100,
+          description: "IANA timezone, e.g. Europe/Vienna or America/New_York",
+        }),
+      }),
+    ),
+    once: opt(
+      bool({
+        description:
+          "true when the instruction stops repeating and runs once at the new time. Omit to keep the cadence it already has",
+      }),
+    ),
+  }),
+  replay: "safe",
+  execute: async (args: ChangeArguments, api, context) => {
+    const now = api.now();
+    const id = `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`;
+    const stored = (await api.snapshot(ScheduleIntent, api.taskId, context))?.changed;
+    if (stored !== undefined) return changedResult({ ...stored, id }, now);
+    if (args.once === true && args.recurrence !== undefined) {
+      throw new Error("Provide either recurrence or once, not both");
+    }
+    const recurrence = validateRecurrence(args.recurrence);
+    const runAt = resolveRunAt(args, now);
+    const outcome: ScheduleChange = await api.commit(async (tx) => {
+      const intent = await tx.doc(ScheduleIntent, api.taskId);
+      if (intent.changed !== undefined) return intent.changed;
+      const result = await changeScheduledInstruction(tx, {
+        scheduleId: args.scheduleId,
+        id,
+        runAt,
+        recurrence: args.once === true ? "clear" : (recurrence ?? "keep"),
+      });
+      if (result.kind === "changed") {
+        intent.changed = {
+          kind: "changed",
+          from: result.from,
+          instruction: result.instruction,
+          runAt: result.runAt,
+          ...(result.recurrence === undefined ? {} : { recurrence: result.recurrence }),
+        };
+      }
+      return result;
+    }, context);
+    switch (outcome.kind) {
+      case "changed":
+        return changedResult({ ...outcome, id }, now);
+      case "delivering":
+        throw new Error(
+          `${args.scheduleId} is being carried out right now, so it was not changed: cancel it and schedule the same instruction again at the new time`,
+        );
+      case "already":
+        throw new Error(
+          `${args.scheduleId} was cancelled: nothing is scheduled under that id to change`,
+        );
+      default:
+        throw new Error(
+          `${args.scheduleId} is not an active schedule here: check list_schedules for the ids this session holds`,
+        );
+    }
   },
 };
 

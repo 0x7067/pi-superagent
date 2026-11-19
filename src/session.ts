@@ -63,7 +63,11 @@ import {
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
-import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
+import {
+  cancelScheduledInstruction,
+  DeliverScheduledInstruction,
+  ScheduledList,
+} from "./schedule.ts";
 import {
   lookAtSession,
   MONITOR_INTERVAL_MS,
@@ -823,6 +827,39 @@ export class Session extends DurableObject<SessionEnv> {
           ok: true,
           matches: found.matches,
           ...(found.truncated ? { truncated: true } : {}),
+        });
+        return;
+      }
+      case "schedule.cancel": {
+        // A person stops one instruction from the Activity sheet, with the cancel the agent's own tool runs. The abort
+        // mark starts the delivery's own handler, which ends it and drops it from the list every client gets.
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        const outcome = await this.#harness.commit(
+          (tx) => cancelScheduledInstruction(tx, command.scheduleId),
+          BACKGROUND_CONTEXT,
+        );
+        this.#harness.resume();
+        if (outcome.kind === "missing" || outcome.kind === "ran" || outcome.kind === "gone") {
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: false,
+            error: {
+              code: "not_scheduled",
+              message:
+                outcome.kind === "ran"
+                  ? "That instruction already ran."
+                  : "That instruction is no longer scheduled.",
+            },
+          });
+          return;
+        }
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
         });
         return;
       }

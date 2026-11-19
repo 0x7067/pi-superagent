@@ -55,6 +55,8 @@
 // Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
 // conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
+// schedule.cancel takes the named instruction away and sends session.scheduled to every socket, as a session does.
+// POST /test/mode {"scheduledCancel": "refused"} turns every cancel down, as an id the session no longer holds.
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 const PORT = Number(process.env.PORT ?? 4801);
@@ -71,6 +73,8 @@ const mode = {
   socket: "ok",
   scenario: "s-alpha",
   served: true,
+  /** "refused" turns every schedule.cancel down, as an id the session no longer holds. */
+  scheduledCancel: "ok",
 };
 /** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */
 const SESSION_TITLE = "Fix the deploy's rollback";
@@ -957,6 +961,11 @@ const scheduledTwo = (): unknown[] => [
   { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000 },
 ];
 
+/** The instructions this fixture still holds: a cancel takes one away, as the session does, and every socket hears it. */
+const cancelledSchedules = new Set<string>();
+const scheduledNow = (): unknown[] =>
+  scheduledTwo().filter((each) => !cancelledSchedules.has((each as { id: string }).id));
+
 const task = (id: number, kind: string, conversationId: number, fields: object): unknown => ({
   id,
   kind,
@@ -1076,7 +1085,7 @@ const connect = (socket: Socket): void => {
             workItems: shotItems(),
             proposals: shotProposals(),
             activity: activityGraph(),
-            scheduled: scheduledTwo(),
+            scheduled: scheduledNow(),
           }
         : {}),
       ...(socket.data.id === "s-many" ? { proposals: manyProposals() } : {}),
@@ -1089,7 +1098,7 @@ const connect = (socket: Socket): void => {
       ...(socket.data.id === "s-blocked" ? { workItems: blockedItems() } : {}),
       ...(socket.data.id === "s-waiting-many" ? { workItems: manyWaitingItems() } : {}),
       ...(socket.data.id === "s-activity"
-        ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
+        ? { activity: activityGraph(), scheduled: scheduledNow(), workItems: activityItems() }
         : {}),
     },
   });
@@ -1189,6 +1198,21 @@ const handle = (socket: Socket, raw: string): void => {
       ok: true,
       page: { items, ...(ordered.length > items.length ? { next: { more: true } } : {}) },
     });
+  } else if (command.type === "schedule.cancel") {
+    // A person cancels from the Activity list: the row goes, and every client is told what is left.
+    const id = String(command.scheduleId);
+    if (mode.scheduledCancel === "refused") {
+      send(socket, {
+        ...result,
+        ok: false,
+        error: { code: "not_scheduled", message: "That instruction is no longer scheduled." },
+      });
+      return;
+    }
+    cancelledSchedules.add(id);
+    send(socket, { ...result, ok: true });
+    for (const each of sockets)
+      send(each, { type: "session.scheduled", scheduled: scheduledNow() });
   } else if (command.type === "conversation.open") {
     lastOpened = command.conversationId;
     send(socket, {
@@ -1274,12 +1298,14 @@ const server = Bun.serve<Data>({
             tokens?: string;
             scenario?: string;
             served?: boolean;
+            scheduledCancel?: string;
           }) => {
             if (body.cookie !== undefined) mode.cookie = body.cookie;
             if (body.sessions !== undefined) mode.sessions = body.sessions;
             if (body.socket !== undefined) mode.socket = body.socket;
             if (body.deaf !== undefined) mode.deaf = body.deaf;
             if (body.tokens !== undefined) mode.tokens = body.tokens;
+            if (body.scheduledCancel !== undefined) mode.scheduledCancel = body.scheduledCancel;
             if (body.scenario !== undefined) selectScenario(body.scenario);
             if (body.served !== undefined) mode.served = body.served;
             if (body.auth !== undefined) mode.auth = body.auth;
@@ -1339,7 +1365,7 @@ const server = Bun.serve<Data>({
     }
     if (url.pathname === "/test/scheduled" && request.method === "POST") {
       return request.json().then((body: { scheduled: "none" | "two" }) => {
-        const scheduled = body.scheduled === "none" ? [] : scheduledTwo();
+        const scheduled = body.scheduled === "none" ? [] : scheduledNow();
         for (const socket of sockets) send(socket, { type: "session.scheduled", scheduled });
         return json({ ok: true });
       });

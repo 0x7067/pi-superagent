@@ -1,4 +1,13 @@
-import { type ConversationId, defineDoc, defineTask } from "@earendil-works/pi-durable";
+import type { JsonValue } from "@earendil-works/chord/json";
+import {
+  type ConversationId,
+  type Cursor,
+  defineDoc,
+  defineTask,
+  type TaskId,
+  type TaskRecord,
+  type Tx,
+} from "@earendil-works/pi-durable";
 import { formatScheduledInstruction, type ScheduledSummary, TASK_KIND } from "./protocol.ts";
 import { settledOrWait } from "./settle.ts";
 
@@ -192,16 +201,25 @@ export function nextRecurrenceRunAt(
   throw new Error("recurrence deadline search exceeded its safety limit");
 }
 
+/** One instruction a delivery is carrying out, as the document records it while its run is live. */
+export type ActiveDelivery = {
+  scheduleId: string;
+  conversationId: ConversationId;
+  instruction: string;
+  runAt: number;
+  recurrence?: ScheduleRecurrence;
+  /** The next occurrence this run created; a cancel takes it back with the chain. */
+  successor?: ScheduledInstruction;
+  /**
+   * Set when a person cancelled the instruction while it was being carried out: its own run may finish, and its
+   * successor is not created. The entry goes when the run ends, as any delivery's does.
+   */
+  cancelled?: boolean;
+};
+
 /** Deliveries currently running, so `schedule` can reject accidental recursion. */
 export const ScheduleDeliveries = defineDoc<{
-  active: Array<{
-    scheduleId: string;
-    conversationId: ConversationId;
-    instruction: string;
-    runAt: number;
-    recurrence?: ScheduleRecurrence;
-    successor?: ScheduledInstruction;
-  }>;
+  active: ActiveDelivery[];
 }>({
   kind: "app.schedule-deliveries",
   version: 1,
@@ -349,3 +367,210 @@ export class ScheduledList {
     );
   }
 }
+
+/** One live delivery task of the session: the instruction it carries, and the record the engine keeps of it. */
+export type LiveDelivery = {
+  readonly id: TaskId;
+  readonly input: ScheduledInstruction;
+  readonly record: TaskRecord<JsonValue, JsonValue, JsonValue>;
+};
+
+const DELIVERY_KIND = DeliverScheduledInstruction.definition.name;
+const LIVE_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
+const SCAN_PAGE = 100;
+/** Terminal records looked at when an id names nothing live: enough to say it ran or was cancelled. */
+const RECENT_ENDED = 100;
+
+/** The delivery tasks this session holds that have not ended, waiting for their time or being carried out. */
+export async function liveDeliveries(tx: Tx): Promise<LiveDelivery[]> {
+  const found: LiveDelivery[] = [];
+  for (const status of LIVE_STATUSES) {
+    let cursor: Cursor | undefined;
+    do {
+      const page = await tx.scanTasks({ kind: DELIVERY_KIND, status }, SCAN_PAGE, cursor);
+      for (const record of page.items) {
+        found.push({ id: record.id, input: record.input as ScheduledInstruction, record });
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+  }
+  return found;
+}
+
+/** The most recently ended delivery records, so an id that names none of them can be told apart from an old one. */
+const endedDeliveries = async (
+  tx: Tx,
+): Promise<readonly TaskRecord<JsonValue, JsonValue, JsonValue>[]> => {
+  const page = await tx.scanTasks(
+    { kind: DELIVERY_KIND, status: "terminal", order: "descending" },
+    RECENT_ENDED,
+  );
+  return page.items;
+};
+
+/**
+ * The abort request the engine's own `Harness.abortTask()` writes, for a task no single caller owns. A tool reaches
+ * no Harness and a delivery is not a child of the call that cancels it, so the mark goes through the transaction the
+ * commit hands over: the scheduler sees it, runs the delivery's own `abort` handler, and it never runs again.
+ */
+const requestAbort = (tx: Tx, record: TaskRecord<JsonValue, JsonValue, JsonValue>): void => {
+  const { abortReason: _mark, ...marked } = record;
+  (tx as unknown as { setTask(value: unknown): void }).setTask({ ...marked, abortRequested: true });
+};
+
+/** Whether a live delivery still waits for its time, as the Schedule list tells it: false once it is being carried out. */
+export const deliveryWaits = (delivery: LiveDelivery): boolean =>
+  scheduledSummary(delivery.record) !== undefined;
+
+/** What a cancel did, in the words the person who asked reads. */
+export type ScheduleCancel =
+  | {
+      readonly kind: "cancelled";
+      readonly instruction: string;
+      readonly runAt: number;
+      readonly recurrence?: ScheduleRecurrence;
+    }
+  /** Carried out right now: its own run may finish, and its chain ends here. */
+  | { readonly kind: "stopped"; readonly successor: boolean }
+  | { readonly kind: "already" }
+  | { readonly kind: "ran" }
+  | { readonly kind: "gone" }
+  | { readonly kind: "missing" };
+
+/**
+ * Stops one instruction by the id `schedule` reports, in the commit the caller holds. A waiting delivery is abort-marked
+ * so it never runs; one being carried out has its chain stopped — the delivery itself finishes, and the successor it
+ * would schedule is not created, or is taken back when the run already made it.
+ */
+export async function cancelScheduledInstruction(tx: Tx, id: string): Promise<ScheduleCancel> {
+  const live = await liveDeliveries(tx);
+  const delivery = live.find((each) => each.input.id === id);
+  if (delivery === undefined) {
+    const ended = (await endedDeliveries(tx)).find(
+      (record) => (record.input as ScheduledInstruction).id === id,
+    );
+    if (ended === undefined) return { kind: "missing" };
+    return ended.state.outcome?.status === "aborted" ? { kind: "already" } : { kind: "ran" };
+  }
+  const recurrence = delivery.input.recurrence;
+  if (deliveryWaits(delivery)) {
+    requestAbort(tx, delivery.record);
+    return {
+      kind: "cancelled",
+      instruction: delivery.input.instruction,
+      runAt: delivery.input.runAt,
+      ...(recurrence === undefined ? {} : { recurrence }),
+    };
+  }
+  const deliveries = await tx.doc(ScheduleDeliveries);
+  const active = deliveries.active.find((each) => each.scheduleId === id);
+  if (active?.cancelled === true) return { kind: "already" };
+  if (active === undefined) {
+    // Reserved for its run but not yet marked: it has delivered nothing, so it stops before it does.
+    requestAbort(tx, delivery.record);
+    return {
+      kind: "cancelled",
+      instruction: delivery.input.instruction,
+      runAt: delivery.input.runAt,
+      ...(recurrence === undefined ? {} : { recurrence }),
+    };
+  }
+  active.cancelled = true;
+  const successor = active.successor;
+  const next =
+    successor === undefined ? undefined : live.find((each) => each.input.id === successor.id);
+  if (next !== undefined && deliveryWaits(next)) requestAbort(tx, next.record);
+  return { kind: "stopped", successor: next !== undefined };
+}
+
+/** What a change did: the same instruction under a new deadline, and the id that now carries it. */
+export type ScheduleChange =
+  | {
+      readonly kind: "changed";
+      readonly from: string;
+      readonly instruction: string;
+      readonly runAt: number;
+      readonly recurrence?: ScheduleRecurrence;
+    }
+  | { readonly kind: "delivering" }
+  | { readonly kind: "already" }
+  | { readonly kind: "missing" };
+
+/**
+ * Moves one instruction's deadline, and its recurrence when a new one is given, in the commit the caller holds. A
+ * delivery's input is fixed once created, so the instruction moves to a new delivery: the old one is stopped here and
+ * the new one created in the same commit, and the answer says which id carries it now.
+ */
+export async function changeScheduledInstruction(
+  tx: Tx,
+  change: {
+    readonly scheduleId: string;
+    /** The id of the delivery that carries the instruction from now on. */
+    readonly id: string;
+    readonly runAt: number;
+    /** A new recurrence, `keep` for the one it has, or `clear` for an instruction that stops repeating. */
+    readonly recurrence: ScheduleRecurrence | "keep" | "clear";
+  },
+): Promise<ScheduleChange> {
+  const live = await liveDeliveries(tx);
+  const delivery = live.find((each) => each.input.id === change.scheduleId);
+  if (delivery === undefined) {
+    const ended = (await endedDeliveries(tx)).find(
+      (record) => (record.input as ScheduledInstruction).id === change.scheduleId,
+    );
+    if (ended === undefined) return { kind: "missing" };
+    return ended.state.outcome?.status === "aborted" ? { kind: "already" } : { kind: "missing" };
+  }
+  // A run racing a change would carry out the old time or the new one: a person is asked to decide first.
+  if (!deliveryWaits(delivery)) return { kind: "delivering" };
+  const recurrence =
+    change.recurrence === "keep"
+      ? delivery.input.recurrence
+      : change.recurrence === "clear"
+        ? undefined
+        : change.recurrence;
+  const scheduled: ScheduledInstruction = {
+    id: change.id,
+    conversationId: delivery.input.conversationId,
+    instruction: delivery.input.instruction,
+    runAt: change.runAt,
+    ...(recurrence === undefined ? {} : { recurrence }),
+  };
+  await tx.createTask(DeliverScheduledInstruction, scheduled, {
+    ownership: { kind: "conversation" },
+    conversationId: scheduled.conversationId,
+    background: true,
+  });
+  requestAbort(tx, delivery.record);
+  return {
+    kind: "changed",
+    from: change.scheduleId,
+    instruction: scheduled.instruction,
+    runAt: scheduled.runAt,
+    ...(scheduled.recurrence === undefined ? {} : { recurrence: scheduled.recurrence }),
+  };
+}
+
+const relativeWords = (milliseconds: number): string => {
+  const seconds = Math.max(0, Math.round(milliseconds / 1000));
+  if (seconds < 90) return `${seconds} seconds`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 90) return `${minutes} minutes`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 36) return `${hours} hours`;
+  return `${Math.round(hours / 24)} days`;
+};
+
+/** When an instruction is next due, in plain words: how far off it is, and the instant it lands on. */
+export const describeDeadline = (runAt: number, now: number): string =>
+  runAt <= now
+    ? `now (${new Date(runAt).toISOString()})`
+    : `in ${relativeWords(runAt - now)} (${new Date(runAt).toISOString()})`;
+
+/** How often an instruction repeats, in plain words; `once` for one that does not. */
+export const describeCadence = (recurrence: ScheduleRecurrence | undefined): string => {
+  if (recurrence === undefined) return "once";
+  const { interval, unit } = recurrence.cadence;
+  const cadence = interval === 1 ? unit : `${interval} ${unit}s`;
+  return `every ${cadence} (${recurrence.timezone})`;
+};

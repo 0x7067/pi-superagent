@@ -104,7 +104,11 @@ everything else stays quiet and legible without competing for attention.
 - **Background pulse and Activity sheet**: When session-level `Triage` or a background `Subagent` runs, a quiet
   1-line pulse appears at the foot of the sidebar and taps into the `Activity & Schedules` sheet; when idle, it takes
   no space. The `Activity & Schedules` sheet lists `Stuck`, `Working`, `Waiting` (with next-look time), and
-  `Scheduled` jobs in plain words, hiding engine plumbing.
+  `Scheduled` jobs in plain words, hiding engine plumbing. A scheduled row carries the platform's own contextual
+  menu — a long press, a right click on the web — holding `Cancel schedule`, which stops that instruction without a
+  new screen and without a confirmation, because scheduling it again puts it back; the row itself keeps its words,
+  its cadence and its next time. A cancel the session refuses is reported in the sheet in the server's words, and
+  the list stays what the session holds.
 
 ### Conversation Header and Editorial Thread
 

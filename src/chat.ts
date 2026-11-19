@@ -37,8 +37,11 @@ import {
   type SessionTitlePort,
 } from "./session-title.ts";
 import {
+  cancelScheduleTool,
+  changeScheduleTool,
   DEPLOYED_VERSION_TOOL_NAME,
   deployedVersionTool,
+  listSchedulesTool,
   nothingToReportTool,
   scheduleTool,
 } from "./tools.ts";
@@ -179,7 +182,15 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const chatExtension = defineExtension({
     name: "chat",
     tasks: [DeliverScheduledInstruction],
-    tools: [scheduleTool, nothingToReportTool, searchHistoryTool, fetchUrlTool],
+    tools: [
+      scheduleTool,
+      listSchedulesTool,
+      cancelScheduleTool,
+      changeScheduleTool,
+      nothingToReportTool,
+      searchHistoryTool,
+      fetchUrlTool,
+    ],
     sections: [
       section(
         "preamble",
@@ -256,6 +267,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     ],
     tools: [
       scheduleTool,
+      listSchedulesTool,
+      cancelScheduleTool,
+      changeScheduleTool,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,

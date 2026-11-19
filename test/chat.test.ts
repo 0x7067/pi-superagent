@@ -916,6 +916,9 @@ describe("chat application", () => {
             thinkingLevel: "high",
             tools: [
               "schedule",
+              "list_schedules",
+              "cancel_schedule",
+              "change_schedule",
               "nothing_to_report",
               "search_history",
               "fetch_url",
@@ -1752,6 +1755,81 @@ describe("chat application", () => {
     expect(snapshot.session.scheduled).toEqual([
       { id: "schedule:daily", title: "Check the oven", nextAt: farAway, every: "day" },
     ]);
+    socket.close(1000, "test complete");
+  });
+
+  it("cancels one scheduled instruction a person asks for, tells every client what is left, and refuses an id it does not hold", async () => {
+    const sessionId = uniqueName("scheduled-cancel");
+    // A fixed instant far ahead: the instruction is still waiting whenever the test runs.
+    const farAway = Date.parse("2100-01-01T00:00:00.000Z");
+    await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      const root = await harness.root(BACKGROUND_CONTEXT);
+      await harness.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              id: "schedule:daily",
+              conversationId: root.id,
+              instruction: "Check the oven",
+              runAt: farAway,
+              recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+            },
+            { ownership: { kind: "conversation" }, conversationId: root.id, background: true },
+          ),
+        BACKGROUND_CONTEXT,
+      );
+    });
+
+    const opened = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "scheduled-cancel-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = opened.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const snapshot = await messages.nextMatching<{
+      type: string;
+      session: { scheduled?: unknown };
+    }>(({ type }) => type === "session.snapshot");
+    expect(snapshot.session.scheduled).toEqual([
+      { id: "schedule:daily", title: "Check the oven", nextAt: farAway, every: "day" },
+    ]);
+
+    socket.send(
+      JSON.stringify({ type: "schedule.cancel", requestId: "stop", scheduleId: "schedule:daily" }),
+    );
+    const receipt = await messages.nextMatching<{
+      type: string;
+      requestId?: string;
+      command?: string;
+      ok?: boolean;
+    }>((each) => each.type === "command.result" && each.requestId === "stop");
+    expect(receipt).toMatchObject({ command: "schedule.cancel", ok: true });
+    // The instruction is gone from the list every client reads, and it ended before it could run.
+    const after = await messages.nextMatching<{ type: string; scheduled?: unknown }>(
+      (each) => each.type === "session.scheduled",
+    );
+    expect(after.scheduled).toEqual([]);
+
+    socket.send(
+      JSON.stringify({
+        type: "schedule.cancel",
+        requestId: "unknown",
+        scheduleId: "schedule:none",
+      }),
+    );
+    const refused = await messages.nextMatching<{
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      error?: { code: string; message: string };
+    }>((each) => each.type === "command.result" && each.requestId === "unknown");
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "not_scheduled", message: "That instruction is no longer scheduled." },
+    });
     socket.close(1000, "test complete");
   });
 

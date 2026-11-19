@@ -93,6 +93,7 @@ type Runtime = {
   windows: Map<number, TranscriptWindow>;
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
+  cancellations: Map<string, { settle: (cancelled: Cancelled) => void }>;
   outbox: CommandOutbox;
   connection: Connection;
   generation: number;
@@ -227,6 +228,7 @@ const newRuntime = (conversation: number, username: string, wanted: string): Run
   windows: new Map(),
   pages: new Map(),
   searches: new Map(),
+  cancellations: new Map(),
   outbox: new CommandOutbox(),
   connection: { kind: "connecting" },
   generation: 0,
@@ -394,6 +396,13 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
         ? foundOf(runtime, asked.term, parsed.matches, parsed.truncated === true)
         : { term: asked.term, error: parsed.error.message, truncated: false, results: [] },
     );
+    return;
+  }
+  if (parsed.type === "command.result" && parsed.command === "schedule.cancel") {
+    const asked = runtime.cancellations.get(parsed.requestId);
+    runtime.cancellations.delete(parsed.requestId);
+    if (asked === undefined) return;
+    asked.settle(parsed.ok ? { ok: true, error: "" } : { ok: false, error: parsed.error.message });
     return;
   }
   if (parsed.type === "command.result" && parsed.command === "conversation.entries") {
@@ -725,6 +734,15 @@ const eventOf = (
 };
 
 type Found = Result<"searchSession">;
+
+type Cancelled = Result<"cancelScheduled">;
+
+const failCancellations = (runtime: Runtime): void => {
+  for (const { settle } of runtime.cancellations.values()) {
+    settle({ ok: false, error: "The session is not connected" });
+  }
+  runtime.cancellations.clear();
+};
 
 const failSearches = (runtime: Runtime): void => {
   for (const { term, settle } of runtime.searches.values()) {
@@ -1333,6 +1351,7 @@ const follow = (
         const was = current.connection;
         current.pages.clear();
         failSearches(current);
+        failCancellations(current);
         const reason = event.type === "close" ? (event.reason ?? "") : "";
         const ended =
           was.kind === "open" && was.ending !== undefined
@@ -1536,6 +1555,17 @@ const sources: Sources = {
     return done(true, true);
   },
   createToken: () => createToken(),
+  cancelScheduled: ([id, scheduleId]) => {
+    const runtime = runtimes.get(id);
+    const failed: Cancelled = { ok: false, error: "The session is not connected" };
+    if (runtime === undefined) return Promise.resolve(failed);
+    const requestId = crypto.randomUUID();
+    return new Promise<Cancelled>((settle) => {
+      const sent = sendFrame(runtime, { type: "schedule.cancel", requestId, scheduleId });
+      if (sent) runtime.cancellations.set(requestId, { settle });
+      else settle(failed);
+    });
+  },
   searchSession: ([id, term]) => {
     const runtime = runtimes.get(id);
     const failed = (error: string): Found => ({ term, error, truncated: false, results: [] });

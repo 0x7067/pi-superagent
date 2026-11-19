@@ -315,6 +315,8 @@ component App
   state targetConv = 0
   state highlighted = 0
   state lightboxSrc = ""
+  state scheduleAim = ""
+  state scheduleError = ""
   state clock = 0
 
   resource list = listSessions(token) as shape SessionList else empty()
@@ -333,6 +335,7 @@ component App
   mutation found as shape Found
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
+  mutation cancelled as shape Ack then afterCancel
 
   derive openId = "repo"
   derive stackEntries = stack(nav)
@@ -622,6 +625,17 @@ component App
       nameDraft = ""
   action openActivity
     nav = push(nav, "/activity")
+  // The row a person holds, for the menu the platform opens over it.
+  action aimSchedule(id: string)
+    scheduleAim = id
+  action cancelSchedule
+    if scheduleAim != ""
+      let target = scheduleAim
+      scheduleAim = ""
+      scheduleError = ""
+      send cancelled = cancelScheduled(openId, target)
+  action afterCancel
+    scheduleError = match cancelled { case some(r) => r.ok ? "" : r.error, case none => "" }
   action openDevice
     shownToken = ""
     mintFailure = ""
@@ -1349,7 +1363,8 @@ component App
                     column gap=6 testId="scheduled"
                       text "Scheduled" font-size=12 font-weight=600 color="text.secondary" testId="scheduled-heading"
                       for s in live.scheduled key=s.id
-                        row gap=12 align-items="center" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`scheduled-${s.id}`
+                        // The platform's own cancel: a long-press (a right click on the web) opens it over the row.
+                        row gap=12 align-items="center" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimSchedule(s.id) contextPopover="schedule-menu" testId=`scheduled-${s.id}`
                           row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
                             Icon(kind="clock", size=16)
                           column flex=1 min-width=0 gap=2
@@ -1357,6 +1372,13 @@ component App
                             text s.cadence font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
                           row font-size=12 color="text.secondary"
                             Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
+                      if scheduleError != ""
+                        text scheduleError role="alert" color="signal.fail" font-size=12 padding="2px 4px" testId="schedule-error"
+              // The platform's contextual menu for the row a person holds: one row, and no confirmation, because
+              // scheduling it again puts it back.
+              column id="schedule-menu" popover="auto" role="menu" aria-label="Scheduled instruction"
+                button press=cancelSchedule destructive=true popovertarget="schedule-menu" popovertargetaction="hide" testId="schedule-cancel"
+                  text "Cancel schedule"
 
           if e.name == "device"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="device-screen"

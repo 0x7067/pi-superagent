@@ -655,6 +655,42 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   expect tree missing "activity-screen"
   expect state routed == "5"
 
+test "a scheduled instruction is cancelled from the Activity list's own contextual menu, with no confirmation and no new screen"
+  time-zone "UTC"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-activity"
+  clock settle
+  expect tree has "activity-screen"
+  expect text "scheduled-title-sch1" == "Dependency check"
+  expect text "scheduled-title-sch2" == "Water the plants"
+  // The platform's context menu opens on the row itself; nothing asks the person to confirm first.
+  tap "scheduled-sch1" contextmenu
+  clock settle
+  expect tree has "schedule-cancel"
+  expect tree missing "confirm"
+  tap "schedule-cancel"
+  clock until state live.scheduled.length == 1 within 15000
+  request GET "/test/received/schedule.cancel/1"
+  expect tree missing "scheduled-sch1"
+  expect text "scheduled-title-sch2" == "Water the plants"
+  expect tree missing "schedule-error"
+  // A refusal is reported in the sheet, in the server's own words, and the list stays what the session holds.
+  request POST "/test/mode" {"scheduledCancel": "refused"}
+  tap "scheduled-sch2" contextmenu
+  clock settle
+  tap "schedule-cancel"
+  clock settle
+  clock data
+  expect text "schedule-error" == "That instruction is no longer scheduled."
+  expect text "scheduled-title-sch2" == "Water the plants"
+
 test "unified sidebar Search filters Workspace items live, searches messages across conversations, and jumps to + highlights the matched entry"
   at "/"
   size 1280x840
