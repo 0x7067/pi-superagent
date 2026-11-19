@@ -511,7 +511,8 @@ export function githubClient(options: {
         requested_reviewers?: unknown[] | null;
         requested_teams?: unknown[] | null;
       };
-      // Every page of the reviews: the latest of each person is the one GitHub counts.
+      // Every page of the reviews. GitHub counts the latest review of each person that gave an opinion: a plain
+      // comment, and a dismissal, neither approve nor withdraw a change request.
       const reviews: Array<{ login?: string; state?: string }> = [];
       for (let page = 1; ; page++) {
         const listed = (await (
@@ -526,9 +527,13 @@ export function githubClient(options: {
         if (listed.length < 100) break;
       }
       const latest = new Map<string, string>();
-      for (const review of reviews)
-        if (review.login !== undefined && review.state !== undefined)
+      for (const review of reviews) {
+        if (review.login === undefined) continue;
+        if (review.state === "APPROVED" || review.state === "CHANGES_REQUESTED")
           latest.set(review.login, review.state);
+        // A dismissed review is the team taking its own request back; a comment leaves it standing.
+        else if (review.state === "DISMISSED") latest.delete(review.login);
+      }
       const files: string[] = [];
       for (let page = 1; ; page++) {
         const listed = (await (

@@ -384,6 +384,34 @@ it("reads the review state and the changed paths a merge decision needs", async 
     paths: ["app/app.ts", "src/workitems.ts"],
   });
 });
+
+it("keeps a change request until the reviewer approves, and lets a comment or a dismissal clear it", async () => {
+  const reviews = (state: string, login = "ada") => [{ user: { login }, state }];
+  const client = (listed: unknown[]) =>
+    githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (url) => {
+        const text = String(url);
+        if (text.endsWith("/pulls/12")) return Response.json({ requested_reviewers: [] });
+        if (text.includes("/reviews")) return Response.json(listed);
+        return Response.json([{ filename: "src/workitems.ts" }]);
+      },
+    });
+
+  // A comment after a change request does not withdraw it: GitHub counts the last review that gave an opinion.
+  const commented = [...reviews("CHANGES_REQUESTED"), ...reviews("COMMENTED")];
+  expect((await client(commented).pullReview(12)).changesRequested).toBe(true);
+  // The same reviewer's approval does withdraw it, as does an explicit dismissal.
+  const approved = [...reviews("CHANGES_REQUESTED"), ...reviews("APPROVED")];
+  expect((await client(approved).pullReview(12)).changesRequested).toBe(false);
+  const dismissed = [...reviews("CHANGES_REQUESTED"), ...reviews("DISMISSED")];
+  expect((await client(dismissed).pullReview(12)).changesRequested).toBe(false);
+  // Another person's approval does not.
+  const other = [...reviews("CHANGES_REQUESTED"), ...reviews("APPROVED", "kim")];
+  expect((await client(other).pullReview(12)).changesRequested).toBe(true);
+});
+
 describe("review threads and pull request descriptions", () => {
   const threadsPage = (nodes: unknown[], endCursor: string | null) => ({
     data: {
