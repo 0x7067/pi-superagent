@@ -70,7 +70,7 @@ const api = async (
 ) => {
   const response = await fetch(`https://api.github.com${path}`, {
     method: input.method ?? "GET",
-    redirect: "error",
+    redirect: "manual",
     headers: {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
@@ -257,7 +257,7 @@ export async function githubUser(
 }> {
   const response = await fetch("https://github.com/login/oauth/access_token", {
     method: "POST",
-    redirect: "error",
+    redirect: "manual",
     headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       client_id: app.clientId,
