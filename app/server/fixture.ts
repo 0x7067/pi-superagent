@@ -60,7 +60,11 @@
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 // Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
 // conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
-// sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
+// sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends
+// both again).
+// s-busy holds six pieces of work live at once, for a sheet watched while the session updates: POST /test/activity
+// {"tasks": "busy", "step": n} sends step n of busyGraph (2 changes only what no row shows, 3 what one row says, 4
+// puts a working row to sleep, 5 starts a second background subagent).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 const PORT = Number(process.env.PORT ?? 4801);
@@ -706,11 +710,17 @@ const stored = (id: number): unknown =>
 const range = (from: number, to: number): unknown[] =>
   Array.from({ length: to - from + 1 }, (_, index) => stored(from + index));
 
+const owned = (ids: number[]): { id: number; owner?: { conversationId: number } }[] =>
+  ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
+
 /**
  * The session's conversations as the Worker lists them: the main one, and the others each owned by a task of it. A
  * session with the activity graph lists the conversations its tasks work in (5 to 9), as the Worker does.
  */
 const conversationsOf = (id: string): { id: number; owner?: { conversationId: number } }[] => {
+  // A busy session's six pieces of work: four work items' conversations, a subagent's, and the one a second
+  // subagent takes at the last step.
+  if (id === "s-busy") return owned([1, 5, 6, 7, 8, 9, 10]);
   const ids =
     id === "s-work" || isWorkHistory(id) || id === "s-shot"
       ? [1, 2, 3, 4, 5, 6, 7, 8, 9]
@@ -723,7 +733,7 @@ const conversationsOf = (id: string): { id: number; owner?: { conversationId: nu
               )
             ? [1, 2]
             : [1];
-  return ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
+  return owned(ids);
 };
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
@@ -1055,6 +1065,66 @@ const activityGraph = (): unknown => ({
     ].map((each) => [String((each as { id: number }).id), each]),
   ),
 });
+
+/**
+ * s-busy's six pieces of work, all live at once, as a busy session's graph changes between updates. Main chat thinks;
+ * #21 runs a tool beside a subagent reading the docs; #17 runs a tool; #19 sleeps between looks at its checks; #23's
+ * model sleeps before trying again. `step` says how far the session has got: 2 changes only fields no row shows, 3
+ * changes what one row says, 4 puts a working row to sleep, and 5 starts a second background subagent.
+ */
+const busyGraph = (step: number): unknown => {
+  // Fields the sheet does not draw: only these change between steps 1 and 2.
+  const tool = step === 2 ? "grep" : "call";
+  const turn = step === 2 ? "step" : "turn";
+  const run = { status: "running", phase: "run" };
+  const checks = { status: "sleeping", phase: "checks", until: 1_700_003_600_000 };
+  const retry = { status: "sleeping", phase: "retry", until: 1_700_003_900_000 };
+  return {
+    tasks: Object.fromEntries(
+      [
+        task(1, "pi.generation", 1, {
+          background: false,
+          state: { status: "running", phase: turn },
+        }),
+        // #21 runs a tool, thinks at step 3, and at step 4 sleeps between looks at its checks.
+        task(2, "app.work-item-run", 1, { subject: 5, state: step >= 4 ? checks : run }),
+        ...(step >= 4
+          ? []
+          : [
+              step === 3
+                ? task(3, "pi.generation", 5, { state: { status: "running", phase: turn } })
+                : task(3, "pi.tool", 5, { state: { status: "running", phase: tool } }),
+            ]),
+        // A subagent reads the docs for the main chat.
+        task(4, "app.subagent-run", 1, {
+          subject: 6,
+          label: "search the docs",
+          state: { status: "running", phase: "deliver" },
+        }),
+        task(5, "pi.generation", 6, { state: { status: "running", phase: turn } }),
+        // #19 sleeps between looks at its checks, and #17 runs a tool.
+        task(6, "app.work-item-run", 1, { subject: 7, state: checks }),
+        task(7, "app.work-item-run", 1, { subject: 8, state: run }),
+        task(8, "pi.tool", 8, { state: { status: "running", phase: tool } }),
+        // #23's worker: its run awaits the worker's turn, and its model sleeps before trying a failed request again.
+        task(9, "app.work-item-run", 1, { subject: 9, state: run }),
+        task(10, "pi.generation", 9, { state: retry }),
+        // A second background subagent joins at step 5, so the foot of the sidebar says that two run.
+        ...(step >= 5
+          ? [
+              task(11, "app.subagent-run", 1, {
+                subject: 10,
+                label: "read the tests",
+                state: { status: "running", phase: "deliver" },
+              }),
+              task(12, "pi.generation", 10, { state: { status: "running", phase: turn } }),
+            ]
+          : []),
+      ].map((each) => [String((each as { id: number }).id), each]),
+    ),
+  };
+};
+
 /** s-activity's work items: one per worker conversation of the graph. */
 const activityItems = (): unknown[] => [
   {
@@ -1143,6 +1213,9 @@ const connect = (socket: Socket): void => {
           }),
       ...(socket.data.id === "s-activity"
         ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
+        : {}),
+      ...(socket.data.id === "s-busy"
+        ? { activity: busyGraph(1), scheduled: scheduledTwo(), workItems: activityItems() }
         : {}),
     },
   });
@@ -1384,8 +1457,13 @@ const server = Bun.serve<Data>({
       });
     }
     if (url.pathname === "/test/activity" && request.method === "POST") {
-      return request.json().then((body: { tasks: "none" | "graph" }) => {
-        const activity = body.tasks === "none" ? { tasks: {} } : activityGraph();
+      return request.json().then((body: { tasks: "none" | "graph" | "busy"; step?: number }) => {
+        const activity =
+          body.tasks === "none"
+            ? { tasks: {} }
+            : body.tasks === "busy"
+              ? busyGraph(body.step ?? 1)
+              : activityGraph();
         for (const socket of sockets) send(socket, { type: "session.activity", activity });
         return json({ ok: true });
       });

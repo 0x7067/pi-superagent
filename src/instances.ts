@@ -35,7 +35,17 @@ function ravnOwner(authorization: Authorization): InstanceOwner | undefined {
 const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
-type SharedEnv = AuthEnv & Pick<Env, "SESSION_INDEX" | "SESSIONS" | "VERSION">;
+type SharedEnv = AuthEnv & Pick<Env, "SESSION_INDEX" | "SESSIONS" | "VERSION" | "GITHUB_REPO">;
+
+const setupRoute = /^\/setup(?:\/([^/]+))?\/?$/u;
+const instanceRoute = /^\/api\/instances(?:\/([^/]+)(?:\/(.+))?)?\/?$/u;
+const githubWebhookPath = "/api/github/webhook";
+
+/** An instance delivery has its own App signature; deliveries without the selector belong to the existing bot. */
+export const isInstanceRoute = (url: URL): boolean =>
+  setupRoute.test(url.pathname) ||
+  instanceRoute.test(url.pathname) ||
+  (url.pathname === githubWebhookPath && url.searchParams.has("instance"));
 
 const namePrefix = "instance:";
 const sessionName = (id: InstanceId) => namePrefix + id;
@@ -96,11 +106,11 @@ async function instanceWebhook(
 export async function sharedInstances(request: Request, env: SharedEnv): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
-  const page = /^\/setup(?:\/([^/]+))?\/?$/u.exec(path);
-  const match = /^\/api\/instances\/([^/]+)(?:\/(.+))?\/?$/u.exec(path);
+  const page = setupRoute.exec(path);
+  const match = instanceRoute.exec(path);
   const id = match?.[1] ?? page?.[1];
   const collection = path === "/api/instances" || path === "/api/instances/";
-  if (path === "/api/github/webhook") {
+  if (path === githubWebhookPath) {
     const target = url.searchParams.get("instance");
     return isInstanceId(target)
       ? instanceWebhook(request, env, target)
@@ -117,7 +127,15 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
   if (page !== null && id === undefined && request.method === "GET") return instanceDirectoryPage();
   if (collection) {
     if (request.method === "GET")
-      return reply({ instances: await directory.listInstances(owner) }, 200);
+      return reply(
+        {
+          ...(env.GITHUB_REPO === ""
+            ? {}
+            : { repository: { name: env.GITHUB_REPO, url: "/chat/1" } }),
+          instances: await directory.listInstances(owner),
+        },
+        200,
+      );
     if (request.method !== "POST")
       return reply({ error: "Method not allowed" }, 405, { Allow: "GET, POST" });
     if (request.headers.get("Origin") !== url.origin)
@@ -150,7 +168,7 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
   )
     return reply({ error: "Cross-origin request" }, 403);
   if (operation?.startsWith("github/")) {
-    return configureGitHub(request, store, id, operation.slice(7));
+    return configureGitHub(request, store, id, operation.slice(7), env.GITHUB_REPO);
   }
   if (operation === "setup" && request.method === "GET") {
     const [setup, finished] = await Promise.all([store.githubSetup(), store.setupResult()]);

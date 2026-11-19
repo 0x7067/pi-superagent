@@ -21,6 +21,10 @@ export type ScheduledInstruction = {
   /** Unix timestamp in milliseconds. */
   readonly runAt: number;
   readonly recurrence?: ScheduleRecurrence;
+  /** Set on a follow-up: the id of the scheduled instruction whose run created it, so a chain reads back. */
+  readonly from?: string;
+  /** Set on a follow-up: how many follow-ups deep it is. Absent on an instruction a person scheduled: depth 0. */
+  readonly followUpDepth?: number;
 };
 
 type DeliveryState = { phase: "wait" } | { phase: "mark" } | { phase: "deliver" };
@@ -201,6 +205,10 @@ export const ScheduleDeliveries = defineDoc<{
     runAt: number;
     recurrence?: ScheduleRecurrence;
     successor?: ScheduledInstruction;
+    /** The one follow-up this delivery's run created, so a second one in the same run is refused. */
+    followUp?: ScheduledInstruction;
+    /** How many follow-ups deep this delivery's instruction is; absent at depth 0, the instruction a person scheduled. */
+    followUpDepth?: number;
   }>;
 }>({
   kind: "app.schedule-deliveries",
@@ -230,6 +238,9 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
             instruction: task.input.instruction,
             runAt: task.input.runAt,
             ...(task.input.recurrence === undefined ? {} : { recurrence: task.input.recurrence }),
+            ...(task.input.followUpDepth === undefined
+              ? {}
+              : { followUpDepth: task.input.followUpDepth }),
           });
         }
         return { status: "running", checkpoint: { phase: "deliver" } };

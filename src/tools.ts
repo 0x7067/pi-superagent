@@ -1,5 +1,11 @@
+import type { Context } from "@earendil-works/chord/context";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { defineDoc, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
+import {
+  defineDoc,
+  LiveDoc,
+  type ToolExecutionApi,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
 import {
   DeliverScheduledInstruction,
   nextRecurrenceRunAt,
@@ -38,6 +44,20 @@ export const getWeatherTool = {
 export const SCHEDULE_TOOL_NAME = "schedule";
 
 const MAX_DELAY_SECONDS = 366 * 24 * 60 * 60;
+
+/**
+ * How many follow-ups deep a chain of them may go. A scheduled instruction's run may create one follow-up of itself:
+ * one instruction that runs once, at its own deadline, so a check that must look again can hand its next look to
+ * exactly one later run instead of giving up.
+ *
+ * The count is bounded because a delivery that schedules freely multiplies work nobody asked for, which is what the
+ * rule against free-floating schedules protects. One per run and three in a chain let a monitor look again a few
+ * times — enough for "check whether the auto-merge fired, then whether the deploy landed" — and still ends, so a
+ * chain reaches a person or stops rather than running forever. The numbers are fixed, not settings: a team that
+ * wants a longer watch asks the agent in words, and a person's own instruction starts a new chain at depth 0.
+ */
+export const MAX_FOLLOW_UP_DEPTH = 3;
+
 const TIMEZONE_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/i;
 
 /** The schedule a tool task created, so a safe replay returns it instead of creating another. */
@@ -124,13 +144,88 @@ const scheduleResult = (scheduled: ScheduledInstruction, now: number) => {
 };
 
 /**
+ * The one follow-up a scheduled instruction's run may create: a new instruction that runs once, at its own deadline,
+ * carrying `from` back to the instruction whose run created it so a chain reads back.
+ *
+ * Which run this is comes from the run's own inputs, not from the active deliveries alone: a delivery marks itself
+ * active before its input is placed, so a person's turn that a scheduled input queues behind has an active delivery
+ * too. A run that is not a scheduled instruction's gets `undefined` and meets the ordinary rule instead. Within one,
+ * the follow-up is refused with a plain sentence once the run already created one, and once the chain is
+ * {@link MAX_FOLLOW_UP_DEPTH} deep, so what a scheduled run may multiply stays fixed.
+ */
+async function scheduleFollowUp(
+  args: ScheduleArguments,
+  recurrence: ScheduleRecurrence | undefined,
+  now: number,
+  api: Pick<ToolExecutionApi, "commit" | "taskId" | "conversationId">,
+  context: Context,
+): Promise<ScheduledInstruction | undefined> {
+  return api.commit(async (tx) => {
+    const deliveries = await tx.doc(ScheduleDeliveries);
+    const mine = deliveries.active.filter(
+      ({ conversationId }) => conversationId === api.conversationId,
+    );
+    if (mine.length === 0) return undefined;
+    const inputs = (await tx.doc(LiveDoc, api.conversationId)).run?.inputs ?? [];
+    if (inputs.length === 0) return undefined;
+    const requestIds: string[] = [];
+    for (const submissionId of inputs) {
+      const requestId = (await tx.submission(submissionId))?.requestId;
+      if (requestId === undefined) return undefined;
+      requestIds.push(requestId);
+    }
+    // Every input of the run has to be a scheduled instruction's, never one a person's message started or joined.
+    if (!requestIds.every((requestId) => mine.some(({ scheduleId }) => scheduleId === requestId))) {
+      return undefined;
+    }
+    const source = mine.find(({ scheduleId }) => requestIds.includes(scheduleId));
+    if (source === undefined) return undefined;
+    if (recurrence !== undefined) {
+      throw new Error(
+        "A follow-up runs once, so it has no recurrence; to repeat a scheduled instruction, schedule its recurring successor with sourceScheduleId instead",
+      );
+    }
+    if (source.followUp !== undefined) {
+      throw new Error(
+        "A scheduled instruction may create one follow-up in its run, and this one already did; end the check rather than scheduling another",
+      );
+    }
+    const followUpDepth = (source.followUpDepth ?? 0) + 1;
+    if (followUpDepth > MAX_FOLLOW_UP_DEPTH) {
+      throw new Error(
+        `A chain of follow-ups may go ${MAX_FOLLOW_UP_DEPTH} deep at most, and this instruction is the last one it allows, so it cannot schedule another; tell the person what the check found instead of looking again`,
+      );
+    }
+    const followUp: ScheduledInstruction = {
+      id: `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`,
+      conversationId: api.conversationId,
+      instruction: args.instruction,
+      runAt: resolveRunAt(args, now),
+      from: source.scheduleId,
+      followUpDepth,
+    };
+    const intent = await tx.doc(ScheduleIntent, api.taskId);
+    if (intent.scheduled !== undefined) return intent.scheduled;
+    intent.scheduled = followUp;
+    source.followUp = followUp;
+    await tx.createTask(DeliverScheduledInstruction, followUp, {
+      ownership: { kind: "conversation" },
+      conversationId: api.conversationId,
+      background: true,
+    });
+    return followUp;
+  }, context);
+}
+
+/**
  * Creates a delivery task that sleeps until its deadline. The Harness reports the sleep through `onWake`, so the
  * tool does not touch the Durable Object alarm.
  */
 export const scheduleTool: ToolRegistration = {
   name: SCHEDULE_TOOL_NAME,
   description:
-    "Schedule an instruction to be delivered to this conversation at a later time. The conversation resumes then with the instruction as its input and carries it out with its normal tools. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
+    "Schedule an instruction to be delivered to this conversation at a later time. The conversation resumes then with the instruction as its input and carries it out with its normal tools. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request. " +
+    "While carrying out a scheduled instruction you may schedule one follow-up of it instead — one instruction that runs once, with its own delaySeconds or at and no sourceScheduleId — so a check can look again later. A follow-up may schedule another, up to three follow-ups deep in a row; each run may create one follow-up, and a second one in the same run is refused.",
   parameters: obj({
     instruction: str({
       minLength: 1,
@@ -227,6 +322,8 @@ export const scheduleTool: ToolRegistration = {
       }, context);
     } else {
       const recurrence = validateRecurrence(args.recurrence);
+      const followUp = await scheduleFollowUp(args, recurrence, now, api, context);
+      if (followUp !== undefined) return scheduleResult(followUp, now);
       const requested: ScheduledInstruction = {
         id: `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`,
         conversationId: api.conversationId,
@@ -240,7 +337,7 @@ export const scheduleTool: ToolRegistration = {
         true
       ) {
         throw new Error(
-          "schedule may run during a scheduled delivery only to create its recurring successor",
+          "schedule may run during a scheduled delivery only to create its recurring successor or a follow-up of itself",
         );
       }
       persisted = await api.commit(async (tx) => {
@@ -280,7 +377,7 @@ export const nothingToReportTool: ToolRegistration = {
     "and the person is told nothing. Call it on its own, as the whole of your reply, with no words of your own before " +
     "or after — any text you write is a message a person receives. Use it only while a scheduled instruction " +
     "('Scheduled instruction due now: …') is being carried out, after any work it asked for — such as scheduling a " +
-    "recurring successor — is already done.",
+    "recurring successor or one follow-up — is already done.",
   parameters: obj({}),
   replay: "safe",
   execute: async (_args: Record<string, never>, api, context) => {
