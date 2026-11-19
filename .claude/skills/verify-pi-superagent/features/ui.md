@@ -2,12 +2,12 @@
 
 The interface is the Exact app in `app/`, built for one backend address and served by the Worker as static assets.
 Locally, build it for the address `pnpm dev` printed, `AGENT_URL=$AGENT_URL pnpm app:build` (the running Worker serves
-the new build without a restart); `pnpm run deploy:verify` builds it for the copy's address.
+the new build without a restart). See [onboarding](onboarding.md) for the hosted shared experience.
 
 ## Drive it
 
-`$BASE` is the Worker's address (`$AGENT_URL`) and `$TOKEN` a device token (see `device-tokens.md`); neither the local
-Worker nor the copy has Cloudflare Access in front, so the app asks for the token on first load.
+`$BASE` is the Worker's address (`$AGENT_URL`) and `$TOKEN` a device token (see `device-tokens.md`); the local
+Worker has no Cloudflare Access in front, so the app asks for the token on first load.
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' $BASE/                 # 200, the app's page

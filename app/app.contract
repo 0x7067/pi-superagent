@@ -20,7 +20,9 @@ shape SessionList
 
 shape Viewport
   width: number
+  height: number
   pointer: string
+  keyboardHeight: number
 
 shape Identity
   name: string
@@ -254,6 +256,9 @@ fn callsNoun(n: number): string = n == 1 ? "1 call" : `${n} calls`
 fn moreNoun(n: number): string = `Show ${n} more`
 fn initialOf(name: string): string = name.trim() == "" ? "•" : name.trim().slice(0, 1).toUpperCase()
 
+fn routeView(name: string): string = name.startsWith("instance") ? name.slice(8).toLowerCase() : name
+fn instancePath(scope: string, route: string): string = scope == "" ? route : `/i/${scope}${route == "/" ? "" : route}`
+
 routes nav
   home "/"
     chat "/chat/:id"
@@ -262,6 +267,11 @@ routes nav
     activity "/activity"
     device "/device"
     profile "/profile"
+    instanceHome "/i/:instance"
+      instanceChat "/i/:instance/chat/:id"
+      instanceWork "/i/:instance/w/:item"
+      instanceActivity "/i/:instance/activity"
+      instanceProfile "/i/:instance/profile"
 
 component App
   state token = "" persist
@@ -318,7 +328,7 @@ component App
   state scheduleAimed = ""
   state clock = 0
 
-  resource list = listSessions(token) as shape SessionList else empty()
+  resource list = listSessions(token, instanceId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
   mutation renamed as shape Name then afterRename
@@ -336,10 +346,11 @@ component App
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
 
-  derive openId = "repo"
   derive stackEntries = stack(nav)
-  derive wantedWork = match stackEntries.filter(e => e.name == "work").at(-1) { case some(e) => e.params.item, case none => "" }
-  derive routed = match stackEntries.filter(e => e.name == "chat" or e.name == "session" or e.name == "work").at(-1) { case some(e) => e.name == "chat" ? e.params.id : (e.name == "work" ? `${live.itemConversation}` : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation"))), case none => "" }
+  derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => "" }
+  derive openId = instanceId == "" ? "repo" : instanceId
+  derive wantedWork = match stackEntries.filter(e => routeView(e.name) == "work").at(-1) { case some(e) => e.params.item, case none => "" }
+  derive routed = match stackEntries.filter(e => routeView(e.name) == "chat" or routeView(e.name) == "session" or routeView(e.name) == "work").at(-1) { case some(e) => routeView(e.name) == "chat" ? e.params.id : (routeView(e.name) == "work" ? `${live.itemConversation}` : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation"))), case none => "" }
   derive needsToken = not pending(list) and list.state == "token"
   derive hits = match found { case some(r) => r.results, case none => [] }
   derive searched = match found { case some(r) => r.term, case none => "" }
@@ -349,7 +360,7 @@ component App
   derive blocked = needsToken or needsSignin
   derive noRepo = not pending(list) and list.state == "none"
   derive repoName = match first(list.sessions) { case some(s) => s.repo != "" ? s.repo : s.title, case none => "" }
-  resource identity = loadIdentity(token) with username when not blocked and not noRepo as shape Identity else empty()
+  resource identity = loadIdentity(token, instanceId) with username when not blocked and not noRepo as shape Identity else empty()
   derive who = username != "" ? username : identity.name
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
   resource time = exactTime() as shape Time
@@ -374,6 +385,15 @@ component App
   derive wide = viewport.width >= 900 or mac
   derive phone = viewport.width < 600 and not mac
   derive repoShort = match repoName.split("/").at(-1) { case some(n) => n, case none => repoName }
+  // The software keyboard's height on a native host, which draws the keys over the page and reports them there. The
+  // browser shrinks the page itself (`resizes-content`) and reports none, so the app clears only what it is told:
+  // with no keyboard, and on macOS, this is 0 and every number below is the one it was.
+  derive keysUp = max(0, viewport.keyboardHeight)
+  // What the floating column, the fade under it and the space under the last message keep clear of the keys.
+  derive stackFoot = 12 + keysUp
+  derive endRoom = floatH + 28 + keysUp
+  derive fadeRoom = floatH + 30 + keysUp
+  derive scrollRoom = floatH + 24 + keysUp
   derive body = wide or viewport.width >= 600 ? 15 : 16
   derive wideWeb = wide and onWeb
   derive sidebarHidden = wideWeb and folded
@@ -439,7 +459,7 @@ component App
   task unstarting when starting != "" key=starting
     after(4000, clearStarting)
   // Smart auto-scroll: follow new messages and streaming text only while nearEnd is true and no search hit is targeted.
-  task latest when live.loaded and nearEnd and targetEntry == 0 key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${live.liveSteps} ${floatH} ${top(nav).id}`
+  task latest when live.loaded and nearEnd and targetEntry == 0 key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${live.liveSteps} ${floatH} ${keysUp} ${viewport.height} ${top(nav).id}`
     after(1, toEnd)
   // Jump to and highlight a searched message once its conversation and entry are loaded (paging across 50-entry windows).
   task loadingTarget when live.loaded and canSend and live.error == "" and targetEntry != 0 and live.active == targetConv and not targetMounted key=`load-${targetConv}-${targetEntry}-${live.entries.length}-${live.earlier}-${live.gaps}`
@@ -455,10 +475,10 @@ component App
     after(250, runSearch)
   task routing when live.status == "live" and routed != "" and live.active != 0 and routed != `${live.active}` key=`${routed} ${live.active} ${live.status}`
     after(1, openRouted)
-  task aliasing when top(nav).name == "session" key=`${top(nav).id}`
+  task aliasing when routeView(top(nav).name) == "session" key=`${top(nav).id}`
     after(1, alias)
   // Clear minted one-time device token when the device sheet closes.
-  task leavingDevice when shownToken != "" and top(nav).name != "device" key=`${top(nav).id}`
+  task leavingDevice when shownToken != "" and routeView(top(nav).name) != "device" key=`${top(nav).id}`
     after(1, clearToken)
   task adopt when identity.name != "" and username == "" key=identity.name
     after(1, adoptIdentity)
@@ -475,8 +495,8 @@ component App
     started = true
   action landOnMain
     landed = true
-    if routed == "" and top(nav).name == "home"
-      nav = go(nav, "/chat/1")
+    if routed == "" and routeView(top(nav).name) == "home"
+      nav = go(nav, instancePath(instanceId, "/chat/1"))
   action back
     nav = back(nav)
   action showOfflineNow
@@ -560,7 +580,7 @@ component App
       haptic("selection")
   action dismissPassed
     if pinKey == wanted
-      nav = replace(nav, path("chat", `${live.active}`))
+      nav = replace(nav, instancePath(instanceId, `/chat/${live.active}`))
     gone = `${gone}${pinKey}|`
   action recall
     passed = passed.replaceAll(`|${wanted}|`, "|")
@@ -623,7 +643,7 @@ component App
       username = match named { case some(r) => r.name, case none => "" }
       nameDraft = ""
   action openActivity
-    nav = push(nav, "/activity")
+    nav = push(nav, instancePath(instanceId, "/activity"))
   // A scheduled row's long press (a right click elsewhere) opens the platform's menu for that one instruction.
   action aimSchedule(id: string)
     scheduleAimed = id
@@ -641,7 +661,7 @@ component App
   action openProfile
     renameDraft = who
     renameError = ""
-    nav = push(nav, "/profile")
+    nav = push(nav, instancePath(instanceId, "/profile"))
   action editRenameDraft(v: string)
     renameDraft = v
   action saveRename
@@ -651,20 +671,20 @@ component App
     if match renamed { case some(r) => r.name != "", case none => false }
       username = match renamed { case some(r) => r.name, case none => "" }
       renameDraft = ""
-      if top(nav).name == "profile"
+      if routeView(top(nav).name) == "profile"
         nav = back(nav)
   action follow(url: string)
     nearEnd = true
     targetEntry = 0
-    let inModal = top(nav).name == "activity" or top(nav).name == "device" or top(nav).name == "profile"
+    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile"
     let base = inModal ? back(nav) : nav
-    let onDetail = top(base).name == "chat" or top(base).name == "work"
-    nav = onDetail and (url.startsWith("/chat/") or url.startsWith("/w/")) ? replace(base, url) : go(base, url)
+    let onDetail = routeView(top(base).name) == "chat" or routeView(top(base).name) == "work"
+    nav = onDetail and (url.startsWith(instancePath(instanceId, "/chat/")) or url.startsWith(instancePath(instanceId, "/w/"))) ? replace(base, url) : go(base, url)
   action openNeed(n: Need)
     nearEnd = true
     targetEntry = 0
-    let url = path("chat", `${n.conversationId}`) + `?decision=${n.key}`
-    let onDetail = top(nav).name == "chat" or top(nav).name == "work"
+    let url = instancePath(instanceId, `/chat/${n.conversationId}`) + `?decision=${n.key}`
+    let onDetail = routeView(top(nav).name) == "chat" or routeView(top(nav).name) == "work"
     nav = onDetail ? replace(nav, url) : go(nav, url)
     if n.kind == "answer"
       focus("composer")
@@ -672,8 +692,8 @@ component App
     nearEnd = false
     targetConv = h.conversationId
     targetEntry = h.entryId
-    let url = path("chat", `${h.conversationId}`)
-    let onDetail = top(nav).name == "chat" or top(nav).name == "work"
+    let url = instancePath(instanceId, `/chat/${h.conversationId}`)
+    let onDetail = routeView(top(nav).name) == "chat" or routeView(top(nav).name) == "work"
     nav = onDetail ? replace(nav, url) : go(nav, url)
   action stopTyping
     if typingOn
@@ -716,7 +736,7 @@ component App
     match files.at(0)
       case some(f)
         shotError = ""
-        send prepared = prepareShot(f.path, f.type, f.name, shots.length)
+        send prepared = prepareShot(f.path, f.name, shots.length)
       case none
         shotError = ""
   action attachCancelled
@@ -766,11 +786,11 @@ component App
       nearEnd = targetEntry == 0
       send opened = openRoutedConversation(openId, routed)
   action alias
-    if top(nav).name == "session"
+    if routeView(top(nav).name) == "session"
       nav = replace(nav, path("chat", routed))
   action afterOpened
     if match opened { case some(r) => r.error == "not a conversation", case none => false } and live.active != 0
-      nav = replace(nav, path("chat", `${live.active}`))
+      nav = replace(nav, instancePath(instanceId, `/chat/${live.active}`))
   action clearToken
     shownToken = ""
     mintFailure = ""
@@ -814,9 +834,9 @@ component App
         typingOn = false
       if live.active != 1
         send opened = openConversation(openId, 1)
-      let onDetail = top(nav).name == "chat" or top(nav).name == "work"
+      let onDetail = routeView(top(nav).name) == "chat" or routeView(top(nav).name) == "work"
       if routed != "1"
-        nav = onDetail ? replace(nav, "/chat/1") : go(nav, "/chat/1")
+        nav = onDetail ? replace(nav, instancePath(instanceId, "/chat/1")) : go(nav, instancePath(instanceId, "/chat/1"))
       sending = ""
       sendingAnswer = ""
       send submitted = submitPrompt(openId, 1, prompt, noShots)
@@ -843,9 +863,9 @@ component App
     minted = none
 
   view
-    main testId="root" key=globalKey interactive-widget="resizes-content" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" display="flex" flex-direction="column" background-color="surface.sidebar" color="text.primary" font-family="Geist" font-size=body position="relative" -exact-layout-transition="160ms ease"
+    main testId="root" key=globalKey interactive-widget=(onWeb ? "resizes-content" : "overlays-content") navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" display="flex" flex-direction="column" background-color="surface.sidebar" color="text.primary" font-family="Geist" font-size=body position="relative" -exact-layout-transition="160ms ease"
       if blocked
-        Gate(ident="token-screen")
+        Gate(ident="token-screen", keys=keysUp)
           text "Sign in to pi-superagent" font-size=22 font-weight=600 role="heading" aria-level=1
           if needsSignin
             text "Your sign-in could not be confirmed." color="text.secondary" testId="signin-hint"
@@ -863,20 +883,20 @@ component App
             button press=saveToken appearance="none" min-height=44 padding="0 20px" border-radius=999 background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="token-save"
               text "Save token"
       else if list.state == "error"
-        Gate(ident="list-screen")
+        Gate(ident="list-screen", keys=keysUp)
           text "Connection unavailable" font-size=22 font-weight=600 role="heading" aria-level=1
           text "Could not load sessions." color="signal.fail" testId="list-error"
           button press=retryList appearance="none" min-height=44 padding="0 20px" border-radius=999 background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="list-retry"
             text "Retry"
       else if pending(list)
-        Gate(ident="list-screen")
+        Gate(ident="list-screen", keys=keysUp)
           text "Loading…" color="text.secondary" testId="loading-list"
       else if noRepo
-        Gate(ident="no-repo-screen")
+        Gate(ident="no-repo-screen", keys=keysUp)
           text "No repository configured" font-size=22 font-weight=600 role="heading" aria-level=1
           text "No repository is served by this agent." color="text.secondary" testId="no-repo"
       else if askName
-        Gate(ident="name-screen")
+        Gate(ident="name-screen", keys=keysUp)
           text "Welcome" font-size=22 font-weight=600 role="heading" aria-level=1
           text "Choose the name others in this session see you as." color="text.secondary" testId="name-hint"
           input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" aria-label="Display name" maxlength=40 autofocus=true min-height=44 padding="0 14px" border-radius=12 border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="name-input"
@@ -886,7 +906,7 @@ component App
             text "Join workspace"
       else
         for e in stackEntries key=e.id
-          if e.name == "home"
+          if (instanceId == "" and e.name == "home") or e.name == "instanceHome"
             column navigationKey=`${e.id}` navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
               header display="flex" flex-wrap="wrap" align-items="center" gap=6 padding="10px 14px 6px" border-bottom-width=0 background-color="surface.sidebar"
                 if wideWeb
@@ -919,8 +939,12 @@ component App
               column id="workspace-menu" popover="auto" role="menu" aria-label=`Signed in as ${who}`
                 button press=openActivity popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-activity"
                   text "Activity & schedules"
-                button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="create-token"
-                  text "Connect another device"
+                if instanceId == ""
+                  button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="create-token"
+                    text "Connect another device"
+                else
+                  link href="/setup" target="_blank" testId="all-instances"
+                    text "Your instances"
                 button press=openProfile popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-profile"
                   text `Display name (${who})`
                 if token != ""
@@ -968,7 +992,7 @@ component App
                     column gap=6 testId="sidebar-stuck"
                       text "Stuck" font-size=12 font-weight=600 color="signal.fail" padding="0 4px"
                       for w in stuckWork key=w.id
-                        link href=path("chat", `${w.id}`) display="flex" flex-direction="column" gap=2 padding="10px 12px" border-radius=12 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`stuck-card-${w.id}`
+                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" flex-direction="column" gap=2 padding="10px 12px" border-radius=12 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`stuck-card-${w.id}`
                           text w.title font-size=14 font-weight=600 color="text.primary" line-clamp=1
                           text w.doing font-size=12 color="signal.fail" line-clamp=2
                   // Placeholder cards while initial snapshot loads on a day that usually has items waiting.
@@ -1007,7 +1031,7 @@ component App
                       for k in range(3) key=`row-sk-${k}`
                         Skeleton()
                     for r in filteredRows key=r.id
-                      link href=path("chat", `${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=10 background-color=(r.id == live.active and wide ? "surface.chip" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
+                      link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=10 background-color=(r.id == live.active and wide ? "surface.chip" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
                         :hover
                           background-color="surface.hover"
                         ConversationRow(r=r)
@@ -1022,7 +1046,7 @@ component App
                         text `Done · ${filteredDone.length}` flex=1 text-align="left"
                       if doneOpen
                         for r in filteredDone key=r.id
-                          link href=path("chat", `${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=10 background-color=(r.id == live.active and wide ? "surface.chip" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
+                          link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=10 background-color=(r.id == live.active and wide ? "surface.chip" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
                             :hover
                               background-color="surface.hover"
                             ConversationRow(r=r)
@@ -1040,7 +1064,7 @@ component App
                   Spin()
                   text live.pulseLabel flex=1 min-width=0 text-align="left" line-clamp=1 testId="pulse-label"
 
-          if e.name == "chat" or e.name == "session" or e.name == "work"
+          if routeView(e.name) == "chat" or routeView(e.name) == "session" or routeView(e.name) == "work"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
               header display="flex" align-items="center" gap=8 padding="8px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 if sidebarHidden
@@ -1112,10 +1136,10 @@ component App
                   if live.itemCorrected != ""
                     text live.itemCorrected color="text.secondary" testId="item-corrected"
                   if live.itemForkLabel != "" and live.itemForkConv != 0
-                    link href=path("chat", `${live.itemForkConv}`) color="fill.accent" font-weight=500 testId="item-fork"
+                    link href=instancePath(instanceId, `/chat/${live.itemForkConv}`) color="fill.accent" font-weight=500 testId="item-fork"
                       text live.itemForkLabel
               column flex=1 min-height=0 position="relative"
-                scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding="18px 20px 0" scroll-padding-bottom=(floatH + 24)
+                scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding="18px 20px 0" scroll-padding-bottom=(scrollRoom)
                   column gap=18 width="100%" min-height="100%" max-width="48rem" margin="0 auto"
                     if live.error != ""
                       row padding="8px 12px" border-radius=10 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail"
@@ -1234,13 +1258,13 @@ component App
                     if live.failure != ""
                       row padding="8px 14px" border-radius=10 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail"
                         text live.failure role="alert" color="signal.fail" font-size=13 testId="failure"
-                    row id="transcript-end" flex-shrink=0 height=(floatH + 28)
+                    row id="transcript-end" flex-shrink=0 height=(endRoom)
 
                 // Soft bottom fade scrim so scrolling prose melts cleanly beneath the floating Liquid Glass controls.
-                row position="absolute" left=0 right=0 bottom=0 height=(floatH + 30) pointer-events="none" background-image="linear-gradient(to bottom, scrim.clear 0%, scrim.fade 72%, surface.page 100%)" aria-hidden=true
+                row position="absolute" left=0 right=0 bottom=0 height=(fadeRoom) pointer-events="none" background-image="linear-gradient(to bottom, scrim.clear 0%, scrim.fade 72%, surface.page 100%)" aria-hidden=true
 
                 // Floating Liquid Glass stack: Jump-to-Latest pill, Decision Card, and Single-Row Pill Composer.
-                column position="absolute" left=0 right=0 bottom=12 z-index=1 padding="0 16px" align-items="center" pointer-events="none" resize=floatResized
+                column position="absolute" left=0 right=0 bottom=(stackFoot) z-index=1 padding="0 16px" align-items="center" pointer-events="none" resize=floatResized
                   column width="100%" max-width="48rem" gap=8 align-items="stretch" glassGroup=10
                     if not nearEnd and live.entries.length > 0
                       row justify-content="center" pointer-events="auto" animation="fadein 140ms ease both"
@@ -1324,7 +1348,7 @@ component App
                           Icon(kind="up", size=17)
                     input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"
 
-          if e.name == "activity"
+          if routeView(e.name) == "activity"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-screen"
               header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 text "Activity & schedules" font-size=17 font-weight=600 role="heading" aria-level=1 flex=1 testId="activity-title"
@@ -1340,19 +1364,19 @@ component App
                     column gap=6 testId="stuck"
                       text "Stuck" font-size=12 font-weight=600 color="signal.fail" testId="stuck-heading"
                       for w in stuckWork key=w.id
-                        link href=path("chat", `${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`work-${w.id}`
+                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`work-${w.id}`
                           WorkRow(w=w, day=today, offset=time.utcOffset)
                   if workingWork.length > 0
                     column gap=6 testId="working"
                       text "Working" font-size=12 font-weight=600 color="text.secondary" testId="working-heading"
                       for w in workingWork key=w.id
-                        link href=path("chat", `${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
+                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
                           WorkRow(w=w, day=today, offset=time.utcOffset)
                   if waitingWork.length > 0
                     column gap=6 testId="waiting"
                       text "Waiting" font-size=12 font-weight=600 color="text.secondary" testId="waiting-heading"
                       for w in waitingWork key=w.id
-                        link href=path("chat", `${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
+                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
                           WorkRow(w=w, day=today, offset=time.utcOffset)
                   if live.scheduled.length > 0
                     column gap=6 testId="scheduled"
@@ -1372,7 +1396,7 @@ component App
                 button press=cancelScheduled destructive=true popovertarget="scheduled-menu" popovertargetaction="hide" testId="scheduled-menu-cancel"
                   text "Cancel instruction"
 
-          if e.name == "device"
+          if routeView(e.name) == "device"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="device-screen"
               header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 text "Connect another device" font-size=17 font-weight=600 role="heading" aria-level=1 flex=1
@@ -1392,7 +1416,7 @@ component App
                 button press=createToken disabled=pending(minted) buttonStyle="bordered" min-height=40 align-self="flex-start" testId="mint-again"
                   text (shownToken != "" ? "Create another token" : "Retry")
 
-          if e.name == "profile"
+          if routeView(e.name) == "profile"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="profile-screen"
               header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="profile-cancel"
@@ -1418,9 +1442,11 @@ component App
 component Gate
   props
     ident: string
+    keys: number
   slot
   view
-    column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding="calc(var(--exact-safe-area-inset-top) + 24px) 20px calc(var(--exact-safe-area-inset-bottom) + 24px)" background-color="surface.sidebar" testId=ident
+    // A welcome card holds a field too: it centers in what the keys leave, not under them.
+    column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding-top=`calc(var(--exact-safe-area-inset-top) + 24px)` padding-right=20 padding-bottom=`calc(var(--exact-safe-area-inset-bottom) + 24px + ${keys}px)` padding-left=20 background-color="surface.sidebar" testId=ident
       column gap=14 box-sizing="border-box" width="100%" max-width="24rem" padding="28px 24px" border-radius=20 background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" box-shadow="0 10px 30px rgba(0,0,0,0.06)"
         children
 

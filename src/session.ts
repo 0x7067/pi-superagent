@@ -35,6 +35,10 @@ import {
   type GitHubEvent,
 } from "./github/webhook.ts";
 import { sessionIndex } from "./session-index.ts";
+import { instanceFromSessionName, type InstanceId } from "./instances.ts";
+import { instanceModels } from "./instance-inference.ts";
+import type { CredentialStore } from "@earendil-works/pi-ai";
+import type { GitHubConnection } from "./github/app.ts";
 import {
   admitPrompt,
   closeWorkItem,
@@ -213,12 +217,55 @@ export class Session extends DurableObject<SessionEnv> {
   #alarmWrites: Promise<void> = Promise.resolve();
   #pendingDeletion = false;
 
+  #instance: InstanceId | undefined;
+  #instanceGitHub: GitHubConnection | undefined;
+  readonly #runtimeCredentialWrites = new KeyedSerialQueue<string>();
+
+  get #repo(): string {
+    return this.#instanceGitHub?.repository.name ?? this.env.GITHUB_REPO;
+  }
+
+  get #index() {
+    return sessionIndex(this.env, this.#instance);
+  }
+
+  #instanceToken = (): Promise<string> => this.#index.instanceGitToken();
+
   constructor(ctx: DurableObjectState, env: SessionEnv) {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(() => this.#initialize());
   }
 
   async #initialize(): Promise<void> {
+    this.#instance = instanceFromSessionName(this.ctx.id.name);
+    const index = this.#index;
+    const setup = this.#instance === undefined ? undefined : await index.setupResult();
+    const instanceGitHub = this.#instance === undefined ? undefined : await index.instanceGitHub();
+    if (this.#instance !== undefined && (setup === undefined || instanceGitHub === undefined))
+      throw new Error("Instance setup has not finished");
+    this.#instanceGitHub = instanceGitHub;
+    const models =
+      setup === undefined
+        ? undefined
+        : instanceModels({
+            read: (id) => index.inferenceCredential(id),
+            list: () => index.inferenceCredentials(),
+            modify: (id, modify) =>
+              this.#runtimeCredentialWrites.run(id, async () => {
+                const current = await index.inferenceCredential(id);
+                const updated = await modify(current);
+                if (updated !== undefined) await index.writeInferenceCredential(id, updated);
+                return updated ?? current;
+              }),
+            delete: (id) =>
+              this.#runtimeCredentialWrites.run(id, () => index.deleteInferenceCredential(id)),
+          } satisfies CredentialStore);
+    if (setup !== undefined && models !== undefined)
+      await models.refresh({
+        providers: [setup.selection.provider],
+        signal: AbortSignal.timeout(10_000),
+      });
+
     // A fallback before anything can throw: an object whose open or recovery fails is started again.
     const fallback = Date.now() + HEARTBEAT_MS;
     const current = await this.ctx.storage.getAlarm();
@@ -241,26 +288,35 @@ export class Session extends DurableObject<SessionEnv> {
     }
     // The sandboxes are the sandbox Worker's NimbusSession and LinuxSandbox objects, bound by `script_name`.
     const nimbus = nimbusSandboxes(Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG));
-    const linux = linuxSandboxes(this.env.LINUX_SANDBOX);
+    const linux = linuxSandboxes(
+      this.env.LINUX_SANDBOX,
+      instanceGitHub === undefined
+        ? undefined
+        : async () => ({
+            repo: instanceGitHub.repository.name,
+            token: await this.#instanceToken(),
+          }),
+    );
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
     const github = this.#github();
     const slack = this.#slack();
     const codeNamespace = this.env.CODEMODE_SANDBOX;
     const agent = createAgent({
-      repo: this.env.GITHUB_REPO,
+      repo: this.#repo,
+      ...(models === undefined ? {} : { models }),
       // The schedule tools end and move deliveries, which only the session's own Harness can do; it opens below.
       harness: () => this.#harness,
       // The session list keeps the title, and reads it back as the title the session has: a stored one that names a
       // repository this deployment does not serve is no title, so a request names the session again.
       sessionTitles: {
-        title: async () => sessionIndex(this.env).title(REPO_SESSION_ID, this.env.GITHUB_REPO),
+        title: async () => this.#index.title(REPO_SESSION_ID, this.#repo),
         store: async (title) => {
-          await sessionIndex(this.env).setTitle(REPO_SESSION_ID, Date.now(), title);
+          await this.#index.setTitle(REPO_SESSION_ID, Date.now(), title);
         },
       },
       version: this.env.VERSION.tag ?? "",
-      mainModel: modelRef(this.env.MAIN_MODEL),
-      workerModel: modelRef(this.env.WORKER_MODEL),
+      mainModel: setup?.selection ?? modelRef(this.env.MAIN_MODEL),
+      workerModel: setup?.selection ?? modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
@@ -332,7 +388,10 @@ export class Session extends DurableObject<SessionEnv> {
               github,
               ...(slack === undefined ? {} : { slack }),
               // GitHub accepts any username with a token as the password.
-              git: { username: this.env.GITHUB_BOT_LOGIN, token: this.env.GITHUB_TOKEN },
+              git:
+                instanceGitHub === undefined
+                  ? { username: this.env.GITHUB_BOT_LOGIN, token: this.env.GITHUB_TOKEN }
+                  : { username: `${instanceGitHub.app.slug}[bot]`, token: this.#instanceToken },
             },
           }),
     });
@@ -534,6 +593,9 @@ export class Session extends DurableObject<SessionEnv> {
    * that repository, so it gets no client for another one.
    */
   #github(): GitHubPort | undefined {
+    if (this.#instanceGitHub !== undefined)
+      return githubClient({ repo: this.#repo, token: this.#instanceToken });
+
     const { GITHUB_REPO: repo, GITHUB_TOKEN: token } = this.env;
     const name = this.ctx.id.name;
     const formerRepository =
@@ -545,6 +607,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** The Slack client of the bot; `undefined` while no bot token is configured. */
   #slack(): SlackPort | undefined {
+    if (this.#instance !== undefined) return undefined;
     const { SLACK_BOT_TOKEN: token, SLACK_API_URL: apiUrl } = this.env;
     return token === undefined || token === ""
       ? undefined
@@ -568,7 +631,7 @@ export class Session extends DurableObject<SessionEnv> {
     const text = await github.readFile(CONFIG_PATH);
     if (text === null) return { result: `ignored: no ${CONFIG_PATH}` };
     const config = parseConfig(text);
-    if (config.repo.toLowerCase() !== this.env.GITHUB_REPO.toLowerCase()) {
+    if (config.repo.toLowerCase() !== this.#repo.toLowerCase()) {
       return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
     }
     const result = await handleSlack(
@@ -595,7 +658,7 @@ export class Session extends DurableObject<SessionEnv> {
     const deps = this.#agent.workItemDeps;
     if (github === undefined || deps === undefined) return { result: "github not configured" };
     if (event.kind === "ignored") return { result: `ignored: ${event.reason}` };
-    if (event.repo.toLowerCase() !== this.env.GITHUB_REPO.toLowerCase()) {
+    if (event.repo.toLowerCase() !== this.#repo.toLowerCase()) {
       return { result: `ignored: repository ${event.repo} is not served` };
     }
     // Armed before admitting work, as for a prompt.
@@ -923,7 +986,7 @@ export class Session extends DurableObject<SessionEnv> {
   /** Keeps the session list current: this session was used now, and its first request gives it its title. */
   async #listPrompt(content: string): Promise<void> {
     try {
-      await sessionIndex(this.env).touch(REPO_SESSION_ID, Date.now());
+      await this.#index.touch(REPO_SESSION_ID, Date.now());
       // Naming is its own task, so the prompt goes through and the model names the session after it.
       await this.#agent.sessionTitles.name(this.#harness, content, BACKGROUND_CONTEXT);
     } catch (error) {

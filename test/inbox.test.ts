@@ -9,6 +9,7 @@ import {
 import { createRegistry, Harness, InboxDoc, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { queuedInputs, PERSON_INPUT_KIND, promptContent } from "../src/protocol.ts";
+import { PNG_IMAGE } from "./images.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -37,7 +38,7 @@ describe("queued prompts", () => {
       await root.configure({ model: { provider: "faux", modelId: "faux-1" } }, context);
       const first = await root.submit({ type: "input", content: "First" }, context);
       await entered.promise;
-      const images = [{ type: "image/png" as const, data: "AQID" }];
+      const images = [{ type: "image/png" as const, data: PNG_IMAGE }];
       const second = await root.submit(
         {
           type: "input",

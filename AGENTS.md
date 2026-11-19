@@ -69,6 +69,15 @@ deploy checks itself and rolls back when its version does not answer.
   handful of short `tail`s, not a tight loop and not one `bash` call held open, since a call that overruns is killed.
   Exit code 124 means that budget was too small, not that the change is wrong: raise it rather than reading the
   failure as a test failure.
+- A change to a behaviour only a device reports — the keyboard's inset, a rotation, a safe-area edge, focus after
+  the keyboard closes, a connection that goes silent — is proven in two named halves, never as a whole. Its **logic**
+  is what the app does with that input, and a contract test proves it in the web host by feeding the input the
+  platform would: the layout viewport the keys leave (`resize 390x508` for a 336-point keyboard on a 390x844 phone,
+  iOS ending the page at the keyboard's top), a rotated size (`resize 844x390`), or the fixture's silent socket
+  (`POST /test/mode {"socket": "silent"}`). Its **platform integration** is that the device reports it, which no test
+  here can prove: the pull request names that in one line, what was not proven and the exact steps a person follows on
+  a device to confirm it. The change is ready for review when the logic is green and that line is written, it is never
+  described as fully proven, and a pull request that touches such a path without the line fails review.
 - A change to `sandbox/Dockerfile` rebuilds the sandbox image on deploy, and a rollback leaves the new image in
   place. A change to a Durable Object class in `wrangler.jsonc` or `wrangler.sandboxes.jsonc` (a migration) cannot be
   rolled back. Say so in the pull request for either.

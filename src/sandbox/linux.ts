@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Workspace } from "@cloudflare/computer";
 import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
 import { createGitClient } from "@cloudflare/computer/git";
@@ -57,24 +58,29 @@ class LinuxSandboxBase extends withWorkspaceContainer(class extends DurableObjec
   });
 }
 
+type GitCredentials = { readonly repo: string; readonly token: string };
+
 /**
  * One Linux sandbox per work item: a `@cloudflare/computer` workspace whose files live in this object's storage and
  * whose commands run in a container this object starts on demand.
  */
 export class LinuxSandbox extends LinuxSandboxBase {
+  readonly #gitCredentials = new AsyncLocalStorage<GitCredentials | undefined>();
   /** Adds the bot's token to git requests for the served repository, here in the Worker. */
   readonly #gitFetch: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
-    const repo = this.env.GITHUB_REPO.toLowerCase();
+    const credentials = this.#gitCredentials.getStore();
+    const repo = (credentials?.repo ?? this.env.GITHUB_REPO).toLowerCase();
+    const token = credentials?.token ?? this.env.GITHUB_TOKEN;
     const served =
       url.origin === "https://github.com" &&
       repo !== "" &&
       url.pathname.toLowerCase().startsWith(`/${repo}.git/`);
-    if (!served || this.env.GITHUB_TOKEN === undefined) return fetch(request);
+    if (!served || token === undefined) return fetch(request);
     // A redirect is not followed with the token attached.
     const authed = new Request(request, { redirect: "manual" });
-    authed.headers.set("Authorization", `Basic ${btoa(`x-access-token:${this.env.GITHUB_TOKEN}`)}`);
+    authed.headers.set("Authorization", `Basic ${btoa(`x-access-token:${token}`)}`);
     const response = await fetch(authed);
     const failure = httpTemporary(response, Date.now());
     if (failure !== undefined) {
@@ -188,15 +194,21 @@ export class LinuxSandbox extends LinuxSandboxBase {
     branch: string;
     dir: string;
     reportTemporary?: true;
+    credentials?: GitCredentials;
   }): Promise<TemporaryFailure | undefined> {
-    return gitRpc(() => this.#core.clone(options), options.reportTemporary === true);
+    return this.#gitCredentials.run(options.credentials, () =>
+      gitRpc(() => this.#core.clone(options), options.reportTemporary === true),
+    );
   }
   push(options: {
     dir: string;
     branch: string;
     reportTemporary?: true;
+    credentials?: GitCredentials;
   }): Promise<TemporaryFailure | undefined> {
-    return gitRpc(() => this.#core.push(options), options.reportTemporary === true);
+    return this.#gitCredentials.run(options.credentials, () =>
+      gitRpc(() => this.#core.push(options), options.reportTemporary === true),
+    );
   }
   destroy(reason: string): Promise<void> {
     return this.#core.destroy(reason);
@@ -209,6 +221,7 @@ const DETACH_TIMEOUT_MS = 30_000;
 /** Linux sandboxes, one Durable Object per id. */
 export function linuxSandboxes(
   namespace: DurableObjectNamespace<LinuxSandbox>,
+  credentials?: () => Promise<GitCredentials>,
 ): (id: string) => SandboxPort {
   return (id) => {
     const stub = namespace.getByName(id);
@@ -224,8 +237,22 @@ export function linuxSandboxes(
       exec: async (command, options) => stub.exec(command, options),
       destroy: async (reason) => stub.destroy(reason),
       git: {
-        clone: (options) => gitCall(() => stub.clone({ ...options, reportTemporary: true })),
-        push: (options) => gitCall(() => stub.push({ ...options, reportTemporary: true })),
+        clone: (options) =>
+          gitCall(async () =>
+            stub.clone({
+              ...options,
+              reportTemporary: true,
+              ...(credentials === undefined ? {} : { credentials: await credentials() }),
+            }),
+          ),
+        push: (options) =>
+          gitCall(async () =>
+            stub.push({
+              ...options,
+              reportTemporary: true,
+              ...(credentials === undefined ? {} : { credentials: await credentials() }),
+            }),
+          ),
       },
       runs: fileRuns(files, {
         shell: "bash",

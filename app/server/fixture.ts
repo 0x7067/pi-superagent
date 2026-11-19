@@ -12,8 +12,9 @@
 //          another origin than this fixture, and a page's fetch sends no cookie across origins, so the page cannot carry one.
 //        sessions: how GET /api/sessions answers: "ok", "redirect" (302 to the Access sign-in, as when the cookie expired)
 //          or "broken" (500).
-//        socket: how a session socket is taken: "ok", "flap" (accepted, then closed at once) or "stall" (the handshake
-//          never completes).
+//        socket: how a session socket is taken: "ok", "flap" (accepted, then closed at once), "stall" (the handshake
+//          never completes) or "silent" (accepted, then saying nothing and never closing: the connection that stops
+//          delivering without closing, which the app must notice and recover from when a later one speaks again).
 //        identity: the name GET /api/identity answers with, "kim" at first ("" answers 404).
 //        offline: close every socket and refuse new ones until it is false.
 //        deaf: ignore every command a client sends (a drop before the server read it) until it is false.
@@ -42,6 +43,8 @@
 // s-work-history adds the failed item's original request and setup failure to its durable conversation view.
 // s-work-preparing has the request before setup finishes; an earlier model failure is still in pi.live.
 // s-many holds twelve proposals, more than a phone's first screen shows.
+// s-undelivered is a connection the network stopped delivering on: it opens and never says anything, so the app has to
+// notice that it is not live (see platform.test.contract). The shot takes it by name.
 // s-quiet holds a main conversation and one running work item, so nothing waits for a person. s-people adds to it two
 // people's prompts, the speaker named in front as the host writes it, and a message handed to the work item's worker.
 // s-waiting holds a running work item and one request its worker has not picked up yet; s-waiting-many holds three,
@@ -116,6 +119,9 @@ const CHART =
 let personReplyCommitted = false;
 function selectScenario(scenario: string) {
   personReplyCommitted = scenario === "s-person-committed";
+  // s-undelivered is a phone whose network stopped delivering: the connection opens and never says anything, which no
+  // test can reach from a scenario alone, and the shot names it (scripts/app-shot.mjs takes a scenario, not a mode).
+  if (scenario === "s-undelivered") mode.socket = "silent";
   mode.scenario = personReplyCommitted ? "s-waiting-many" : scenario;
 }
 selectScenario(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
@@ -216,10 +222,16 @@ type Data = {
   entries: Map<number, number>;
   next: number;
   connection: number;
+  /** Accepted and then saying nothing, never closing: the connection the network stopped delivering on. */
+  silent: boolean;
 };
 type Socket = Bun.ServerWebSocket<Data>;
 const sockets = new Set<Socket>();
-const send = (socket: Socket, value: unknown): void => socket.send(JSON.stringify(value));
+/** One frame out, unless the connection went silent: what a network that stops delivering does is drop frames, never close. */
+const send = (socket: Socket, value: unknown): void => {
+  if (socket.data.silent) return;
+  socket.send(JSON.stringify(value));
+};
 
 /** A conversation's view as a socket sends it on connect or when the conversation is opened. */
 let sendStage = 0;
@@ -274,6 +286,17 @@ const view = (socket: Socket, conversationId: number): unknown => {
           at: stamp(42),
         },
       });
+  }
+  // s-work's held item: the main agent's hold, as the quiet machine line its control wrote in the conversation.
+  if (socket.data.id === "s-work" && conversationId === 8) {
+    entries = [
+      {
+        id: 2,
+        conversationId,
+        kind: "app.work-item-note",
+        data: { text: "On hold for ada until the product design is settled.", at: stamp(2) },
+      },
+    ];
   }
   if (socket.data.id === "s-tools" && conversationId === 1) {
     entries = [
@@ -1421,13 +1444,17 @@ const server = Bun.serve<Data>({
       minted += 1;
       return json({ token: `pst_minted_${minted}`, expiresAt: 1_900_000_000 });
     }
-    if (url.pathname === "/api/identity") {
+    const scoped = /^\/api\/instances\/([0-9a-f-]+)(\/.*)$/u.exec(url.pathname);
+    if (scoped !== null && scoped[1] !== "294eceac-3fd0-4502-a25a-88976d40a457")
+      return json({ error: "Not found" }, 404);
+    const apiPath = scoped === null ? url.pathname : "/api" + scoped[2];
+    if (apiPath === "/api/identity") {
       received.set("identity", (received.get("identity") ?? 0) + 1);
       return mode.identity === ""
         ? json({ error: "No signed-in identity" }, 404)
         : json({ username: mode.identity });
     }
-    if (url.pathname === "/api/sessions") {
+    if (apiPath === "/api/sessions") {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
       if (mode.sessions === "redirect")
         return new Response(null, {
@@ -1444,13 +1471,13 @@ const server = Bun.serve<Data>({
                 title: SESSION_TITLE,
                 repo: "acme/web",
                 activeAt: 2000,
-                url: "/chat/1",
+                url: scoped === null ? "/chat/1" : `/i/${scoped[1]}/chat/1`,
               },
             ]
           : [],
       });
     }
-    const match = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname);
+    const match = /^\/api\/sessions\/([^/]+)$/.exec(apiPath);
     if (match !== null) {
       if (mode.offline) return json({ error: "offline" }, 503);
       if (mode.socket === "stall") return new Promise<Response>(() => {});
@@ -1461,7 +1488,14 @@ const server = Bun.serve<Data>({
       connections.set(mode.scenario, connection);
       if (
         srv.upgrade(request, {
-          data: { id: mode.scenario, username, entries: new Map(), next: 0, connection },
+          data: {
+            id: mode.scenario,
+            username,
+            entries: new Map(),
+            next: 0,
+            connection,
+            silent: mode.socket === "silent",
+          },
         })
       )
         return undefined;
@@ -1477,9 +1511,13 @@ const server = Bun.serve<Data>({
       }
       sockets.add(socket);
       usernames.add(socket.data.username);
+      // A silent connection is open and says nothing, as one whose network stopped delivering is: the app's own
+      // handshake gives up on it and its own retry opens another, which speaks once the socket is "ok" again.
+      if (socket.data.silent) return;
       connect(socket);
     },
     message(socket, raw) {
+      if (socket.data.silent) return;
       handle(socket, String(raw));
     },
     close(socket) {

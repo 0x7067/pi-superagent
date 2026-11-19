@@ -160,6 +160,19 @@ test "a picture of a type the agent cannot read is shrunk to JPEG before preview
   expect state shots.0 .type == "image/jpeg"
   expect tree has "shot-image-0"
 
+test "an image cut short is refused in the composer, in plain words"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "attach"
+  pick "attach" "fixtures/broken.png"
+  clock until state shotError == "That image is damaged or cut short." within 15000
+  expect text "attach-error" == "That image is damaged or cut short."
+  expect tree missing "shot-0"
+  expect disabled "send"
+
 test "an image attached in the composer can be removed before sending"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
@@ -614,6 +627,19 @@ test "a held work item surfaces its hold in the slim status strip beneath the he
   clock until state live.active == 8 within 15000
   expect text "item-hold" == "On hold for ada until the product design is settled"
 
+test "a control's hold reads as a quiet machine line in the work item's own conversation"
+  at "/chat/8"
+  request POST "/test/mode" {"scenario": "s-work"}
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 8 within 15000
+  // The row reads the hold, and the worker's conversation carries the one line its control wrote.
+  expect text "item-hold" == "On hold for ada until the product design is settled"
+  expect text "role-2" == "System"
+  expect text "text-2-0" == "On hold for ada until the product design is settled."
+  expect tree missing "bubble-2"
+
 test "a corrected work item surfaces which message corrected it in the status strip"
   at "/chat/4"
   request POST "/test/mode" {"scenario": "s-fork"}
@@ -853,3 +879,29 @@ test "grouped tool-turn search matches highlight immediately even when earlier h
   expect state targetEntry == 0
   expect state live.earlier == true
   expect state live.gaps == 1
+
+test "the composer rides the view the keys leave and the transcript's end stays in it"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-history"}
+  reload
+  clock settle
+  clock until state live.earlier == true within 15000
+  tap "earlier"
+  clock until state live.earlier == false within 15000
+  // The web host's browser shrinks the page itself for the keys (`resizes-content`) and reports no keyboard height of
+  // its own, so the app clears none: the floating column's foot is its own 12 points and nothing more.
+  expect state keysUp == 0
+  expect state stackFoot == 12
+  // A view the keys shorten keeps the composer at its foot with the end of the transcript above it, and a reader who
+  // was at the end stays there: no `↓ Latest` pill appears to say they were carried away.
+  resize 390x600
+  clock settle
+  expect state nearEnd == true
+  expect tree missing "jump-latest"
+  expect text "text-21-0" == "Answer 21"
+  // Closing the keys gives the room back exactly: the same message is still the last one in view.
+  resize 390x844
+  clock settle
+  expect state nearEnd == true
+  expect tree missing "jump-latest"

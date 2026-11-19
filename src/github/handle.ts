@@ -31,7 +31,7 @@ export async function handleGitHub(
   input: {
     readonly harness: Harness;
     readonly workItems: WorkItemExtension;
-    readonly deps: Pick<WorkItemDeps, "workerModel" | "sessionKey">;
+    readonly deps: Pick<WorkItemDeps, "workerModel" | "sessionKey" | "git">;
     readonly config: SuperagentConfig;
     readonly github: GitHubPort;
     readonly event: Handled;
@@ -60,8 +60,8 @@ export async function handleGitHub(
       );
     }
   };
-  const own = (author: string): boolean =>
-    author.toLowerCase() === config.mention.slice(1).toLowerCase();
+  const botLogin = deps.git.username || config.mention.slice(1);
+  const own = (author: string): boolean => author.toLowerCase() === botLogin.toLowerCase();
   /**
    * A message that asked nothing of the agent reaches the open work items subscribed to its thread as context;
    * `otherwise` is the answer when none is.
@@ -178,7 +178,7 @@ export async function handleGitHub(
     !config.allow.includes(event.trigger.author.toLowerCase())
       ? await hasWriteAccess(event.trigger.author)
       : false;
-  const decision = decide({ ...event.trigger, writer }, config);
+  const decision = decide({ ...event.trigger, writer }, config, botLogin);
   // Unaddressed messages first reach their existing subscribers; new work needs a written-rule judgment.
   if (
     (decision.act || decision.why === "no mention") &&
