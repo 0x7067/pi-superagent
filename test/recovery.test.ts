@@ -15,14 +15,22 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { describe, expect, it } from "vitest";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
-import { SessionWatch } from "../src/monitor.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
+import { createSupervisorExtension } from "../src/supervisor.ts";
+import { createWorkItemExtension } from "../src/workitems.ts";
+import { TASK_KIND } from "../src/protocol.ts";
 import { alarmOnceSettled } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
 
 const context = BACKGROUND_CONTEXT;
 
 const openStorage = (state: DurableObjectState) => openDurableObjectSqliteStorage(state.storage);
+
+/** The supervisor as a test seeds it: the task, without a session's GitHub side or rules. */
+const supervisor = createSupervisorExtension({
+  workItems: createWorkItemExtension(undefined),
+  deployedVersion: () => "",
+});
 
 /** Write state as an earlier process would have, beside the live Session's harness, then evict the Session. */
 async function seed<T>(
@@ -181,44 +189,67 @@ describe("session recovery", () => {
     });
   });
 
-  it("keeps the look at the session's own work across evictions, and looks when it said it would", async () => {
-    const stub = env.SESSIONS.getByName(uniqueName("monitor-cadence"));
+  it("carries the supervisor across evictions, and it looks when it said it would", async () => {
+    const stub = env.SESSIONS.getByName(uniqueName("supervisor-cadence"));
     await runInDurableObject(stub, async (_instance, state) => {
       await state.blockConcurrencyWhile(async () => {});
     });
-    // A session that was watching work when the last instance went away leaves when it looks next.
-    const nextLookAt = Date.now() + 3_000;
+    // A session that was watching work when the last instance went away leaves a supervisor asleep until its next look.
+    const everyMs = 3_000;
     await seed(stub, (harness) =>
-      harness.commit(async (tx) => {
-        const watch = await tx.doc(SessionWatch);
-        watch.nextLookAt = nextLookAt;
-      }, context),
+      harness.commit(
+        (tx) =>
+          tx.createTask(
+            supervisor.task,
+            { everyMs },
+            {
+              ownership: { kind: "conversation" },
+              conversationId: ROOT_CONVERSATION_ID,
+              background: true,
+            },
+          ),
+        context,
+      ),
     );
 
-    // Every restart looks when the watch says, not an interval after it started.
-    expect(await alarmOnceSettled(stub, nextLookAt)).toBe(nextLookAt);
-    await evictDurableObject(stub);
-    expect(await alarmOnceSettled(stub, nextLookAt)).toBe(nextLookAt);
+    // Its sleep is the only deadline, so the alarm the session arms is the look's own time.
+    let alarm: number | null = null;
+    for (let attempt = 0; attempt < 2000 && alarm === null; attempt++) {
+      alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+      if (alarm === null) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(alarm).not.toBeNull();
+    expect(alarm!).toBeLessThanOrEqual(Date.now() + everyMs + 1_000);
 
-    // The look runs from the alarm; nothing was alive, so the session keeps no watch and no alarm.
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, nextLookAt - Date.now()) + 20));
+    // A restart keeps that time: it does not look a whole interval after it started.
+    await evictDurableObject(stub);
+    expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+      alarm,
+    );
+
+    // The look runs from the alarm; nothing was alive to watch, so the supervisor ends and the session keeps no alarm.
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, alarm! - Date.now()) + 50));
     await runDurableObjectAlarm(stub);
     expect(await alarmOnceSettled(stub, null)).toBeNull();
-    const watch = await runInDurableObject(stub, async (_instance, state) => {
+    const states = await runInDurableObject(stub, async (_instance, state) => {
       const registry = createRegistry();
-      registry.install(defineExtension({ name: "monitor", tasks: [] }));
+      registry.install(defineExtension({ name: "supervisor", tasks: [supervisor.task] }));
       const harness = await Harness.open(
         await openStorage(state),
         { models: createModels(), registry },
         context,
       );
       try {
-        return await harness.snapshot(SessionWatch, context);
+        const page = await harness.commit(
+          (tx) => tx.scanTasks({ kind: TASK_KIND.supervisor }, 10, undefined),
+          context,
+        );
+        return page.items.map((record) => record.state.status);
       } finally {
         await harness.close(context);
       }
     });
-    expect(watch?.nextLookAt).toBeUndefined();
+    expect(states).toEqual(["terminal"]);
   });
 
   it("clears an early alarm that finds an idle Session", async () => {

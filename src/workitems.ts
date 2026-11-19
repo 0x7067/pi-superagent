@@ -880,8 +880,10 @@ export const stageOf = (item: WorkItem): WorkStage =>
  * the rule the item opened under. A failed read never makes an item mergeable that was not, and never takes the rule
  * away from work the team already let merge itself.
  */
-const mergeRule = (item: WorkItem, config: SuperagentConfig | undefined): "person" | "auto" =>
-  config?.merge ?? item.merge ?? "person";
+export const mergeRule = (
+  item: WorkItem,
+  config: SuperagentConfig | undefined,
+): "person" | "auto" => config?.merge ?? item.merge ?? "person";
 
 /** What a worker hears about merging, from that rule: a container's worker may merge, and no other kind's does. */
 const mergePolicyFor = (item: WorkItem, merge: "person" | "auto"): string =>
@@ -1374,6 +1376,12 @@ const FAILED_CHECKS = new Set([
   "action_required",
   "startup_failure",
 ]);
+
+/** Whether a check's result is a failure a worker has to act on. */
+export const checkFailed = (result: string): boolean => FAILED_CHECKS.has(result);
+
+/** Whether a check has not ended yet. */
+export const checkPending = (result: string): boolean => PENDING_CHECKS.has(result);
 
 /** What a worker is told about a failing check: find the cause, fix it and push again, so the check runs again. */
 const checksPrompt = (item: WorkItem, job: Job): string =>
@@ -2190,6 +2198,11 @@ export type WorkItemExtension = {
    * reaches the pull requests opened before it.
    */
   deliverReady(tx: Tx, state: WorkItemState, config?: SuperagentConfig): Promise<void>;
+  /**
+   * Gives the item one request of the session's own — nobody typed it — as its next step, once per request id: the
+   * supervisor nudges a worker whose branch conflicts with its base this way.
+   */
+  nudge(tx: Tx, state: WorkItemState, item: WorkItem, job: Job, config?: Promotion): Promise<void>;
   /**
    * `.pi/superagent.yml` on the base branch as it is now. `undefined` when there is no file or it cannot be read or
    * parsed, which keeps the rules in force rather than starting everything.
@@ -5146,12 +5159,31 @@ export function createWorkItemExtension(
     return ended;
   }
 
+  /**
+   * Schedules one request of the session's own — nobody typed it — as the item's next step: supervision hands a
+   * conflicted branch back to the worker that can update it, and a follow-up from the chat takes the same road.
+   */
+  async function nudge(
+    tx: Tx,
+    state: WorkItemsState,
+    item: WorkItem,
+    job: Job,
+    config: Promotion,
+  ): Promise<void> {
+    const id = jobKey(job);
+    if (item.handledIds?.includes(id) || item.pending.some((pending) => jobKey(pending) === id))
+      return;
+    item.handledIds = [...(item.handledIds ?? []), id];
+    await enqueue(tx, state, promote, config, item, job);
+  }
+
   return {
     extension,
     worker,
     promote,
     restartStalledRuns,
     deliverReady,
+    nudge,
     currentConfig,
     triage,
     triageSlack,
