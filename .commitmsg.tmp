@@ -1,0 +1,9 @@
+Merges main into the merge-rule branch, keeping the item-side delivery
+
+Main moved again (the quote-reply and schedule work). Resolutions:
+
+- RunState.report keeps main's reportTo beside this branch's deliver phase.
+- The run phase keeps main's rewritten body: no delivery-turn prompt (this branch's delivery is a phase, not a worker
+  turn), and no correctionBrief, which main removed.
+
+No migration, no Durable Object change, no sandbox image change.

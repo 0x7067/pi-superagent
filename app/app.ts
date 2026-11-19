@@ -102,6 +102,7 @@ type Runtime = {
   windows: Map<number, TranscriptWindow>;
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
+  chats: Map<string, { settle: (made: Made) => void }>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
   outbox: CommandOutbox;
   /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
@@ -347,6 +348,7 @@ const newRuntime = (
   windows: new Map(),
   pages: new Map(),
   searches: new Map(),
+  chats: new Map(),
   forks: new Map(),
   outbox: new CommandOutbox(),
   probes: new Set(),
@@ -521,6 +523,17 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     );
     return;
   }
+  if (parsed.type === "command.result" && parsed.command === "conversation.create") {
+    const pending = runtime.chats.get(parsed.requestId);
+    runtime.chats.delete(parsed.requestId);
+    if (pending === undefined) return;
+    pending.settle(
+      parsed.ok
+        ? { ok: true, conversationId: parsed.conversationId ?? 0, error: "" }
+        : { ok: false, conversationId: 0, error: parsed.error.message },
+    );
+    return;
+  }
   if (parsed.type === "command.result" && parsed.command === "fork.submit") {
     const settle = runtime.forks.get(parsed.requestId);
     runtime.forks.delete(parsed.requestId);
@@ -628,6 +641,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   active: 0,
   activeTitle: "",
   activeLabel: "Conversation",
+  chat: false,
   loaded: false,
   model: "",
   thinking: "",
@@ -663,7 +677,6 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemLink: "",
   itemConversation: 0,
   itemHold: "",
-  itemCorrected: "",
   itemForkLabel: "",
   itemForkConv: 0,
   configKeys: "",
@@ -852,6 +865,14 @@ const failSearches = (runtime: Runtime): void => {
     settle({ term, error: "The session is not connected", truncated: false, results: [] });
   }
   runtime.searches.clear();
+};
+
+/** A chat asked for on a socket that dropped is not made: the person taps again once it is back. */
+const failChats = (runtime: Runtime): void => {
+  for (const { settle } of runtime.chats.values()) {
+    settle({ ok: false, conversationId: 0, error: "The session is not connected" });
+  }
+  runtime.chats.clear();
 };
 
 /** Settles every fork waiting for an answer with the reason it got none: a lost socket answers none of them. */
@@ -1259,6 +1280,23 @@ const homeOf = (
       searchText: `main chat ${phrase}`.toLowerCase(),
     });
   }
+  // A chat a person started is a conversation of their own: it keeps its own row under the main chat, newest first,
+  // named by the agent after its first message (a chat it has not named yet reads "New chat").
+  const chats = state.conversations
+    .filter(({ id, owner }) => id !== ROOT_CONVERSATION_ID && owner === undefined)
+    .sort((left, right) => right.id - left.id);
+  for (const chat of chats) {
+    const title = chat.title === undefined || chat.title === "" ? "New chat" : chat.title;
+    const phrase = lastSaid(state.snapshots[chat.id]) || "A chat of its own";
+    rows.push({
+      id: chat.id,
+      kind: "chat",
+      title,
+      phrase,
+      mark: "",
+      searchText: `${title} ${phrase} chat`.toLowerCase(),
+    });
+  }
   const work = [...items.values()]
     .map((item, index) => ({ item, index }))
     .sort((a, b) => RANK[workStage(a.item)] - RANK[workStage(b.item)] || a.index - b.index);
@@ -1286,7 +1324,12 @@ const homeOf = (
   // A conversation a person forked from a message keeps a row of its own, named by the request that opened it, so a
   // person can open it again after leaving it. A subagent's conversation carries no such name and stays in Activity.
   for (const conversation of state.conversations) {
-    if (conversation.title === undefined || conversation.id === ROOT_CONVERSATION_ID) continue;
+    if (
+      conversation.title === undefined ||
+      conversation.owner === undefined ||
+      items.has(conversation.id)
+    )
+      continue;
     const title = conversationLabel(conversation, items.get(conversation.id), true);
     const phrase = lastSaid(state.snapshots[conversation.id]) || "Forked conversation";
     forks.push({
@@ -1416,6 +1459,11 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
           : activeSummary === undefined
             ? "Conversation"
             : conversationLabel(activeSummary, undefined, true),
+    // A chat a person started: a conversation of the session that no task owns and no work item reports to.
+    chat:
+      activeSummary !== undefined &&
+      activeId !== ROOT_CONVERSATION_ID &&
+      activeSummary.owner === undefined,
     ...detailsOf(active),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
@@ -1462,7 +1510,6 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemConversation:
       wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
-    itemCorrected: detail?.corrected ?? "",
     itemForkLabel: detail?.fork?.label ?? "",
     itemForkConv: detail?.fork?.conversationId ?? 0,
     configKeys: state.config?.keys.join(", ") ?? "",
@@ -1484,6 +1531,9 @@ const BAD_LINK = "not a conversation";
 
 const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
 
+/** A chat the Worker made: its conversation id, or why it made none. */
+type Made = Result<"createChat">;
+
 /**
  * Gives up on a socket that stayed open and stopped answering. A half-open connection never closes, so a command the
  * app sent would wait forever and the composer would stay read-only; dropping it here hands the wait to the reconnect,
@@ -1496,6 +1546,8 @@ const dropConnection = (runtime: Runtime, attempt: number): void => {
   runtime.pages.clear();
   runtime.probes.clear();
   failSearches(runtime);
+  // A chat asked for on this socket is not made: the person taps again once the connection is back.
+  failChats(runtime);
   if (runtime.countedAttempt !== attempt) {
     runtime.failures += 1;
     runtime.countedAttempt = attempt;
@@ -1552,6 +1604,7 @@ const follow = (
         current.pages.clear();
         current.probes.clear();
         failSearches(current);
+        failChats(current);
         failForks(current, "The session is not connected");
         const reason = event.type === "close" ? (event.reason ?? "") : "";
         const ended =
@@ -1751,6 +1804,24 @@ const sources: Sources = {
       );
     }
     return ack(true);
+  },
+  /**
+   * A chat of the person's own in this repository's session: the Worker creates a conversation nothing else owns, and
+   * the chat opens on its first message like the main chat does.
+   */
+  createChat: ([id]) => {
+    const runtime = runtimes.get(id);
+    const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
+    if (runtime === undefined) return failed("The session is not connected");
+    const requestId = crypto.randomUUID();
+    return new Promise<Made>((resolve) => {
+      const sent = sendFrame(runtime, { type: "conversation.create", requestId });
+      if (!sent) {
+        resolve(failed(runtime.state.error ?? "The session is not connected"));
+        return;
+      }
+      runtime.chats.set(requestId, { settle: resolve });
+    });
   },
   openConversation: ([id, conversationId]) => {
     const runtime = runtimes.get(id);

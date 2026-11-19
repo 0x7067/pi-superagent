@@ -67,6 +67,9 @@
 // s-busy holds six pieces of work live at once, for a sheet watched while the session updates: POST /test/activity
 // {"tasks": "busy", "step": n} sends step n of busyGraph (2 changes only what no row shows, 3 what one row says, 4
 // puts a working row to sleep, 5 starts a second background subagent).
+// Chats: s-chats holds the main conversation, a work item whose worker asks a person a question (so Needs you shows) and
+// `conversation.create`, which makes chat 40 onward; the first message in a chat titles it "Retry the deploy", as the
+// Worker's naming task does.
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 // s-deaf keeps its socket open and reads nothing a client sends, as a half-open connection does.
@@ -114,6 +117,7 @@ const forkedViews = new Map<number, unknown[]>();
 const forkedConversations = new Map<number, string>();
 let forkedItems: unknown[] | undefined;
 let forkSeq = 0;
+const personChats: { id: number; title: string }[] = [];
 const received = new Map<string, number>();
 let credentials = 0;
 // Each mint returns a distinct token so a test can tell an old one from a new one.
@@ -161,6 +165,7 @@ function selectScenario(scenario: string) {
   forkedConversations.clear();
   forkedItems = undefined;
   forkSeq = 0;
+  personChats.length = 0;
   // s-config opens with a repair in force, as a person leaves one while the file is fixed: the line says so.
   configOverride =
     mode.scenario === "s-config"
@@ -435,7 +440,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
     ];
   }
   if (socket.data.id === "s-fork" && conversationId === 4) {
-    // #7 corrected from its message: the history up to that message, then the corrected try's own work.
+    // #7 forked from a message of #3: the history up to that message, then the fork's own work.
     entries = [
       user(2, 4, "Fix the billing bug by retrying the charge."),
       assistant(3, 4, "I retried the charge in the webhook handler."),
@@ -771,9 +776,15 @@ const conversationsOf = (id: string): ConversationRow[] => {
         ? [1, 5, 6, 7, 8, 9]
         : id === "s-fork"
           ? [1, 2, 4]
-          : ["s-multi", "s-quiet", "s-people", "s-waiting", "s-waiting-many", "s-blocked"].includes(
-                id,
-              )
+          : [
+                "s-multi",
+                "s-quiet",
+                "s-people",
+                "s-waiting",
+                "s-waiting-many",
+                "s-blocked",
+                "s-chats",
+              ].includes(id)
             ? [1, 2]
             : [1];
   // A conversation a fork made is listed with the name its first request gave it, as the Worker lists one.
@@ -962,7 +973,7 @@ const quietItems = (): unknown[] => [
   },
 ];
 
-/** s-fork: an issue's item, corrected from one of its messages, and the attempt that was replaced. */
+/** s-fork: an issue's item forked from a message of another item, which keeps its own branch and pull request. */
 const forkItems = (): unknown[] => [
   {
     id: "7",
@@ -972,8 +983,7 @@ const forkItems = (): unknown[] => [
     repo: "acme/web",
     status: "running",
     prUrl: "https://github.com/acme/web/pull/50",
-    grant,
-    correctedFrom: { entry: 3, conversationId: 2 },
+    grant: { ...grant, fork: { item: "#3", conversationId: 2, entry: 3 } },
   },
 ];
 
@@ -1244,11 +1254,11 @@ const scenarioItems = (id: string): unknown[] =>
             ? multiItems()
             : id === "s-waiting"
               ? waitingItems()
-              : id === "s-blocked"
+              : id === "s-blocked" || id === "s-chats"
                 ? blockedItems()
                 : id === "s-waiting-many"
                   ? manyWaitingItems()
-                  : id === "s-activity"
+                  : id === "s-activity" || id === "s-busy"
                     ? activityItems()
                     : [];
 
@@ -1263,35 +1273,40 @@ type ForkedItem = {
   [key: string]: unknown;
 };
 
+const sessionOf = (socket: Socket): unknown => {
+  const items = itemsOf(socket);
+  return {
+    conversations: [
+      ...conversationsOf(socket.data.id),
+      ...personChats.map(({ id, title }) => (title === "" ? { id } : { id, title })),
+    ],
+    ...(socket.data.id === "s-work" || isWorkHistory(socket.data.id)
+      ? { proposals: workProposals("first") }
+      : {}),
+    ...(socket.data.id === "s-shot"
+      ? { proposals: shotProposals(), activity: activityGraph(), scheduled: scheduledLeft() }
+      : {}),
+    ...(socket.data.id === "s-many" ? { proposals: manyProposals() } : {}),
+    // The repair in force, as the Worker's snapshot carries it: one line wherever a person looks.
+    ...(configOverride === null
+      ? {}
+      : {
+          config: {
+            keys: overrideKeys(configOverride.text),
+            by: configOverride.by,
+            at: configOverride.at,
+          },
+        }),
+    ...(socket.data.id === "s-activity"
+      ? { activity: activityGraph(), scheduled: scheduledLeft() }
+      : {}),
+    ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
+    ...(items.length === 0 ? {} : { workItems: items }),
+  };
+};
+
 const connect = (socket: Socket): void => {
-  send(socket, {
-    type: "session.snapshot",
-    session: {
-      conversations: conversationsOf(socket.data.id),
-      ...(socket.data.id === "s-work" || isWorkHistory(socket.data.id)
-        ? { proposals: workProposals("first") }
-        : {}),
-      ...(socket.data.id === "s-shot"
-        ? { proposals: shotProposals(), activity: activityGraph(), scheduled: scheduledLeft() }
-        : {}),
-      ...(socket.data.id === "s-many" ? { proposals: manyProposals() } : {}),
-      // The repair in force, as the Worker's snapshot carries it: one line wherever a person looks.
-      ...(configOverride === null
-        ? {}
-        : {
-            config: {
-              keys: overrideKeys(configOverride.text),
-              by: configOverride.by,
-              at: configOverride.at,
-            },
-          }),
-      ...(socket.data.id === "s-activity"
-        ? { activity: activityGraph(), scheduled: scheduledLeft() }
-        : {}),
-      ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
-      ...(itemsOf(socket).length === 0 ? {} : { workItems: itemsOf(socket) }),
-    },
-  });
+  send(socket, { type: "session.snapshot", session: sessionOf(socket) });
   send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
   // Session s-alpha streams one more answer once connected.
   if (socket.data.id === "s-alpha") append(socket, 1, assistant(4, 1, "Streamed reply."));
@@ -1395,6 +1410,22 @@ const handle = (socket: Socket, raw: string): void => {
     send(socket, { ...result, ok: true });
     for (const each of sockets)
       send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
+  } else if (command.type === "conversation.create") {
+    // The Worker makes an ownerless conversation the session lists: session s-chats is where a test drives it.
+    if (socket.data.id !== "s-chats") {
+      send(socket, {
+        ...result,
+        ok: false,
+        error: { code: "refused", message: "This scenario holds no chat to start" },
+      });
+      return;
+    }
+    const id = 40 + personChats.length;
+    personChats.push({ id, title: "" });
+    for (const each of sockets)
+      if (each.data.id === socket.data.id)
+        send(each, { type: "session.snapshot", session: sessionOf(each) });
+    send(socket, { ...result, ok: true, conversationId: id });
   } else if (command.type === "conversation.open") {
     lastOpened = command.conversationId;
     send(socket, {
@@ -1435,6 +1466,15 @@ const handle = (socket: Socket, raw: string): void => {
       command.conversationId,
       user(100 + socket.data.next, command.conversationId, content),
     );
+    // A chat a person started is named after its first message, as the Worker's naming task titles it.
+    const chat = personChats.find(({ id }) => id === command.conversationId);
+    if (chat !== undefined && chat.title === "") {
+      chat.title = "Retry the deploy";
+      for (const each of sockets)
+        if (each.data.id === socket.data.id)
+          send(each, { type: "session.snapshot", session: sessionOf(each) });
+      append(socket, command.conversationId, assistant(200, command.conversationId, "On it."));
+    }
     send(socket, { ...result, ok: true, submissionId: 1 });
   } else if (command.type === "fork.submit") {
     if (command.direction === "fail") {

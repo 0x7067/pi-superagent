@@ -412,20 +412,25 @@ does not remove copies of messages already sent elsewhere.
 
 ### A second try
 
-A person who wants the work done differently at a point in an item's conversation can fork that message two ways,
-and one is the default because it is the smaller change and the common retry:
+A person who wants the work done differently at a point in an item's conversation forks that message: there is one
+kind of fork, and it starts a work item of its own with its own conversation, sandbox, branch and draft pull request,
+keeping the history up to the message. A fork of an issue's item is a chat-style item (`c…`) named "A second try at
+#7", so one item per issue still holds; its grant records who forked and from which item and message, and the item
+says "From #7".
 
-- **A correction** (the default, and `conversation_fork`'s `kind=correct`) continues the same item. The fork
-  becomes the item's conversation, keeping the history up to the message; the tail after it stays in storage and is
-  no longer the item's. The worker carries on the same sandbox, `superagent/…` branch and pull request, with the
-  person's direction as the request. Nothing new opens on GitHub and no second item appears: the item keeps the
-  grant it opened with, and says "Corrected from message N". The earlier try's run is stopped, and a run that was
-  answering when the fork landed publishes nothing, so the branch never carries work the conversation has dropped.
-- **A new item** (`kind=new`) starts a work item of its own with its own conversation, sandbox, branch off the
-  base branch and draft pull request, keeping the history up to the message. A new item forked from an issue's item
-  is a chat-style item (`c…`) named "A second try at #7", so one item per issue still holds; its grant records who
-  forked and from which item and message. Both items may be alive at once, with
-  two branches from the same base that will probably conflict, and the pull request says so.
+A fork carries the work in progress onto its new branch, so it does not start the same work again from the base: the
+branch begins at the item's pushed commit when it has one, and whatever that item's sandbox holds beyond GitHub —
+edited files, untracked files, commits it has not pushed — is read there through an index of its own and committed on
+the fork's branch as its first commit. The item it came from is only read, never written: its sandbox, its branch and
+its pull request keep exactly what they had, and nothing of the fork is ever pushed to its branch. The fork's pull
+request still targets the repository's base branch, and says in one line that it builds on that item's work, so a diff
+that includes it is no surprise.
+
+What a fork can carry has limits, and it falls back rather than refusing. An item that has never pushed anything has
+no commit of its own to start from, so the fork starts at the base branch with the history and the uncommitted work.
+A released sandbox has no working tree left to read, so the fork starts at that item's pushed commit alone. When the
+working tree cannot be read or the patch does not apply, the fork starts cleanly from the base branch and its worker is
+told in one sentence that the work in progress could not be carried.
 
 Either way it is asked for the same: a person taps the quiet `⋯` on a message, which reveals its exact time and one
 `Fork from here` action; or they say in the main conversation that the work should go another way, and the main agent
@@ -438,8 +443,7 @@ can open it again after leaving it.
 
 Either way the fork opens a field for what to do differently, in the place the composer sits, with `Cancel` beside
 the primary action; the primary action stays disabled until the direction has words, so a fork with no direction
-starts nothing. The item that a correction replaced says so in the row of its links ("Corrected from message N"),
-and an item forked from another says where it came from ("From #7"). A message a fork cannot take — a tool result
+starts nothing. An item forked from another says where it came from ("From #7"). A message a fork cannot take — a tool result
 shown alone, a tool call with no words of its own, a line the host wrote — reveals its time and offers no fork, and a
 fork the server refuses says why in the app's own error line. A fork taken from the app is the same fork the tool
 makes: the direction the app sends is the fork's first request, and a work item's worker or the conversation's own
@@ -453,8 +457,7 @@ Two tools make a conversation carrying a message the model refuses recoverable. 
 conversation's window of entries — each entry's ID, who or what wrote it, when, a short excerpt, the tools it called,
 and, for an image, the media type it declares, its size and the media type its bytes actually are. A provider that
 answers `unsupported image` is then diagnosed from the entry itself. `conversation_fork` with `before=true` on that
-entry cuts it out, and the work item continues from the fork with its context, branch and pull request, instead of
-being abandoned for a new one.
+entry cuts it out, and the work goes on from a fork that carries the history up to it, instead of being abandoned.
 
 ## Run it locally
 
@@ -708,12 +711,17 @@ link offers and which opens that item's conversation; an address no work item of
 chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
 `GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
-stored and are not listed. The session holds the main conversation and one conversation per work item, each with
-its transcript, and an Activity & schedules sheet; subagents and history search run in conversations their tasks own,
-reached from Activity & schedules. Nothing makes another conversation a person talks in. Chats an earlier version let a person
-start or fork are deleted, with what they own, when the session starts
-([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks included; one that a conversation
-the session holds was forked from stays and is not listed, opened, prompted or searched.
+stored and are not listed. The session holds the main conversation, a chat a person starts of their own, and one
+conversation per work item, each with its transcript, and an Activity & schedules sheet; subagents and history search
+run in conversations their tasks own, reached from Activity & schedules. A chat is made by the `conversation.create`
+command the app's `New chat` control sends ([`src/person-chat.ts`](src/person-chat.ts)): an ownerless conversation,
+which no task and no work item reports to, marked by a document of its own so the session lists, opens, prompts and
+searches it. It runs the same main agent as the main conversation, so work asked for in it becomes a work item with its
+own branch and pull request, and its first prompt names it as the main chat names the session
+(`app.name-chat`). Chats an earlier version let a person start or fork carry no such document: they are deleted, with
+what they own, when the session starts ([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks
+included; one that a conversation the session holds was forked from stays and is not listed, opened, prompted or
+searched.
 
 The first prompt in its chat titles it: a task of its own asks the session's model for at most six words about the
 work (`app.name-session`), told the repository the session serves so the title names the work and not another
@@ -722,7 +730,8 @@ waits for it. A stored title the agent did not name, which a naming before this 
 another repository: one word of it is `owner/name` in GitHub's characters, it is neither a file name nor the served
 repository's, so the list leaves it out and the session's next prompt names the session again, replacing it once. Until
 the session has a title of its own, the list shows the repository's name,
-which `repo` carries whatever the title says. Search finds messages across the main conversation and every work item's conversation.
+which `repo` carries whatever the title says. Search finds messages across the main conversation, the person's own
+chats and every work item's conversation.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
 failed, so automatic feedback waits for a person), its `holds` (each person who asked to wait, with what lifts it)

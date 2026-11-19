@@ -168,6 +168,11 @@ shape Minted
   token: string
   error: string
 
+shape ChatMade
+  ok: bool
+  conversationId: number
+  error: string
+
 shape Need
   key: string
   kind: string
@@ -228,6 +233,7 @@ shape Live
   active: number
   activeTitle: string
   activeLabel: string
+  chat: bool
   loaded: bool
   model: string
   thinking: string
@@ -263,7 +269,6 @@ shape Live
   itemLink: string
   itemConversation: number
   itemHold: string
-  itemCorrected: string
   itemForkLabel: string
   itemForkConv: number
   configKeys: string
@@ -400,6 +405,7 @@ component App
   mutation gapAsked as shape Ack
   mutation entryAsked as shape EnsureResult then afterEnsureEntry
   mutation minted as shape Minted then afterMint
+  mutation made as shape ChatMade then afterMade
   mutation configRead as shape Config then afterConfigRead
   mutation configSaved as shape Config then afterConfigSave
   mutation configCleared as shape Config then afterConfigClear
@@ -494,7 +500,7 @@ component App
   derive isPassed = pinKey != "" and passed.includes(`|${pinKey}|`)
   derive isGone = pinKey == ""
   derive answerKind = match pinned.at(0) { case some(d) => d.kind == "answer", case none => false }
-  derive composerPlaceholder = answerKind ? `Answer ${live.activeTitle}…` : (live.active == 1 ? "Message the agent…" : `Message ${live.activeTitle}…`)
+  derive composerPlaceholder = answerKind ? `Answer ${live.activeTitle}…` : (live.active == 1 or live.chat ? "Message the agent…" : `Message ${live.activeTitle}…`)
   // A fork: the message it is taken from, and the direction its field wants before anything runs.
   derive forking = forkAt != 0
   derive forkHeading = `Fork from message ${forkAt}`
@@ -502,7 +508,7 @@ component App
   derive forkedOk = match forked { case some(r) => r.ok, case none => false }
   derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
   derive headerPillsOn = live.itemKey != ""
-  derive statusStripOn = live.itemHold != "" or live.itemCorrected != "" or live.itemForkLabel != "" or live.configKeys != ""
+  derive statusStripOn = live.itemHold != "" or live.itemForkLabel != "" or live.configKeys != ""
   derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
   derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
   derive resolvedTarget = targetEntry != 0 and live.active == targetConv ? matchedTarget : 0
@@ -1064,6 +1070,15 @@ component App
   action fillGap(after: number)
     if canSend
       send gapAsked = fillGap(openId, live.active, after)
+  // A chat of the person's own in this repository's session: its own transcript, listed under Workspace.
+  action newChat
+    if live.status == "live" and not pending(made)
+      send made = createChat(openId)
+  action afterMade
+    let created = match made { case some(r) => (r.ok ? r.conversationId : 0), case none => 0 }
+    if created != 0
+      follow(instancePath(instanceId, `/chat/${created}`))
+      focus("composer")
   action createToken
     if not pending(minted)
       shownToken = ""
@@ -1126,6 +1141,13 @@ component App
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
                 column display="flex" flex-direction="column" align-items="flex-start" gap=1 flex=1 min-width=0
                   text (wide ? repoName : repoShort) font-size=17 font-weight=600 line-clamp=1 role="heading" aria-level=1 testId="repo-name"
+                // The platform's own create affordance, at the top where a person looks first: a 44-point target beside
+                // the ⋯ menu, on its own row above the search field so it displaces neither the field nor the list.
+                button press=newChat disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius=10 display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "text.secondary" : "text.tertiary") transition="background-color 120ms ease, color 120ms ease" aria-label="New chat" testId="new-chat"
+                  :hover
+                    background-color="surface.hover"
+                    color="text.primary"
+                  Icon(kind="compose", size=17)
                 button popovertarget="workspace-menu" appearance="none" width=32 height=32 padding=0 border-radius=8 display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 120ms ease, color 120ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
                   :hover
                     background-color="surface.hover"
@@ -1347,13 +1369,11 @@ component App
                         text `${live.tokens} tokens, ${live.cost}`
                 if live.itemGrant != ""
                   text live.itemGrant font-size=12 color="text.tertiary" padding-top=4 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="item-grant"
-              // Slim secondary status strip only when On hold, Corrected, or Forked from another item.
+              // Slim secondary status strip only when On hold, Forked from another item, or a config override is in force.
               if statusStripOn
                 row gap=12 flex-wrap="wrap" align-items="center" padding="6px 16px" background-color=(live.itemHold != "" ? "signal.wait-soft" : "surface.well") border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" font-size=13 animation="fadein 140ms ease both" testId="status-strip"
                   if live.itemHold != ""
                     text live.itemHold color="signal.wait" font-weight=500 testId="item-hold"
-                  if live.itemCorrected != ""
-                    text live.itemCorrected color="text.secondary" testId="item-corrected"
                   if live.itemForkLabel != "" and live.itemForkConv != 0
                     link href=instancePath(instanceId, `/chat/${live.itemForkConv}`) color="fill.accent" font-weight=500 testId="item-fork"
                       text live.itemForkLabel
@@ -2073,6 +2093,9 @@ component Icon
         path d="M2.5 3.5h11v9h-11zM2.5 10.5l3.2-3.2 2.4 2.4 1.6-1.6 3.8 3.8M11 6.2h.01"
       if kind == "plus"
         path d="M8 3.2v9.6M3.2 8h9.6"
+      if kind == "compose"
+        path d="M8.2 2.4H4.1a1.9 1.9 0 0 0-1.9 1.9v7.6a1.9 1.9 0 0 0 1.9 1.9h7.6a1.9 1.9 0 0 0 1.9-1.9V7.8"
+        path d="M11.7 2.1l2.2 2.2-5 5-2.8.6.6-2.8z"
       if kind == "link"
         path d="M6.8 9.2l2.4-2.4M5.6 11.2l-1.1 1.1a2.4 2.4 0 0 1-3.4-3.4l1.8-1.8a2.4 2.4 0 0 1 3.4 0M10.4 4.8l1.1-1.1a2.4 2.4 0 0 1 3.4 3.4l-1.8 1.8a2.4 2.4 0 0 1-3.4 0"
       if kind == "x"
