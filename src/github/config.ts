@@ -4,13 +4,15 @@ import type { SandboxKind } from "../sandbox/port.ts";
 export const CONFIG_PATH = ".pi/superagent.yml";
 
 export type Rule = {
-  /** Issue or PR label. */
+  /** An issue or PR label this rule matches. */
   readonly label?: string;
-  /** `work`: an allowed person's comment opens a work item without a mention. `ignore`: never act. */
+  /** What a matching label does: `work` opens work without a mention; `ignore` never acts. */
   readonly action: "work" | "ignore";
-  /** Stable rule id and the team's written admission instruction. Legacy label rules retain their label as id. */
+  /** A written rule's stable id; a legacy label rule keeps its label as the id. */
   readonly id?: string;
+  /** A written rule's instruction, in the team's words. */
   readonly instruction?: string;
+  /** `false` leaves the rule out. */
   readonly enabled?: boolean;
 };
 
@@ -20,26 +22,26 @@ export type SuperagentConfig = {
   readonly repo: string;
   /** The agent's GitHub account, such as `@my-agent-bot`. */
   readonly mention: string;
-  /** Lowercase GitHub logins allowed to dispatch work. */
+  /** Lowercase GitHub logins allowed to ask for work. */
   readonly allow: readonly string[];
-  /** Anyone with write access to the repository may dispatch work, besides `allow`. */
+  /** Anyone with write access to the repository may ask for work, besides `allow`. */
   readonly allowWriters: boolean;
   readonly baseBranch: string;
   /** Work items running at once; further ones queue. */
   readonly maxConcurrent: number;
   readonly rules: readonly Rule[];
   /** Record work items without acting on them. */
-  readonly dryRun: boolean;
+  readonly record: boolean;
   /** Where work items run: `nimbus` (default), or `linux` for any runtime and test runner. */
   readonly sandbox: SandboxKind;
   /**
-   * What the main agent does with unaddressed written-rule candidates. `propose`: record judgments only.
-   * `start`: also start accepted candidates from allowed authors; dryRun always observes.
+   * `off` (default), `ask` to offer written-rule candidates to a person first, or `start` to also start the
+   * accepted ones from allowed authors; `record` always observes.
    */
-  readonly triage: "off" | "propose" | "start";
+  readonly triage: "off" | "ask" | "start";
   /**
-   * `person` (default), or `auto`: the Linux worker may enable head-matched auto-merge for eligible ready work under
-   * the delivery policy (size, checks and required approvals), using the existing agent account.
+   * `person` (default), or `auto`: the Linux worker may auto-merge eligible ready work under the delivery policy
+   * (size, checks and required approvals), using the existing agent account.
    */
   readonly merge: "person" | "auto";
   /** Slack as a second message source; absent when the file has no `slack` key. */
@@ -47,6 +49,45 @@ export type SuperagentConfig = {
 };
 
 export class ConfigError extends Error {}
+
+/** Every key a `superagent.yml` document may hold: an override names only these. */
+export const CONFIG_KEYS = [
+  "repo",
+  "mention",
+  "allow",
+  "allowWriters",
+  "baseBranch",
+  "maxConcurrent",
+  "rules",
+  "record",
+  "sandbox",
+  "triage",
+  "merge",
+  "slack",
+] as const;
+
+/**
+ * A repair kept in the session rather than in the repository: the same keys `.pi/superagent.yml` holds, written
+ * through the authenticated API and merged over the file at every decision. It exists for the file that cannot be
+ * read or parsed, so it never replaces the file: the file still decides every key the override does not name.
+ */
+export type ConfigOverride = {
+  /** The document the person wrote: a YAML mapping of some of the file's keys. */
+  readonly text: string;
+  /** Who set it. */
+  readonly by: string;
+  /** When it was set, in Unix milliseconds. */
+  readonly at: number;
+};
+
+/** What one decision reads: the file's keys, with the session's override over them. */
+export type EffectiveConfig = {
+  readonly config: SuperagentConfig;
+  /** The keys the override sets, sorted; empty while no override is in force. */
+  readonly overridden: readonly string[];
+  /** Why the file gave no keys, when it gave none: the override still applied over that. */
+  readonly fileProblem?: string;
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -119,17 +160,30 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
   if (merge !== "person" && merge !== "auto") {
     throw new ConfigError("superagent.yml: `merge` must be person or auto");
   }
-  // `true` and `false` are how the file said propose and off before `start` existed.
-  const triage =
-    config.triage === undefined || config.triage === "false" || config.triage === false
-      ? "off"
-      : config.triage === "true" || config.triage === true
-        ? "propose"
-        : config.triage;
-  if (triage !== "off" && triage !== "propose" && triage !== "start") {
-    throw new ConfigError("superagent.yml: `triage` must be false, true or start");
+  if (config.dryRun !== undefined) {
+    throw new ConfigError("superagent.yml: `dryRun` is no longer read; say `record` instead");
+  }
+  if (config.triage === "propose") {
+    throw new ConfigError(
+      "superagent.yml: `triage: propose` is no longer read; say `triage: ask` instead",
+    );
+  }
+  if (config.triage === "true" || config.triage === true) {
+    throw new ConfigError(
+      "superagent.yml: `triage: true` is no longer read; say `triage: ask` instead",
+    );
+  }
+  if (config.triage === "false" || config.triage === false) {
+    throw new ConfigError(
+      "superagent.yml: `triage: false` is no longer read; say `triage: off` instead",
+    );
+  }
+  const triage = config.triage ?? "off";
+  if (triage !== "off" && triage !== "ask" && triage !== "start") {
+    throw new ConfigError("superagent.yml: `triage` must be off, ask or start");
   }
   const maxConcurrent = Number(config.maxConcurrent ?? 1);
+  const record = config.record === true || config.record === "true";
   return {
     repo,
     mention,
@@ -138,7 +192,7 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     baseBranch: typeof config.baseBranch === "string" ? config.baseBranch : "main",
     maxConcurrent: Number.isInteger(maxConcurrent) && maxConcurrent >= 1 ? maxConcurrent : 1,
     rules: parsedRules,
-    dryRun: config.dryRun === true || config.dryRun === "true",
+    record,
     sandbox,
     triage,
     merge,
@@ -152,15 +206,112 @@ export function slackLogin(config: SuperagentConfig, slackUser: string): string 
   return users !== undefined && Object.hasOwn(users, slackUser) ? users[slackUser] : undefined;
 }
 
-export function parseConfig(text: string): SuperagentConfig {
-  let raw: unknown;
+/** The document a text holds, or the error a broken file gets. */
+function document(text: string): unknown {
   try {
     // Every scalar stays text: YAML's own types would read the login `0x7067` as a number and `true` as a boolean.
-    raw = parse(text, { schema: "failsafe" });
+    return parse(text, { schema: "failsafe" });
   } catch (error) {
     throw new ConfigError(
       `superagent.yml: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  return normalizeConfig(raw);
+}
+
+export function parseConfig(text: string): SuperagentConfig {
+  return normalizeConfig(document(text));
+}
+
+/** The top-level keys a document names; an empty list when it holds none, so a broken one names none. */
+export function configKeysOfDocument(text: string): readonly string[] {
+  try {
+    const raw = document(text);
+    return isRecord(raw) ? Object.keys(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The keys the file defines, and why it defines none: what the app shows beside the override. */
+export function configFileKeys(file: string | null): {
+  readonly keys: readonly string[];
+  readonly problem?: string;
+} {
+  if (file === null) return { keys: [], problem: `no ${CONFIG_PATH}` };
+  try {
+    const raw = document(file);
+    return { keys: isRecord(raw) ? Object.keys(raw) : [] };
+  } catch (error) {
+    return { keys: [], problem: error instanceof ConfigError ? error.message : String(error) };
+  }
+}
+
+/**
+ * The mapping an override holds, refused when it names a key the file does not define: an override may change a rule
+ * the repository states, never add one. `defined` is the file's own key set, or `CONFIG_KEYS` while the file cannot
+ * be parsed and its keys are unknown.
+ */
+function overrideKeys(text: string, defined: readonly string[]): Record<string, unknown> {
+  let raw: unknown;
+  try {
+    raw = document(text);
+  } catch (error) {
+    // The same message a broken file gets, said of the override: it is never a second silent failure.
+    const reason = error instanceof ConfigError ? error.message : String(error);
+    throw new ConfigError(`${reason} (in the override)`);
+  }
+  if (!isRecord(raw) || Object.keys(raw).length === 0) {
+    throw new ConfigError(
+      "superagent.yml: an override is a mapping with at least one of the file's keys",
+    );
+  }
+  for (const key of Object.keys(raw)) {
+    if (!defined.includes(key)) {
+      throw new ConfigError(
+        `superagent.yml: an override may not name \`${key}\`, which this file does not define`,
+      );
+    }
+  }
+  return raw;
+}
+
+/**
+ * What a decision reads: the file's keys, with the session's override merged over them. The file stays the source of
+ * truth for every key the override does not name; a file that cannot be read or parsed still has the override applied,
+ * which is the whole point of one.
+ */
+export function effectiveConfig(file: string | null, override?: ConfigOverride): EffectiveConfig {
+  let raw: Record<string, unknown> = {};
+  let fileProblem: string | undefined;
+  if (file === null) {
+    fileProblem = `no ${CONFIG_PATH}`;
+  } else {
+    try {
+      const parsed = document(file);
+      raw = isRecord(parsed) ? parsed : {};
+    } catch (error) {
+      fileProblem = error instanceof ConfigError ? error.message : String(error);
+    }
+  }
+  if (override === undefined) {
+    // Without an override the file is the only source, and a file that gave no keys decides nothing.
+    if (fileProblem !== undefined) throw new ConfigError(fileProblem);
+    return { config: normalizeConfig(raw), overridden: [] };
+  }
+  if (file === null) {
+    throw new ConfigError(
+      `superagent.yml: an override only replaces keys of a file this repository has, and it has none`,
+    );
+  }
+  // The file's own keys bound the override; while it cannot be parsed they are unknown, so the document's own keys do.
+  const keys = overrideKeys(
+    override.text,
+    fileProblem === undefined ? Object.keys(raw) : CONFIG_KEYS,
+  );
+  const overridden = Object.keys(keys).sort();
+  return {
+    config: normalizeConfig({ ...raw, ...keys }),
+    overridden,
+    ...(fileProblem === undefined ? {} : { fileProblem }),
+  };
 }

@@ -237,6 +237,19 @@ test "a picture of a type the agent cannot read is shrunk to JPEG before preview
   expect state shots.0 .type == "image/jpeg"
   expect tree has "shot-image-0"
 
+test "an image cut short is refused in the composer, in plain words"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "attach"
+  pick "attach" "fixtures/broken.png"
+  clock until state shotError == "That image is damaged or cut short." within 15000
+  expect text "attach-error" == "That image is damaged or cut short."
+  expect tree missing "shot-0"
+  expect disabled "send"
+
 test "an image attached in the composer can be removed before sending"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
@@ -691,6 +704,19 @@ test "a held work item surfaces its hold in the slim status strip beneath the he
   clock until state live.active == 8 within 15000
   expect text "item-hold" == "On hold for ada until the product design is settled"
 
+test "a control's hold reads as a quiet machine line in the work item's own conversation"
+  at "/chat/8"
+  request POST "/test/mode" {"scenario": "s-work"}
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 8 within 15000
+  // The row reads the hold, and the worker's conversation carries the one line its control wrote.
+  expect text "item-hold" == "On hold for ada until the product design is settled"
+  expect text "role-2" == "System"
+  expect text "text-2-0" == "On hold for ada until the product design is settled."
+  expect tree missing "bubble-2"
+
 test "a corrected work item surfaces which message corrected it in the status strip"
   at "/chat/4"
   request POST "/test/mode" {"scenario": "s-fork"}
@@ -731,6 +757,147 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   clock until state live.active == 5 within 15000
   expect tree missing "activity-screen"
   expect state routed == "5"
+
+
+test "a scheduled row's long press offers the platform's own Cancel, and cancelling takes the row away at once"
+  time-zone "UTC"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.scheduled.length == 2 within 15000
+  tap "background-pulse"
+  clock settle
+  expect tree has "scheduled-sch1"
+  // The row itself keeps its words; its menu is the platform's own, opened by a long press (a right click here).
+  expect text "scheduled-title-sch1" == "Dependency check"
+  tap "scheduled-sch1" contextmenu
+  clock settle
+  expect text "scheduled-menu-cancel" == "Cancel instruction"
+  tap "scheduled-menu-cancel"
+  clock settle
+  expect tree missing "scheduled-sch1"
+  expect tree has "scheduled-sch2"
+  request GET "/test/cancelled/sch1"
+
+test "a busy session's Activity sheet keeps every row's place and height while the session updates"
+  at "/"
+  size 390x844
+  time-zone "UTC"
+  locale "en-US"
+  request POST "/test/mode" {"scenario": "s-busy"}
+  reload
+  clock settle
+  clock until state live.work.length == 6 within 15000
+  tap "background-pulse"
+  clock settle
+  // Six pieces of work at once, in the order the sheet lays them out: stuck first, then working, then waiting.
+  expect state live.work.0.id == 1
+  expect state live.work.1.id == 5
+  expect state live.work.2.id == 6
+  expect state live.work.3.id == 8
+  expect state live.work.4.id == 7
+  expect state live.work.5.id == 9
+  // Every row is one height on a phone, the next-look time on a waiting row included, and a status line is one line.
+  expect layout "work-1" height == 61
+  expect layout "work-7" height == 61
+  expect layout "work-9" height == 61
+  expect layout "work-doing-9" height == 16
+  // An update that changes nothing a person sees draws nothing: no row is built or evaluated again.
+  perf
+    request POST "/test/activity" {"tasks": "busy", "step": 2}
+    clock settle
+  expect perf built "WorkRow" == 0
+  expect perf evaluated "WorkRow" == 0
+  expect layout "work-9" height == 61
+  expect state live.work.5.id == 9
+  // A row whose words change keeps its place and its height, and nothing below it moves.
+  perf
+    request POST "/test/activity" {"tasks": "busy", "step": 3}
+    clock settle
+  expect perf built "WorkRow" == 0
+  expect text "work-doing-5" == "Thinking"
+  expect layout "work-5" height == 61
+  expect state live.work.1.id == 5
+  expect state live.work.3.id == 8
+  expect layout "work-8" height == 61
+  // A row that goes to sleep moves to Waiting once, and its next-look time takes no more room than its words did.
+  request POST "/test/activity" {"tasks": "busy", "step": 4}
+  clock settle
+  expect text "work-doing-5" == "Waiting for checks"
+  expect layout "work-5" height == 61
+  expect layout "work-doing-5" height == 16
+  expect state live.work.0.id == 1
+  expect state live.work.1.id == 6
+  expect state live.work.2.id == 8
+  expect state live.work.3.id == 5
+  expect layout "work-1" height == 61
+  expect layout "work-6" height == 61
+  // A new piece of work takes the end of its section, and the rows already there keep their height.
+  request POST "/test/activity" {"tasks": "busy", "step": 5}
+  clock settle
+  expect state live.work.length == 7
+  expect state live.work.0.id == 1
+  expect state live.work.1.id == 6
+  expect state live.work.2.id == 8
+  expect state live.work.3.id == 10
+  expect state live.work.4.id == 5
+  expect text "work-title-10" == "Subagent: read the tests"
+  expect layout "work-10" height == 61
+  expect layout "work-1" height == 61
+  // The same holds with the sheet wide, where the words and the next-look time share one line.
+  resize 1280x840
+  clock settle
+  expect layout "work-1" height == 59
+  expect layout "work-9" height == 59
+  expect text "work-doing-5" == "Waiting for checks"
+  expect state live.work.3.id == 10
+
+test "Activity holds its rows and its footer line through a momentary gap in the session's tasks"
+  at "/"
+  size 390x844
+  time-zone "UTC"
+  locale "en-US"
+  request POST "/test/mode" {"scenario": "s-busy"}
+  reload
+  clock settle
+  clock until state live.work.length == 6 within 15000
+  expect text "pulse-label" == "Subagent: search the docs"
+  expect layout "background-pulse" height == 38
+  tap "background-pulse"
+  clock settle
+  // A graph that empties for a moment leaves the sheet's rows and the sidebar's line where they are.
+  request POST "/test/activity" {"tasks": "none"}
+  request POST "/test/scheduled" {"scheduled": "none"}
+  clock settle
+  expect tree has "work-7"
+  expect tree has "scheduled-sch1"
+  expect tree missing "activity-empty"
+  expect tree has "background-pulse"
+  expect text "pulse-label" == "Subagent: search the docs"
+  expect layout "work-7" height == 61
+  expect layout "background-pulse" height == 38
+  // Past the grace both let go: the empty line appears once, and an idle foot takes no space.
+  clock +1600
+  expect tree has "activity-empty"
+  expect tree missing "work-7"
+  expect tree missing "background-pulse"
+  // Work that comes back fills the sheet again and takes the empty line away.
+  request POST "/test/activity" {"tasks": "busy", "step": 1}
+  request POST "/test/scheduled" {"scheduled": "two"}
+  clock settle
+  expect tree missing "activity-empty"
+  expect tree has "work-7"
+  expect text "pulse-label" == "Subagent: search the docs"
+  // A second background task changes the line in place, and the foot keeps its box.
+  perf
+    request POST "/test/activity" {"tasks": "busy", "step": 5}
+    clock settle
+  expect text "pulse-label" == "2 background tasks active"
+  expect layout "background-pulse" height == 38
+  expect perf built "background-pulse" == 0
 
 test "unified sidebar Search filters Workspace items live, searches messages across conversations, and jumps to + highlights the matched entry"
   at "/"
@@ -906,3 +1073,100 @@ test "grouped tool-turn search matches highlight immediately even when earlier h
   expect state targetEntry == 0
   expect state live.earlier == true
   expect state live.gaps == 1
+
+test "the composer rides the view the keys leave and the transcript's end stays in it"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-history"}
+  reload
+  clock settle
+  clock until state live.earlier == true within 15000
+  tap "earlier"
+  clock until state live.earlier == false within 15000
+  // The web host's browser shrinks the page itself for the keys (`resizes-content`) and reports no keyboard height of
+  // its own, so the app clears none: the floating column's foot is its own 12 points and nothing more.
+  expect state keysUp == 0
+  expect state stackFoot == 12
+  // A view the keys shorten keeps the composer at its foot with the end of the transcript above it, and a reader who
+  // was at the end stays there: no `↓ Latest` pill appears to say they were carried away.
+  resize 390x600
+  clock settle
+  expect state nearEnd == true
+  expect tree missing "jump-latest"
+  expect text "text-21-0" == "Answer 21"
+  // Closing the keys gives the room back exactly: the same message is still the last one in view.
+  resize 390x844
+  clock settle
+  expect state nearEnd == true
+  expect tree missing "jump-latest"
+
+test "a config override says so in the status strip with who and when, and the config sheet saves, refuses and clears one"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-config"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // The one line a person reads: which keys, by whom, since when, and the action that clears the override.
+  expect text "config-override-label" == "Config override:"
+  expect text "config-override-keys" == "record"
+  expect text "config-override-by" == "by kim"
+  expect text "config-override-clear" == "Clear"
+  // The sheet it edits in, opened from the menu.
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect text "config-caption" == "The repository's .pi/superagent.yml decides every key this override does not name. It is kept in this session, so it works while the file cannot be read."
+  expect text "config-file-keys" == "The file defines: repo, mention, allow, record"
+  expect text "config-in-force-text" == "record: true"
+  // A key the file does not define is refused, with the message, and the sheet keeps what was typed.
+  type "config-input" "merge: auto"
+  tap "config-save"
+  clock data
+  expect text "config-error" == "superagent.yml: an override may not name `merge`, which this file does not define"
+  // A readable one is kept, and says so.
+  type "config-input" "record: false"
+  tap "config-save"
+  clock data
+  expect text "config-saved" == "Override saved."
+  expect text "config-in-force-text" == "record: false"
+  tap "config-cancel"
+  clock settle
+  clock data
+  expect text "config-override-keys" == "record"
+  // Clearing it there restores the file, and the line goes.
+  tap "config-override-open"
+  clock settle
+  clock data
+  tap "config-clear"
+  clock data
+  expect text "config-saved" == "Override cleared."
+  tap "config-cancel"
+  clock settle
+  clock data
+  expect tree missing "config-override-line"
+
+test "a config sheet lists the keys the file defines and refuses an override it cannot parse"
+  time-zone "UTC"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect text "config-file-keys" == "The file defines: repo, mention, allow, record"
+  type "config-input" "record: ["
+  tap "config-save"
+  clock data
+  expect text "config-error" == "superagent.yml: Flow sequence in block collection must be inside brackets (in the override)"
+  expect tree missing "config-in-force"

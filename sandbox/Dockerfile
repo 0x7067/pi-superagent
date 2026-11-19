@@ -44,7 +44,9 @@ pnpm = "latest"
 bun = "latest"
 TOML
 
-RUN mise install && mise install node@22 python@3.12 && mise reshim
+# Keep downloaded archives in the builder cache; the image needs only the installed tools.
+RUN --mount=type=cache,target=/root/.cache/mise,sharing=locked \
+    mise install && mise install node@22 python@3.12 && mise reshim
 
 # One command drives the installed Chromium for a screenshot or a video: open, wait, click, capture.
 RUN npm install -g agent-browser@0.43.0 && mise reshim
@@ -52,12 +54,13 @@ ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium AGENT_BROWSER_NO_VERSION_CHE
 
 # This repository's own web app builds with Exact, whose setup (Rust nightly, wasm tools) takes many minutes and fails
 # inside the mounted workspace. The app and this image run the same installer.
+# Exact's setup compiles Rust tools too. Apply the runtime build defaults before it runs.
+ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 COPY EXACT_COMMIT EXACT_LEGACY_COMMIT exact-setup.mjs /opt/exact-installer/
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
     && node /opt/exact-installer/exact-setup.mjs /opt/exact /opt/exact-installer/EXACT_LEGACY_COMMIT \
     && node /opt/exact-installer/exact-setup.mjs /opt/exact-current
-# A build without debug information keeps Exact's build directory near 1 GB where it would take 5 GB of the disk.
-ENV EXACT=/opt/exact EXACT_CACHE=/opt/exact-current CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+ENV EXACT=/opt/exact EXACT_CACHE=/opt/exact-current \
     PATH=/opt/exact/.tools/bin:$PATH PLAYWRIGHT_BROWSERS_PATH=/opt/exact/.tools/browsers
 # computerd gives a worker's command PATH, HOME and the variables named COMPUTER_VAR_<name> (as <name>): the settings
 # above reach this build and docker exec, and these copies reach the commands a worker runs.

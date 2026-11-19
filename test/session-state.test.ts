@@ -13,6 +13,7 @@ import {
   type SessionState,
 } from "../src/client/session-state.ts";
 import { parseServerEventEnvelope, formatScheduledInstruction } from "../src/protocol.ts";
+import { PNG_IMAGE } from "./images.ts";
 
 const usage = {
   input: 0,
@@ -68,7 +69,7 @@ const show = (
 
 describe("session state", () => {
   it("renders original attributed person input and images instead of generated worker instructions", () => {
-    const images = [{ type: "image/png", data: "AQID" }];
+    const images = [{ type: "image/png", data: PNG_IMAGE }];
     const entry = {
       id: 2,
       conversationId: 1,
@@ -82,6 +83,28 @@ describe("session state", () => {
       text: "[lena]\nFix this error",
       images,
     });
+  });
+
+  it("renders a control's machine line in a work item's conversation as a quiet system line", () => {
+    const state = show(
+      initialSessionState,
+      viewOf([
+        {
+          id: 2,
+          conversationId: 1,
+          kind: "app.work-item-note",
+          data: { text: "On hold for Pedro until the design is settled.", at: 1_700_000_000_000 },
+        },
+        // A note without the words it says, or the instant it was written, is no note: it stays a plain entry.
+        { id: 3, conversationId: 1, kind: "app.work-item-note", data: { text: "No instant" } },
+      ]),
+    );
+    expect(state.snapshots[1]!.entries[0]).toMatchObject({
+      role: "system",
+      text: "On hold for Pedro until the design is settled.",
+      timestamp: 1_700_000_000_000,
+    });
+    expect(state.snapshots[1]!.entries[1]).toMatchObject({ role: "event" });
   });
 
   it("renders a late join and the streamed answer from view operations", () => {

@@ -19,7 +19,7 @@ import { join, resolve } from "node:path";
 const WRANGLER = resolve("node_modules/.bin/wrangler");
 const OUT = resolve("dist-sandboxes");
 const pin = process.argv.includes("--pin");
-const dryRun = process.argv.includes("--dry-run");
+const preview = process.argv.includes("--dry-run");
 
 // The built config already is the chosen environment's: wrangler, given CLOUDFLARE_ENV again, would name the Worker
 // after it twice (pi-superagent-sandboxes-verify-verify). Only the build reads it.
@@ -146,10 +146,10 @@ if (tags.length === 1 && tags[0].tag === tag && missing.length === 0) {
   process.exit(0);
 }
 console.log(
-  `${name} serves ${tags.map(({ tag: live, percentage }) => `${live || "untagged"} (${percentage}%)`).join(", ") || "nothing"}${missing.length === 0 ? "" : `, without ${missing.join(", ")}`}; ${dryRun ? "would deploy" : "deploying"} ${tag}`,
+  `${name} serves ${tags.map(({ tag: live, percentage }) => `${live || "untagged"} (${percentage}%)`).join(", ") || "nothing"}${missing.length === 0 ? "" : `, without ${missing.join(", ")}`}; ${preview ? "would deploy" : "deploying"} ${tag}`,
 );
 
-if (dryRun) process.exit(0);
+if (preview) process.exit(0);
 if (pin) run("node", [resolve("scripts/pin-sandbox-image.mjs")], true);
 let deployTag = tag;
 const deployOnce = () => {

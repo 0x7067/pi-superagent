@@ -1,4 +1,11 @@
 import { type Grant, parseGrant } from "./grant.ts";
+import {
+  checkPromptImage,
+  imageDroppedNote,
+  IMAGE_PROBLEMS,
+  MODEL_IMAGE_TYPES,
+  type ModelImageType,
+} from "./image.ts";
 import { assertValidOp, type Op } from "@earendil-works/chord/delta";
 import type {
   BlockedReason,
@@ -48,11 +55,16 @@ export const MAX_REQUEST_ID_CHARACTERS = 256;
 export const MAX_ENTRY_PAGE = 100;
 
 /**
- * The image types a message may carry: what every provider takes inline, and what the app's picker offers. Anything
- * else is refused by its name, before it costs a frame or a row of storage.
+ * The image types the app's picker offers. Anything else a person attaches is converted to one of them or refused by
+ * its name, before it costs a frame or a row of storage.
  */
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
-export type ImageType = (typeof IMAGE_TYPES)[number];
+
+/**
+ * The image types a message may carry: the app's three, and GIF. Each is one the model takes inline, and the bytes of
+ * every image are checked against it: see `checkPromptImage`.
+ */
+export type ImageType = ModelImageType;
 
 /** An image a person attached to a message: its type, and its bytes in base64. */
 export type PromptImage = {
@@ -79,10 +91,11 @@ const base64Characters = (bytes: number): number => 4 * Math.ceil(bytes / 3);
 
 /** Why an image cannot be sent, in a person's words: the server's refusal is the one the app shows. */
 export const IMAGE_REFUSALS = {
-  type: "An image must be a PNG, JPEG or WebP.",
+  type: "An image must be a PNG, JPEG, WebP or GIF.",
   size: `An image can be at most ${MAX_IMAGE_BYTES / 1024} KB.`,
   total: `The images of one message can be at most ${MAX_MESSAGE_IMAGE_BYTES / 1024} KB in all.`,
   count: `A message can carry at most ${MAX_IMAGES_PER_MESSAGE} images.`,
+  convert: "That image could not be turned into a PNG, JPEG or WebP.",
 } as const;
 
 // JSON may escape each prompt code unit as six characters.
@@ -173,9 +186,29 @@ export function personInput(
   return {
     author: entry.data.author,
     text: entry.data.text,
-    images: parsePromptImages(entry.data.images),
+    // The entry is stored history: an image it holds that no longer checks is dropped from the display, not thrown.
+    images: storedPromptImages(entry.data.images),
     ...(typeof entry.data.at === "number" ? { at: entry.data.at } : {}),
   };
+}
+
+/**
+ * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the
+ * item, such as putting it on hold. A passive entry, so it starts nothing and enters no model context.
+ */
+export const WORK_ITEM_NOTE_KIND = "app.work-item-note";
+export function workItemNote(entry: {
+  readonly kind: string;
+  readonly data?: unknown;
+}): { text: string; at: number } | undefined {
+  if (
+    entry.kind !== WORK_ITEM_NOTE_KIND ||
+    !isRecord(entry.data) ||
+    typeof entry.data.text !== "string" ||
+    typeof entry.data.at !== "number"
+  )
+    return undefined;
+  return { text: entry.data.text, at: entry.data.at };
 }
 
 export function workItemFailure(entry: {
@@ -393,6 +426,9 @@ export interface ScheduledSummary {
 /** The longest term `session.search` takes. */
 export const MAX_SEARCH_TERM_CHARACTERS = 200;
 
+/** The longest schedule id `schedule.cancel` takes. */
+export const MAX_SCHEDULE_ID_CHARACTERS = 200;
+
 /** One message that contains the searched term, with the text around it. */
 export interface SearchMatch {
   readonly conversationId: number;
@@ -459,6 +495,12 @@ export type ClientCommand =
       readonly type: "session.search";
       readonly requestId: string;
       readonly term: string;
+    }
+  | {
+      /** Cancel one scheduled instruction of the session, by the id the Activity list shows. */
+      readonly type: "schedule.cancel";
+      readonly requestId: string;
+      readonly scheduleId: string;
     };
 export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing" | "client.report">;
 
@@ -513,6 +555,15 @@ export type ServerEvent =
          * for a build without a tag.
          */
         readonly version?: string;
+        /** The config override in force over `.pi/superagent.yml`; absent while there is none. */
+        readonly config?: {
+          /** The keys it sets. */
+          readonly keys: readonly string[];
+          /** Who set it. */
+          readonly by: string;
+          /** When, in Unix milliseconds. */
+          readonly at: number;
+        };
       };
     }
   | {
@@ -595,20 +646,22 @@ const imageByteLength = (data: string): number => {
 
 /**
  * The images of a `prompt.submit`, refused one by one in plain words: a type outside the allow list, bytes that are not
- * base64, an image over its own limit, or a message holding more than its own. The app checks the same bounds before it
- * sends, so this refusal is what another client meets.
+ * base64, an image over its own limit, a message holding more than its own, or bytes that are not the image they claim
+ * to be. An image whose bytes are another type the model takes is relabelled to that type, and the relabelled image is
+ * what the message stores, so it is converted once and never again. The app checks the same bounds before it sends, so
+ * this refusal is what another client meets.
  */
 function parsePromptImages(value: unknown): PromptImage[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new InvalidClientCommand("images must be a list");
   if (value.length > MAX_IMAGES_PER_MESSAGE) throw new InvalidClientCommand(IMAGE_REFUSALS.count);
-  const images: PromptImage[] = [];
+  const given: { readonly type: ImageType; readonly data: string }[] = [];
   let total = 0;
   for (const image of value) {
     if (!isRecord(image) || typeof image.type !== "string") {
       throw new InvalidClientCommand(IMAGE_REFUSALS.type);
     }
-    if (!(IMAGE_TYPES as readonly string[]).includes(image.type)) {
+    if (!(MODEL_IMAGE_TYPES as readonly string[]).includes(image.type)) {
       throw new InvalidClientCommand(IMAGE_REFUSALS.type);
     }
     if (typeof image.data !== "string") throw new InvalidClientCommand(IMAGE_REFUSALS.type);
@@ -617,24 +670,51 @@ function parsePromptImages(value: unknown): PromptImage[] {
     if (bytes > MAX_IMAGE_BYTES) throw new InvalidClientCommand(IMAGE_REFUSALS.size);
     total += bytes;
     if (total > MAX_MESSAGE_IMAGE_BYTES) throw new InvalidClientCommand(IMAGE_REFUSALS.total);
-    images.push({ type: image.type as ImageType, data: image.data });
+    given.push({ type: image.type as ImageType, data: image.data });
+  }
+  // The bounds above decide first, so a message too large for its row is refused as that, whatever its images hold.
+  return given.map((image) => {
+    const checked = checkPromptImage(image);
+    if (!checked.ok) throw new InvalidClientCommand(IMAGE_PROBLEMS[checked.problem].refusal);
+    return { type: checked.type, data: checked.data };
+  });
+}
+
+/**
+ * The images of an entry already stored, for display: an image that no longer checks is left out rather than thrown, and
+ * one whose bytes are another type the model takes is shown as what it is.
+ */
+function storedPromptImages(value: unknown): PromptImage[] {
+  if (!Array.isArray(value)) return [];
+  const images: PromptImage[] = [];
+  for (const image of value.slice(0, MAX_IMAGES_PER_MESSAGE)) {
+    if (!isRecord(image) || typeof image.type !== "string" || typeof image.data !== "string") {
+      continue;
+    }
+    const checked = checkPromptImage({ type: image.type, data: image.data });
+    if (checked.ok) images.push({ type: checked.type, data: checked.data });
   }
   return images;
 }
 
 /**
  * What the model receives of a person's message: their words as text, then their images. An image alone is a message:
- * the text part still names who wrote it.
+ * the text part still names who wrote it. An image the model cannot read is not sent: its place carries a note saying
+ * so and why, so a stored image an earlier version accepted never fails a run and the model is never told it saw one.
  */
 export function promptContent(
   text: string,
   images: readonly PromptImage[] = [],
 ): string | ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] {
   if (images.length === 0) return text;
-  return [
-    ...(text === "" ? [] : [{ type: "text" as const, text }]),
-    ...images.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.type })),
-  ];
+  const parts = images.map((image) => {
+    const checked = checkPromptImage(image);
+    return checked.ok
+      ? { type: "image" as const, data: checked.data, mimeType: checked.type }
+      : { type: "text" as const, text: imageDroppedNote(IMAGE_PROBLEMS[checked.problem].note) };
+  });
+  if (text === "") return parts.length === 1 && parts[0]!.type === "text" ? parts[0]!.text : parts;
+  return [{ type: "text" as const, text }, ...parts];
 }
 
 /** An entry bound: an exclusive bound turned inclusive can be 0. */
@@ -651,6 +731,7 @@ const commandTypes = new Set<ClientCommandType>([
   "conversation.entries",
   "prompt.submit",
   "session.search",
+  "schedule.cancel",
 ]);
 
 const requireCommandType = (value: unknown): ClientCommandType => {
@@ -1033,6 +1114,17 @@ export function parseClientCommand(message: string): ClientCommand {
       }
       return { type: value.type, requestId, term: value.term };
     }
+    case "schedule.cancel": {
+      if (typeof value.scheduleId !== "string" || value.scheduleId.trim().length === 0) {
+        throw new InvalidClientCommand("scheduleId must name a scheduled instruction");
+      }
+      if (value.scheduleId.length > MAX_SCHEDULE_ID_CHARACTERS) {
+        throw new InvalidClientCommand(
+          `scheduleId cannot exceed ${MAX_SCHEDULE_ID_CHARACTERS} characters`,
+        );
+      }
+      return { type: value.type, requestId, scheduleId: value.scheduleId };
+    }
     default:
       throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   }
@@ -1052,6 +1144,20 @@ const isSearchMatches = (value: unknown): value is SearchMatch[] =>
   );
 
 /** Validate the application envelope. View payloads remain owned by pi-durable's typed protocol. */
+/** The config override a snapshot states, or `undefined` when it states none. */
+function parseConfigOverride(
+  value: unknown,
+): { keys: readonly string[]; by: string; at: number } | undefined {
+  if (!isRecord(value) || !Array.isArray(value.keys) || typeof value.by !== "string") {
+    return undefined;
+  }
+  return {
+    keys: value.keys.filter((key): key is string => typeof key === "string"),
+    by: value.by,
+    at: typeof value.at === "number" ? value.at : 0,
+  };
+}
+
 export function parseServerEventEnvelope(message: string): ServerEvent {
   const value: unknown = JSON.parse(message);
   if (!isRecord(value) || typeof value.type !== "string") {
@@ -1064,6 +1170,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         throw new Error("Session snapshot payload is invalid");
       }
       const conversations = value.session.conversations.map(parseConversationSummary);
+      const config = parseConfigOverride(value.session.config);
       return {
         type: value.type,
         session: {
@@ -1081,6 +1188,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
+          ...(config === undefined ? {} : { config }),
         },
       };
     }

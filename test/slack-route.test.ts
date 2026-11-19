@@ -116,7 +116,7 @@ describe("POST /api/slack/events", () => {
       return reads++ === 0
         ? new Response("down", { status: 503 })
         : new Response(
-            `repo: ${repo}\nmention: "@widget-bot"\nallow: [alice]\ndryRun: true\nslack:\n  users:\n    U1: alice\n`,
+            `repo: ${repo}\nmention: "@widget-bot"\nallow: [alice]\nrecord: true\nslack:\n  users:\n    U1: alice\n`,
           );
     });
     const stub = env.SESSIONS.getByName(repoSessionName(repo));
@@ -145,7 +145,7 @@ describe("POST /api/slack/events", () => {
       expect(second.status).toBe(200);
       expect(reads).toBe(2);
       // Nothing was claimed by the failed delivery: the redelivery opens the item instead of finding a duplicate.
-      expect(await second.json()).toEqual({ result: "dry-run" });
+      expect(await second.json()).toEqual({ result: "record" });
       expect(await (await post(event, { repo })).json()).toEqual({ result: "duplicate" });
     } finally {
       await set({

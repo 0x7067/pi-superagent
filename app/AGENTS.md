@@ -10,5 +10,9 @@ For Contract changes, read `.exact/checkout/docs/start-here.md` from this direct
 Run `pnpm app:test <file>.test.contract` from the repository root. Exact starts a fresh fixture for each case;
 `POST /test/mode` selects a scenario or changes fixture state within the case.
 
+A platform's own input — the layout viewport the keyboard leaves, a rotation, a connection that stops delivering
+without closing — is fed to the app's own code path in `platform.test.contract`, which says how each one is. None of
+them proves that a device reports it: that half is named in the pull request, as README's "Nothing unproven" says.
+
 For SDK upgrades, follow [the upgrade notes](../docs/research/exact-upgrade.md). This project owns its launcher
 and manifest; Exact's scaffold updater would overwrite the launcher.

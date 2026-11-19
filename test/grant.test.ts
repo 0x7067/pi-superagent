@@ -154,14 +154,14 @@ describe("the grant a GitHub delivery records", () => {
     await Promise.all(restores.splice(0).map((restore) => restore()));
   });
 
-  /** A session serving a repository in dry-run, so an accepted request opens an item and runs no worker. */
+  /** A session serving a repository in record, so an accepted request opens an item and runs no worker. */
   async function serve(permission: "write" | "read") {
     const repo = `acme/${uniqueName("widgets")}`;
     vi.stubGlobal("fetch", async (input: string) => {
       const url = String(input);
       if (url.includes("/contents/.pi/superagent.yml")) {
         return new Response(
-          `repo: ${repo}\nmention: "@widget-bot"\nallow: [alice]\nallowWriters: true\ndryRun: true\n`,
+          `repo: ${repo}\nmention: "@widget-bot"\nallow: [alice]\nallowWriters: true\nrecord: true\n`,
         );
       }
       if (url.includes("/permission")) return new Response(JSON.stringify({ permission }));
@@ -236,13 +236,13 @@ describe("the grant a GitHub delivery records", () => {
 
   it("records the allow list for an allow-listed author", async () => {
     const { mention, items } = await serve("read");
-    expect((await mention("alice")).result).toContain("dry-run");
+    expect((await mention("alice")).result).toContain("record");
     expect((await items())[0]!.grant).toEqual(grant());
   });
 
   it("records write access for an author admitted only through allowWriters", async () => {
     const { mention, items } = await serve("write");
-    expect((await mention("Dana")).result).toContain("dry-run");
+    expect((await mention("Dana")).result).toContain("record");
     expect((await items())[0]!.grant).toEqual(grant({ by: "Dana", allowedBy: "writer" }));
   });
 });
