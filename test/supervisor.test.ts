@@ -14,7 +14,7 @@ import {
 } from "../src/supervisor.ts";
 import type { WorkItem, WorkItemsState } from "../src/workitems.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
-import { WorkItems } from "../src/workitems.ts";
+import { MAX_AUTO_ROUNDS, WorkItems } from "../src/workitems.ts";
 import { TASK_KIND } from "../src/protocol.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -261,16 +261,41 @@ describe("the session's supervisor", () => {
       await session.put(seeded({ items: {} }));
       // The first look only sees the red check; a check gets the grace period a verification gives it.
       expect((await session.supervise()).woke).toEqual([]);
-      const woke = await session.supervise(NOW + 11 * MINUTE);
-      expect(woke.woke).toEqual(["supervisor:checks:7:head0000001"]);
-      const handback = await session.sent(session.worker, "supervisor:checks:7:head0000001");
-      expect(handback?.status).not.toBe("unanswered");
+      const scheduled = await session.supervise(NOW + 11 * MINUTE);
+      expect(scheduled.acted).toEqual(["scheduled repair of #7's failing checks"]);
+      expect((await session.read()).items["7"]).toMatchObject({
+        status: "queued",
+        pending: [{ auto: true, request: expect.stringContaining("two tests failed") }],
+      });
+      expect(session.turns()).toBe(0);
 
       // A restarted supervisor reads the record the first one left: the same condition wakes nobody again.
       const again = await session.superviseAgain(NOW + 20 * MINUTE);
       expect(again.woke).toEqual([]);
       const later = await session.supervise(NOW + 40 * MINUTE);
       expect(later.woke).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("leaves a failed draft waiting for a person after its repair rounds are exhausted", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ state: "draft", checks: [{ name: "test", result: "failure" }] }));
+    const session = await open(github);
+    try {
+      await session.put(
+        seeded({ items: {} }, { status: "needs-human", autoRounds: MAX_AUTO_ROUNDS }),
+      );
+      await session.supervise();
+      const result = await session.supervise(NOW + 11 * MINUTE);
+      expect(result.woke).toEqual([]);
+      expect(result.acted).toEqual([]);
+      expect((await session.read()).items["7"]).toMatchObject({
+        status: "needs-human",
+        pending: [],
+      });
+      expect(session.turns()).toBe(0);
     } finally {
       await session.close();
     }

@@ -32,6 +32,7 @@ import {
   itemKey,
   itemName,
   type Job,
+  MAX_AUTO_ROUNDS,
   mergeRule,
   type WorkItem,
   type WorkItemExtension,
@@ -335,8 +336,7 @@ const conflictJob = (item: WorkItem, pull: PullRequest): Job => ({
  * - a branch that conflicts with its base goes back to its worker as its next step, and a held or stopped one wakes a
  *   person once;
  * - a check that stayed red on a resting item hands back to its worker once per head;
- * - a ready, proven pull request under `merge: auto` gets its head-matched auto-merge armed by code when the change is
- *   small and touches nothing a person sees, and otherwise the delivery turn the policy asks for, once per head;
+ * - a ready, proven pull request under `merge: auto` gets the delivery turn the policy asks for, once per head;
  * - a merge that is not the deployed build after `SUPERVISOR_DEPLOY_GRACE_MS` wakes a person once per build and
  *   version;
  * - an ended item whose own record still reports a failure, a wait or a hold it no longer has is corrected.
@@ -495,7 +495,7 @@ export async function superviseSession(
 
     const checksId = `checks:${key}`;
     const failing = failingChecks(pull);
-    if (failing.length > 0 && runningChecks(pull).length === 0) {
+    if (pull.state === "open" && failing.length > 0 && runningChecks(pull).length === 0) {
       const signature = `${pull.head}:${failing
         .map((check) => `${check.name}=${check.result}`)
         .sort()
@@ -507,11 +507,36 @@ export async function superviseSession(
         !isHolding(item) &&
         now - at >= SUPERVISOR_CHECK_GRACE_MS
       ) {
-        const worker = await harness.conversation(item.conversationId, context);
-        const requestId = `${HOST_REQUEST_PREFIX.supervisor}checks:${key}:${pull.head}`;
-        if (await sayOnce(harness, worker, checksHandback(item, pull), requestId, context)) {
-          woke.push(requestId);
-          notes.acted(checksId, signature, at, "woke");
+        const queued = await harness.commit(async (tx) => {
+          const doc = await tx.doc(WorkItems);
+          const current = doc.items[key];
+          if (
+            current?.status !== "done" ||
+            current.prReady !== true ||
+            current.pending.length !== 0 ||
+            isHolding(current) ||
+            pullNumberOf(current) !== number ||
+            (current.pushedSha !== undefined && current.pushedSha !== pull.head) ||
+            (current.autoRounds ?? 0) >= MAX_AUTO_ROUNDS
+          )
+            return false;
+          await deps.workItems.nudge(
+            tx,
+            doc,
+            current,
+            {
+              id: `supervisor-checks:${signature}`,
+              author: current.mergeAccount ?? "",
+              auto: true,
+              request: checksHandback(current, pull),
+            },
+            config,
+          );
+          return true;
+        }, context);
+        if (queued) {
+          notes.acted(checksId, signature, at, "nudged");
+          acted.push(`scheduled repair of ${itemName(item)}'s failing checks`);
         }
       }
     }
