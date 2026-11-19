@@ -1,0 +1,83 @@
+// What a platform reports, fed to the app's own code paths so that a device's behaviour can be proven away from a
+// device. Each input is the one the platform gives the app, never a test-only path inside it:
+//   a keyboard inset   The layout viewport the keys leave, and the height they take: a phone's iOS ends the viewport
+//                      at the keyboard's top ("resizes-content", Exact's default for a root that names no
+//                      "interactive-widget"), so a 390x844 phone with a 336-point keyboard is `resize 390x508`, and a
+//                      hidden keyboard is `resize 390x844` again. Exact's web host answers the same app facts
+//                      (`exactViewport().height`) from it, so the layout under test is the one the app runs.
+//   a rotation         The viewport a turned phone reports: `resize 844x390`, and back.
+//   a silent socket    A connection the fixture accepts and then says nothing on, without ever closing it:
+//                      `request POST "/test/mode" {"socket": "silent"}`, and `"ok"` for the next connection.
+// None of them proves that a device reports what the test feeds: that half is the pull request's, named in one line
+// with the steps a person follows on a device. See "Nothing unproven" in README.md.
+
+test "a keyboard inset lifts the composer and the transcript's end above the keys, and hiding it restores the layout"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.entries.2.text == "Streamed reply." within 15000
+  // The phone's whole height, less the header above the transcript: 844 - 53.
+  expect layout "transcript" height == 791
+  expect layout "composer-bar" height == 52
+  expect state nearEnd == true
+  // The keys take 336 of the 844 points: the viewport ends at their top, and so does the transcript.
+  resize 390x508
+  clock settle
+  expect layout "transcript" height == 455
+  // The composer is still drawn, at its own size, inside the shorter pane: the floating stack sits on the pane's
+  // bottom edge, so the whole of it is above the keys.
+  expect layout "composer-bar" height == 52
+  expect tree has "composer"
+  expect state nearEnd == true
+  // Hidden again: the layout comes back to the point.
+  resize 390x844
+  clock settle
+  expect layout "transcript" height == 791
+  expect layout "composer-bar" height == 52
+  expect state nearEnd == true
+
+test "a rotation reflows the transcript and keeps its end in view"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.entries.2.text == "Streamed reply." within 15000
+  expect layout "transcript" height == 791
+  expect state nearEnd == true
+  // Turned onto its side: 844 by 390, the transcript between the header and the composer's row.
+  resize 844x390
+  clock settle
+  expect layout "transcript" height == 339.25
+  expect state nearEnd == true
+  expect tree has "composer"
+  // Back upright, with the layout it started on to the point.
+  resize 390x844
+  clock settle
+  expect layout "transcript" height == 791
+  expect state nearEnd == true
+
+test "a socket that never delivers stops being live, shows Reconnecting, and the session comes back"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha", "socket": "silent"}
+  reload
+  clock settle
+  // Accepted, then nothing: the session is not live, and the handshake gives up on it 4 s in.
+  expect state live.status == "connecting"
+  clock +4500
+  expect state live.status == "offline"
+  // The pill keeps its 1.5 s grace, so a blip never flashes.
+  expect tree missing "connection-chat"
+  clock +1200
+  expect text "connection-chat" == "Reconnecting…"
+  // A connection that speaks again brings the session back, and the pill goes.
+  request POST "/test/mode" {"socket": "ok"}
+  clock +4000
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1600
+  expect tree missing "connection-chat"
+  expect text "text-3-0" == "Hello, I am here."

@@ -22,6 +22,7 @@ import {
   PERSON_INPUT_KIND,
   WORKER_INPUT_KIND,
   workItemFailure,
+  workItemNote,
   type ConversationSummary,
   type ScheduledSummary,
   type ProposalSummary,
@@ -143,6 +144,12 @@ export interface SessionState {
   readonly workItems: readonly WorkItemSummary[];
   readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
+  /** The config override in force over `.pi/superagent.yml`; absent while the file decides alone. */
+  readonly config?: {
+    readonly keys: readonly string[];
+    readonly by: string;
+    readonly at: number;
+  };
   readonly error?: string;
 }
 
@@ -201,6 +208,8 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         workItems: event.session.workItems ?? [],
         proposals: event.session.proposals ?? [],
         scheduled: event.session.scheduled ?? [],
+        // One line an override sets, one line clearing it clears: every snapshot says what is in force.
+        config: event.session.config,
       };
     }
     case "session.scheduled":
@@ -372,6 +381,10 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       images: person.images,
       ...(person.at === undefined ? {} : { timestamp: person.at }),
     };
+  // A machine line one of the main agent's controls wrote into a work item's conversation: quiet, outside model context.
+  const noted = workItemNote(entry);
+  if (noted !== undefined)
+    return { ...base, role: "system", text: noted.text, timestamp: noted.at };
   const failure = workItemFailure(entry);
   if (failure !== undefined)
     return {

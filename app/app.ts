@@ -5,6 +5,7 @@ import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
+import { parseQuotedReply, quotedReply, type QuotedMessage } from "./shared/client/quote.ts";
 import {
   initialSessionState,
   sessionReducer,
@@ -28,6 +29,13 @@ import {
   workItemDetail,
 } from "./shared/client/work-items.ts";
 import { normalizeUsername } from "./shared/identity.ts";
+import {
+  completeImageBytes,
+  imagePixels,
+  IMAGE_PROBLEMS,
+  MAX_IMAGE_SIDE,
+  sniffImageBytes,
+} from "./shared/image.ts";
 import {
   IMAGE_REFUSALS,
   IMAGE_TYPES,
@@ -88,17 +96,22 @@ const endFor = (runtime: Runtime, message: string): void => {
 };
 
 type Runtime = {
+  readonly instanceId: string;
   state: SessionState;
   views: Map<number, ConversationView>;
   windows: Map<number, TranscriptWindow>;
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
   outbox: CommandOutbox;
+  /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
+  probes: Set<string>;
   connection: Connection;
   generation: number;
   failures: number;
   countedAttempt: number;
   conversationOpened: boolean;
+  /** This connection has said something: until it has, the session is connecting, whatever the socket reports. */
+  heard: boolean;
   selectedConversation: number;
   wanted: string;
   username: string;
@@ -124,14 +137,17 @@ const redirected = (response: Response): boolean =>
 
 type ListState = "ok" | "none" | "token" | "signin" | "error";
 
-const listSessions = async (token: string): Promise<Result<"listSessions">> => {
+const instanceApi = (instance: string): string =>
+  instance === "" ? "/api" : `/api/instances/${encodeURIComponent(instance)}`;
+
+const listSessions = async (token: string, instance: string): Promise<Result<"listSessions">> => {
   const failure = (state: Exclude<ListState, "ok">): Result<"listSessions"> => ({
     state,
     sessions: [],
   });
   let response: Response;
   try {
-    response = await fetch(`${origin}/api/sessions`, {
+    response = await fetch(`${origin}${instanceApi(instance)}/sessions`, {
       headers: authorized(token),
       redirect: "manual",
     });
@@ -168,6 +184,99 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
   return sessions.length === 0 ? failure("none") : { state: "ok", sessions };
 };
 
+/** The config override as the API states it, and as the config sheet shows it. */
+type ConfigView = {
+  ok: boolean;
+  error: string;
+  fileKeys: string;
+  fileProblem: string;
+  override: string;
+  keys: string;
+  by: string;
+  at: number;
+};
+
+const emptyConfig = (error = ""): ConfigView => ({
+  ok: false,
+  error,
+  fileKeys: "",
+  fileProblem: "",
+  override: "",
+  keys: "",
+  by: "",
+  at: 0,
+});
+
+const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
+
+const listOf = (value: unknown): string =>
+  Array.isArray(value) ? value.filter((each) => typeof each === "string").join(", ") : "";
+
+const configOf = (body: unknown): ConfigView => {
+  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  const file =
+    typeof record.file === "object" && record.file !== null
+      ? (record.file as Record<string, unknown>)
+      : {};
+  const override =
+    typeof record.override === "object" && record.override !== null
+      ? (record.override as Record<string, unknown>)
+      : {};
+  return {
+    ok: record.ok !== false && record.error === undefined,
+    error: textOf(record.error),
+    fileKeys: listOf(file.keys),
+    fileProblem: textOf(file.problem),
+    override: textOf(override.text),
+    keys: listOf(override.keys),
+    by: textOf(override.by),
+    at: typeof override.at === "number" ? override.at : 0,
+  };
+};
+
+/** The override in force, and the file's keys it may name. */
+const readConfig = async (token: string, instance: string): Promise<ConfigView> => {
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/config`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    if (!response.ok) return emptyConfig("Could not read the session's config.");
+    return configOf(await response.json());
+  } catch {
+    return emptyConfig("Could not read the session's config.");
+  }
+};
+
+/** Writes the override, or clears it: the Worker refuses one a decision could not read. */
+const writeConfig = async (
+  token: string,
+  instance: string,
+  method: "PUT" | "DELETE",
+  text: string,
+): Promise<ConfigView> => {
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/config`, {
+      method,
+      headers: {
+        ...authorized(token),
+        ...(method === "PUT" ? { "content-type": "application/json" } : {}),
+      },
+      ...(method === "PUT" ? { body: JSON.stringify({ text }) } : {}),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const stated = configOf(body);
+      return { ...emptyConfig(stated.error || "The override was refused."), ...stated, ok: false };
+    }
+    // The answer states what is in force; the file's keys come with the next read.
+    return { ...emptyConfig(), ...configOf(body), ok: true };
+  } catch {
+    return emptyConfig("Could not reach the session.");
+  }
+};
+
 const createToken = async (): Promise<Result<"createToken">> => {
   const generic = "Could not create a device token.";
   try {
@@ -192,10 +301,14 @@ const createToken = async (): Promise<Result<"createToken">> => {
   }
 };
 
-const loadIdentity = async (token: string, stored: string): Promise<Result<"loadIdentity">> => {
+const loadIdentity = async (
+  token: string,
+  instance: string,
+  stored: string,
+): Promise<Result<"loadIdentity">> => {
   if (stored !== "") return { name: "" };
   try {
-    const response = await fetch(`${origin}/api/identity`, {
+    const response = await fetch(`${origin}${instanceApi(instance)}/identity`, {
       headers: authorized(token),
       redirect: "error",
     });
@@ -221,18 +334,26 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number, username: string, wanted: string): Runtime => ({
+const newRuntime = (
+  conversation: number,
+  username: string,
+  wanted: string,
+  instanceId: string,
+): Runtime => ({
+  instanceId,
   state: initialSessionState,
   views: new Map(),
   windows: new Map(),
   pages: new Map(),
   searches: new Map(),
   outbox: new CommandOutbox(),
+  probes: new Set(),
   connection: { kind: "connecting" },
   generation: 0,
   failures: 0,
   countedAttempt: -1,
   conversationOpened: false,
+  heard: false,
   selectedConversation: conversation,
   wanted,
   username,
@@ -375,6 +496,8 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     socket.close(3000, "Invalid protocol frame");
     return;
   }
+  // Any answer proves the socket carries both ways: the probe that asked for it is done.
+  if (parsed.type === "command.result") runtime.probes.delete(parsed.requestId);
   if (parsed.type === "conversation.view") {
     showView(runtime, parsed.conversationId, parsed.view);
     return;
@@ -467,10 +590,13 @@ const compactionLabel = (compactions: ConversationSnapshot["compactions"]): stri
       ? "Compacting context before responding…"
       : "Compacting context in the background…";
 
-const connectionOf = ({ connection }: Runtime): string => {
+const connectionOf = ({ connection, heard }: Runtime): string => {
   switch (connection.kind) {
     case "open":
-      return connection.ending === undefined ? "live" : "failed";
+      if (connection.ending !== undefined) return "failed";
+      // An open socket that has delivered nothing is not a live session: a network that stops delivering leaves it
+      // open, and the handshake's own deadline takes it from here.
+      return heard ? "live" : "connecting";
     case "lost":
       return "offline";
     case "failed":
@@ -524,6 +650,9 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemCorrected: "",
   itemForkLabel: "",
   itemForkConv: 0,
+  configKeys: "",
+  configBy: "",
+  configSince: 0,
   activityLoaded: false,
   work: [],
   scheduled: [],
@@ -576,45 +705,6 @@ const MAX_IMAGE_DIMENSION = 1280;
 const imageType = (type: string): ImageType | undefined =>
   IMAGE_TYPES.find((each) => each === type);
 
-const sniffMime = (bytes: Uint8Array, path: string): string => {
-  if (
-    bytes.length >= 4 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47
-  )
-    return "image/png";
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
-    return "image/jpeg";
-  if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  )
-    return "image/webp";
-  if (
-    bytes.length >= 4 &&
-    bytes[0] === 0x47 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x38
-  )
-    return "image/gif";
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".png")) return "image/png";
-  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-  if (lower.endsWith(".webp")) return "image/webp";
-  if (lower.endsWith(".gif")) return "image/gif";
-  return "application/octet-stream";
-};
-
 const basenameOf = (path: string): string => path.split("/").at(-1) ?? "image";
 
 const toBase64 = (bytes: Uint8Array): string => {
@@ -634,9 +724,14 @@ const refusedShot = (error: string): Result<"prepareShot"> => ({
   bytes: 0,
 });
 
+/**
+ * A shot prepared for sending, or why it cannot be sent. The bytes decide the type, never the file's name or the type
+ * the picker reported: one the model takes passes unchanged, and any other image, or one too large, is re-encoded once
+ * to a type and size it takes. A file that is not an image at all, or is cut short, is refused here, where it was
+ * attached, in plain words.
+ */
 const prepareSingleImage = async (
   path: string,
-  givenType: string,
   name: string,
   count: number,
   storage: Storage,
@@ -648,12 +743,19 @@ const prepareSingleImage = async (
   } catch {
     return refusedShot("That file could not be read.");
   }
-  const type = givenType === "" ? sniffMime(bytes, path) : givenType;
-  const kind = imageType(type);
-  if (kind !== undefined && bytes.length <= MAX_IMAGE_BYTES) {
-    return { ok: true, error: "", path, type: kind, name, bytes: bytes.length };
+  const data = toBase64(bytes);
+  const kind = sniffImageBytes(data);
+  if (kind === undefined) return refusedShot(IMAGE_PROBLEMS.unreadable.refusal);
+  const whole = completeImageBytes(data, kind);
+  const pixels = imagePixels(data, kind);
+  const sendable = imageType(kind);
+  const tooLarge =
+    pixels === undefined || pixels.width > MAX_IMAGE_SIDE || pixels.height > MAX_IMAGE_SIDE;
+  if (whole && !tooLarge && sendable !== undefined && bytes.length <= MAX_IMAGE_BYTES) {
+    return { ok: true, error: "", path, type: sendable, name, bytes: bytes.length };
   }
-  const png = type === "image/png";
+  // The image the model gets is the re-encoded one: a smaller picture, in a type it takes, is what the message stores.
+  const png = kind === "image/png";
   const to = `app:/tmp/upload/${crypto.randomUUID()}${png ? ".png" : ".jpg"}`;
   try {
     await storage.fs.mkdir("app:/tmp/upload").catch(() => undefined);
@@ -664,15 +766,18 @@ const prepareSingleImage = async (
     });
     return { ok: true, error: "", path: out.path, type: out.type, name, bytes: out.size };
   } catch {
-    return refusedShot(kind === undefined ? IMAGE_REFUSALS.type : IMAGE_REFUSALS.size);
+    if (!whole || pixels === undefined) return refusedShot(IMAGE_PROBLEMS.broken.refusal);
+    if (tooLarge) return refusedShot(IMAGE_PROBLEMS.huge.refusal);
+    // A GIF is a type the model reads, so what failed is turning it into the smaller still picture a message carries.
+    return refusedShot(sendable === undefined ? IMAGE_REFUSALS.convert : IMAGE_REFUSALS.size);
   }
 };
 
 const preparePicked = async (
-  [path, type, name, count]: Args<"prepareShot">,
+  [path, name, count]: Args<"prepareShot">,
   _store: Store,
   storage: Storage,
-): Promise<Result<"prepareShot">> => prepareSingleImage(path, type, name, count, storage);
+): Promise<Result<"prepareShot">> => prepareSingleImage(path, name, count, storage);
 
 const prepareFiles = async (
   [paths, existingCount]: Args<"prepareFiles">,
@@ -683,7 +788,7 @@ const prepareFiles = async (
   let error = "";
   let count = existingCount;
   for (const path of paths) {
-    const res = await prepareSingleImage(path, "", basenameOf(path), count, storage);
+    const res = await prepareSingleImage(path, basenameOf(path), count, storage);
     if (res.ok) {
       shots.push({ path: res.path, type: res.type, name: res.name, bytes: res.bytes });
       count += 1;
@@ -773,6 +878,19 @@ const foundOf = (
   };
 };
 
+/** A person's words without the quote they answer: the quote a message opens with, and its remaining paragraphs. */
+const withoutQuote = (
+  paragraphs: readonly string[],
+): { quote: QuotedMessage | undefined; paragraphs: string[] } => {
+  const quote = parseQuotedReply(paragraphs[0] ?? "");
+  return quote === undefined
+    ? { quote, paragraphs: [...paragraphs] }
+    : {
+        quote,
+        paragraphs: paragraphs.slice(1).filter((paragraph) => paragraph !== ""),
+      };
+};
+
 const queuedOf = (
   active: ConversationSnapshot | undefined,
   item: WorkItemSummary | undefined,
@@ -782,25 +900,31 @@ const queuedOf = (
     const speaker = SPEAKER.exec(text);
     const author = speaker?.[1] ?? who;
     const key = String(submissionId);
-    const paragraphs = splitParagraphs(speaker === null ? text : text.slice(speaker[0].length));
+    const spoken = withoutQuote(
+      splitParagraphs(speaker === null ? text : text.slice(speaker[0].length)),
+    );
     return {
       key,
       author,
       initial: initialChar(author),
       mine: author === who,
-      lines: linesOf(`q-${key}`, paragraphs),
+      quoteAuthor: spoken.quote?.author ?? "",
+      quoteText: spoken.quote?.text ?? "",
+      lines: linesOf(`q-${key}`, spoken.paragraphs),
       photos: photosOf(`q-${key}`, images),
     };
   }),
   ...(item?.waiting ?? []).map(({ author, text, images }, index) => {
     const key = `w${index + 1}`;
-    const paragraphs = splitParagraphs(text);
+    const spoken = withoutQuote(splitParagraphs(text));
     return {
       key,
       author,
       initial: initialChar(author),
       mine: author !== "" && author === who,
-      lines: linesOf(`q-${key}`, paragraphs),
+      quoteAuthor: spoken.quote?.author ?? "",
+      quoteText: spoken.quote?.text ?? "",
+      lines: linesOf(`q-${key}`, spoken.paragraphs),
       photos: photosOf(`q-${key}`, images ?? []),
     };
   }),
@@ -832,6 +956,8 @@ const messagesOf = (
     if (gapBefore !== 0) next += 1;
     let paragraphs = [...row.paragraphs];
     let author = "";
+    let quoteAuthor = "";
+    let quoteText = "";
     let role: string = row.role;
     let label = row.label;
     let detail = row.detail;
@@ -854,6 +980,14 @@ const messagesOf = (
         detail = event.tone;
         url = event.url;
         paragraphs = [event.text, ...paragraphs.slice(1)].filter((paragraph) => paragraph !== "");
+      }
+    }
+    if (role === "user") {
+      const spoken = withoutQuote(paragraphs);
+      if (spoken.quote !== undefined) {
+        quoteAuthor = spoken.quote.author;
+        quoteText = spoken.quote.text;
+        paragraphs = spoken.paragraphs;
       }
     }
     const relayStrings: string[] = [];
@@ -899,6 +1033,8 @@ const messagesOf = (
       label,
       detail,
       text: row.text,
+      quoteAuthor,
+      quoteText,
       lines: linesOf(`m-${row.id}`, paragraphs),
       photos: photosOf(`m-${row.id}`, row.images),
       author,
@@ -1271,13 +1407,19 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemGrant: detail?.grant ?? "",
     itemKey: detail?.key ?? "",
     itemHref: detail?.href ?? "",
-    itemLink: detail === undefined ? "" : `${origin}${detail.href}`,
+    itemLink:
+      detail === undefined
+        ? ""
+        : `${origin}${runtime.instanceId === "" ? "" : `/i/${runtime.instanceId}`}${detail.href}`,
     itemConversation:
       wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
     itemCorrected: detail?.corrected ?? "",
     itemForkLabel: detail?.fork?.label ?? "",
     itemForkConv: detail?.fork?.conversationId ?? 0,
+    configKeys: state.config?.keys.join(", ") ?? "",
+    configBy: state.config?.by ?? "",
+    configSince: state.config?.at ?? 0,
     activityLoaded: activity.loaded,
     work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
     scheduled: state.scheduled.map((each) => ({
@@ -1294,6 +1436,30 @@ const BAD_LINK = "not a conversation";
 
 const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
 
+/**
+ * Gives up on a socket that stayed open and stopped answering. A half-open connection never closes, so a command the
+ * app sent would wait forever and the composer would stay read-only; dropping it here hands the wait to the reconnect,
+ * which replays what the outbox still holds. The close is counted as a failure, as any lost connection is, so the next
+ * attempt waits a little longer.
+ */
+const dropConnection = (runtime: Runtime, attempt: number): void => {
+  const socket = openSocket(runtime);
+  runtime.connection = { kind: "lost" };
+  runtime.pages.clear();
+  runtime.probes.clear();
+  failSearches(runtime);
+  if (runtime.countedAttempt !== attempt) {
+    runtime.failures += 1;
+    runtime.countedAttempt = attempt;
+  }
+  if (socket !== undefined) socket.close(4000, "The session stopped answering");
+};
+
+const stalledNow = (runtime: Runtime, attempt: number): Result<"watchdog"> => {
+  dropConnection(runtime, attempt);
+  return { stalled: true, retryMs: retryDelay(runtime.failures) };
+};
+
 const follow = (
   id: string,
   token: string,
@@ -1303,9 +1469,10 @@ const follow = (
   wanted: string,
 ): Promise<Result<"follow">> => {
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
+  const instance = id === "repo" ? "" : id;
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, wanted);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, wanted, instance);
     runtimes.set(id, runtime);
   }
   const current = runtime;
@@ -1313,11 +1480,13 @@ const follow = (
   current.username = username;
   const query = new URLSearchParams({ username });
   if (token !== "") query.set("token", token);
-  return fetch(`${socketOrigin}/api/sessions/${encodeURIComponent(id)}?${query.toString()}`, {
+  return fetch(`${socketOrigin}${instanceApi(instance)}/sessions/repo?${query.toString()}`, {
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
         current.generation = attempt;
+        current.heard = false;
         current.connection = { kind: "open", socket };
+        current.probes.clear();
         flushReports(current);
         current.conversationOpened = false;
         dispatch(current, { type: "clear-error" });
@@ -1325,6 +1494,7 @@ const follow = (
       }
       if (attempt < current.generation) return snapshotOf(current);
       if (event.type === "message" && socket !== undefined) {
+        current.heard = true;
         flushReports(current);
         receive(current, socket, event.data);
         return snapshotOf(current);
@@ -1332,6 +1502,7 @@ const follow = (
       if (event.type === "close" || event.type === "error") {
         const was = current.connection;
         current.pages.clear();
+        current.probes.clear();
         failSearches(current);
         const reason = event.type === "close" ? (event.reason ?? "") : "";
         const ended =
@@ -1361,8 +1532,11 @@ const follow = (
 };
 
 const sources: Sources = {
-  listSessions: ([token]) => listSessions(token),
-  loadIdentity: ([token, stored]) => loadIdentity(token, stored),
+  listSessions: ([token, scope]) => listSessions(token, scope),
+  loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
+  readConfig: ([token, scope]) => readConfig(token, scope),
+  saveConfig: ([token, scope, text]) => writeConfig(token, scope, "PUT", text),
+  clearConfig: ([token, scope]) => writeConfig(token, scope, "DELETE", ""),
   retryList: () => ack(true),
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);
@@ -1377,18 +1551,47 @@ const sources: Sources = {
   abandon: ([id, attempt]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return { retryMs: retryDelay(0) };
+    // An open socket that never said anything is given up on rather than kept: the app opens another, and this one
+    // goes, so a network that stopped delivering does not leave two connections behind.
+    if (runtime.generation === attempt && !runtime.heard)
+      openSocket(runtime)?.close(3000, "The session said nothing");
     if (runtime.countedAttempt !== attempt) {
       runtime.failures += 1;
       currentAttemptCounted(runtime, attempt);
     }
     return { retryMs: retryDelay(runtime.failures) };
   },
+  // The app's own liveness check. A probe asks the session for one entry, a round trip it must answer: the socket
+  // that stays open and skips the answer is a half-open one, and a submission that waited too long means the same.
+  watchdog: ([id, attempt, probe]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return { stalled: false, retryMs: 0 };
+    const socket = openSocket(runtime);
+    if (socket === undefined || !probe || runtime.probes.size > 0)
+      return stalledNow(runtime, attempt);
+    const requestId = crypto.randomUUID();
+    runtime.probes.add(requestId);
+    socket.send(
+      JSON.stringify({
+        type: "conversation.entries",
+        requestId,
+        conversationId: runtime.state.activeConversationId ?? ROOT_CONVERSATION_ID,
+        order: "descending",
+        limit: 1,
+      } satisfies ClientCommand),
+    );
+    return { stalled: false, retryMs: 0 };
+  },
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
   follow: ([id, token, username, attempt, deepLink, wanted]) =>
     follow(id, token, username, attempt, deepLink, wanted),
   prepareShot: preparePicked,
   prepareFiles,
-  submitPrompt: async ([id, conversationId, content, shots], _store, storage) => {
+  submitPrompt: async (
+    [id, conversationId, content, shots, quoteAuthor, quoteText],
+    _store,
+    storage,
+  ) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
     const refuse = (message: string): Result<"submitPrompt"> => {
@@ -1397,7 +1600,13 @@ const sources: Sources = {
     };
     if (content.trim().length === 0 && shots.length === 0)
       return refuse("A message must contain text or an image");
-    if (content.length > MAX_PROMPT_CHARACTERS)
+    // A quoted reply is one message: the marked quote opens the person's words, so the entry, its queue and the agent's
+    // turn carry it with them and it needs no store of its own.
+    const prompt =
+      quoteAuthor === "" || quoteText === ""
+        ? content
+        : quotedReply({ author: quoteAuthor, text: quoteText }, content);
+    if (prompt.length > MAX_PROMPT_CHARACTERS)
       return refuse(`A prompt cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`);
     if (shots.length > MAX_IMAGES_PER_MESSAGE) return refuse(IMAGE_REFUSALS.count);
     const images: PromptImage[] = [];
@@ -1427,12 +1636,24 @@ const sources: Sources = {
           type: "prompt.submit",
           requestId: crypto.randomUUID(),
           conversationId,
-          content,
+          content: prompt,
           ...(images.length === 0 ? {} : { images }),
         },
         accepted,
       );
     });
+  },
+  // A person cancelled a scheduled instruction from the Activity list: the session ends its delivery and sends the
+  // list without it, so nothing is drawn away before the server has it.
+  cancelSchedule: ([id, scheduleId]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const sent = sendFrame(runtime, {
+      type: "schedule.cancel",
+      requestId: crypto.randomUUID(),
+      scheduleId,
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   setTyping: ([id, conversationId, typing]) => {
     const runtime = runtimes.get(id);

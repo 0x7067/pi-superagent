@@ -1,6 +1,7 @@
-import { env as bindings } from "cloudflare:test";
+import { env as bindings, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
+import { hmacSha256Hex } from "../src/signatures.ts";
 import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS, type Fetch } from "../src/auth.ts";
 
 const TEAM = "team.cloudflareaccess.com";
@@ -378,5 +379,187 @@ describe("POST /api/tokens", () => {
     const response = await mint(await accessCaller(), { ...served, PERSON_TOKEN_SECRET: "" });
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: "Device tokens are not enabled" });
+  });
+});
+
+describe("Ravn instance ownership", () => {
+  const shared = {
+    ...bindings,
+    AUTH: "",
+    ACCESS_TEAM_DOMAIN: TEAM,
+    ACCESS_AUD: AUD,
+    ADMIN_TOKEN: "admin",
+    SHARED_INSTANCES: "true",
+  };
+  const origin = "https://agent.example";
+  const path = "/api/instances";
+  const id = "bb3d7f00-4e8c-4200-bc83-a59a8c79f9fc";
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("lists only owned instances and cannot claim another person's ID", async () => {
+    const { sign, certs } = await accessIssuer();
+    vi.stubGlobal("fetch", certs);
+    const bearer = async (email: string, sub: string) => ({
+      "Cf-Access-Jwt-Assertion": await sign({
+        iss: `https://${TEAM}`,
+        aud: [AUD],
+        exp: NOW_SECONDS + 60,
+        email,
+        sub,
+      }),
+    });
+    const alice = await bearer("alice@ravn.co", "alice-subject");
+    const bob = await bearer("bob@ravn.co", "bob-subject");
+    const outsider = await bearer("alice@other-ravn.co", "outsider-subject");
+    const call = (route: string, init: RequestInit) =>
+      worker.fetch(new Request(origin + route, init), shared);
+    const create = (headers: Record<string, string>, from = origin) =>
+      call(path, {
+        method: "POST",
+        headers: { ...headers, Origin: from, "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+
+    expect((await create(alice, "https://other.example")).status).toBe(403);
+    expect((await create(outsider)).status).toBe(403);
+    expect((await create({ Authorization: "Bearer admin" })).status).toBe(403);
+    const expected = { id, createdAt: NOW };
+    expect(await (await create(alice)).json()).toEqual({ instance: expected });
+    expect(await (await create(alice)).json()).toEqual({ instance: expected });
+    expect(await (await call(path, { headers: alice })).json()).toEqual({ instances: [expected] });
+    expect(await (await call(path, { headers: bob })).json()).toEqual({ instances: [] });
+    expect((await call(`${path}/${id}`, { headers: bob })).status).toBe(404);
+    expect((await create(bob)).status).toBe(409);
+    expect(await (await call(`${path}/${id}`, { headers: alice })).json()).toEqual({
+      instance: expected,
+    });
+  });
+  it("lists the existing repository for every Ravn member and preserves its API and webhook", async () => {
+    const { sign, certs } = await accessIssuer();
+    vi.stubGlobal("fetch", certs);
+    const member = async (username: string) => ({
+      "Cf-Access-Jwt-Assertion": await sign({
+        iss: `https://${TEAM}`,
+        aud: [AUD],
+        exp: NOW_SECONDS + 60,
+        email: `${username}@ravn.co`,
+        sub: `${username}-subject`,
+      }),
+    });
+    const repo = "example/production";
+    const deployed = { ...shared, GITHUB_REPO: repo };
+    const call = (route: string, init?: RequestInit) =>
+      worker.fetch(new Request(origin + route, init), deployed);
+    const alice = await member("alice");
+    const bob = await member("bob");
+    const homepage = await call("/");
+    expect(homepage.status).toBe(303);
+    expect(homepage.headers.get("Location")).toBe("/setup");
+    expect(await (await call("/setup", { headers: bob })).text()).toContain("Your instances");
+    const created = await call(path, {
+      method: "POST",
+      headers: { ...alice, Origin: origin },
+      body: JSON.stringify({ id }),
+    });
+    expect(created.status).toBe(200);
+    const repository = { name: repo, url: "/chat/1" };
+    expect(await (await call(path, { headers: alice })).json()).toEqual({
+      repository,
+      instances: [{ id, createdAt: NOW }],
+    });
+    expect(await (await call(path, { headers: bob })).json()).toEqual({
+      repository,
+      instances: [],
+    });
+    for (const headers of [bob, { Authorization: "Bearer admin" }]) {
+      expect(await (await call("/api/sessions", { headers })).json()).toMatchObject({
+        sessions: [{ id: "repo", repo, url: "/chat/1" }],
+      });
+    }
+
+    const body = "{";
+    const signed = "sha256=" + (await hmacSha256Hex(deployed.GITHUB_WEBHOOK_SECRET, body));
+    const hook = { method: "POST", body, headers: { "X-Hub-Signature-256": signed } };
+    expect((await call("/api/github/webhook", hook)).status).toBe(400);
+    expect((await call(`/api/github/webhook?instance=${id}`, hook)).status).toBe(401);
+  });
+
+  it("keeps a shared chat display name separate from the verified GitHub identity", async () => {
+    const { sign, certs } = await accessIssuer();
+    vi.stubGlobal("fetch", certs);
+    const instance = "67d72568-a91c-4687-ac85-ffb5e6d6e2a5";
+    const token = await sign({
+      iss: `https://${TEAM}`,
+      aud: [AUD],
+      exp: NOW_SECONDS + 60,
+      email: "alice@ravn.co",
+      sub: "profile-test-owner",
+    });
+    const headers = { "Cf-Access-Jwt-Assertion": token, Origin: origin };
+    const create = await worker.fetch(
+      new Request(origin + path, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ id: instance }),
+      }),
+      shared,
+    );
+    expect(create.status).toBe(200);
+
+    const settings = bindings.SESSION_INDEX.getByName(`instance:${instance}`);
+    await runInDurableObject(settings, async (actor, state) => {
+      await actor.updateGitHubSetup(undefined, {
+        kind: "connected",
+        revision: "connected-test-fixture",
+        policy: { kind: "existing" },
+        connection: {
+          app: {
+            id: 11,
+            slug: "widget-bot",
+            clientId: "client",
+            clientSecret: "",
+            pem: "",
+            webhookSecret: "secret",
+          },
+          installation: 12,
+          repository: { id: 19, name: "ravn/test", branch: "main" },
+          login: "alice-gh",
+        },
+      });
+      await state.storage.put("finished-setup", {
+        selection: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
+      });
+    });
+    const socket = await worker.fetch(
+      new Request(`${origin}${path}/${instance}/sessions/repo?username=Alice%20Example`, {
+        headers: { ...headers, Upgrade: "websocket", "x-superagent-identity": "forged-user" },
+      }),
+      shared,
+    );
+    expect(socket.status).toBe(101);
+    const peer = socket.webSocket;
+    if (peer === null || peer === undefined) throw new Error("Expected a shared session socket");
+    peer.accept();
+    try {
+      const attached = await runInDurableObject(
+        bindings.SESSIONS.getByName(`instance:${instance}`),
+        (_actor, state) =>
+          state.getWebSockets().map((connection) => connection.deserializeAttachment()),
+      );
+      expect(attached).toEqual([
+        expect.objectContaining({ username: "Alice Example", identity: "alice-gh" }),
+      ]);
+    } finally {
+      peer.close(1000, "Test complete");
+    }
   });
 });

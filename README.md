@@ -36,7 +36,9 @@ request. Where requests come from, and the kinds without an issue, are under [St
 - **Main agent.** A chat conversation in a Durable Object. It has no files or shell of its own; it delegates. In
   the served repository's session it follows the work items and can look at the work itself: `work_items` lists
   them, `work_item_changes` shows a pull request with its checks and diff, `repository_file` reads a file at any
-  branch, and `work_item_result` gives the worker's own account. It changes nothing in the repository; workers do.
+  branch, and `work_item_result` gives the worker's own account. It can also hold an item, cancel a queued
+  request, stop a turn and move a waiting item to the front (see Holding, stopping and moving an item). It changes
+  nothing in the repository; workers do.
   Its tools, its extensions and its prompt are the served repository's own files, and the Worker it runs in is that
   repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
   before calling a capability unavailable.
@@ -131,6 +133,17 @@ those checks in later turns. It skips a local suite only after confirming the re
 for this change. When CI is absent or filters out a required suite, the worker runs it locally and records its result;
 missing checks prove nothing.
 
+A change that touches behaviour only a device reports — the keyboard's inset, a rotation, a safe-area edge, focus
+after the keyboard closes, a connection that goes silent — is proven in two named halves, never as a whole, and the
+worker writes both into its pull request. The **logic** is what the app does with that input, proven in the web host
+by feeding the input the platform would to the app's own code path, with a contract test: the layout viewport the
+keys leave (`resize 390x508` for a 336-point keyboard on a 390x844 phone, iOS ending the page at the keyboard's top), a
+rotated size, or the test host's silent socket, a connection that stops delivering without closing. The **platform
+integration** is that the device reports it, which no test here can prove: the pull request names it in one line,
+what was not proven and the exact steps a person follows on a device to confirm it. The change is ready for review
+when the logic is green and that line is written; it is never described as fully proven, and its absence is a review
+failure.
+
 Nothing is proven by a run nobody saw: an item becomes ready for review only when the checks of its head commit are
 green, and a worker that says `VERIFIED` of a suite it did not run has proven nothing. It reads the repository's
 `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it has none, and works it out when they do
@@ -138,8 +151,21 @@ not say. A change with nothing to run is proven by a written check. A change to 
 interface test and a Before and After pair of real screenshots of the changed screen, Before from the base revision
 and After from the change: CI cannot look at a screen, so the worker runs that test and takes that pair itself. In a
 Linux sandbox it has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull
-request exists it attaches screenshots, video and logs to it itself. An unproven change stays a draft and waits for a
-person.
+request exists it attaches screenshots and video to the description itself, the one place `gh` uploads a file without
+posting a comment; what each file shows goes into the summary, which the pull request's state comment carries. An
+unproven change stays a draft and waits for a person.
+
+### One state comment per work item
+
+A work item with a pull request keeps one comment on it, which always says where the item stands now: what the work is
+for, whether it is queued, running, waiting on a person, ready for review or stopped and why, what the last round came
+to, and what proves its head. Every change rewrites that comment in place, so a pull request that takes several rounds
+reads as its current state rather than a log. Its wording is a statement of the present: it never counts rounds, never
+says when it was written, and carries no mark of a rewrite. GitHub's own "edited" badge on a comment is GitHub's, and
+nothing can remove it. What a person wrote is still answered where they wrote it — a comment, a review or a line
+comment gets its reply in that thread, and a review thread is resolved as before — and the comment's id is kept on the
+item, so a redelivery, an eviction or a replayed round rewrites that comment instead of posting another. A deleted
+comment is posted again under a new id, and an item that ended leaves its last state as it was.
 
 ### Feedback and merging
 
@@ -270,6 +296,30 @@ shows each hold. The web app's row says who asked to wait ("On hold for ada"), a
 what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
 workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
 
+### Holding, stopping and moving an item
+
+Between passing an item a message and dropping it, the main agent can hold it, and let it go. Each of the four writes
+one quiet line into the item's conversation, says in the chat what it changed, is refused in one plain sentence when it
+does not apply, changes nothing when it is called twice, and is stored on the item, so it outlasts a restart.
+
+- `work_item_pause` puts the item on hold for a person and their release condition in one sentence: it starts nothing
+  new. A queued request waits, automatic feedback is recorded and not delivered, its pull request is not verified
+  further, and no delivery turn runs. `work_item_unpause` lifts it, and the queue goes on. Dropping the item and the
+  rest of the close path work while it stands. This is the main agent's own hold: a hold a person asked for is a
+  different one, and only that person lifts it.
+- `work_item_cancel` drops one request the worker has not picked up, by its place in the queue (1 is the oldest) or by
+  the words it carries. The item, its branch and its pull request are untouched, and the queued count falls. A request
+  the worker already picked up is refused in one sentence, since stopping the turn or dropping the item is what applies
+  then.
+- `work_item_stop_turn` stops the turn a worker is running now and leaves the item, its sandbox, its branch and its
+  pull request as they are: what it already pushed stays pushed, nothing is rolled back, failed or dropped, and the
+  item waits for the next request with a request already queued starting next.
+- `work_item_promote` marks a waiting item so the next free worker takes it before the others, and the mark clears
+  itself when it starts.
+
+The app shows them where it already shows state: a held item reads as held, its queued count falls as requests are
+cancelled, and a stopped turn stops reading as running. `work_items` carries the hold and the queue position.
+
 ### The session watches its own work
 
 Every five minutes, while anything is alive, the session looks at what it runs — queued and running work items with
@@ -295,11 +345,11 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
   the pull request's link, or with its answer when the comment only asked something. A teammate with write access
   who mentions the agent without being on the allow list is told once why nothing happened, unless the file
   lets writers ask; anyone else gets nothing.
-- **From written rules.** `triage: true` (or `propose`) is the record-only mode the philosophy asks a team to
-  begin with: the main conversation records judgments about unaddressed GitHub issues, comments and Slack
-  discussion. With `triage: start`, an accepted candidate starts work when its author may ask for it, as this
-  repository's own rule does, so an issue from someone who may ask is a request; `dryRun: true` always observes,
-  and no enabled written rules means no proactive work.
+- **From written rules.** `triage: ask` judges written-rule candidates and offers them to a person first; the main
+  conversation records judgments about unaddressed GitHub issues, comments and Slack discussion. With
+  `triage: start`, an accepted candidate starts work when its author may ask for it, as this repository's own rule
+  does, so an issue from someone who may ask is a request; `record: true` always observes, and no enabled written
+  rules means no proactive work.
   The main agent reads the thread, assesses every enabled rule once and quotes three independent facts: this project,
   intent to implement a concrete change, and a settled target. Active acceptance posts one specific acknowledgement
   at the source and opens one work item with an English branch name. Observe, ignore and unavailable judgments post
@@ -340,7 +390,7 @@ does not remove copies of messages already sent elsewhere.
 A person who wants the work done differently at a point in an item's conversation can fork that message two ways,
 and one is the default because it is the smaller change and the common retry:
 
-- **A correction** (the default, and `work_item_fork`'s `kind=correct`) continues the same item. The fork
+- **A correction** (the default, and `conversation_fork`'s `kind=correct`) continues the same item. The fork
   becomes the item's conversation, keeping the history up to the message; the tail after it stays in storage and is
   no longer the item's. The worker carries on the same sandbox, `superagent/…` branch and pull request, with the
   person's direction as the request. Nothing new opens on GitHub and no second item appears: the item keeps the
@@ -353,11 +403,22 @@ and one is the default because it is the smaller change and the common retry:
   two branches from the same base that will probably conflict, and the pull request says so.
 
 Both kinds are asked for in words: a person says in the main conversation that the work should go another way, and the
-main agent forks with `work_item_fork`. The app has no control for it, because a session is the main conversation and
+main agent forks with `conversation_fork`. The app has no control for it, because a session is the main conversation and
 one per work item: a button on a message would put a second way to start work beside the one place a person talks to
 the agent, and every tap on a message would cost a decision. The item that a correction replaced says so in the row
 of its links ("Corrected from message N"). A fork with no direction runs nothing until the person writes in its
 conversation: the message is then the item's request, as one passed on from the chat is.
+
+Any conversation of the session can be forked, not only a work item's, and at any of its entries: `conversation_fork`
+takes the chat ID `work_items` shows as `/chat/…` and an entry ID `conversation_entries` lists, and `before=true`
+cuts _before_ that entry. A fork of a plain conversation is a conversation of its own, with the history up to the entry.
+
+Two tools make a conversation carrying a message the model refuses recoverable. `conversation_entries` reads any
+conversation's window of entries — each entry's ID, who or what wrote it, when, a short excerpt, the tools it called,
+and, for an image, the media type it declares, its size and the media type its bytes actually are. A provider that
+answers `unsupported image` is then diagnosed from the entry itself. `conversation_fork` with `before=true` on that
+entry cuts it out, and the work item continues from the fork with its context, branch and pull request, instead of
+being abandoned for a new one.
 
 ## Run it locally
 
@@ -504,6 +565,33 @@ Put Cloudflare Access in front of the agent Worker:
 4. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
    audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
 
+### Shared Ravn deployment
+
+Set `SHARED_INSTANCES=true` on a Worker that has its own Cloudflare Access application and points at the shared
+sandbox Worker. Configure Access to admit people with a verified `@ravn.co` email. Set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` to that application. The Worker also checks the verified email
+and uses the Access subject as the owner of every instance. Allow GitHub to reach
+`/api/github/webhook` without signing in. The App sends the instance ID in its webhook URL. The Worker checks the
+App's signature and installation
+and repository IDs. The setup pages, GitHub browser callbacks, and the instance's chat and HTTP API require Access.
+
+Open [production](https://pi-superagent.pedroguimaraes.workers.dev/), sign in with your Ravn email, and choose
+**Create instance**. Create and install a private GitHub App, and select one
+repository you administer. Choose a provider and sign in with one of Pi's built-in methods, select a model, and
+review the repository policy. **Finish setup** verifies that the model responds and adds the policy if the
+repository does not have one. Where the default branch requires a pull request, the setup page links to the
+PR. Chat opens immediately, and repository work follows the policy once it reaches the default branch.
+
+Each instance owns its GitHub App, installation credentials, provider credentials, chat, and sandboxes. GitHub
+installation tokens are restricted to the selected repository and renewed as needed. The runtime credentials
+are supplied through setup, so a shared deployment does not need repository or inference secrets in Wrangler.
+The existing production repository is the first entry in **Your instances**, available to every signed-in
+Ravn teammate. Its chat, API, and webhooks keep their addresses. A personal instance cannot connect that
+repository again.
+
+The repository keeps [Ravn staging](https://pi-superagent-verify.pedroguimaraes.workers.dev/) deployed for testing
+shared instances. `pnpm run deploy:verify` preserves its shared mode and reads the current staging Access audience
+using the `ravn` profile in the Cloudflare CLI. Staging deployment and test cleanup leave production alone.
+
 ## Serve a repository
 
 1. Invite the bot account to the repository with write access.
@@ -512,35 +600,57 @@ Put Cloudflare Access in front of the agent Worker:
    ```yaml
    repo: your-org/your-repo
    mention: "@your-agent-bot"
-   allow: [your-github-login] # who may dispatch work
-   allowWriters: false # true: anyone with write access may dispatch work too
+   # Who may ask for work: the GitHub logins listed, and anyone with write access when `allowWriters` is true.
+   allow: [your-github-login]
+   allowWriters: false # true: anyone with write access may ask for work too
    baseBranch: main
    maxConcurrent: 1 # work items running at once; raising it starts the waiting ones without a restart
-   dryRun: true # record work items only; set false when you trust it
-   sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
-   triage: false # true/propose: observe written-rule judgments; start: execute accepted work
-   merge: person # auto: the Linux worker may enable head-matched auto-merge under the delivery policy
+   # What the mute does: when true, record what the agent would do and act on nothing.
+   record: true
+   sandbox: nimbus # or linux: any runtime and test runner, in a container
+   # What a new issue does: ask offers it to a person first, start starts it, and off ignores it.
+   triage: off
+   merge: person # auto: the Linux worker may auto-merge a ready pull request under its delivery policy
    rules:
      - id: internal-copy
        instruction: Fix settled small internal copy defects in this repository.
-       action: work
-       enabled: true # false excludes the rule from assessment
-     - { label: agent-ok, action: work } # legacy written label condition
-     - { label: no-agent, action: ignore } # never act on these
+       enabled: true # false leaves this rule out
+     - { label: agent-ok, action: work } # a label that opens work without a mention
+     - { label: no-agent, action: ignore } # a label that never acts
    ```
 
-   Every value in this file is read again at the moment a decision depends on it: a GitHub or Slack delivery, starting
-   an issue's work, promoting the items waiting behind the ones running, a tool call from the chat, a closed or dropped
-   item, and the session as it opens. A change merged to the base branch takes effect at the next such decision, with
+   Every value in this file is read again at the moment a decision depends on it: a GitHub or Slack delivery,
+   starting an issue's work, promoting the items waiting behind the ones running, a tool call from the chat, a
+   closed or dropped item, and the session as it opens. A change merged to the base branch takes effect at the next such decision, with
    no restart, no redeploy and no new request needed to shake the old value loose, and it costs one read of the file
    per decision. Raising `maxConcurrent` starts the waiting items at once; lowering it only means fewer new ones
    start, since work already running is never stopped. A file that cannot be read or parsed starts nothing new and
    stops nothing already running, and no decision is taken on a default in its place.
 
+   **When the file cannot be read: the session's override.** A bad edit to this file stops every decision that
+   depends on it, and a fix reaches the agent only once it is committed and merged. The session therefore keeps one
+   config override: a document of the file's own keys, written through the chat API (`GET`, `PUT` and `DELETE` on
+   `/api/config`, with the admin token or a device token of an admitted person) and edited in the app's **Session
+   config** sheet. It is merged over the file at every decision, and the file stays the source of truth for every key
+   the override does not name.
+
+   It works when the file does not: an override is still read and still applied over a file that cannot be read or
+   parsed, so a person can put back `repo`, `mention` and `allow` — or turn `record` off — without waiting for a
+   commit. It may name only keys the file already defines, and it may not add one; while the file cannot be parsed its
+   keys are unknown, so the keys this document can hold bound the override instead, and what it says must be enough
+   for a decision to read. An override the Worker cannot read is refused when it is written, with the message a broken
+   file gets, so it never becomes a second silent failure. Clearing it gives the file back exactly, and it is not a
+   setting: it replaces values of keys the repository states, and the app shows it, with who set it and since when,
+   until it is cleared.
+
+   A file that cannot be parsed is no longer silent either: one line in the session's conversation names the file and
+   its parse error, once however many decisions meet it, and `pnpm check`, which CI runs, refuses a broken file, so
+   one cannot reach the base branch in the first place.
+
    An item keeps four values as its own, written once as it opens, because an edit never changes running work: the
    repository it belongs to, its `baseBranch`, its `sandbox` and its `merge` rule. `work_items` names each item's
    branch and base branch, its sandbox kind and its merge rule, so a person can read what an item runs with.
-   Everything else — `allow`, `allowWriters`, `mention`, `rules`, `dryRun`, `triage`, `maxConcurrent` and the `slack`
+   Everything else — `allow`, `allowWriters`, `mention`, `rules`, `record`, `triage`, `maxConcurrent` and the `slack`
    mapping — is read at every decision and kept nowhere: no stored work item carries a copy of it.
 
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
@@ -582,6 +692,17 @@ failed, so automatic feedback waits for a person), its `holds` (each person who 
 and when its pull request is `prReady` (the worker finished and the pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions
 waiting to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
 
+A scheduled instruction is the session's own reminder: at its deadline the conversation resumes with the instruction as
+its input, carries it out, and either answers in the conversation or, by calling `nothing_to_report` on its own, ends
+without a word — so a check that finds nothing costs a person nothing. A recurring instruction schedules its next
+occurrence as it runs, with the same text and cadence. A check that must look again — whether the auto-merge fired,
+then whether the deploy landed — may instead schedule one follow-up of itself: one instruction that runs once, at its
+own deadline, carrying `from`, the id of the instruction whose run created it, so a chain reads back. The bound is
+small and fixed: one follow-up per run, and three follow-ups in a chain, after which `schedule` refuses in a sentence
+that names the limit. A scheduled run may start no other work. In everything else a follow-up is an ordinary
+instruction: `session.scheduled` lists it while it waits, and it is cancelled with its conversation like any other
+waiting task.
+
 ### A message with an image
 
 A person can attach an image to a message in the app: the platform's picker from the composer (the photo library on
@@ -590,12 +711,26 @@ that carries it. The command keeps its `content` (the words, bounded at 100,000 
 `images`: up to four `{type, data}` parts, `data` the image's bytes in base64. An image alone is a message:
 `content` may be empty then, and the text part the model receives is the speaker's name.
 
-The protocol takes three types, PNG, JPEG and WebP — what every provider accepts inline and what the app's picker
-offers. A message may carry 256 KB per image and 512 KB in all; the app downscales a larger picture to 1280 pixels
-on its longer side and re-encodes a type no provider takes (a phone's HEIC), and a file it cannot make fit is
-refused in the composer in plain words ("An image can be at most 256 KB."). The Worker checks the same bounds at
-`parseClientCommand` and refuses with the same sentence, so another client meets the same limit. `MAX_CLIENT_FRAME_CHARACTERS`
-grows by what the images take in base64, so the frame that carries a full message is still refused past its bound.
+The protocol takes four types, PNG, JPEG, WebP and GIF — what every provider accepts inline. The app's picker
+offers PNG, JPEG and WebP, and turns anything else into one of them. A message may carry 256 KB per image and 512 KB
+in all; the app downscales a larger picture to 1280 pixels on its longer side, re-encodes a type no provider takes (a
+phone's HEIC, a GIF), and refuses a file it cannot make fit in the composer in plain words ("An image can be at most
+256 KB."). The Worker checks the same bounds at `parseClientCommand` and refuses with the same sentence, so another
+client meets the same limit. `MAX_CLIENT_FRAME_CHARACTERS` grows by what the images take in base64, so the frame that
+carries a full message is still refused past its bound.
+
+The bytes decide the type, never the file's name or the picker's label. The app and the Worker both read the
+container's signature (`src/image.ts`) and check that the image runs to its end, holds one picture and declares no
+more than 8000 by 8000 pixels. A cut-short file, a file that is no image, an APNG or an animated WebP is refused
+where it was attached, in a sentence a person reads ("That image is damaged or cut short."); an animated GIF is a GIF,
+which providers read. An image whose bytes are another type the model takes is stored as the type its bytes are: that
+relabel is the one conversion, and nothing converts it again. Nothing is re-encoded in the Worker, so no image grows a
+message frame; a picture that needs shrinking is shrunk by the app before it is sent.
+
+An image stored before those checks can still hold bytes no model reads. Every request checks the images it carries
+once more, in the `beforeRequest` hook of the `chat` and `coding` extensions: an image that fails is not sent, and
+its place in that request carries a one-line note saying so and why (`[An image was not sent: it is damaged or cut
+short.]`). A stored image therefore never fails a run, and the model is never told it saw one.
 
 The limits exist because an image is not stored on a file host: it is a part of the conversation's own entry, in
 the Durable Object's SQLite row, and travels in one WebSocket frame. 512 KB in base64 is about 700 KB — well under
@@ -636,7 +771,7 @@ thread from someone who may not ask reaches its worker as context only, and a re
 ended item's thread resumes it.
 
 Written-rule admission also reads unowned Slack threads, including a short reply confirming an earlier proposal.
-The author must be mapped and allowed. `triage: true` records the judgment; `triage: start` and `dryRun: false`
+The author must be mapped and allowed. `triage: ask` records the judgment; `triage: start` and `record: false`
 allow accepted work to start and post its acknowledgement in the source thread. Existing work items, including
 ended ones, receive their thread's discussion through their subscriptions instead of becoming duplicate candidates.
 
@@ -649,6 +784,7 @@ through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, 
 
 | Name                               | Kind   | Purpose                                                                                                         |
 | ---------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------- |
+| `DEEPSEEK_API_KEY`                 | secret | Model access directly through DeepSeek, for models named `deepseek/...`.                                        |
 | `OPENCODE_API_KEY`                 | secret | Model access through OpenCode Go, for models named `opencode-go/...`.                                           |
 | `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                             |
 | `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                     |
@@ -750,5 +886,5 @@ pnpm lint       # test guards: no real clocks, timers, network, retries, mocks o
 pnpm test:repeat  # every test 20 more times in a shuffled order
 pnpm check      # formatting, types, build, and deploy dry run
 pnpm run deploy  # build and deploy the agent Worker
-pnpm run deploy:verify  # build and deploy the verification copy, pi-superagent-verify
+pnpm run deploy:verify  # build and deploy permanent Ravn staging, pi-superagent-verify
 ```

@@ -26,7 +26,8 @@ async function serve(options: { permission: "write" | "read" | "error"; failComm
     if (post !== null && init?.method === "POST") {
       if (options.failComment === true) return new Response("down", { status: 502 });
       replies.push({ thread: Number(post[1]), body: JSON.parse(String(init.body)).body });
-      return new Response("{}", { status: 201 });
+      // As GitHub answers: the comment it wrote, with the id a rewrite of it goes to.
+      return new Response(JSON.stringify({ id: 900 + replies.length }), { status: 201 });
     }
     return new Response("{}", { status: 404 });
   });
@@ -103,7 +104,7 @@ describe("explaining an ignored request", () => {
       }
       if (url.includes("/permission")) return new Response(JSON.stringify({ permission: "write" }));
       replies.push({ thread: 7, body: JSON.parse(String(init?.body)).body });
-      return new Response("{}", { status: 201 });
+      return new Response(JSON.stringify({ id: 900 + replies.length }), { status: 201 });
     });
     expect(await mention(2, "Dana")).toEqual(SKIPPED);
     expect(replies).toHaveLength(1);
