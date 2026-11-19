@@ -373,6 +373,26 @@ const view = (socket: Socket, conversationId: number): unknown => {
       resulting(8, { id: "orphan", name: "notify" }, "Sent."),
     ];
   }
+  // The agent's own CI reads: a gh command and the wrapper over it, each with its own words in a capsule.
+  if (socket.data.id === "s-gh" && conversationId === 1) {
+    entries = [
+      user(2, 1, "Is main green?"),
+      requesting(3, "", [
+        {
+          id: "g1",
+          name: "gh",
+          arguments: { command: "gh api /repos/acme/web/commits/main/check-runs" },
+        },
+        { id: "c1", name: "ci_runs", arguments: { ref: "main" } },
+      ]),
+      resulting(4, { id: "g1", name: "gh" }, "main is green: 4 checks passed."),
+      resulting(
+        5,
+        { id: "c1", name: "ci_runs" },
+        "Workflow runs for main (3a2a0b6):\n- CI completed, success.",
+      ),
+    ];
+  }
   if (socket.data.id === "s-toolrun" && conversationId === 1) {
     entries = [
       user(2, 1, "Run the checks"),

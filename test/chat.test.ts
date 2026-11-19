@@ -1034,6 +1034,7 @@ describe("chat application", () => {
               "search_history",
               "fetch_url",
               "deployed_version",
+              "gh",
               "ci_runs",
               "deploy_state",
               "base_checks",

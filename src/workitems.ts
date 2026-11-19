@@ -9077,12 +9077,12 @@ export function createRepositoryExtension(options: {
           "pull request with its checks and diff; repository_file reads a file at any branch; work_item_result " +
           "gives the worker's own account, and its transcript with log=true. Find the answer before saying you " +
           "cannot tell. Do not poll: reports arrive on their own.\n" +
-          "- Read CI and deployment state from GitHub, never from a work item's report or a version label: ci_runs " +
-          "reads the workflow runs of a commit or branch (a queued run is not a failure, and a failed one names its " +
-          "job, step and log); base_checks reads whether the base branch's own checks are green and names the " +
-          "failing test when they are not; deploy_state places the deployed build's commit against the base branch " +
-          "by ancestry and names which is newer. Before telling anyone a deploy did not land or was rolled back, " +
-          "read deploy_state. A tool that cannot reach GitHub says so; never take its refusal for an empty result.\n" +
+          "- Read CI and deployment state from GitHub, never from a work item's report or a version label. gh runs " +
+          "one read-only gh command line for the repository this session serves, with the bot's token already in " +
+          "place: gh api reads any GET of GitHub's API, which answers the questions no tool here covers; ci_runs, " +
+          "base_checks and deploy_state are the common ones wrapped thin over it. Before telling anyone a deploy did " +
+          "not land or was rolled back, read deploy_state. A command outside the read-only list is refused, and a " +
+          "tool that cannot reach GitHub says so; never take a refusal for an empty result.\n" +
           "- Ground every claim about where work stands in a current read of it. A pull request's state is what " +
           "work_item_changes says now: read it before you tell a person to merge, review or wait on one, and let a " +
           "newer tool result win over an older report or your own memory, reconciling the two before you assign " +

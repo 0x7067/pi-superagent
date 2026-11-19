@@ -22,7 +22,8 @@ import {
   type ConversationId,
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
-import { createRepositoryStateTools } from "./github/state.ts";
+import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
+import { createRepositoryStateTools, stateGhRunner } from "./github/state.ts";
 import { imageGuardHooks } from "./image-guard.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
@@ -208,22 +209,32 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     tools: [versionTool],
   });
   /**
-   * The reads of the CI, check and deploy state of the repository this session serves, with the base branch the
-   * configuration names now. They are offered even where GitHub is not configured, because a read that cannot run
-   * must say so plainly rather than leave the agent to infer there is no CI.
+   * The session's one gh runner: the read-only command path the `gh` tool, the state tools below and the
+   * supervisor's deploy watch all go through, so every read of CI, checks and deploys is one seam, and a fix or a
+   * bound in it is a fix in all three. It is offered even where GitHub is not configured, because a read that cannot
+   * run must say so plainly rather than leave the agent to infer there is no CI.
    */
-  const stateTools = createRepositoryStateTools({
-    github: config.workItems?.github,
-    baseBranch: async () => (await workItems.currentConfig())?.baseBranch ?? "main",
-    deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
-  });
+  const gh: GhRunner = stateGhRunner({ github: config.workItems?.github, repo: config.repo });
+  const stateTools = [
+    createGhTool(gh),
+    ...createRepositoryStateTools({
+      gh,
+      repo: config.repo ?? "",
+      baseBranch: async () => (await workItems.currentConfig())?.baseBranch ?? "main",
+      deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
+    }),
+  ];
   const repositoryStateExtension = defineExtension({
     name: "repository-state",
     tools: [...stateTools],
   });
   const supervisor = createSupervisorExtension({
     workItems,
-    ...(config.workItems?.github === undefined ? {} : { github: config.workItems.github }),
+    // The deploy watch reads through the same gh path as the tools; without GitHub or a repository it has neither,
+    // and then it claims nothing rather than calling a path that refuses.
+    ...(config.workItems?.github === undefined || config.repo === undefined
+      ? {}
+      : { github: config.workItems.github, gh, repo: config.repo }),
     ...(sandboxes === undefined ? {} : { sandboxes }),
     deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
     ...(config.harness === undefined ? {} : { harness: config.harness }),

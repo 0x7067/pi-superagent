@@ -136,6 +136,7 @@ const INTERNAL_TOOL_PHRASE: Readonly<
     active: "Checking version",
     summary: "checked version",
   },
+  gh: { past: "Ran gh", active: "Running gh", summary: "ran gh" },
   ci_runs: { past: "Checked CI", active: "Checking CI", summary: "checked CI runs" },
   deploy_state: {
     past: "Checked deploy",

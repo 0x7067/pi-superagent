@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type {
-  BranchCommit,
-  CheckRunSummary,
-  WorkflowJob,
-  WorkflowRun,
-} from "../src/github/client.ts";
+import { createGhRunner, createGhTool, type GhResult, type GhRunner } from "../src/github/gh.ts";
 import {
   BASE_CHECKS_TOOL_NAME,
   CI_RUNS_TOOL_NAME,
@@ -14,435 +9,492 @@ import {
   createRepositoryStateTools,
   DEPLOY_STATE_TOOL_NAME,
   deployStanding,
-  failingTestOf,
-  type StateReads,
+  type RepositoryStateDeps,
 } from "../src/github/state.ts";
 
-/** One run as GitHub reports it: a green CI run unless a test says otherwise. */
-const run = (overrides: Partial<WorkflowRun> = {}): WorkflowRun => ({
-  id: 1,
-  workflow: "CI",
-  status: "completed",
-  conclusion: "success",
-  url: "https://github.com/acme/widgets/actions/runs/1",
-  event: "push",
-  sha: "head0001",
-  ...overrides,
-});
-
-/** One check as GitHub reports it: a green job of run 1. */
-const check = (overrides: Partial<CheckRunSummary> = {}): CheckRunSummary => ({
-  name: "test",
-  status: "completed",
-  conclusion: "success",
-  url: "https://github.com/acme/widgets/actions/runs/1/job/11",
-  runId: 1,
-  jobId: 11,
-  ...overrides,
-});
-
-/** One job of a run, with one failing step unless a test says otherwise. */
-const job = (overrides: Partial<WorkflowJob> = {}): WorkflowJob => ({
-  id: 11,
-  name: "test",
-  status: "completed",
-  conclusion: "failure",
-  steps: [
-    { name: "pnpm install", status: "completed", conclusion: "success" },
-    { name: "pnpm test", status: "completed", conclusion: "failure" },
-  ],
-  ...overrides,
-});
+/** The commit the base branch stands on in these tests, and the commit production's build reports. */
+const HEAD = "b".repeat(40);
+const MERGED = "c".repeat(40);
 
 /**
- * GitHub as these tools read it, without a network: the runs and checks of a ref, one job's log, and a comparison of
- * commits by ancestry. A commit it was never told about is one GitHub refuses, as an unknown ref is to the real
- * client.
+ * gh as these tools read it, stubbed at the command boundary: a command line in, what the runner would have answered
+ * out. Nothing here reaches GitHub, and an unscripted command fails loudly rather than reading as an empty answer.
  */
-class FakeState implements StateReads {
-  readonly lines = new Map<string, string[]>();
-  runs: WorkflowRun[] = [];
-  readonly jobs = new Map<number, WorkflowJob[]>();
-  readonly logs = new Map<number, string | null>();
-  checks: CheckRunSummary[] = [];
-  /** The base branch's head; `null` when this repository has no such branch. */
-  head: string | null = "base0001";
-  /** What GitHub answers a read with, as a 403 or a rate limit does; nothing is read then. */
-  refused: Error | undefined;
-  /** Every ref these tools read, in order, so a test sees which one was defaulted. */
-  readonly refs: string[] = [];
+class FakeGh {
+  readonly lines: string[] = [];
+  readonly scripted = new Map<string, GhResult>();
 
-  /** Places commits, one line per argument, oldest first: `branch(["a", "b"])` makes `a` an ancestor of `b`. */
-  branch(...lines: ReadonlyArray<readonly string[]>): void {
-    this.lines.clear();
-    for (const line of lines)
-      line.forEach((sha, index) => this.lines.set(sha, line.slice(0, index + 1)));
+  run: GhRunner = async (line) => {
+    this.lines.push(line);
+    const answer = this.scripted.get(line);
+    if (answer === undefined) throw new Error(`unscripted gh command: ${line}`);
+    return { ...answer, command: line };
+  };
+
+  /** What one command answers: the JSON the runner would have read and printed. */
+  ok(line: string, data: unknown): void {
+    this.scripted.set(line, {
+      command: line,
+      exitCode: 0,
+      stdout: JSON.stringify(data, null, 2),
+      data,
+    });
   }
 
-  branchHead = async (branch: string): Promise<string | null> => {
-    this.refs.push(branch);
-    return this.head;
-  };
+  /** What GitHub answers for one read of the API. */
+  api(path: string, body: unknown): void {
+    this.ok(`gh api ${path}`, body);
+  }
 
-  /**
-   * GitHub's comparison: the commits `head` has that `base` lacks. Empty in the direction of a build means that
-   * build contains the commit; a refusal is a commit GitHub does not hold.
-   */
-  compareCommits = async (base: string, head: string): Promise<BranchCommit[]> => {
-    const held = this.lines.get(head);
-    const lacks = this.lines.get(base);
-    if (held === undefined || lacks === undefined)
-      throw new Error(`GitHub has no commit ${base} or ${head} of acme/widgets`);
-    return held
-      .filter((sha) => !lacks.includes(sha))
-      .map((sha) => ({ sha, tree: sha, message: sha, author: "", committer: "" }));
-  };
+  /** What a command printed: a run view's lines, whose failure detail the wrappers keep. */
+  prints(line: string, stdout: string): void {
+    this.scripted.set(line, { command: line, exitCode: 0, stdout });
+  }
 
-  workflowRuns = async (ref: string): Promise<WorkflowRun[]> => {
-    this.refs.push(ref);
-    if (this.refused !== undefined) throw this.refused;
-    return this.runs;
-  };
+  /** A command that failed, with GitHub's own words. */
+  refuses(line: string, message: string, status = 404): void {
+    this.scripted.set(line, {
+      command: line,
+      exitCode: 1,
+      stdout: "",
+      stderr: `gh: ${message} (HTTP ${status})`,
+    });
+  }
 
-  runJobs = async (runId: number): Promise<WorkflowJob[]> => this.jobs.get(runId) ?? [];
-
-  jobLog = async (jobId: number): Promise<string | null> => this.logs.get(jobId) ?? null;
-
-  checkRuns = async (ref: string): Promise<CheckRunSummary[]> => {
-    this.refs.push(ref);
-    if (this.refused !== undefined) throw this.refused;
-    return this.checks;
-  };
+  ran(fragment: string): boolean {
+    return this.lines.some((line) => line.includes(fragment));
+  }
 }
 
-/** What these tools are told besides GitHub: the base branch, and the commit production reports. */
-const reads = (
-  github: StateReads | undefined,
+/** What the tools are told besides the runner: the repository, the base branch and production's commit. */
+const deps = (
+  gh: GhRunner,
   overrides: { readonly branch?: string; readonly deployed?: string } = {},
-) => ({
-  github,
+): RepositoryStateDeps => ({
+  gh,
+  repo: "acme/widgets",
   baseBranch: async () => overrides.branch ?? "main",
   deployedVersion: () => overrides.deployed ?? "",
 });
 
-/** The text one tool answer carries. */
 const textOf = (output: readonly { readonly type: string; readonly text: string }[]): string =>
   output
     .filter((part) => part.type === "text")
     .map((part) => part.text)
     .join("\n");
 
-describe("ci_runs", () => {
-  it("reads a green run set as passed, over the base branch by default", async () => {
-    const github = new FakeState();
-    github.runs = [
-      run(),
-      run({ id: 2, workflow: "deploy", url: "https://github.com/acme/widgets/actions/runs/2" }),
-    ];
-    const result = await createCiRunsTool(reads(github)).execute({});
+/** The one read every ci_runs call makes first: the commit a ref names. */
+const scriptRef = (gh: FakeGh, ref: string, sha: string): void =>
+  gh.ok(`gh api /repos/acme/widgets/commits/${encodeURIComponent(ref)}`, { sha });
 
+/** One run as GitHub's runs list reports it. */
+const run = (overrides: Record<string, unknown> = {}) => ({
+  id: 7,
+  name: "CI",
+  status: "completed",
+  conclusion: "success",
+  html_url: "https://github.com/acme/widgets/actions/runs/7",
+  ...overrides,
+});
+
+/** The run list ci_runs reads: one command line, as the gh tool would run it. */
+const scriptRuns = (gh: FakeGh, runs: readonly unknown[], sha = HEAD): void =>
+  gh.ok(`gh run list --commit ${sha} --limit 20`, {
+    total_count: runs.length,
+    workflow_runs: runs,
+  });
+
+const EMPTY_RUNS: readonly never[] = [];
+
+describe("ci_runs", () => {
+  it("reads a green run set over the base branch by default", async () => {
+    const gh = new FakeGh();
+    scriptRef(gh, "main", HEAD);
+    scriptRuns(gh, [
+      run(),
+      run({ id: 8, name: "deploy", html_url: "https://github.com/acme/widgets/actions/runs/8" }),
+    ]);
+
+    const result = await createCiRunsTool(deps(gh.run)).execute({});
     expect(textOf(result.output)).toBe(
       [
-        "Workflow runs for main:",
-        "- CI: completed, success · https://github.com/acme/widgets/actions/runs/1",
-        "- deploy: completed, success · https://github.com/acme/widgets/actions/runs/2",
+        "Workflow runs for main (bbbbbbb):",
+        "- CI completed, success · https://github.com/acme/widgets/actions/runs/7",
+        "- deploy completed, success · https://github.com/acme/widgets/actions/runs/8",
       ].join("\n"),
     );
-    // The base branch is what it read, and it opened no job: a passing run says everything it has to say.
-    expect(github.refs).toEqual(["main"]);
     expect(result.details.runs).toHaveLength(2);
+    // Every read is one gh command line, and a run that passed opens no log.
+    expect(gh.lines).toEqual([
+      "gh api /repos/acme/widgets/commits/main",
+      `gh run list --commit ${HEAD} --limit 20`,
+    ]);
   });
 
-  it("names the failing job, its step and the end of its log, with the test the log names", async () => {
-    const github = new FakeState();
-    github.runs = [run({ id: 7, conclusion: "failure" })];
-    github.jobs.set(7, [job()]);
-    github.logs.set(
-      11,
+  it("names the failing run's job, step, log end and test, through the same run view the gh tool runs", async () => {
+    const gh = new FakeGh();
+    scriptRef(gh, "main", HEAD);
+    scriptRuns(gh, [run({ conclusion: "failure" })]);
+    gh.prints(
+      "gh run view 7 --log-failed",
       [
-        "2026-11-19T10:00:00.000Z pnpm install",
-        "2026-11-19T10:01:00.000Z AssertionError: expected 1 to be 2",
-        "2026-11-19T10:01:00.000Z FAIL test/supervisor.test.ts > the deploy alarm > reports once",
-        "2026-11-19T10:01:00.000Z  at test/supervisor.test.ts:12:3",
+        "CI completed, failure · https://github.com/acme/widgets/actions/runs/7",
+        `commit ${HEAD}, event push`,
+        "- test: completed, failure",
+        '  step "pnpm test" failed',
+        'failed job "test", step "pnpm test": test/supervisor.test.ts > the deploy alarm > reports once',
+        "log (end):",
+        "  2026-01-01T00:01:00Z AssertionError: expected 1 to be 2",
       ].join("\n"),
     );
 
-    const text = textOf((await createCiRunsTool(reads(github)).execute({})).output);
-
-    expect(text).toContain(
-      "- CI: completed, failure · https://github.com/acme/widgets/actions/runs/1",
-    );
-    expect(text).toContain('  failed job "test", step "pnpm test"');
-    // The failing test is named from a log line every one of which carries a timestamp prefix.
-    expect(text).toContain(": test/supervisor.test.ts > the deploy alarm > reports once");
-    expect(text).toContain("  log (end):");
-    expect(text).toContain("AssertionError: expected 1 to be 2");
-  });
-
-  it("reads a queued run as queued, which is not a failure and opens no job", async () => {
-    const github = new FakeState();
-    github.runs = [run({ id: 9, status: "queued", conclusion: null })];
-    // A queued run is not failed, so nothing opens its jobs: reading one would be reading a failure that is not there.
-    github.runJobs = async (runId: number) => {
-      throw new Error(`a queued run's jobs were read (run ${runId})`);
-    };
-
-    const result = await createCiRunsTool(reads(github)).execute({});
+    const result = await createCiRunsTool(deps(gh.run)).execute({});
     const text = textOf(result.output);
 
-    expect(text).toBe(
-      "Workflow runs for main:\n- CI: queued, no conclusion yet (not a failure) · https://github.com/acme/widgets/actions/runs/1",
+    expect(text).toContain("- CI completed, failure");
+    expect(text).toContain('  step "pnpm test" failed');
+    expect(text).toContain(
+      '  failed job "test", step "pnpm test": test/supervisor.test.ts > the deploy alarm > reports once',
     );
-    expect(text).not.toContain("failed job");
-    expect(result.details.failures).toEqual([]);
+    expect(text).toContain("AssertionError: expected 1 to be 2");
+    expect(result.details.opened).toEqual([7]);
   });
 
-  it("honours the ref it is given", async () => {
-    const github = new FakeState();
-    github.runs = [run()];
-    await createCiRunsTool(reads(github)).execute({ ref: "superagent/chat-55" });
-    expect(github.refs).toEqual(["superagent/chat-55"]);
+  it("reads a queued run as queued, which is not a failure and opens no log", async () => {
+    const gh = new FakeGh();
+    scriptRef(gh, "main", HEAD);
+    scriptRuns(gh, [run({ status: "queued", conclusion: null })]);
+
+    const result = await createCiRunsTool(deps(gh.run)).execute({});
+    expect(textOf(result.output)).toBe(
+      "Workflow runs for main (bbbbbbb):\n- CI queued, no conclusion yet (not a failure) · https://github.com/acme/widgets/actions/runs/7",
+    );
+    expect(gh.ran("gh run view")).toBe(false);
   });
 
-  it("refuses a read GitHub would not answer, instead of reading it as no CI", async () => {
-    const github = new FakeState();
-    github.refused = new Error("read the runs of main failed: 403 API rate limit exceeded");
-    await expect(createCiRunsTool(reads(github)).execute({})).rejects.toThrow(
-      /could not read the workflow runs of main: read the runs of main failed: 403 API rate limit exceeded/,
+  it("honours the ref it is given, and refuses one GitHub does not hold", async () => {
+    const gh = new FakeGh();
+    scriptRef(gh, "superagent/chat-55", MERGED);
+    scriptRuns(gh, [run()], MERGED);
+    await createCiRunsTool(deps(gh.run)).execute({ ref: "superagent/chat-55" });
+    expect(gh.lines[0]).toBe("gh api /repos/acme/widgets/commits/superagent%2Fchat-55");
+
+    const missing = new FakeGh();
+    missing.refuses(
+      "gh api /repos/acme/widgets/commits/gone",
+      "No commit found for SHA: gone",
+      422,
     );
+    const refused = textOf(
+      (await createCiRunsTool(deps(missing.run)).execute({ ref: "gone" })).output,
+    );
+    expect(refused).toContain("exit 1");
+    expect(refused).toContain("gh: No commit found for SHA: gone (HTTP 422)");
   });
 
   it("names a repository with no workflow as exactly that", async () => {
-    const github = new FakeState();
-    const text = textOf((await createCiRunsTool(reads(github)).execute({})).output);
-    expect(text).toBe(
-      "GitHub reports no workflow run for main: the repository has no workflow, or none ran for the commit it names. That is the state GitHub reported, not a refusal.",
+    const gh = new FakeGh();
+    scriptRef(gh, "main", HEAD);
+    scriptRuns(gh, EMPTY_RUNS);
+    expect(textOf((await createCiRunsTool(deps(gh.run)).execute({})).output)).toBe(
+      "GitHub reports no workflow run for main (bbbbbbb): the repository has no workflow, or none ran for the commit it names. That is the state GitHub reported, not a refusal.",
     );
+  });
+
+  it("reports a read GitHub refused, never as no CI", async () => {
+    const gh = new FakeGh();
+    scriptRef(gh, "main", HEAD);
+    gh.refuses(`gh run list --commit ${HEAD} --limit 20`, "API rate limit exceeded", 403);
+
+    const text = textOf((await createCiRunsTool(deps(gh.run)).execute({})).output);
+    expect(text).toContain("$ gh run list");
+    expect(text).toContain("gh: API rate limit exceeded (HTTP 403)");
+    expect(text).not.toContain("no workflow run");
   });
 });
 
 describe("base_checks", () => {
+  const checks = (gh: FakeGh, runs: readonly unknown[], ref = "main"): void =>
+    gh.api(`/repos/acme/widgets/commits/${ref}/check-runs?per_page=100`, {
+      total_count: runs.length,
+      check_runs: runs,
+    });
+
+  const check = (overrides: Record<string, unknown> = {}) => ({
+    name: "test",
+    status: "completed",
+    conclusion: "success",
+    html_url: "https://github.com/acme/widgets/runs/11",
+    ...overrides,
+  });
+
   it("reads green checks on the base branch by default", async () => {
-    const github = new FakeState();
-    github.checks = [check(), check({ name: "check", url: "…/job/12", jobId: 12 })];
-    const result = await createBaseChecksTool(reads(github)).execute({});
+    const gh = new FakeGh();
+    checks(gh, [check(), check({ name: "check" })]);
+    const result = await createBaseChecksTool(deps(gh.run)).execute({});
 
     expect(textOf(result.output)).toBe(
       "main is green: 2 checks, every one completed as success, neutral or skipped.",
     );
     expect(result.details.green).toBe(true);
-    expect(github.refs).toEqual(["main"]);
+    expect(gh.lines).toEqual(["gh api /repos/acme/widgets/commits/main/check-runs?per_page=100"]);
   });
 
-  it("reads a check that has not finished as not finished, not as failed", async () => {
-    const github = new FakeState();
-    github.checks = [check(), check({ name: "check", status: "in_progress", conclusion: null })];
-    const text = textOf((await createBaseChecksTool(reads(github)).execute({})).output);
-    expect(text).toBe(
+  it("reads checks that have not finished as not finished, not as failed", async () => {
+    const gh = new FakeGh();
+    checks(gh, [check(), check({ name: "check", status: "in_progress", conclusion: null })]);
+    expect(textOf((await createBaseChecksTool(deps(gh.run)).execute({})).output)).toBe(
       "The checks on main have not finished: 1 of 2 still queued or running, and none has failed.",
     );
   });
 
-  it("names the failing test a failing check's log holds", async () => {
-    const github = new FakeState();
-    github.checks = [
-      check({ name: "check" }),
-      check({ name: "test", conclusion: "failure", url: "…/job/11" }),
-    ];
-    github.logs.set(
-      11,
-      "RUN v3.2.4 /repo\nFAIL test/github-state.test.ts > base_checks > names the failing test",
+  it("names the failing check, the run behind it and the failing test its log names", async () => {
+    const gh = new FakeGh();
+    checks(gh, [
+      check(),
+      check({
+        name: "test",
+        conclusion: "failure",
+        details_url: "https://github.com/acme/widgets/actions/runs/7/job/12",
+      }),
+    ]);
+    gh.prints(
+      "gh run view 7 --log-failed",
+      [
+        "CI completed, failure · https://github.com/acme/widgets/actions/runs/7",
+        "- test: completed, failure",
+        '  step "pnpm test" failed',
+        'failed job "test", step "pnpm test": FAIL app/calls.test.contract > the capsule',
+        "log (end):",
+        "  ✗ names the failing test",
+      ].join("\n"),
     );
 
-    const result = await createBaseChecksTool(reads(github)).execute({});
+    const result = await createBaseChecksTool(deps(gh.run)).execute({});
     const text = textOf(result.output);
 
     expect(text).toContain("main is not green: 1 of 2 checks failed.");
-    expect(text).toContain("- test: completed, failure · …/job/11");
+    expect(text).toContain("- test: completed, failure · https://github.com/acme/widgets/runs/11");
     expect(text).toContain(
-      '  failed job "test": test/github-state.test.ts > base_checks > names the failing test',
+      '  failed job "test", step "pnpm test": FAIL app/calls.test.contract > the capsule',
     );
-    expect(text).toContain("RUN v3.2.4 /repo");
     expect(result.details.green).toBe(false);
-    expect(result.details.failures).toHaveLength(1);
+    // The run behind the check is opened through the gh tool's own command, and only once.
+    expect(gh.lines.filter((line) => line === "gh run view 7 --log-failed")).toHaveLength(1);
   });
 
-  it("uses a check's own summary when no job stands behind it", async () => {
-    const github = new FakeState();
-    github.checks = [
+  it("uses a check's own summary when no workflow run stands behind it", async () => {
+    const gh = new FakeGh();
+    checks(gh, [
       check({
         name: "Devin Review",
         conclusion: "failure",
-        jobId: undefined,
-        runId: undefined,
-        detail: "3 findings",
+        details_url: "https://example.com/review",
+        output: { title: "3 findings", summary: "review the plan" },
       }),
-    ];
-    const text = textOf((await createBaseChecksTool(reads(github)).execute({})).output);
-    expect(text).toContain('  failed job "Devin Review"');
-    // A check another app reports has no job log: its own summary is what says why it failed.
-    expect(text).toContain("  its own summary:");
-    expect(text).toContain("3 findings");
+    ]);
+    const text = textOf((await createBaseChecksTool(deps(gh.run)).execute({})).output);
+    expect(text).toContain("- Devin Review: completed, failure");
+    expect(text).toContain("Devin Review's own summary: 3 findings: review the plan");
+    expect(gh.ran("gh run view")).toBe(false);
   });
 
-  it("names a ref with no check run as one, and refuses a read GitHub would not answer", async () => {
-    const github = new FakeState();
-    expect(textOf((await createBaseChecksTool(reads(github)).execute({})).output)).toBe(
+  it("names a ref with no check run as one as one, and reports a read GitHub refused", async () => {
+    const gh = new FakeGh();
+    checks(gh, EMPTY_RUNS);
+    expect(textOf((await createBaseChecksTool(deps(gh.run)).execute({})).output)).toBe(
       "GitHub reports no check run for main: the repository has no workflow that checks it, or none ran for the commit it names. That is not the same as green, and it is not a refusal.",
     );
-    github.refused = new Error("read the checks of main failed: 403 API rate limit exceeded");
-    await expect(createBaseChecksTool(reads(github)).execute({})).rejects.toThrow(
-      /could not read the checks of main: .*403/,
+
+    const refused = new FakeGh();
+    refused.refuses(
+      "gh api /repos/acme/widgets/commits/main/check-runs?per_page=100",
+      "Bad credentials",
+      401,
+    );
+    expect(textOf((await createBaseChecksTool(deps(refused.run)).execute({})).output)).toContain(
+      "gh: Bad credentials (HTTP 401)",
     );
   });
 });
 
 describe("deploy_state", () => {
-  it("reads a base branch's newer commit as a deploy that did not land, and names which is newer", async () => {
-    const github = new FakeState();
-    github.branch(["older01", "middle1", "base0001"]);
-    github.runs = [run({ id: 5, workflow: "deploy", conclusion: "success" })];
+  const scriptBase = (gh: FakeGh, sha = HEAD): void =>
+    gh.api("/repos/acme/widgets/branches/main", { name: "main", commit: { sha } });
+  const scriptCompare = (gh: FakeGh, body: unknown, deployed = "older01"): void =>
+    gh.api(`/repos/acme/widgets/compare/${deployed}...${HEAD}`, body);
 
-    const result = await createDeployStateTool(reads(github, { deployed: "older01" })).execute({});
+  it("reads a base branch that is newer as a deploy that did not land, and names which is newer", async () => {
+    const gh = new FakeGh();
+    scriptBase(gh);
+    scriptCompare(gh, { status: "ahead", ahead_by: 2, behind_by: 0, total_commits: 2 });
+    gh.api(`/repos/acme/widgets/actions/runs?head_sha=older01&per_page=20`, {
+      total_count: 1,
+      workflow_runs: [run({ name: "deploy" })],
+    });
+
+    const result = await createDeployStateTool(deps(gh.run, { deployed: "older01" })).execute({});
     const text = textOf(result.output);
 
     expect(text).toContain(
-      "The deployed build older01 is older than the base branch main's head (base000), which is newer by 2 commits: the build does not contain it, so a deploy of it did not land.",
+      "The deployed build older01 is older than the base branch main's head (bbbbbbb), which is newer by 2 commits: the build does not contain it, so a deploy of it did not land.",
     );
-    // The runs covering the deployed commit are read, so a deploy run's own result is readable.
-    expect(github.refs).toContain("older01");
     expect(text).toContain(
-      "Workflow runs covering the deployed commit older01: deploy completed, success · https://github.com/acme/widgets/actions/runs/1.",
+      "Workflow runs covering the deployed commit older01: deploy completed, success · https://github.com/acme/widgets/actions/runs/7.",
     );
     expect(result.details).toMatchObject({ standing: "older", commits: 2 });
   });
 
   it("reads a build that contains the base branch's head as the deploy that landed", async () => {
-    const github = new FakeState();
-    github.branch(["base0001", "merged01", "tag00001"]);
+    const gh = new FakeGh();
+    scriptBase(gh);
+    gh.api(`/repos/acme/widgets/compare/${"a".repeat(12)}...${HEAD}`, {
+      status: "behind",
+      ahead_by: 0,
+      behind_by: 3,
+    });
+    gh.api(`/repos/acme/widgets/actions/runs?head_sha=${"a".repeat(12)}&per_page=20`, {
+      total_count: 0,
+      workflow_runs: [],
+    });
+
     const text = textOf(
-      (await createDeployStateTool(reads(github, { deployed: "tag00001" })).execute({})).output,
+      (await createDeployStateTool(deps(gh.run, { deployed: "a".repeat(12) })).execute({})).output,
     );
-    expect(text).toContain(
-      "The deployed build tag0000 contains the base branch main's head (base000): the deploy landed, and the build is that commit or a newer one.",
-    );
+    expect(text).toContain("contains the base branch main's head (bbbbbbb): the deploy landed");
+    expect(text).toContain("No workflow run covers the deployed commit aaaaaaa");
   });
 
-  it("places the deployed build against a commit the caller names", async () => {
-    const github = new FakeState();
-    github.branch(["older01", "merged01"]);
+  it("places the deployed build against a commit the caller names, without reading a branch", async () => {
+    const gh = new FakeGh();
+    gh.api(`/repos/acme/widgets/compare/older01...${MERGED}`, { status: "ahead", ahead_by: 1 });
+    gh.api(`/repos/acme/widgets/actions/runs?head_sha=older01&per_page=20`, {
+      total_count: 0,
+      workflow_runs: [],
+    });
+
     const text = textOf(
       (
-        await createDeployStateTool(reads(github, { deployed: "older01" })).execute({
-          commit: "merged01",
+        await createDeployStateTool(deps(gh.run, { deployed: "older01" })).execute({
+          commit: MERGED,
         })
       ).output,
     );
     expect(text).toContain(
-      "The deployed build older01 is older than the commit you named (merged0), which is newer by 1 commit",
+      "is older than the commit you named (ccccccc), which is newer by 1 commit",
     );
-    // No branch was read: the caller named what it compares with.
-    expect(github.refs).not.toContain("main");
+    expect(gh.ran("/branches/")).toBe(false);
   });
 
-  it("claims nothing when the tag or the base branch cannot be placed", async () => {
-    const github = new FakeState();
-    github.branch(["base0001"]);
-    github.runs = [];
-    const text = textOf(
-      (await createDeployStateTool(reads(github, { deployed: "deadbee" })).execute({})).output,
-    );
+  it("claims nothing when the tag cannot be placed, and keeps the command's own words", async () => {
+    const gh = new FakeGh();
+    scriptBase(gh);
+    gh.refuses(`gh api /repos/acme/widgets/compare/deadbee...${HEAD}`, "Not Found", 404);
+    gh.api("/repos/acme/widgets/actions/runs?head_sha=deadbee&per_page=20", {
+      total_count: 0,
+      workflow_runs: [],
+    });
 
+    const text = textOf(
+      (await createDeployStateTool(deps(gh.run, { deployed: "deadbee" })).execute({})).output,
+    );
     expect(text).toContain(
-      "GitHub cannot place the deployed build deadbee against the base branch main's head (base000)",
+      "GitHub cannot place the deployed build deadbee against the base branch main's head (bbbbbbb)",
     );
     expect(text).toContain("so nothing is claimed about whether a deploy landed");
+    expect(text).toContain("gh: Not Found (HTTP 404)");
     expect(text).not.toContain("did not land");
-    // No workflow covers it: said as that, not as a healthy deploy.
-    expect(text).toContain("No workflow run covers the deployed commit deadbee");
   });
 
-  it("reports a runs read it was refused, never as no deploy workflow", async () => {
-    const github = new FakeState();
-    github.branch(["base0001", "tag00001"]);
-    github.refused = new Error("read the runs of tag00001 failed: 403 API rate limit exceeded");
+  it("reports the runs read it was refused, never as no deploy workflow", async () => {
+    const gh = new FakeGh();
+    scriptBase(gh);
+    scriptCompare(gh, { status: "behind", behind_by: 1 }, "a".repeat(12));
+    gh.refuses(
+      `gh api /repos/acme/widgets/actions/runs?head_sha=${"a".repeat(12)}&per_page=20`,
+      "API rate limit exceeded",
+      403,
+    );
+
     const text = textOf(
-      (await createDeployStateTool(reads(github, { deployed: "tag00001" })).execute({})).output,
+      (await createDeployStateTool(deps(gh.run, { deployed: "a".repeat(12) })).execute({})).output,
     );
-    expect(text).toContain(
-      "The workflow runs covering the deployed commit tag0000 could not be read: read the runs of tag00001 failed: 403",
-    );
+    expect(text).toContain("The workflow runs covering the deployed commit could not be read:");
+    expect(text).toContain("gh: API rate limit exceeded (HTTP 403)");
     expect(text).not.toContain("No workflow run covers");
   });
 
   it("says a build with no version tag cannot be placed at all", async () => {
-    const github = new FakeState();
-    const text = textOf((await createDeployStateTool(reads(github)).execute({})).output);
-    expect(text).toBe(
+    const gh = new FakeGh();
+    expect(textOf((await createDeployStateTool(deps(gh.run)).execute({})).output)).toBe(
       "The deployed Worker reports no commit, because its build carries no version tag, so nothing can be placed against the base branch.",
     );
+    expect(gh.lines).toEqual([]);
   });
 });
 
+/** One gh answer for the comparison, as the runner gives it. */
+const compareAnswer = (gh: FakeGh, base: string, head: string, body: unknown): void =>
+  gh.api(`/repos/acme/widgets/compare/${base}...${head}`, body);
+
 describe("deployStanding", () => {
-  it("counts the commits between an older build and a newer commit", async () => {
-    const github = new FakeState();
-    github.branch(["older01", "middle1", "base0001"]);
-    expect(await deployStanding(github, "older01", "base0001")).toEqual({
+  it("reads GitHub's own comparison: which side is ahead, and by how much", async () => {
+    const gh = new FakeGh();
+    compareAnswer(gh, "older01", MERGED, { status: "ahead", ahead_by: 2 });
+    compareAnswer(gh, MERGED, "older01", { status: "behind", behind_by: 2 });
+
+    expect(await deployStanding(gh.run, "acme/widgets", "older01", MERGED)).toEqual({
       standing: "older",
       commits: 2,
     });
-    expect(await deployStanding(github, "base0001", "older01")).toEqual({
+    expect(await deployStanding(gh.run, "acme/widgets", MERGED, "older01")).toEqual({
       standing: "landed",
       commits: 0,
     });
-    // An abbreviation of the other is the same commit, without a call.
-    expect(await deployStanding(github, "base0001abc", "base0001")).toEqual({
+    // An abbreviation of the other is the same commit, without a command.
+    expect(await deployStanding(gh.run, "acme/widgets", MERGED, MERGED.slice(0, 12))).toEqual({
       standing: "landed",
       commits: 0,
     });
-    // Two lines that contain neither, and a commit GitHub does not hold: no evidence either way.
-    expect(await deployStanding(github, "base0001", "other001")).toEqual({
-      standing: "unknown",
-      commits: 0,
-    });
-    expect(await deployStanding(github, "base0001", "gone0001")).toEqual({
-      standing: "unknown",
-      commits: 0,
-    });
-    expect(await deployStanding(github, "", "base0001")).toEqual({
+    expect(await deployStanding(gh.run, "acme/widgets", "", MERGED)).toEqual({
       standing: "unknown",
       commits: 0,
     });
   });
-});
 
-describe("failingTestOf", () => {
-  it("finds the failing test a log names, and nothing when it names none", () => {
-    expect(failingTestOf("ok\nFAIL test/one.test.ts > suite > case\nboom")).toBe(
-      "test/one.test.ts > suite > case",
-    );
-    // A downloaded log prefixes every line with a timestamp, which is not part of the test's name.
-    expect(failingTestOf("2026-11-19T10:01:00.1234567Z FAIL test/two.test.ts > case")).toBe(
-      "test/two.test.ts > case",
-    );
-    expect(failingTestOf("  × names the thing")).toBe("names the thing");
-    expect(failingTestOf("all good")).toBeUndefined();
+  it("claims nothing when the comparison diverges or GitHub refuses it", async () => {
+    const gh = new FakeGh();
+    compareAnswer(gh, "older01", MERGED, { status: "diverged", ahead_by: 1, behind_by: 1 });
+    compareAnswer(gh, "gone0001", MERGED, { status: "unknown" });
+    gh.refuses(`gh api /repos/acme/widgets/compare/gone0001...${MERGED}`, "Not Found", 404);
+
+    expect(await deployStanding(gh.run, "acme/widgets", "older01", MERGED)).toEqual({
+      standing: "unknown",
+      commits: 0,
+    });
+    const refused = await deployStanding(gh.run, "acme/widgets", "gone0001", MERGED);
+    expect(refused.standing).toBe("unknown");
+    expect(refused.refusal).toContain("gh: Not Found (HTTP 404)");
   });
 });
 
 describe("without GitHub configured", () => {
-  it("refuses plainly, rather than reporting no CI, checks or deploy", async () => {
-    const deps = reads(undefined);
-    const refusal =
-      /GitHub is not configured for this session, so no CI run, check or deploy state can be read/;
-    await expect(createCiRunsTool(deps).execute({})).rejects.toThrow(refusal);
-    await expect(createDeployStateTool(deps).execute({})).rejects.toThrow(refusal);
-    await expect(createBaseChecksTool(deps).execute({})).rejects.toThrow(refusal);
-    expect(createRepositoryStateTools(deps).map((tool) => tool.name)).toEqual([
+  it("refuses plainly, rather than reading it as no CI, no checks and no deploy", async () => {
+    // The runner over a session with no GitHub: the one seam every read below goes through.
+    const gh = createGhRunner({ api: undefined, repo: "acme/widgets" });
+    const at = deps(gh, { deployed: MERGED });
+    const refusal = /GitHub is not configured for this session, so no gh command can read anything/;
+
+    expect(createRepositoryStateTools(at).map((tool) => tool.name)).toEqual([
       CI_RUNS_TOOL_NAME,
       DEPLOY_STATE_TOOL_NAME,
       BASE_CHECKS_TOOL_NAME,
     ]);
+    await expect(createCiRunsTool(at).execute({})).rejects.toThrow(refusal);
+    await expect(createBaseChecksTool(at).execute({})).rejects.toThrow(refusal);
+    await expect(createDeployStateTool(at).execute({})).rejects.toThrow(refusal);
+    await expect(
+      createGhTool(gh).execute({ command: "gh api /repos/acme/widgets/commits/main" }),
+    ).rejects.toThrow(refusal);
   });
 });

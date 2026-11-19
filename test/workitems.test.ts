@@ -352,11 +352,10 @@ class FakeGitHub implements GitHubPort {
   resolveReviewThread = async (threadId: string) => {
     for (const thread of this.threads.values()) if (thread.id === threadId) thread.resolved = true;
   };
-  /** The CI reads of the state tools, which this suite's repository never makes. */
-  workflowRuns = async () => [];
-  runJobs = async () => [];
-  jobLog = async () => null;
-  checkRuns = async () => [];
+  /** The one read the gh path makes, which this suite's repository never asks for. */
+  api = async () => {
+    throw new Error("this suite makes no direct API read");
+  };
   /** The commits each branch has that the base lacks, oldest first, as GitHub holds them. */
   readonly commits = new Map<string, BranchCommit[]>();
   compareCommits = async (_base: string, head: string) => [...(this.commits.get(head) ?? [])];

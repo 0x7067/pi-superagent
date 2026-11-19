@@ -12,7 +12,8 @@ import {
 } from "@earendil-works/pi-durable";
 import type { GitHubPort, PullRequest } from "./github/client.ts";
 import type { SuperagentConfig } from "./github/config.ts";
-import { deployStanding, sameCommit } from "./github/state.ts";
+import { sameCommit, type GhRunner } from "./github/gh.ts";
+import { deployStanding } from "./github/state.ts";
 import { lookAtSession, MONITOR_INTERVAL_MS, type MonitorOutcome, sayOnce } from "./monitor.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -102,6 +103,14 @@ export type SupervisorDeps = {
   readonly workItems: WorkItemExtension;
   /** The session's GitHub side; absent where it has none, and then no pull request is read. */
   readonly github?: GitHubPort | (() => GitHubPort | undefined);
+  /**
+   * The session's one gh runner, which the deploy watch reads through — the same seam the `deploy_state` tool uses,
+   * so the alarm and the tool can never disagree. Absent where GitHub is not configured; the watch then claims
+   * nothing.
+   */
+  readonly gh?: GhRunner;
+  /** `owner/name` of the repository this session serves, which the deploy watch's comparison is read against. */
+  readonly repo?: string;
   /** The commit the deployed Worker runs now; "" when its build carries no tag. */
   readonly deployedVersion: () => string;
   /** Where a work item's sandbox is released: an interrupted close is finished by the look, as the monitor did. */
@@ -636,10 +645,10 @@ export async function superviseSession(
     // The same comparison the `deploy_state` tool makes, so the alarm and the tool can never disagree: the build
     // serving now contains the merge (its deploy landed), the merge contains the build (older, the one state a
     // rollback leaves), or nothing is known.
-    const { standing } =
-      github === undefined
-        ? { standing: "unknown" as const }
-        : await deployStanding(github, deployedVersion, sha);
+    const standing =
+      deps.gh === undefined || deps.repo === undefined
+        ? ("unknown" as const)
+        : (await deployStanding(deps.gh, deps.repo, deployedVersion, sha)).standing;
     if (standing === "landed") {
       deployed.push(sha);
       // A person already heard of this merge: what the record holds as done is a report that its deploy did not
