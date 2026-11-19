@@ -471,6 +471,28 @@ describe("chat application", () => {
     socket.close(1000, "test complete");
   });
 
+  it("parses a fork of a message, and refuses one that names no direction", () => {
+    const fork = (over: Record<string, unknown>) =>
+      JSON.stringify({
+        type: "fork.submit",
+        requestId: "fork-1",
+        conversationId: 4,
+        entryId: 3,
+        direction: "  Retry the charge from the queue.  ",
+        ...over,
+      });
+    expect(parseClientCommand(fork({}))).toEqual({
+      type: "fork.submit",
+      requestId: "fork-1",
+      conversationId: 4,
+      entryId: 3,
+      direction: "  Retry the charge from the queue.  ",
+    });
+    // A fork without a direction starts nothing, so the command that names none is refused.
+    expect(() => parseClientCommand(fork({ direction: "   " }))).toThrow(InvalidClientCommand);
+    expect(() => parseClientCommand(fork({ entryId: 0 }))).toThrow(InvalidClientCommand);
+  });
+
   it("answers a person's search with the messages that contain the term, and refuses an empty one", async () => {
     const sessionId = uniqueName("person-search");
     await configureOfflineModel(sessionId);

@@ -126,6 +126,12 @@ shape Message
   timeIso: string
   diagnostics: Diagnostic[]
   gapBefore: number
+  forkable: bool
+
+shape Forked
+  ok: bool
+  conversationId: number
+  error: string
 
 shape Page
   navigationType: string
@@ -244,6 +250,7 @@ shape Live
   rows: Row[]
   doneRows: Row[]
   doneCount: number
+  forks: Row[]
   decisions: Decision[]
   itemIssue: string
   itemIssueUrl: string
@@ -374,6 +381,10 @@ component App
   state rememberedKey = ""
   // The line at the foot of the sidebar, kept the same way so a gap never blinks it away.
   state heldPulse = ""
+  state revealed = 0
+  state forkAt = 0
+  state forkDirection = ""
+  state forkExcerpt = ""
 
   resource list = listSessions(token, instanceId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
@@ -395,6 +406,7 @@ component App
   mutation found as shape Found
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
+  mutation forked as shape Forked then afterForked
   mutation checked as shape Watch then afterChecked
 
   derive stackEntries = stack(nav)
@@ -467,6 +479,7 @@ component App
   derive filteredNeeds = filtering ? live.needs.filter(n => n.searchText.includes(searchLower)) : live.needs
   derive filteredRows = filtering ? live.rows.filter(r => r.searchText.includes(searchLower)) : live.rows
   derive filteredDone = filtering ? live.doneRows.filter(r => r.searchText.includes(searchLower)) : live.doneRows
+  derive filteredForks = filtering ? live.forks.filter(r => r.searchText.includes(searchLower)) : live.forks
   // The room a folded row takes: its 47-point box and the done column's 3-point gap. The last row's gap is the
   // toggle's own, so the room is one gap short of the rows it stands in for.
   derive doneRowRoom = 50
@@ -482,6 +495,12 @@ component App
   derive isGone = pinKey == ""
   derive answerKind = match pinned.at(0) { case some(d) => d.kind == "answer", case none => false }
   derive composerPlaceholder = answerKind ? `Answer ${live.activeTitle}…` : (live.active == 1 ? "Message the agent…" : `Message ${live.activeTitle}…`)
+  // A fork: the message it is taken from, and the direction its field wants before anything runs.
+  derive forking = forkAt != 0
+  derive forkHeading = `Fork from message ${forkAt}`
+  derive forkSendable = forking and forkDirection.trim() != "" and canSend and not pending(forked)
+  derive forkedOk = match forked { case some(r) => r.ok, case none => false }
+  derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
   derive headerPillsOn = live.itemKey != ""
   derive statusStripOn = live.itemHold != "" or live.itemCorrected != "" or live.itemForkLabel != "" or live.configKeys != ""
   derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
@@ -881,6 +900,37 @@ component App
       sendingAnswer = answerKind and not isPassed ? pinIdentity : ""
       haptic("impact-light")
       send submitted = submitPrompt(openId, live.active, message.trim(), shots, quoteAuthor, quoteText)
+  // A message's own actions: the row its tap reveals, and the fork it offers.
+  action revealMessage(id: number)
+    revealed = revealed == id ? 0 : id
+  action startFork(id: number, text: string)
+    revealed = id
+    forkAt = id
+    forkDirection = ""
+    forkExcerpt = text
+  action editForkDirection(v: string)
+    forkDirection = v
+  action cancelFork
+    forkAt = 0
+    forkDirection = ""
+    forkExcerpt = ""
+  action submitFork
+    if forkSendable
+      haptic("impact-light")
+      // One Fork action, and what it makes is what the place allows: a work item's message opens a work item of its
+      // own, and a message of any other conversation opens a conversation of its own. The direction is the first
+      // request there.
+      send forked = forkMessage(openId, live.active, forkAt, forkDirection.trim())
+  action afterForked
+    if forkedOk
+      forkAt = 0
+      forkDirection = ""
+      forkExcerpt = ""
+      if forkedConversation != 0 and forkedConversation != live.active
+        send opened = openConversation(openId, forkedConversation)
+        let onDetail = routeView(top(nav).name) == "chat" or routeView(top(nav).name) == "work"
+        if routed != `${forkedConversation}`
+          nav = onDetail ? replace(nav, instancePath(instanceId, `/chat/${forkedConversation}`)) : go(nav, instancePath(instanceId, `/chat/${forkedConversation}`))
   action afterSubmit
     if match submitted { case some(r) => r.ok, case none => false }
       if message == sending
@@ -1200,6 +1250,15 @@ component App
                         :hover
                           background-color="surface.hover"
                         ConversationRow(r=r)
+                  // A conversation a person forked from a message: named by its first request, and its own row.
+                  if filteredForks.length > 0
+                    column gap=3 testId="forks"
+                      text "Forks" font-size=12 font-weight=600 color="text.secondary" padding="0 4px 2px"
+                      for r in filteredForks key=r.id
+                        link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=10 background-color=(r.id == live.active and wide ? "surface.chip" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
+                          :hover
+                            background-color="surface.hover"
+                          ConversationRow(r=r)
                   // Completed / closed work items folded neatly under Done.
                   if filteredDone.length > 0
                     column gap=3 testId="done"
@@ -1372,6 +1431,12 @@ component App
                                     background-color="surface.well"
                                   Icon(kind="reply", size=12)
                                   text "Quote reply"
+                                if m.forkable
+                                  button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 34 : 26) min-height=(phone ? 34 : 26) padding="0 6px" border-radius=999 color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.well" : "transparent") transition="background-color 120ms ease, color 120ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                                    :hover
+                                      background-color="surface.well"
+                                      color="text.primary"
+                                    Icon(kind="ellipsis", size=13)
                         if m.role == "note"
                           // Background work milestone: compact callout line aligned on the reading spine.
                           row gap=8 align-self="flex-start" max-width="100%" box-sizing="border-box" align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius=10 background-color=(m.detail == "failed" ? "signal.fail-soft" : "surface.well") border-width=1 border-style="solid" border-color=(m.detail == "failed" ? "signal.fail" : "line.hair") font-size=13 color=(m.detail == "failed" ? "signal.fail" : "text.secondary")
@@ -1412,6 +1477,12 @@ component App
                                     background-color="surface.well"
                                   Icon(kind="reply", size=12)
                                   text "Quote reply"
+                                if m.forkable
+                                  button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 34 : 26) min-height=(phone ? 34 : 26) padding="0 6px" border-radius=999 color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.well" : "transparent") transition="background-color 120ms ease, color 120ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                                    :hover
+                                      background-color="surface.well"
+                                      color="text.primary"
+                                    Icon(kind="ellipsis", size=13)
                         if m.tools.length > 0
                           WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                         for r in m.relays key=r.key
@@ -1419,6 +1490,20 @@ component App
                             Icon(kind="arrow", size=12)
                             text "Messaged"
                             text r.text font-weight=500 color="text.primary" min-width=0 line-clamp=1
+                        // The row a message's own tap reveals: its exact time, and the fork it offers.
+                        if revealed == m.id
+                          row align-self=(m.mine ? "flex-end" : "flex-start") gap=8 align-items="center" flex-wrap="wrap" padding="0 14px" animation="fadein 120ms ease both" testId=`message-more-${m.id}`
+                            if m.at != 0
+                              row gap=4 align-items="center" font-size=12 color="text.tertiary" testId=`exact-${m.id}`
+                                Icon(kind="clock", size=11)
+                                Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`exact-date-${m.id}`, timeId=`exact-time-${m.id}`, seconds=true)
+                            if m.forkable
+                              button press=startFork(m.id, m.text) appearance="none" retainFocus=true min-height=26 padding="0 10px" border-radius=999 border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId=`fork-message-${m.id}`
+                                :hover
+                                  background-color="surface.hover"
+                                  color="text.primary"
+                                text "Fork from here"
+
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`
                         text "Load missing messages"
@@ -1524,41 +1609,61 @@ component App
                                         Icon(kind="external", size=13)
                                     else
                                       text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
-                    // Sleek single-row Messages Pill Composer (zero footer chrome).
-                    column pointer-events="auto" border-radius=24 border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 120ms ease" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
-                      // The quote this reply answers, in the composer's one glass surface, above the person's draft.
-                      if quoteAuthor != ""
-                        row gap=8 align-items="flex-start" padding="4px 6px 0" testId="quote-draft"
-                          column flex=1 min-width=0 gap=1 padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair"
-                            text `Quoted from ${quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId="quote-draft-author"
-                            text quoteText font-size=12 line-height="17px" color="text.secondary" overflow-wrap="break-word" testId="quote-draft-text"
-                          button press=clearQuote appearance="none" retainFocus=true flex-shrink=0 min-width=(phone ? 44 : 28) min-height=(phone ? 44 : 28) border-radius=999 display="flex" align-items="center" justify-content="center" color="text.tertiary" transition="background-color 120ms ease, color 120ms ease" aria-label="Dismiss the quote" testId="quote-dismiss"
+                    // The fork's direction field, where the decision's answer sits: nothing starts until it is sent.
+                    if forking
+                      column pointer-events="auto" border-radius=18 border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="12px 14px" gap=8 animation="fadein 160ms ease both" testId="fork-box"
+                        row gap=8 align-items="center" width="100%"
+                          Icon(kind="branch", size=14)
+                          text forkHeading flex=1 min-width=0 font-size=13 font-weight=600 color="text.primary" line-clamp=1 testId="fork-heading"
+                        text forkExcerpt font-size=12 color="text.secondary" line-clamp=2 testId="fork-excerpt"
+                        textarea value=forkDirection input=editForkDirection rows=2 field-sizing="content" max-height=120 maxlength=4000 placeholder="What should be different?" aria-label="What should be different" outline="none" width="100%" box-sizing="border-box" min-height=38 padding="8px 10px" border-radius=12 border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" font-size=14 line-height="20px" testId="fork-direction" id="fork-field"
+                          ::placeholder
+                            color="text.tertiary"
+                        row gap=8 align-items="center" justify-content="flex-end" width="100%"
+                          button press=cancelFork appearance="none" min-height=34 padding="0 12px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId="fork-cancel"
                             :hover
                               background-color="surface.hover"
                               color="text.primary"
-                            Icon(kind="x", size=12)
-                      if live.typing != ""
-                        text live.typing font-size=12 color="text.secondary" padding="2px 8px 0" testId="typing"
-                      if shots.length > 0
-                        row gap=8 align-items="center" flex-wrap="wrap" padding="4px 6px 0" testId="shots"
-                          for a, i in shots key=a.path
-                            row gap=6 align-items="center" background-color="surface.well" border-radius=10 padding="4px 6px 4px 4px" border-width=1 border-style="solid" border-color="line.hair" testId=`shot-${i}`
-                              image a.path width=36 height=36 border-radius=7 object-fit="cover" aria-label=a.name testId=`shot-image-${i}`
-                              button press=removeShot(a.path) disabled=pending(submitted) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=26 min-height=26 border-radius=999 color="text.secondary" aria-label=`Remove ${a.name}` testId=`shot-remove-${i}`
-                                Icon(kind="x", size=12)
-                      if shotError != ""
-                        text shotError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="attach-error"
-                      row gap=8 align-items="flex-end"
-                        button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius=999 display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 120ms ease, color 120ms ease" aria-label="Attach an image" testId="attach"
-                          :hover
-                            background-color="surface.hover"
-                            color="text.primary"
-                          Icon(kind="plus", size=18)
-                        textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="8px 2px" line-height="22px" testId="composer" id="composer"
-                          ::placeholder
-                            color="text.tertiary"
-                        button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 120ms ease, color 120ms ease" aria-label="Send" testId="send"
-                          Icon(kind="up", size=17)
+                            text "Cancel"
+                          button press=submitFork disabled=(not forkSendable) appearance="none" min-height=34 padding="0 16px" border-radius=999 background-color=(forkSendable ? "fill.accent" : "surface.chip") color=(forkSendable ? "ink.on-accent" : "text.tertiary") font-size=13 font-weight=600 transition="background-color 120ms ease, color 120ms ease" testId="fork-go"
+                            text "Fork from here"
+
+                    if not forking
+                      // Sleek single-row Messages Pill Composer (zero footer chrome).
+                      column pointer-events="auto" border-radius=24 border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 120ms ease" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
+                        // The quote this reply answers, in the composer's one glass surface, above the person's draft.
+                        if quoteAuthor != ""
+                          row gap=8 align-items="flex-start" padding="4px 6px 0" testId="quote-draft"
+                            column flex=1 min-width=0 gap=1 padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair"
+                              text `Quoted from ${quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId="quote-draft-author"
+                              text quoteText font-size=12 line-height="17px" color="text.secondary" overflow-wrap="break-word" testId="quote-draft-text"
+                            button press=clearQuote appearance="none" retainFocus=true flex-shrink=0 min-width=(phone ? 44 : 28) min-height=(phone ? 44 : 28) border-radius=999 display="flex" align-items="center" justify-content="center" color="text.tertiary" transition="background-color 120ms ease, color 120ms ease" aria-label="Dismiss the quote" testId="quote-dismiss"
+                              :hover
+                                background-color="surface.hover"
+                                color="text.primary"
+                              Icon(kind="x", size=12)
+                        if live.typing != ""
+                          text live.typing font-size=12 color="text.secondary" padding="2px 8px 0" testId="typing"
+                        if shots.length > 0
+                          row gap=8 align-items="center" flex-wrap="wrap" padding="4px 6px 0" testId="shots"
+                            for a, i in shots key=a.path
+                              row gap=6 align-items="center" background-color="surface.well" border-radius=10 padding="4px 6px 4px 4px" border-width=1 border-style="solid" border-color="line.hair" testId=`shot-${i}`
+                                image a.path width=36 height=36 border-radius=7 object-fit="cover" aria-label=a.name testId=`shot-image-${i}`
+                                button press=removeShot(a.path) disabled=pending(submitted) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=26 min-height=26 border-radius=999 color="text.secondary" aria-label=`Remove ${a.name}` testId=`shot-remove-${i}`
+                                  Icon(kind="x", size=12)
+                        if shotError != ""
+                          text shotError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="attach-error"
+                        row gap=8 align-items="flex-end"
+                          button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius=999 display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 120ms ease, color 120ms ease" aria-label="Attach an image" testId="attach"
+                            :hover
+                              background-color="surface.hover"
+                              color="text.primary"
+                            Icon(kind="plus", size=18)
+                          textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="8px 2px" line-height="22px" testId="composer" id="composer"
+                            ::placeholder
+                              color="text.tertiary"
+                          button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 120ms ease, color 120ms ease" aria-label="Send" testId="send"
+                            Icon(kind="up", size=17)
                     input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"
 
           if routeView(e.name) == "activity"

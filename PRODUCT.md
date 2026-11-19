@@ -63,8 +63,12 @@ everything else stays quiet and legible without competing for attention.
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
   person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
-  conversation and one per work item, and the app offers no way to start or fork another. A fork or correction of a
-  work item's message is work asked for in the main conversation and carried out by the worker.
+  conversation and one per work item. A message carries its own fork instead, wherever it is read: one `Fork from
+  here` action continues that work somewhere else — a work item of its own from a work item's message, and a
+  conversation of its own from the main chat — carrying the history up to that message and the work the conversation
+  had done, so a direction can be tried without disturbing the chat it came from, and the first thing the person sends
+  there is what it is to do differently. The fork asks for that direction before anything runs, and reads as carrying
+  the work on, never as starting it over. A work item's work is still its worker's work, not a new chat.
 - A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
   Copy link control places on the clipboard with a 2-second `Copied` confirmation. An address no work item answers
   opens the main chat, as does an unknown `/chat/<id>`.
@@ -95,7 +99,8 @@ everything else stays quiet and legible without competing for attention.
   - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
     multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
 - **Stable conversations list**: `Main chat` leads, followed by active `Work items` ordered by waiting on a person,
-  failed, then running or queued, with completed and closed items folded under `Done · N`. Work items keep their row
+  failed, then running or queued, then `Forks` — the conversations a person forked from a message, each named from
+  its first request — with completed and closed items folded under `Done · N`. Work items keep their row
   in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
   `Done` keeps the room its rows take while it is folded, so opening or closing it changes only what is inside it:
   the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
@@ -135,6 +140,10 @@ everything else stays quiet and legible without competing for attention.
     timestamp.
   - Reports from the agent's own background work render as one-line milestone callouts (linking a ready pull request,
     or showing a failure in crimson), and model-only time notes stay hidden.
+  - Every message carries a quiet `⋯` that reveals the row belonging to it: its exact time, and `Fork from here`,
+    which continues the work from that message rather than starting it over. A message that cannot be forked (a tool
+    result shown alone, a tool call with no words of its own, a line the host wrote) reveals its time and offers no
+    fork.
 - **Inline Work Capsules**: Consecutive tool calls fold into one tactile neutral capsule on the reading spine:
   - While running, the capsule morphs live with a spinner and the active step (`Running pnpm test… · step 4`).
   - Once settled, it summarizes what happened in plain human words (`Read 3 files, edited 2, ran tests`, or
@@ -172,6 +181,10 @@ everything else stays quiet and legible without competing for attention.
     column's measured height plus that height, so when the keys go every distance returns to the one it had and the
     reader's place does not move. A window that changes without the keys — a rotation — keeps a reader who was at the
     end there, and never moves one who had scrolled up.
+  - **Fork Field**: While a fork waits for its direction, the field takes the composer's place in the same stack: the
+    message it forks in plain words, what should be different, `Cancel`, and one primary `Fork from here`, which
+    confirms that the work carries on from that message. The primary action stays disabled until the direction has
+    words, so a fork with none starts nothing.
 
 ### Colour, Type and Material
 
