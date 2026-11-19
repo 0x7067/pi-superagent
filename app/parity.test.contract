@@ -11,7 +11,7 @@ test "the open conversation shows its heading and tucks model, thinking and usag
   tap "info-toggle"
   expect text "runtime-model" == "Provider default"
   expect text "runtime-thinking" == "off"
-  expect text "runtime-usage" == "0 tokens · $0.00"
+  expect text "runtime-usage" == "0 tokens, $0.00"
 
 test "Enter on desktop sends the message, Shift+Enter adds a newline, and Cmd+Enter also sends"
   at "/chat/1"
