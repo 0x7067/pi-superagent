@@ -43,6 +43,7 @@ import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema"
 import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/client.ts";
 import { mergePolicy } from "./github/merge-policy.ts";
 import {
+  inSession,
   queuedWords,
   promptContent,
   PERSON_INPUT_KIND,
@@ -87,6 +88,7 @@ import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { settledOrWait } from "./settle.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import { gitHttpTemporary, temporaryFailure } from "./sandbox/transport-failure.ts";
+import { conversationEntriesTool } from "./conversation-entries.ts";
 
 export type { WorkStatus };
 
@@ -5007,6 +5009,88 @@ export type ForkInput = {
 /** The two kinds of fork a work item's message offers. */
 export type ForkKind = "correct" | "new";
 
+/** What a fork of any conversation of the session opened: one of the two kinds, or a conversation of its own. */
+export type ForkedAt = {
+  readonly conversationId: ConversationId;
+  readonly kind: ForkKind | "conversation";
+  readonly item?: { readonly key: string; readonly title: string };
+  readonly replaced?: ConversationId;
+  readonly cleanup?: TaskId;
+};
+
+/** A fork the tool made, and the entry it was cut at. */
+type ForkAt = { readonly result: ForkedAt; readonly entry: EntryId };
+
+/**
+ * Where a conversation the fork tool made came from, keyed by the tool call that made it: a rerun of that call finds
+ * the conversation instead of forking a second one.
+ */
+const ConversationForks = defineDocFamily<
+  {
+    conversationId?: ConversationId;
+    parent?: ConversationId;
+    entry?: EntryId;
+  },
+  null
+>({
+  kind: "app.conversation-fork",
+  family: true,
+  version: 1,
+  scope: "session",
+  initial: () => ({}),
+  checkpointWhen: () => false,
+});
+
+/** The entry `at`, when it is one the conversation's context holds: forking at one it cannot see is refused by name. */
+async function visibleEntry(
+  tx: Tx,
+  conversationId: ConversationId,
+  at: EntryId,
+): Promise<EntryId | undefined> {
+  const page = await tx.scanEntries(
+    { conversationId, minEntryId: at, maxEntryId: at, order: "ascending" },
+    1,
+  );
+  return page.items.find((entry) => entry.id === at)?.id;
+}
+
+/** The visible entry just before `at`, so a fork can cut before it; undefined when `at` is the oldest. */
+async function entryBefore(
+  tx: Tx,
+  conversationId: ConversationId,
+  at: EntryId,
+): Promise<EntryId | undefined> {
+  const page = await tx.scanEntries({ conversationId, maxEntryId: at, order: "descending" }, 2);
+  const [newest, earlier] = page.items;
+  return newest?.id === at ? earlier?.id : undefined;
+}
+
+/**
+ * Forks a conversation that is no work item's: the fork keeps the history up to the entry and is a conversation of the
+ * session of its own, listed and opened like any other, with the same agent as the conversation it came from.
+ */
+async function forkConversationInTx(
+  tx: Tx,
+  input: {
+    readonly parentConversationId: ConversationId;
+    readonly entryId: EntryId;
+    readonly byTask: string;
+  },
+): Promise<ConversationId> {
+  const anchor = await tx.createTask(Anchor, null, {
+    ...BACKGROUND,
+    conversationId: ROOT_CONVERSATION_ID,
+  });
+  const fork = await tx.forkConversation(input.parentConversationId, input.entryId, {
+    ownership: { kind: "task", taskId: anchor },
+  });
+  const made = await tx.doc(ConversationForks, input.byTask, null);
+  made.conversationId = fork.id;
+  made.parent = input.parentConversationId;
+  made.entry = input.entryId;
+  return fork.id;
+}
+
 /** What a fork opened: its conversation, its kind, and the item's key and title when it has one. */
 export type ForkResult = {
   readonly conversationId: ConversationId;
@@ -6893,21 +6977,32 @@ export function createRepositoryExtension(options: {
   };
 
   const forkTool: ToolRegistration = {
-    name: "work_item_fork",
+    name: "conversation_fork",
     description:
-      "Fork a message of an existing work item's conversation, in one of two ways. kind=correct (the default) " +
-      "continues the same item from that message: the fork becomes its conversation, the tail after the message " +
-      "stays as history, and the worker carries on the same sandbox, branch and pull request. kind=new opens a " +
-      "work item of its own, with its own branch and pull request, keeping the history up to that message. Both " +
-      "run the direction the person gives; without one nothing runs until the person writes in the new " +
-      "conversation. Returns at once; the outcome arrives later as a [work item …] message.",
+      "Fork any conversation of this session at one of its entries, with the direction the person gives. " +
+      "conversation_entries lists the entries and their ids. before=true cuts there without that entry, so an " +
+      "entry the model refuses is left out of the fork. A fork of a work item's conversation keeps its two kinds: " +
+      "kind=correct (the default) continues the same item from that entry — the fork becomes its conversation, " +
+      "the tail after it stays as history, and the worker carries on the same sandbox, branch and pull request — " +
+      "and kind=new opens a work item of its own with its own branch and pull request. A fork of any other " +
+      "conversation is a conversation of its own. Without a direction nothing runs until the person writes in the " +
+      "new conversation. Returns at once; the outcome arrives later as a [work item …] message.",
     parameters: obj({
-      id: ITEM_ID,
+      conversation: int({
+        description: "The conversation id: the chat number work_items shows as /chat/…",
+        minimum: 1,
+      }),
       entry: opt(
         int({
           description:
-            "The message's id in the item's conversation; leave it out to fork from the newest message",
+            "The entry id conversation_entries shows; leave it out to fork at the newest entry",
           minimum: 1,
+        }),
+      ),
+      before: opt(
+        bool({
+          description:
+            "Cut before that entry instead of at it, leaving it out of the fork, as a message the model refuses needs",
         }),
       ),
       direction: opt(
@@ -6919,71 +7014,135 @@ export function createRepositoryExtension(options: {
       kind: opt(
         oneOf(["correct", "new"], {
           description:
-            "correct (default) continues this item on the same branch and pull request; new opens an item of its own",
+            "For a work item's conversation: correct (default) continues it on the same branch and pull request; new opens an item of its own",
         }),
       ),
       requestedBy: str({ description: "Display name of the person who asked" }),
     }),
-    // A rerun finds the item the first run made or corrected, by the id of the task that called.
+    // A rerun finds what the first run made, by the id of the task that called: an item, or a forked conversation.
     replay: "safe",
     execute: async (args, api, context) => {
-      const { id, entry, direction, kind, requestedBy } = args as {
-        id: string;
+      const { conversation, entry, before, direction, kind, requestedBy } = args as {
+        conversation: number;
         entry?: number;
+        before?: boolean;
         direction?: string;
         kind?: ForkKind;
         requestedBy: string;
       };
       const deps = need();
       const config = await options.currentConfig();
-      const result = await api.commit(async (tx): Promise<ForkResult | string> => {
+      const by = requestedBy.trim();
+      const byTask = String(api.taskId);
+      const conversationId = conversation as ConversationId;
+      const forked = await api.commit(async (tx): Promise<ForkAt | string> => {
         const state = await tx.doc(WorkItems);
-        const parent = state.items[keyFrom(id)];
-        if (parent === undefined) throw new Error(`no work item ${id}`);
-        const byTask = String(api.taskId);
+        const parent = Object.values(state.items).find(
+          (candidate) => candidate.conversationId === conversationId,
+        );
+        // A rerun of this call finds the item it made or corrected, as work_item_fork did before the tool could name
+        // any conversation.
         const known = Object.values(state.items).find(
           (candidate) =>
             candidate.grant?.fork?.byTask === byTask || candidate.correctedFrom?.byTask === byTask,
         );
         if (known !== undefined)
           return {
-            conversationId: known.conversationId,
-            kind: known.correctedFrom?.byTask === byTask ? "correct" : "new",
-            item: { key: itemKey(known), title: known.title },
-            ...(known.correctedFrom?.byTask === byTask
-              ? {
-                  replaced: known.correctedFrom.conversationId,
-                  cleanup: known.correctedFrom.cleanup,
-                }
-              : {}),
+            entry: (known.grant?.fork?.entry ?? known.correctedFrom!.entry) as EntryId,
+            result: {
+              conversationId: known.conversationId,
+              kind: known.correctedFrom?.byTask === byTask ? "correct" : "new",
+              item: { key: itemKey(known), title: known.title },
+              ...(known.correctedFrom?.byTask === byTask
+                ? {
+                    replaced: known.correctedFrom.conversationId,
+                    cleanup: known.correctedFrom.cleanup,
+                  }
+                : {}),
+            },
           };
-        const entryId = entry ?? (await tx.latestEntryId(parent.conversationId));
-        if (entryId === undefined)
-          return `Nothing to fork: ${itemName(parent)} has no message yet.`;
-        const grant = await chatGrant(tx, api, "explicit");
-        return forkWorkItemInTx(
-          tx,
-          state,
-          deps,
-          options.promote,
-          {
-            parentConversationId: parent.conversationId,
-            entryId: entryId as EntryId,
-            ...(direction === undefined ? {} : { direction }),
-            ...(kind === undefined ? {} : { kind }),
-            by: requestedBy.trim(),
+        const made = await tx.doc(ConversationForks, byTask, null);
+        if (made.conversationId !== undefined)
+          return {
+            entry: made.entry!,
+            result: { conversationId: made.conversationId, kind: "conversation" },
+          };
+        const record = await tx.conversation(conversationId);
+        if (record === undefined || !inSession(record))
+          return `Conversation ${conversation} does not exist.`;
+        const newest = entry ?? (await tx.latestEntryId(conversationId));
+        if (newest === undefined)
+          return `Nothing to fork: conversation ${conversation} has no entry yet.`;
+        if (entry !== undefined) {
+          const named = await tx.entry(entry as EntryId);
+          if (named === undefined || named.conversationId !== conversationId)
+            return `Entry ${entry} is not an entry of conversation ${conversation}; conversation_entries lists the ids it holds.`;
+        }
+        const at = await visibleEntry(tx, conversationId, newest as EntryId);
+        if (at === undefined)
+          return `Entry ${newest} is not visible from conversation ${conversation}, for example because a reset placed it out of context; conversation_entries lists the entries the conversation holds now.`;
+        let forkEntry = at;
+        if (before === true) {
+          const earlier = await entryBefore(tx, conversationId, at);
+          if (earlier === undefined)
+            return `Nothing to fork before entry ${at}: it is the first entry of conversation ${conversation}.`;
+          forkEntry = earlier;
+        }
+        if (parent === undefined) {
+          const fork = await forkConversationInTx(tx, {
+            parentConversationId: conversationId,
+            entryId: forkEntry,
             byTask,
-            ...(grant === undefined ? {} : { grant }),
-          },
-          config,
-        );
+          });
+          return { entry: forkEntry, result: { conversationId: fork, kind: "conversation" } };
+        }
+        const grant = await chatGrant(tx, api, "explicit");
+        return {
+          entry: forkEntry,
+          result: await forkWorkItemInTx(
+            tx,
+            state,
+            deps,
+            options.promote,
+            {
+              parentConversationId: parent.conversationId,
+              entryId: forkEntry,
+              ...(direction === undefined ? {} : { direction }),
+              ...(kind === undefined ? {} : { kind }),
+              by,
+              byTask,
+              ...(grant === undefined ? {} : { grant }),
+            },
+            config,
+          ),
+        };
       }, context);
-      if (typeof result === "string") return text(result);
+      if (typeof forked === "string") return text(forked);
+      const { result, entry: entryId } = forked;
       if (result.cleanup !== undefined) await api.waitForTask(result.cleanup, context);
+      if (result.kind === "conversation") {
+        // A plain conversation runs the person's direction as their message there, as one typed in the chat would.
+        const said = direction?.trim() ?? "";
+        if (said !== "") {
+          const fork = await api.conversation(result.conversationId, context);
+          await fork?.submit(
+            {
+              type: "input",
+              content: `[${by}]\n${said}`,
+              whenBusy: "followUp",
+              requestId: `fork-${byTask}`,
+            },
+            context,
+          );
+        }
+        return text(
+          `Forked conversation ${conversation} at entry ${entryId}: chat /chat/${result.conversationId}.`,
+        );
+      }
       return text(
         result.kind === "new"
-          ? `Started ${result.item?.key} "${result.item?.title}" from ${id}.`
-          : `Corrected ${result.item?.key} from its selected message.`,
+          ? `Started ${result.item?.key} "${result.item?.title}" from entry ${entryId}.`
+          : `Corrected ${result.item?.key} from entry ${entryId}.`,
       );
     },
   };
@@ -7098,6 +7257,7 @@ export function createRepositoryExtension(options: {
     fileTool,
     startTool,
     messageTool,
+    conversationEntriesTool,
     forkTool,
     ignoreTool,
     unsubscribeTool,
@@ -7188,7 +7348,7 @@ export function createRepositoryExtension(options: {
           "When the person follows up on a work item or its pull request, use work_items to find it and pass their " +
           "words on with work_item_message, even if it is closed: it resumes in its own conversation unless a " +
           "person stopped it. Do not start a separate item for the same follow-up. When they want a work item's work done differently, fork it " +
-          "from a message with work_item_fork and their direction: kind=correct (the default) continues the same " +
+          "from an entry with conversation_fork and their direction: kind=correct (the default) continues the same " +
           "item on its branch and pull request, and kind=new opens an item of its own. When they want work stopped, " +
           "use work_item_drop. When they ask to wait, as for product design or their confirmation, pass their " +
           "words on with work_item_message: its worker records the hold. Preserve explicit human stops and " +
@@ -7197,6 +7357,12 @@ export function createRepositoryExtension(options: {
           "handed back, or a written-rule candidate passed through work_item_eval_decide.\n" +
           ADMISSION_PROMPT +
           "\n" +
+          "- A conversation whose model refuses a message — an image it cannot take, for one — is diagnosed and " +
+          "recovered from here. conversation_entries reads any conversation of this session by its id and says what " +
+          "each entry is, including what an image's bytes actually are against the media type it declares; " +
+          "conversation_fork forks at an entry id, with before=true to leave that entry out. Fork before the entry " +
+          "the model refuses and the work item keeps its context: never abandon it for a new work item when a fork " +
+          "does it.\n" +
           "- Work that needs the repository's files or history is a work item, or a look of your own with " +
           "repository_file and work_item_changes. A subagent has no access to the repository, so never give it " +
           "such work.\n" +
