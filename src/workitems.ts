@@ -308,6 +308,29 @@ const placeWords = (to: QuestionTarget): string =>
         ? "on Slack"
         : "in the chat";
 
+/**
+ * The one nudge the session has sent an item's worker and has not yet seen answered: what it was asked for, when,
+ * and the work as it stood. A look decides in code whether the work changed inside the window, so asking a worker
+ * where it stands costs the session no model turn of its own.
+ */
+export type Nudge = {
+  /** The submission the nudge was admitted as, so a superseded one can be withdrawn from the worker's queue. */
+  readonly submission: SubmissionId;
+  /** When the nudge was sent, in Unix milliseconds. */
+  readonly at: number;
+  /** By when a change was expected. Past it with nothing changed, the nudge produced nothing and a person hears once. */
+  readonly until: number;
+  /** What the worker was asked for, as the line a person reads repeats it. */
+  readonly asked: string;
+  /** The work as it stood when the nudge was sent: a different signature is a change the nudge was followed by. */
+  readonly saw: string;
+  /** The window passed with nothing changed: this item is not nudged for this piece of work again. */
+  readonly spent?: true;
+};
+
+/** How many nudges an item's worker was sent, and how many of them a change within the nudge's window followed. */
+export type NudgeTally = { readonly sent: number; readonly changed: number };
+
 /** A piece of the agent's work: one conversation, one sandbox, one branch, at most one pull request. */
 export type WorkItem = {
   /** What the item is stored under; absent on items opened for an issue, whose key is the issue number. */
@@ -461,6 +484,14 @@ export type WorkItem = {
    * died before it answered the request, which is how the monitor knows a request was left unfinished.
    */
   active?: { job: Job; since: number };
+  /**
+   * The nudge this item's worker has not answered, and that no look has decided yet. One stands at a time, so a
+   * worker is never told the same thing twice and never spends a turn on a backlog of its own nudges; a nudge that
+   * produced nothing is never repeated, and a superseded one is withdrawn from the worker's queue.
+   */
+  nudge?: Nudge;
+  /** How many nudges this item's worker was sent, and how many of them a change followed inside the window. */
+  nudges?: NudgeTally;
   /** The Slack thread that opened this item: later messages in it are requests to this item. */
   slackThread?: { channel: string; threadTs: string };
   /** Further Slack threads that reached this item: a mention there named its issue. */
