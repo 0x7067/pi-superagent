@@ -12,7 +12,10 @@ import {
 } from "@earendil-works/pi-durable";
 import type { GitHubPort, PullRequest } from "./github/client.ts";
 import type { SuperagentConfig } from "./github/config.ts";
+import { sameCommit, type GhRunner } from "./github/gh.ts";
+import { deployStanding } from "./github/state.ts";
 import { lookAtSession, MONITOR_INTERVAL_MS, type MonitorOutcome, sayOnce } from "./monitor.ts";
+import type { SpendGate } from "./model-spend.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
@@ -110,12 +113,27 @@ export type SupervisorDeps = {
   readonly workItems: WorkItemExtension;
   /** The session's GitHub side; absent where it has none, and then no pull request is read. */
   readonly github?: GitHubPort | (() => GitHubPort | undefined);
+  /**
+   * The session's one gh runner, which the deploy watch reads through — the same seam the `deploy_state` tool uses,
+   * so the alarm and the tool can never disagree. Absent where GitHub is not configured; the watch then claims
+   * nothing.
+   */
+  readonly gh?: GhRunner;
+  /** `owner/name` of the repository this session serves, which the deploy watch's comparison is read against. */
+  readonly repo?: string;
   /** The commit the deployed Worker runs now; "" when its build carries no tag. */
   readonly deployedVersion: () => string;
   /** Where a work item's sandbox is released: an interrupted close is finished by the look, as the monitor did. */
   readonly sandboxes?: SandboxProvider;
   /** The session's Harness; the task reads it here because only the session opens one. */
   readonly harness?: () => Harness | undefined;
+  /**
+   * The session's model spend. A look that finds the session may not spend does everything it does in code — reading
+   * pull requests, closing a merged one, cancelling a duplicate, correcting a record, merging a ready head — and
+   * nothing that would start a model turn: no hand-back, no report and no delivery decision, each of which waits for
+   * the look that finds the session may spend again.
+   */
+  readonly spend?: SpendGate;
   /** How often a look runs. */
   readonly intervalMs?: number;
 };
@@ -141,54 +159,6 @@ const pullNumberOf = (item: WorkItem): number | undefined => {
   const found = /\/pull\/(\d+)$/.exec(item.prUrl ?? "")?.[1];
   return found === undefined ? undefined : Number(found);
 };
-
-/** Whether two commit names are the same commit: equal, or one the other's abbreviation. */
-export const sameCommit = (left: string, right: string): boolean => {
-  const one = left.trim().toLowerCase();
-  const other = right.trim().toLowerCase();
-  if (one === "" || other === "") return false;
-  if (one === other) return true;
-  return one.length >= 7 && other.length >= 7 && (one.startsWith(other) || other.startsWith(one));
-};
-
-/**
- * How the build production serves stands to a merge, on the base branch the two commits share.
- *
- * `sameCommit` alone cannot tell newer from older: the merge onto the base branch that comes after this one replaces
- * the deployed build minutes later, and the merge's own commit stops being the one production serves while remaining in
- * it. That state is a deploy that landed, and reading it as a rollback costs a person their attention for a deploy
- * that is fine.
- */
-type DeployStanding =
-  /** Production serves the merge, or a build on top of it: its deploy landed. */
-  | "landed"
-  /** Production serves a commit the merge contains, so it is older than the merge. */
-  | "older"
-  /** The two are on lines that contain neither, or GitHub cannot read one of them: no evidence either way. */
-  | "unknown";
-
-/**
- * How production's build stands to a merge, asked of GitHub rather than remembered. A comparison answers with the
- * commits one side has that the other lacks, so an empty answer in the direction of the merge is ancestry: production
- * serving a commit the merge contains is the one state that is evidence of a deploy that did not land or was rolled
- * back, and everything else — an unreadable tag or commit among them — is no evidence, and so nothing a person hears.
- */
-async function deployStanding(
-  github: GitHubPort,
-  deployed: string,
-  merge: string,
-): Promise<DeployStanding> {
-  try {
-    // The commits the build serving now has that the merge lacks: none means it contains the merge.
-    if ((await github.compareCommits(deployed, merge)).length === 0) return "landed";
-    // The commits the merge has that the build serving now lacks: none means that build is older than the merge.
-    return (await github.compareCommits(merge, deployed)).length === 0 ? "older" : "unknown";
-  } catch {
-    // A version tag that names no commit of this repository, or a comparison GitHub refuses: nothing is known, so
-    // nothing is claimed. The next look asks again.
-    return "unknown";
-  }
-}
 
 /**
  * Whether the supervisor watches this item: it is running or queued, its pull request waits for a merge or a decision,
@@ -452,6 +422,7 @@ export async function superviseSession(
   now: number,
   context: Context,
 ): Promise<SupervisionOutcome> {
+  const paused = deps.spend?.spend() !== undefined;
   const state = await harness.snapshot(WorkItems, context);
   const record = (await harness.snapshot(Supervision, context)) ?? { conditions: {}, deployed: [] };
   const items = Object.values(state?.items ?? {});
@@ -506,6 +477,7 @@ export async function superviseSession(
       now,
       context,
       ...(config === undefined ? {} : { config }),
+      ...(deps.spend === undefined ? {} : { spend: deps.spend }),
     });
   } finally {
     await graph.stop();
@@ -562,18 +534,27 @@ export async function superviseSession(
     if (notes.handled(target.id, target.signature)) continue;
     await stopDelivery(harness, target.delivery, context);
     // The chain this instruction carried cannot continue, and nobody asked for it: the session says which one stopped
-    // and why, once, where a person can reschedule it as what they meant.
+    // and why, once, where a person can reschedule it as what they meant. Cancelling is code; saying it is a model
+    // turn, so a paused session cancels now and says it when it may spend again.
+    const saidId = `said:${target.id}`;
+    const saidAt = notes.seen(saidId, target.signature, now);
     const requestId = `${HOST_REQUEST_PREFIX.supervisor}${target.id}`;
-    const said = await sayOnce(
-      harness,
-      main,
-      cancelledChainReport(target.delivery.instruction, target.why),
-      requestId,
-      context,
-    );
+    const said =
+      !paused &&
+      !notes.handled(saidId, target.signature) &&
+      (await sayOnce(
+        harness,
+        main,
+        cancelledChainReport(target.delivery.instruction, target.why),
+        requestId,
+        context,
+      ));
+    if (said) {
+      notes.acted(saidId, target.signature, saidAt, "woke");
+      woke.push(requestId);
+    }
     notes.acted(target.id, target.signature, at, "cancelled");
     acted.push(target.did);
-    if (said) woke.push(requestId);
   }
 
   // A chain that stopped: a recurring instruction's delivery ended failed or orphaned without carrying the chain on.
@@ -598,6 +579,8 @@ export async function superviseSession(
     const signature = `${stopped.outcome}:${stopped.reason ?? ""}`;
     const at = notes.seen(id, signature, now);
     if (notes.handled(id, signature)) continue;
+    // A report is a model turn; a paused session says it when it may spend again.
+    if (paused) continue;
     const requestId = `${HOST_REQUEST_PREFIX.supervisor}chain:${instruction.id}`;
     const said = await sayOnce(
       harness,
@@ -645,7 +628,8 @@ export async function superviseSession(
     const conflictId = `conflict:${key}`;
     if (pull.mergeable === false) {
       const at = notes.seen(conflictId, pull.head, now);
-      if (!notes.handled(conflictId, pull.head)) {
+      // A hand-back and a report are both model turns; a paused session takes neither until it may spend again.
+      if (!paused && !notes.handled(conflictId, pull.head)) {
         const requestId = `${HOST_REQUEST_PREFIX.supervisor}conflict:${key}:${pull.head}`;
         if (item.stopped === true || isHolding(item)) {
           // The worker may not update it: a person hears why, once.
@@ -675,6 +659,7 @@ export async function superviseSession(
         .join(",")}`;
       const at = notes.seen(checksId, signature, now);
       if (
+        !paused &&
         !notes.handled(checksId, signature) &&
         !isEnded(item) &&
         !isHolding(item) &&
@@ -740,7 +725,8 @@ export async function superviseSession(
     const mergeId = `merge:${key}`;
     // Ready, proven and green under a rule that lets the item merge — and resting, so no run of its own owns it.
     // What the harness does about it is the item's own delivery, once per head: `mergeDecision` decides it from the
-    // rule, the proof, the checks, the review state and whether the change is one a person sees.
+    // rule, the proof, the checks and the review state. A head whose checks had not settled is not this look's: the
+    // item's own watch proves it when they settle, and the delivery follows that.
     const ready =
       item.status === "done" &&
       item.prReady === true &&
@@ -775,11 +761,13 @@ export async function superviseSession(
     const sha = item.mergedSha;
     if (sha === undefined || item.merged !== true) continue;
     if (deployed.some((each) => sameCommit(each, sha))) continue;
-    const standing = sameCommit(deployedVersion, sha)
-      ? "landed"
-      : github === undefined || deployedVersion === ""
-        ? "unknown"
-        : await deployStanding(github, deployedVersion, sha);
+    // The same comparison the `deploy_state` tool makes, so the alarm and the tool can never disagree: the build
+    // serving now contains the merge (its deploy landed), the merge contains the build (older, the one state a
+    // rollback leaves), or nothing is known.
+    const standing =
+      deps.gh === undefined || deps.repo === undefined
+        ? ("unknown" as const)
+        : (await deployStanding(deps.gh, deps.repo, deployedVersion, sha)).standing;
     if (standing === "landed") {
       deployed.push(sha);
       // A person already heard of this merge: what the record holds as done is a report that its deploy did not
@@ -788,6 +776,7 @@ export async function superviseSession(
       const reported = record.conditions[`deploy:${sha.toLowerCase()}`]?.did !== undefined;
       if (
         reported &&
+        !paused &&
         (await sayOnce(
           harness,
           main,
@@ -813,13 +802,14 @@ export async function superviseSession(
     if (waited < SUPERVISOR_DEPLOY_GRACE_MS) continue;
     const requestId = `${HOST_REQUEST_PREFIX.supervisor}deploy:${sha}:${deployedVersion}`;
     if (
-      await sayOnce(
+      !paused &&
+      (await sayOnce(
         harness,
         main,
         deployReport(item, sha, deployedVersion, waited),
         requestId,
         context,
-      )
+      ))
     ) {
       woke.push(requestId);
       notes.acted(id, signature, at, "woke");
@@ -955,9 +945,9 @@ export function createSupervisorExtension(deps: SupervisorDeps): SupervisorExten
 
   async function ensure(harness: Harness, context: Context): Promise<SupervisorArming> {
     try {
-      // A task always names a conversation as its owner, and the supervisor's is the session's main one: a heartbeat is
-      // armed before anything else asks for that conversation, so arming it creates the conversation when it is absent.
-      await harness.root(context);
+      // The task names the session's main conversation as its owner without opening it: opening a conversation here
+      // can land inside a commit the Harness is already making, and the storage refuses the second document. The task
+      // runs in code and needs no conversation, and the main one opens when a person or the session first writes there.
       const created = await harness.commit(async (tx) => {
         if (await live(tx)) return false;
         // The heartbeat is the session's own, so it is armed whether or not anything is watched: a session that
@@ -986,6 +976,9 @@ export function createSupervisorExtension(deps: SupervisorDeps): SupervisorExten
     reason: string,
     context: Context,
   ): Promise<boolean> {
+    // A message is a model turn; a paused session says it when it may spend again, and the session retries arming at
+    // its next opportunity.
+    if (deps.spend?.spend() !== undefined) return false;
     const root = await harness.commit((tx) => tx.conversation(ROOT_CONVERSATION_ID), context);
     const main =
       root === undefined ? undefined : await harness.conversation(ROOT_CONVERSATION_ID, context);

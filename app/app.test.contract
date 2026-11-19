@@ -1269,7 +1269,7 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect text "attention-heading" == "Needs you"
   expect tree has "need-i-2"
   expect text "row-title-1" == "Main chat"
-  expect state live.rows.length == 2
+  expect state live.rows.length == 3
   // A phone has no sidebar toggle, and the control does not become one.
   expect tree missing "sidebar-toggle-chats"
   // A wide window shows the same control in the sidebar header, beside the repository name, and displaces no search
@@ -1283,7 +1283,7 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect text "attention-heading" == "Needs you"
   expect tree has "need-i-2"
   expect text "row-title-1" == "Main chat"
-  expect state live.rows.length == 2
+  expect state live.rows.length == 3
 
 test "a 20-character repository name ellipsizes in the sidebar header and leaves the New chat and menu actions their targets"
   at "/"
@@ -1370,7 +1370,7 @@ test "tapping New chat on a phone makes a conversation of its own and opens it w
   expect text "conversation-heading" == "New chat"
   expect enabled "composer"
   expect state live.entries.length == 0
-  expect state live.rows.length == 3
+  expect state live.rows.length == 4
   expect state live.rows.1.id == 40
   expect state live.rows.1.title == "New chat"
   expect state live.needs.length == 1
@@ -1405,10 +1405,10 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
-  expect state live.rows.length == 3
+  expect state live.rows.length == 4
   expect state live.needs.length == 1
   reload
   clock settle
   clock until state live.status == "live" within 15000
   expect text "row-title-40" == "Retry the deploy"
-  expect state live.rows.length == 3
+  expect state live.rows.length == 4

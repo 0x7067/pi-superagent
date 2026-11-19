@@ -270,7 +270,18 @@ export interface ConversationSummary {
     readonly conversationId: number;
   };
   readonly title?: string;
+  /** A chat the person archived: it leaves the active list for a folded section of its own. */
+  readonly archived?: true;
+  /** When the person pinned a chat, in Unix milliseconds: pinned chats sort above the rest, in this order. */
+  readonly pinnedAt?: number;
 }
+
+/** What a person asked for one of their chats, as the app sends it: one of the four verbs on a chat of their own. */
+export type ChatManageAction =
+  | { readonly kind: "rename"; readonly title: string }
+  | { readonly kind: "archive"; readonly archived: boolean }
+  | { readonly kind: "pin"; readonly pinned: boolean }
+  | { readonly kind: "delete" };
 
 /**
  * Whether a conversation belongs to the session by its record alone: the main one, or one a task owns. A chat a
@@ -483,6 +494,17 @@ export type ClientCommand =
       /** A chat of the person's own in this repository's session: a fresh transcript, no work item behind it. */
       readonly type: "conversation.create";
       readonly requestId: string;
+    }
+  | {
+      /**
+       * A person manages a chat of their own: renames it, archives it, pins it, or removes it for good. Only a chat
+       * they started answers: the main chat, a work item's conversation and a fork belong to the session, the item and
+       * the task that owns them.
+       */
+      readonly type: "conversation.manage";
+      readonly requestId: string;
+      readonly conversationId: number;
+      readonly action: ChatManageAction;
     }
   | {
       /** A page of a conversation's transcript, for entries outside the view's window. */
@@ -756,6 +778,7 @@ const optionalCommandId = (value: unknown, name: string): number | undefined => 
 const commandTypes = new Set<ClientCommandType>([
   "conversation.open",
   "conversation.create",
+  "conversation.manage",
   "conversation.entries",
   "prompt.submit",
   "fork.submit",
@@ -893,6 +916,15 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   if (value.title !== undefined) {
     if (typeof value.title !== "string") throw new Error("Conversation title is invalid");
     if (value.title !== "") summary.title = value.title;
+  }
+  if (value.archived !== undefined) {
+    if (typeof value.archived !== "boolean") throw new Error("Conversation archived is invalid");
+    if (value.archived) summary.archived = true;
+  }
+  if (value.pinnedAt !== undefined) {
+    if (typeof value.pinnedAt !== "number" || !Number.isFinite(value.pinnedAt))
+      throw new Error("Conversation pinnedAt is invalid");
+    summary.pinnedAt = value.pinnedAt;
   }
   return summary;
 };
@@ -1084,6 +1116,44 @@ export function parseClientCommand(message: string): ClientCommand {
       };
     case "conversation.create":
       return { type: value.type, requestId };
+    case "conversation.manage": {
+      const action = value.action as
+        | { kind?: unknown; title?: unknown; archived?: unknown; pinned?: unknown }
+        | undefined;
+      if (!isRecord(action)) throw new InvalidClientCommand("action must be an object");
+      const conversationId = requireId(value.conversationId, "conversationId");
+      if (action.kind === "rename") {
+        if (typeof action.title !== "string")
+          throw new InvalidClientCommand("title must be a string");
+        return {
+          type: value.type,
+          requestId,
+          conversationId,
+          action: { kind: "rename", title: action.title },
+        };
+      }
+      if (action.kind === "archive" || action.kind === "pin") {
+        const field = action.kind === "archive" ? "archived" : "pinned";
+        if (typeof action[field] !== "boolean")
+          throw new InvalidClientCommand(`${field} must be a boolean`);
+        return action.kind === "archive"
+          ? {
+              type: value.type,
+              requestId,
+              conversationId,
+              action: { kind: "archive", archived: action.archived as boolean },
+            }
+          : {
+              type: value.type,
+              requestId,
+              conversationId,
+              action: { kind: "pin", pinned: action.pinned as boolean },
+            };
+      }
+      if (action.kind === "delete")
+        return { type: value.type, requestId, conversationId, action: { kind: "delete" } };
+      throw new InvalidClientCommand("action.kind is not a change to a chat");
+    }
     case "prompt.submit": {
       const images = parsePromptImages(value.images);
       if (typeof value.content !== "string") {

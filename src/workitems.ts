@@ -94,6 +94,7 @@ import { createWorkerCoding, type WorkerAgent } from "./coding.ts";
 import { postOnce, type SlackPort } from "./slack/client.ts";
 import { type SlackNote, slackProposalKey, slackProposalTitle } from "./slack/triage.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
+import { providerRefusalOf, type SpendWatch } from "./model-spend.ts";
 import { settledOrWait } from "./settle.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import { gitHttpTemporary, temporaryFailure } from "./sandbox/transport-failure.ts";
@@ -147,6 +148,13 @@ export type Job = {
   replyKey?: string;
   /** The failed workflow run that opened the item, by its address; nobody typed this request. */
   run?: string;
+  /**
+   * How many times this request was put back on the queue without being answered: the session could not spend when
+   * its turn came, or a provider refused the turn it got. The worker's transcript already holds the request, and a
+   * turn that was refused is settled and never runs again under the same request id, so a later attempt is submitted
+   * under an id of its own.
+   */
+  requeued?: number;
   /** Why the request was accepted. Absent on Jobs stored before grants existed. */
   readonly grant?: Grant;
   /** Messages on the item's threads that asked nothing, taken from the item with this request: the worker reads them as context. */
@@ -300,6 +308,29 @@ const placeWords = (to: QuestionTarget): string =>
         ? "on Slack"
         : "in the chat";
 
+/**
+ * The one nudge the session has sent an item's worker and has not yet seen answered: what it was asked for, when,
+ * and the work as it stood. A look decides in code whether the work changed inside the window, so asking a worker
+ * where it stands costs the session no model turn of its own.
+ */
+export type Nudge = {
+  /** The submission the nudge was admitted as, so a superseded one can be withdrawn from the worker's queue. */
+  readonly submission: SubmissionId;
+  /** When the nudge was sent, in Unix milliseconds. */
+  readonly at: number;
+  /** By when a change was expected. Past it with nothing changed, the nudge produced nothing and a person hears once. */
+  readonly until: number;
+  /** What the worker was asked for, as the line a person reads repeats it. */
+  readonly asked: string;
+  /** The work as it stood when the nudge was sent: a different signature is a change the nudge was followed by. */
+  readonly saw: string;
+  /** The window passed with nothing changed: this item is not nudged for this piece of work again. */
+  readonly spent?: true;
+};
+
+/** How many nudges an item's worker was sent, and how many of them a change within the nudge's window followed. */
+export type NudgeTally = { readonly sent: number; readonly changed: number };
+
 /** A piece of the agent's work: one conversation, one sandbox, one branch, at most one pull request. */
 export type WorkItem = {
   /** What the item is stored under; absent on items opened for an issue, whose key is the issue number. */
@@ -370,6 +401,20 @@ export type WorkItem = {
    * commit, or the evidence turn, replaces it; a review assessment that commits nothing leaves it.
    */
   unproven?: { sha: string; missing: string };
+  /**
+   * The head whose checks had not settled when the item stopped waiting for them, and what they were: the one reason a
+   * proven, green pull request may still be open, which its state comment says. The item keeps watching that head, and
+   * a settled set of checks proves it and lets the delivery merge it; a new commit, or a head proven another way,
+   * clears this.
+   */
+  unsettled?: { sha: string; names: string };
+  /**
+   * The head the pull request shows that this item never verified — a person pushed one, or a head reached GitHub
+   * outside a turn of this item's. What its state comment says while its worker brings that head into the branch, and
+   * why the merge rule does not act on a head whose checks and proof belong to another commit. Cleared when the item
+   * publishes a head of its own, or when it takes up a new pull request.
+   */
+  moved?: string;
   /** Review comments whose threads the worker settled (fixed or declined): resolved once the pull request is proven. */
   settledThreads?: number[];
   prUrl?: string;
@@ -439,6 +484,14 @@ export type WorkItem = {
    * died before it answered the request, which is how the monitor knows a request was left unfinished.
    */
   active?: { job: Job; since: number };
+  /**
+   * The nudge this item's worker has not answered, and that no look has decided yet. One stands at a time, so a
+   * worker is never told the same thing twice and never spends a turn on a backlog of its own nudges; a nudge that
+   * produced nothing is never repeated, and a superseded one is withdrawn from the worker's queue.
+   */
+  nudge?: Nudge;
+  /** How many nudges this item's worker was sent, and how many of them a change followed inside the window. */
+  nudges?: NudgeTally;
   /** The Slack thread that opened this item: later messages in it are requests to this item. */
   slackThread?: { channel: string; threadTs: string };
   /** Further Slack threads that reached this item: a mention there named its issue. */
@@ -642,6 +695,8 @@ function bindPull(item: WorkItem, url: string, branch: string): void {
   delete item.announced;
   delete item.prReady;
   delete item.unproven;
+  delete item.unsettled;
+  delete item.moved;
   delete item.settledThreads;
   delete item.paused;
 }
@@ -671,6 +726,14 @@ const holding = (item: WorkItem): boolean => item.held === true || (item.holds?.
 /** Whether the main agent put the item on hold (`work_item_pause`): it starts nothing new until that hold is lifted. */
 const agentHeld = (item: WorkItem): boolean =>
   (item.holds ?? []).some((hold) => hold.agent === true);
+
+/**
+ * The request an item would take next, without taking it: the same rules read on a copy of the queue. A pause reads
+ * it before it starts a run, so a request that needs no model — a delivery — still goes.
+ */
+export function nextRequest(item: WorkItem): Job | undefined {
+  return nextJob({ ...item, pending: [...item.pending] });
+}
 
 /**
  * The next request a worker takes. While a person's hold stands, automatic feedback (a failing check) waits in the queue,
@@ -992,11 +1055,22 @@ const stillStands = (item: WorkItem): boolean => {
 };
 
 /**
- * Whether an item rests with a pull request its watch keeps: ready for review, with no request waiting and nobody's
- * stop on it. A merged or closed pull request is not watched, as `prReady` goes with the close that ends the item.
+ * Whether the item is waiting on the checks of the head its pull request shows: it stopped waiting for them, so what
+ * its state comment says is still open is that they had not settled, and the next look at the pull request finishes
+ * the verification in code — a settled set proves the head, and the delivery merges it.
+ */
+const unsettledHead = (item: WorkItem): boolean =>
+  item.unsettled !== undefined && item.unsettled.sha === item.pushedSha;
+
+/**
+ * Whether an item rests with a pull request its watch keeps: ready for review, or waiting on the checks of the head it
+ * pushed, with no request waiting and nobody's stop on it. A merged or closed pull request is not watched, as
+ * `prReady` goes with the close that ends the item. Nothing else revisits an item that is not ready, so the second
+ * case is watched too: without it a head whose checks settle after the item stopped waiting for them would never be
+ * proven or merged by anybody.
  */
 const watchable = (item: WorkItem): boolean =>
-  stageOf(item) === "review" &&
+  (stageOf(item) === "review" || unsettledHead(item)) &&
   item.prUrl !== undefined &&
   item.stopped !== true &&
   item.pending.length === 0;
@@ -1090,6 +1164,12 @@ export type WorkItemDeps = {
    * decision that depends on it; `undefined` when it gives no keys. Without it the file alone decides, as before.
    */
   readonly readConfig?: (ref?: string) => Promise<SuperagentConfig | undefined>;
+  /**
+   * The session's model spend: what the one read of the file above tells it (`record` mutes the session,
+   * `maxDailySpend` is the day's ceiling), and whether a turn may start now. Absent in a suite that drives the work
+   * items alone, which then always may spend.
+   */
+  readonly spend?: SpendWatch;
 };
 
 export const workGitToken = (git: WorkItemDeps["git"]): string | Promise<string> =>
@@ -1441,11 +1521,9 @@ export const evidencePrompt = (item: WorkItem, number: number): string =>
   [
     `Your commits are pushed and pull request #${number} is open as a draft: ${item.prUrl}`,
     "Put the proof of your change on it now. Change no code in this turn.",
-    `- Gather the proof in ${EVIDENCE_DIR}. Run and record any missing required check that CI does not cover. ${CI_HANDOFF_RULE}`,
+    `- Use the proof already collected for this head in ${EVIDENCE_DIR}. Run and record only missing required checks that CI does not cover. ${CI_HANDOFF_RULE}`,
     "- For a change to what a user sees, you need its passing interface test and a Before and After pair of real captures of the same scenario, viewport and theme, labelled Before and After, each naming its revision (the base commit and your head commit); a short video of each for a flow. After-only evidence is incomplete.",
-    `- Attach the files to the pull request's description with gh, which is signed in as the agent: \`gh pr edit ${number} --attach <file> --attach <file>\`. Images and video go in --attach. A description is the only place GitHub lets gh upload a file without posting a new comment, and the pull request carries exactly one state comment that the work item keeps current; add no comment of your own.`,
-    "- Say in your summary, in a sentence, what each file shows, and keep short log excerpts there in code blocks: that summary is the evidence the state comment shows.",
-    "- For a change with nothing to run, attach nothing: your written check is the proof.",
+    `- Attach only required screenshots or recordings to the pull request description with \`gh pr edit ${number} --attach <file>\`, and say what each shows. Keep command output as short text excerpts in your summary; never attach log files or turn them into images. The harness publishes the summary in the pull request description; add no comment of your own.`,
     `End with your verdict line: \`${VERIFIED}\`, or \`${UNVERIFIED}: <what is missing>\`. A user-visible change without a real Before capture is \`${UNVERIFIED}\`: say which capture is missing.`,
   ].join("\n");
 
@@ -1519,9 +1597,9 @@ export type MergeDecision =
  * result has reached the person, on the item's own rule (`merge: auto`), the proof the item recorded for its head
  * commit (`prReady`, `unproven`), the checks GitHub reports for that head, and the attempt already made. It merges
  * nothing unproven, nothing whose check failed or has not finished, and nothing whose only checks did not run; each
- * head commit is asked for at most once. It weighs neither the size of the change nor the number of files: a proven
- * change whose checks passed merges itself however large it is, and `merge: person` is where a team asks for a person
- * to look at every one of them.
+ * head commit is asked for at most once. It weighs neither the size of the change nor the number of files, and it does
+ * not ask what the change touches: a proven change whose checks passed merges itself whether it changes what a person
+ * sees or not, and `merge: person` is where a team asks for a person to look at every one of them.
  */
 export function mergeDecision(
   item: WorkItem,
@@ -1540,10 +1618,6 @@ export function mergeDecision(
   if (review.changesRequested) return person("a reviewer asked for changes on this pull request");
   if (review.reviewRequired)
     return person("a review was requested on this pull request and not given");
-  // What a person sees needs the approver its repository's instructions name, and no code reads prose: an approval the
-  // instructions name is one this decision cannot establish, so such a change waits for a person, who merges it.
-  if (userVisibleChange(review.paths))
-    return person("it changes what a person sees, and a person merges those");
   if (item.prReady !== true) return quiet("the pull request is not ready for review");
   // A person's input, hold or question is decided before any merge: the delivery is stale until it is.
   if (item.pending.length > 0 || holding(item) || item.question !== undefined)
@@ -1839,6 +1913,22 @@ function proofWords(item: WorkItem): string | undefined {
   if (sha === undefined) return undefined;
   if (item.unproven !== undefined && item.unproven.sha === sha) {
     return `Not proven yet: ${truncate(item.unproven.missing, STATE_MAX_CHARS)}`;
+  }
+  // A head the pull request shows that this item never verified: nothing merges on it, and the item says which head
+  // it is until its worker brings that one into the branch.
+  if (item.moved !== undefined) {
+    return `Its head moved on: the pull request shows ${item.moved.slice(0, 7)}, which this item never verified.`;
+  }
+  // A green pull request a person might merge is never a mystery: once the item has stopped waiting for the head's
+  // checks, what it waits for is written where a person reads it. A run that is still waiting for them says so as it
+  // stands, with the request it holds.
+  if (
+    item.unsettled !== undefined &&
+    item.unsettled.sha === sha &&
+    item.status !== "running" &&
+    item.status !== "queued"
+  ) {
+    return `Checks not green yet on ${sha.slice(0, 7)}: ${truncate(item.unsettled.names, STATE_MAX_CHARS)}`;
   }
   return item.prReady === true
     ? `Checks pass on ${sha.slice(0, 7)}.`
@@ -2315,6 +2405,7 @@ type RunState =
       summary: string;
       updated: boolean;
       head: string;
+      recovery?: Recovery;
     }
   | {
       phase: "checks";
@@ -2435,7 +2526,7 @@ type Recovery = { started: number; retries: number; step: string; reason: string
 
 type RecoverablePhase = Extract<
   RunState,
-  { phase: "prepare" | "publish" | "checks" | "deliver" | "reply" | "watch" }
+  { phase: "prepare" | "publish" | "evidence" | "checks" | "deliver" | "reply" | "watch" }
 >;
 
 /** Sleep at the original checkpoint. A restart continues that phase, not the request or the model turn. */
@@ -3567,6 +3658,14 @@ export function createWorkItemExtension(
           }
           // A worker made before a setting or a tool of today's workers gets it from its next request on.
           await configure(tx, item.conversationId, { thinkingLevel: THINKING_LEVEL, ...worker });
+          // A request the session put back — it could not spend when the turn came, or a provider refused the turn it
+          // got — is in the worker's transcript already: only its next turn is new.
+          if (job.requeued !== undefined) {
+            return {
+              status: "running",
+              checkpoint: { phase: "prepare", job, requestRecorded: true },
+            };
+          }
           // A delivery needs no sandbox and no worker turn: the item reads its rule, the proof it recorded and its pull
           // request, and merges the head itself when they allow it.
           if (job.delivery === true) {
@@ -3810,7 +3909,23 @@ export function createWorkItemExtension(
         if (item === undefined || worker === undefined) return runtime.commit(() => done, context);
         // Read before the turn: what the worker hears about merging is the rule the file sets now, so a rule the team
         // changed reaches the work already open, and a merge decision that has not been taken yet follows it.
-        const merge = mergeRule(item, await currentConfig());
+        const config = await currentConfig();
+        const merge = mergeRule(item, config);
+        // The session may not spend — a provider refused, the day reached its ceiling, or a person muted it — so the
+        // request goes back to the queue rather than into a turn nobody can answer. It is taken again when the session
+        // may spend, and the item keeps its sandbox, its branch and its pull request meanwhile. Nothing is posted and
+        // nothing is pushed: what a pause leaves of the item's own state comment is true, since the worker still holds
+        // the request, and the next turn that takes it writes the comment again.
+        if (deps?.spend?.work() !== undefined) {
+          await runtime.commit(async (tx) => {
+            const state = await tx.doc(WorkItems);
+            const current = state.items[keyOf(task.input)];
+            if (current?.sandboxId !== item.sandboxId || current.status !== "running") return done;
+            await holdRequest(tx, state, current, job, config);
+            return done;
+          }, context);
+          return;
+        }
         // Items opened before `briefed` existed are briefed by the comment that opened them.
         const first =
           item.briefed === false ||
@@ -3848,8 +3963,9 @@ export function createWorkItemExtension(
                   }
                 : {}),
             whenBusy: "followUp",
-            // One submission per comment, however often this phase reruns.
-            requestId: `${HOST_REQUEST_PREFIX.workItem}${jobKey(job)}`,
+            // One submission per comment, however often this phase reruns, and one of its own for a request the
+            // session put back: the turn it lost is settled, so a new attempt is a new submission.
+            requestId: `${HOST_REQUEST_PREFIX.workItem}${jobKey(job)}${job.requeued === undefined ? "" : `+${job.requeued}`}`,
           },
           context,
         );
@@ -3871,7 +3987,8 @@ export function createWorkItemExtension(
           }
         }
         await runtime.commit(async (tx) => {
-          const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+          const state = await tx.doc(WorkItems);
+          const current = state.items[keyOf(task.input)];
           if (current?.sandboxId !== item.sandboxId) return done;
           // The turn was stopped (`work_item_stop_turn`) or the item ended while it ran: this run publishes nothing and
           // has no failure to report, since nobody waited for the turn any more.
@@ -3887,12 +4004,26 @@ export function createWorkItemExtension(
           delete current?.deciding;
           if (settled.status !== "done" || settled.type !== "input") {
             const runFailure = (await tx.doc(LiveDoc, item.conversationId)).runFailure;
+            const detail =
+              runFailure?.inputs.includes(submission.id) === true && runFailure.detail !== undefined
+                ? runFailure.detail
+                : undefined;
+            // A provider that refused the turn is a condition of the provider, not a fault of the request: the request
+            // goes back to the queue and is taken again when the session may spend. Nothing is answered and nothing is
+            // posted, so a capped key costs no round and no work.
+            if (
+              current !== undefined &&
+              runFailure?.reason === "model_error" &&
+              detail !== undefined &&
+              providerRefusalOf({ stopReason: "error", errorMessage: detail }) !== undefined
+            ) {
+              await holdRequest(tx, state, current, job, config);
+              return done;
+            }
             return failed(
               job,
               "the worker did not answer",
-              runFailure?.inputs.includes(submission.id) && runFailure.detail !== undefined
-                ? runFailure.detail
-                : `the worker did not answer (${settled.status})`,
+              detail ?? `the worker did not answer (${settled.status})`,
             );
           }
           if (current !== undefined) {
@@ -4268,8 +4399,16 @@ export function createWorkItemExtension(
               delete current.mergeAttempt;
             }
             current.pushedSha = head;
-            // A new commit has a verification of its own, which answers the requests the interrupted one owed.
+            // A new commit has a verification of its own, which answers the requests the interrupted one owed, and the
+            // head the pull request shows is this one from here.
             delete current.paused;
+            delete current.moved;
+            // The head waits on its checks from here, which is a state of the item and not only of this run: a run that
+            // dies before they settle — the harness's fault, a restart that loses it — leaves an item the watch picks
+            // up, instead of a green pull request nothing revisits. The turn's verdict is recorded with it, so a head
+            // whose worker called it unproven is never proven by a look either.
+            recordProof(current, head, unverified(summary));
+            current.unsettled = { sha: head, names: "its checks" };
             owe(current);
             // Read before the new address replaces it: an item stored before `pulls` has its pull request only there.
             current.pulls = pullsOf(current);
@@ -4337,16 +4476,52 @@ export function createWorkItemExtension(
           );
           if (settled === undefined) return;
         }
-        await runtime.commit(async (tx) => {
-          let missing: string | undefined;
-          if (settled === undefined) {
-            missing = unverified(summary);
-          } else if (settled.status !== "done" || settled.type !== "input") {
-            missing = `the worker did not attach evidence (${settled.status})`;
-          } else {
-            const said = await tx.entry(AssistantEntry, settled.answer);
-            missing = unverified(textOf(said?.model?.[0] as AssistantMessage | undefined));
+        let missing: string | undefined;
+        if (settled === undefined) {
+          missing = unverified(summary);
+        } else if (settled.status !== "done" || settled.type !== "input") {
+          missing = `the worker did not deliver evidence (${settled.status})`;
+        } else {
+          const answerId = settled.answer;
+          let answer = "";
+          await runtime.commit(async (tx) => {
+            const said = await tx.entry(AssistantEntry, answerId);
+            answer = textOf(said?.model?.[0] as AssistantMessage | undefined);
+          }, context);
+          missing = unverified(answer);
+          const original = technicalOf(summary);
+          const evidence = technicalOf(answer);
+          if (number !== undefined && evidence !== "" && evidence !== original) {
+            const account = [original, `### Verification for \`${head.slice(0, 12)}\``, evidence]
+              .filter(Boolean)
+              .join("\n\n");
+            try {
+              let matches = false;
+              const { github } = need();
+              const removeEvidence = (body: string) =>
+                body.replace(accountSection(account), () => accountSection(original));
+              await github.editPullRequestBody(number, (body, currentHead) => {
+                matches = currentHead === head;
+                return matches ? withAccount(body, account) : removeEvidence(body);
+              });
+              if (matches && (await github.branchHead(item.branch)) !== head) {
+                matches = false;
+                // GitHub cannot condition a description update on its head. Remove just the account
+                // written by this turn, leaving an account someone already changed alone.
+                await github.editPullRequestBody(number, removeEvidence);
+              }
+              if (!matches) missing ??= "the pull request head moved before evidence was published";
+            } catch (error) {
+              const step = "I could not publish the worker's evidence";
+              const next = recover(task.state.checkpoint, step, error, runtime.now());
+              if (next.kind === "retry")
+                return runtime.sleepUntil(next.until, next.checkpoint, context);
+              runtime.report(error instanceof Error ? error : new Error(String(error)));
+              missing ??= step;
+            }
           }
+        }
+        await runtime.commit(async (tx) => {
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) recordProof(current, head, missing);
           return {
@@ -4422,6 +4597,7 @@ export function createWorkItemExtension(
           current.prReady = true;
           current.announced = true;
           delete current.wait;
+          delete current.unsettled;
           delete current.error;
           delete current.active;
           delete current.resting;
@@ -4534,9 +4710,18 @@ export function createWorkItemExtension(
               return runtime.sleepUntil(now + CHECKS_POLL_MS, healthy, context);
             }
             if (unfinished) {
+              // GitHub's runners can be queued for longer than the item waits, which is no verdict on the head. Nothing
+              // else revisits an item that is not ready, so the item records what is still open, says it where a person
+              // reads it, and keeps watching the head: a set that settles proves it, and the delivery merges it.
+              const names = running.map((check) => check.name).join(", ");
+              const reason = `the check ${names} had not finished`;
               return answer(
                 "needs-human",
-                `⏳ The checks did not finish in ${CHECKS_MAX_MS / 60_000} minutes, so ${prLink(item)} stays a draft.`,
+                `⏳ ${reason} on ${pull.head.slice(0, 7)} within ${CHECKS_MAX_MS / 60_000} minutes, so I have not merged ${prLink(item)}. I keep watching the head, and merge it when its checks pass.`,
+                undefined,
+                (current) => {
+                  current.unsettled = { sha: pull.head, names };
+                },
               );
             }
             // Opening a pull request is not readiness: without proof it stays a draft and a person decides. One a hold let
@@ -4653,6 +4838,9 @@ export function createWorkItemExtension(
             const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
             if (current === undefined) return done;
             restore(current);
+            // The failed head is the worker's now: the item is no longer waiting on those checks, and a look at them
+            // again would find the same failure and wake nobody.
+            delete current.unsettled;
             const rounds = current.autoRounds ?? 0;
             if (rounds >= MAX_AUTO_ROUNDS) {
               return {
@@ -4736,10 +4924,18 @@ export function createWorkItemExtension(
               },
             };
           }, context);
-        /** What a person must know, as the sentence the item waits on. Once: the attempt is recorded, so it never repeats. */
-        const tell = (message: string) =>
-          runtime.commit(
-            () => ({
+        /**
+         * What a person must know, as the sentence the item waits on. Once: the attempt is recorded, so it never
+         * repeats. `note` records what still stands on the item in the same commit, so the sentence and the record a
+         * later look reads are never out of step.
+         */
+        const tell = (message: string, note?: (current: WorkItem) => void) =>
+          runtime.commit(async (tx) => {
+            if (note !== undefined) {
+              const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+              if (current !== undefined) note(current);
+            }
+            return {
               status: "running" as const,
               checkpoint: {
                 phase: "reply" as const,
@@ -4748,9 +4944,8 @@ export function createWorkItemExtension(
                 message,
                 summary: item.summary,
               },
-            }),
-            context,
-          );
+            };
+          }, context);
         const number = pullNumberOf(item);
         if (number === undefined) return rest();
         // Read before the commit that ends the item: the slot its close frees starts waiting work at the limit the file
@@ -4809,8 +5004,20 @@ export function createWorkItemExtension(
                   { phase: "deliver", job, since },
                   context,
                 );
+              // Not a verdict on the head either: what a person reads is why it is still open, and the watch keeps
+              // looking, so a set that settles proves the head and the delivery merges it then.
+              const names = pull.checks
+                .filter((check) => PENDING_CHECKS.has(check.result))
+                .map((check) => check.name)
+                .join(", ");
               return tell(
-                `⏳ ${decision.why}, and the checks did not settle in ${CHECKS_MAX_MS / 60_000} minutes, so I did not merge ${prLink(item)}. A person merges it.`,
+                `⏳ ${decision.why}, and the checks did not settle in ${CHECKS_MAX_MS / 60_000} minutes, so I have not merged ${prLink(item)}. I keep watching the head, and merge it when its checks pass.`,
+                (current) => {
+                  current.unsettled = {
+                    sha: pull.head,
+                    names: names === "" ? "no check run has appeared" : names,
+                  };
+                },
               );
             }
             return tell(
@@ -4997,6 +5204,9 @@ export function createWorkItemExtension(
               // A wake for this finding went out meanwhile: the run it started watches again when it rests.
               if (current.woke === change) return done;
               current.woke = change;
+              // Taken up by the worker, and no longer a head the item is waiting on: a red or conflicting head is the
+              // worker's to change, and a look at it again would find the same finding and change nothing.
+              delete current.unsettled;
               // An issue triage started has no comment that asked: its answer stays known by the request itself.
               const owed =
                 job.commentId ??
@@ -5025,6 +5235,24 @@ export function createWorkItemExtension(
           /** Keeps watching, silently: this look found nothing a person can act on. */
           const watchOn = () =>
             runtime.sleepUntil(now + watchWait(watched.looks + 1), again(), context);
+          // The head the pull request shows is not the one this item verified. Every other finding is about that head,
+          // and the merge rule's precondition — the head is the commit its checks ran on — can never be met while the
+          // two differ, so the item names the head it has not verified and merges nothing on it (see `moved`). It
+          // wakes nobody of its own: a person's commit on top of this item's head is the credit flow's to take up — a
+          // review or a comment rewrites that head onto the item's own, keeping the proof — and a head nobody owns is
+          // said here, where a person reads it.
+          if (item.pushedSha !== undefined && pull.head !== item.pushedSha) {
+            if (item.moved === pull.head) return watchOn();
+            return runtime.commit(async (tx) => {
+              const current = (await tx.doc(WorkItems)).items[key];
+              if (current !== undefined && current.watchTask === task.id) current.moved = pull.head;
+              // The state comment says which head the item has not verified, and the run goes on watching.
+              return {
+                status: "running" as const,
+                checkpoint: { phase: "state" as const, then: again() },
+              };
+            }, context);
+          }
           if (pull.conflicts === true) {
             await withdraw(item);
             const conflictKey = findingKey(pull.head, "conflict");
@@ -5070,6 +5298,89 @@ export function createWorkItemExtension(
               },
               checksKey,
             );
+          }
+          // A head the item stopped waiting for: this look finishes what the checks phase left, in code. A set that
+          // settled proves the head — by the checks phase's own rule, so a set in which nothing ran is proven too and
+          // the delivery says a person merges it — and the delivery that follows merges it; a set still running is
+          // looked at again, as long as it takes.
+          if (item.unsettled !== undefined && item.unsettled.sha === pull.head) {
+            const waiting = pull.checks.filter((check) => PENDING_CHECKS.has(check.result));
+            if (pull.checks.length === 0 || waiting.length > 0) return watchOn();
+            // A person's answer is outstanding: the head keeps waiting for it, and nothing is proved or said about it
+            // until the worker has answered them.
+            if (item.question !== undefined) return watchOn();
+            const config = await currentConfig();
+            // Its worker called this head unproven, and nothing the checks say makes it mergeable: the item says what
+            // is missing and waits for a person, exactly as the verification says it when it reads the same.
+            if (item.unproven !== undefined && item.unproven.sha === pull.head) {
+              const missing = item.unproven.missing;
+              return runtime.commit(async (tx) => {
+                const state = await tx.doc(WorkItems);
+                const current = state.items[key];
+                if (
+                  current === undefined ||
+                  current.watchTask !== task.id ||
+                  !watchable(current) ||
+                  pullNumberOf(current) !== number
+                )
+                  return done;
+                if (current.unsettled?.sha !== pull.head) return done;
+                delete current.unsettled;
+                current.status = "needs-human";
+                current.prReady = false;
+                current.wait = `🔎 I could not prove this change, so ${prLink(current)} waits for a person. Missing: ${clipWords(missing)}`;
+                await promote(tx, state, config);
+                return {
+                  status: "running" as const,
+                  checkpoint: {
+                    phase: "report" as const,
+                    key: `unproven-${pull.head}`,
+                    report: outcomeReport(current),
+                  },
+                };
+              }, context);
+            }
+            // Readiness is the item's own decision, and being out of draft is GitHub's: the checks phase takes a
+            // settled green head out of draft as it proves it, so the look that proves it here does the same.
+            if (pull.state === "draft") await github.markReady(number);
+            return runtime.commit(async (tx) => {
+              const state = await tx.doc(WorkItems);
+              const current = state.items[key];
+              if (
+                current === undefined ||
+                current.watchTask !== task.id ||
+                !watchable(current) ||
+                pullNumberOf(current) !== number
+              )
+                return done;
+              // Another look settled it first, or the item moved on meanwhile: nothing is done twice.
+              if (current.unsettled?.sha !== pull.head) return done;
+              delete current.unsettled;
+              current.status = "done";
+              current.prReady = true;
+              delete current.wait;
+              await promote(tx, state, config);
+              // The ready result a person was never told of is owed to them once: a rule that keeps every merge a
+              // person's ends here, with the item ready and its result posted. Where the result was already posted, the
+              // delivery goes on as it does for any ready head, and no second message is spent.
+              if (current.announced !== true)
+                return {
+                  status: "running",
+                  checkpoint: {
+                    phase: "report",
+                    key: `settled-${pull.head}`,
+                    report: outcomeReport(current),
+                    then: again(),
+                  },
+                };
+              if (deliveryOwed(current))
+                await scheduleDelivery(tx, state, current, `settled-${pull.head}`, config);
+              return {
+                status: "sleeping",
+                until: now + watchWait(watched.looks + 1),
+                checkpoint: again(),
+              };
+            }, context);
           }
           // A ready head which still owes delivery goes through the same head-matched delivery phase.
           if (deliveryOwed(item) && pull.state === "open") {
@@ -5363,8 +5674,15 @@ export function createWorkItemExtension(
               await scheduleDelivery(tx, state, current, `quiet-${jobKey(reply.job)}`, config);
             await promote(tx, state, config);
             if (resting.status !== "closed") {
-              // A rested ready item is watched from here: the run hands on rather than ending.
-              const then = watchAfter(current, task.id, runtime.now(), reply.job, reply.summary);
+              // A rested ready item is watched from here: the run hands on rather than ending. A delivery is not a
+              // request of anybody's, so a watch it rests into speaks for the pull request instead.
+              const then = watchAfter(
+                current,
+                task.id,
+                runtime.now(),
+                reply.job.delivery === true ? undefined : reply.job,
+                reply.summary,
+              );
               return {
                 status: "running",
                 checkpoint: { phase: "state", ...(then === undefined ? {} : { then }) },
@@ -5397,6 +5715,8 @@ export function createWorkItemExtension(
           } else delete current.wait;
           if (reply.status === "needs-human") current.waitingOn = jobKey(reply.job);
           current.prReady = reply.prReady === true;
+          // The head's checks are settled and it is proven: nothing is left unsettled about it.
+          if (current.prReady) delete current.unsettled;
           if (reply.error === undefined) delete current.error;
           else current.error = reply.error;
           if (reply.failureStep !== undefined)
@@ -5438,7 +5758,14 @@ export function createWorkItemExtension(
           delete current.resting;
           await promote(tx, state, config);
           // A ready item stays watched until its pull request merges: the run goes on watching once the answer is out.
-          const watching = watchAfter(current, task.id, runtime.now(), reply.job, reply.summary);
+          // A delivery is not a request of anybody's, so a watch it rests into speaks for the pull request instead.
+          const watching = watchAfter(
+            current,
+            task.id,
+            runtime.now(),
+            reply.job.delivery === true ? undefined : reply.job,
+            reply.summary,
+          );
           // A question for the chat reached the main conversation when it was asked.
           if (reply.asked === true && current.question?.to.kind === "chat") {
             return {
@@ -5590,6 +5917,7 @@ export function createWorkItemExtension(
       if (
         phase.phase === "prepare" ||
         phase.phase === "publish" ||
+        phase.phase === "evidence" ||
         phase.phase === "checks" ||
         phase.phase === "deliver"
       ) {
@@ -5857,6 +6185,10 @@ export function createWorkItemExtension(
       item.pending.length > 0 ||
       holding(item) ||
       item.question !== undefined ||
+      // A head whose checks had not settled is the watch's work, not the delivery's: the look that finds them settled
+      // proves the head, and the delivery that follows merges it. Nor does a head the item never verified owe one.
+      unsettledHead(item) ||
+      item.moved !== undefined ||
       // Each head commit is asked for once: a ready result for a head the item already asked GitHub to merge schedules
       // nothing, so a repeated answer or a restarted run never asks twice.
       mergeAsked(item)
@@ -5890,13 +6222,21 @@ export function createWorkItemExtension(
 
   async function currentConfig(): Promise<SuperagentConfig | undefined> {
     if (deps === undefined) return undefined;
-    if (deps.readConfig !== undefined) return deps.readConfig();
-    try {
-      const file = await deps.github.readFile(CONFIG_PATH);
-      return file === null ? undefined : parseConfig(file);
-    } catch {
-      return undefined;
-    }
+    const config =
+      deps.readConfig !== undefined
+        ? await deps.readConfig()
+        : await (async () => {
+            try {
+              const file = await deps.github.readFile(CONFIG_PATH);
+              return file === null ? undefined : parseConfig(file);
+            } catch {
+              return undefined;
+            }
+          })();
+    // The one read every other rule comes from is also what the session's spending rules come from: whether the file
+    // mutes the session, and the day's ceiling. A file that gives no keys decides neither.
+    deps.spend?.configure(config);
+    return config;
   }
 
   /**
@@ -5909,6 +6249,10 @@ export function createWorkItemExtension(
     if (state.maxConcurrent !== undefined) delete state.maxConcurrent;
     const items = Object.values(state.items);
     if (config === undefined || config.record) return;
+    // A turn nobody may take waits, judged by this decision's own clock: the queued requests start when the session
+    // may spend again, which the supervisor's look and the session's own wake bring about. A delivery is mechanical —
+    // it reads the pull request and merges the head — so a capped key never stops it.
+    const paused = deps?.spend?.work() !== undefined;
     // New input revokes an existing GitHub auto-merge request before a running delivery may proceed.
     for (const item of items)
       if (item.pending.some((job) => job.delivery !== true)) await withdraw(item);
@@ -5928,6 +6272,7 @@ export function createWorkItemExtension(
         agentHeld(item)
       )
         continue;
+      if (paused && nextRequest(item)?.delivery !== true) continue;
       // The mark ordered this start, and nothing else.
       delete item.front;
       item.status = "running";
@@ -5938,6 +6283,25 @@ export function createWorkItemExtension(
         { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
       );
     }
+  }
+
+  /**
+   * Puts a request the session could not spend on back where it came from: nothing is answered, the item keeps its
+   * sandbox, its branch and its pull request, and it holds no slot while it waits. `requeued` numbers the attempt, so
+   * a turn a provider refused — settled, and never run again under its id — is submitted under an id of its own, and
+   * the worker's transcript, which already holds the request, gets no copy of it.
+   */
+  async function holdRequest(
+    tx: Tx,
+    state: WorkItemState,
+    item: WorkItem,
+    job: Job,
+    config: Promotion | undefined,
+  ): Promise<void> {
+    item.pending.unshift({ ...job, requeued: (job.requeued ?? 0) + 1 });
+    delete item.active;
+    if (item.status === "running") item.status = "queued";
+    await promote(tx, state, config);
   }
 
   const extension = defineExtension({
@@ -6041,7 +6405,12 @@ export function createWorkItemExtension(
         item.status = "queued";
         continue;
       }
-      item.status = item.resting?.status ?? "needs-human";
+      // A run that died applying the delivery was at the rest the delivery was handed: the item is still ready for
+      // review, and the delivery goes on from there. Restoring it as waiting for a person would leave a green pull
+      // request that nothing revisits, which is the state this record exists to end.
+      const delivering = item.active?.job.delivery === true;
+      item.status =
+        item.resting?.status ?? (delivering && item.prReady === true ? "done" : "needs-human");
       if (item.status === "needs-human" && item.resting?.wait !== undefined)
         item.wait = item.resting.wait;
       else delete item.wait;
@@ -6305,25 +6674,17 @@ const mergeAsked = (item: WorkItem): boolean =>
   item.mergeAttempt.unresolved !== true;
 
 /**
- * Whether a change is one a person sees: the web app, or the files that build and ship it. The same inputs
- * `scripts/app-changed.mjs` gives CI, which decides the app's tests the same way.
- */
-export const userVisibleChange = (paths: readonly string[]): boolean =>
-  paths.some((path) =>
-    /^(?:app\/|src\/client\/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|scripts\/(?:exact-|app-)[\w-]+\.mjs$|ci\/runner\/|sandbox\/EXACT_[\w-]+$|\.github\/workflows\/)/.test(
-      path,
-    ),
-  );
-
-/**
  * Whether a ready pull request's delivery is still owed: the item rests ready for review, its rule lets the item merge,
- * and that head was never asked for and has no delivery waiting. The session looks for these as it opens, which is how
- * a ready pull request merges after a deploy or a restart without anybody writing again.
+ * and that head was never asked for and has no delivery waiting. A head whose checks had not settled is not owed one:
+ * the watch proves it when they settle, and the delivery follows that. The session looks for these as it opens, which
+ * is how a ready pull request merges after a deploy or a restart without anybody writing again.
  */
 export const deliveryOwed = (item: WorkItem): boolean =>
   item.status === "done" &&
   item.prReady === true &&
   item.sandbox === "linux" &&
+  !unsettledHead(item) &&
+  item.moved === undefined &&
   !mergeAsked(item) &&
   !item.pending.some((pending) => pending.delivery === true);
 
@@ -9077,6 +9438,12 @@ export function createRepositoryExtension(options: {
           "pull request with its checks and diff; repository_file reads a file at any branch; work_item_result " +
           "gives the worker's own account, and its transcript with log=true. Find the answer before saying you " +
           "cannot tell. Do not poll: reports arrive on their own.\n" +
+          "- Read CI and deployment state from GitHub, never from a work item's report or a version label. gh runs " +
+          "one read-only gh command line for the repository this session serves, with the bot's token already in " +
+          "place: gh api reads any GET of GitHub's API, which answers the questions no tool here covers; ci_runs, " +
+          "base_checks and deploy_state are the common ones wrapped thin over it. Before telling anyone a deploy did " +
+          "not land or was rolled back, read deploy_state. A command outside the read-only list is refused, and a " +
+          "tool that cannot reach GitHub says so; never take a refusal for an empty result.\n" +
           "- Ground every claim about where work stands in a current read of it. A pull request's state is what " +
           "work_item_changes says now: read it before you tell a person to merge, review or wait on one, and let a " +
           "newer tool result win over an older report or your own memory, reconciling the two before you assign " +

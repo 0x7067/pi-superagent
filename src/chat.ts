@@ -22,7 +22,10 @@ import {
   type ConversationId,
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
+import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
+import { createRepositoryStateTools, stateGhRunner } from "./github/state.ts";
 import { imageGuardHooks } from "./image-guard.ts";
+import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
@@ -139,6 +142,13 @@ export type AgentConfig = {
    * tasks, which a tool's own transaction cannot reach. The session hands it in as it opens one.
    */
   readonly harness?: () => Harness | undefined;
+  /** Where the watch reads and writes the day's spend, and where its one line goes; absent, it keeps both in memory. */
+  readonly spend?: SpendPort;
+  /**
+   * The clock the watch reads, which must be the Harness's own so a pause runs out when a test says it does; absent,
+   * the wall clock, which is what the Harness uses.
+   */
+  readonly spendClock?: () => number;
 };
 
 export type Agent = {
@@ -157,6 +167,8 @@ export type Agent = {
   /** The session's supervisor: one durable task that looks at the work in code, and the session starts it. */
   readonly supervisor: SupervisorExtension;
   readonly upgradeIdleWorker: WorkerCoding["upgradeIdle"];
+  /** The session's model spend: the one check every model call passes, and what it stops. */
+  readonly spend: SpendWatch;
   /** Gives the main conversation the agent this session's new conversations start with. */
   configureMain(tx: Tx, conversationId?: ConversationId): Promise<void>;
   /** Names the session after its first request, once. */
@@ -174,10 +186,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sandboxes = config.sandboxes;
   const workerModel = config.workerModel ?? modelRef(undefined);
   const sessionKey = config.sessionKey ?? "session";
+  // What the code that starts a model turn reads, and what the one config read of every decision feeds.
+  const spend = createSpendWatch(config.spend, config.spendClock);
   const workItemDeps: WorkItemDeps | undefined =
     config.workItems === undefined || sandboxes === undefined
       ? undefined
-      : { ...config.workItems, sandboxes, workerModel, sessionKey };
+      : { ...config.workItems, sandboxes, workerModel, sessionKey, spend };
   const coding = createWorkerCoding(config.codemodeSandbox);
   const workItems = createWorkItemExtension(workItemDeps, coding);
   const sessionTitles = createSessionTitleExtension(
@@ -195,6 +209,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...(config.progressThrottleMs === undefined
         ? {}
         : { progressThrottleMs: config.progressThrottleMs }),
+      spend,
     },
     coding,
   );
@@ -206,12 +221,37 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     name: "deployed-version",
     tools: [versionTool],
   });
+  /**
+   * The session's one gh runner: the read-only command path the `gh` tool, the state tools below and the
+   * supervisor's deploy watch all go through, so every read of CI, checks and deploys is one seam, and a fix or a
+   * bound in it is a fix in all three. It is offered even where GitHub is not configured, because a read that cannot
+   * run must say so plainly rather than leave the agent to infer there is no CI.
+   */
+  const gh: GhRunner = stateGhRunner({ github: config.workItems?.github, repo: config.repo });
+  const stateTools = [
+    createGhTool(gh),
+    ...createRepositoryStateTools({
+      gh,
+      repo: config.repo ?? "",
+      baseBranch: async () => (await workItems.currentConfig())?.baseBranch ?? "main",
+      deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
+    }),
+  ];
+  const repositoryStateExtension = defineExtension({
+    name: "repository-state",
+    tools: [...stateTools],
+  });
   const supervisor = createSupervisorExtension({
     workItems,
+    // The session's GitHub side is what reading a pull request needs, and it is the port, not the repository's name,
+    // that says whether the session has one. The deploy watch reads through the gh path as the tools do, and without
+    // a repository name it claims nothing rather than calling a path that refuses.
     ...(config.workItems?.github === undefined ? {} : { github: config.workItems.github }),
+    ...(config.repo === undefined ? {} : { gh, repo: config.repo }),
     ...(sandboxes === undefined ? {} : { sandboxes }),
     deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
     ...(config.harness === undefined ? {} : { harness: config.harness }),
+    spend,
   });
   const chatExtension = defineExtension({
     name: "chat",
@@ -268,6 +308,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
+  registry.install(repositoryStateExtension);
   registry.install(conversationSearchExtension);
   registry.install(subagents.parent);
   for (const extension of coding.extensions) registry.install(extension);
@@ -302,6 +343,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       sessionTitles.extension,
       personChats.extension,
       deployedVersionExtension,
+      repositoryStateExtension,
       subagents.parent,
       ...(lifecycle === undefined ? [] : [lifecycle.extension]),
       ...(withGitHub ? [repository.extension] : []),
@@ -315,6 +357,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       searchHistoryTool,
       fetchUrlTool,
       versionTool,
+      ...stateTools,
       ...subagents.parentTools,
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),
       ...(withGitHub ? repository.tools : []),
@@ -322,9 +365,17 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   };
 
   const options: HarnessOptions = {
-    models: config.models ?? models,
+    // Every model call of every conversation passes the watch, which is the one place a provider's refusal and the
+    // session's own ceiling are read.
+    models: () => spend.models(config.models ?? models),
     registry,
-    settings: { extensions: [chatExtension] },
+    settings: {
+      extensions: [chatExtension],
+      // While the session may not spend, a refusal is not retried: the wait is the pause, not the retry policy.
+      get retry() {
+        return spend.spend() === undefined ? undefined : { enabled: false };
+      },
+    },
     // A conversation gets an execution environment only once it is assigned a sandbox, as subagents are.
     env: async ({ conversationId, cwd, read }, context) => {
       if (sandboxes === undefined) return undefined;
@@ -363,6 +414,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     mainTools: defaultAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     upgradeIdleWorker: coding.upgradeIdle,
+    spend,
     configureMain: (tx, id = ROOT_CONVERSATION_ID) => configure(tx, id, defaultAgent),
   };
 }

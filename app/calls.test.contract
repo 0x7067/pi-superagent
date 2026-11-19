@@ -16,6 +16,21 @@ test "two calls with the same id in one entry both render"
   expect text "tool-summary-3-0" == "a.txt"
   expect text "tool-summary-3-1" == "b.txt"
 
+test "the agent's own CI reads draw as one capsule in their own plain words"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-gh"}
+  reload
+  clock settle
+  clock until state live.entries.length == 2 within 15000
+  expect state live.entries.1.toolsLabel == "Ran gh, checked CI runs"
+  expect tree has "fold-3"
+  expect tree missing "tool-3-0"
+  tap "fold-3"
+  expect text "tool-verb-3-0" == "Ran gh"
+  expect text "tool-name-3-0" == "gh"
+  expect text "tool-verb-3-1" == "Checked CI"
+  expect text "tool-name-3-1" == "ci_runs"
+
 test "consecutive requests draw as one Work Capsule for every call, which opens to each call with the result it answered"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-tools"}

@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { fileRuns } from "../src/sandbox/runs.ts";
 
 /** A sandbox's files in a map, and processes that run while `alive` says so. */
-function fakeSandbox() {
+function fakeSandbox(syncFiles = false) {
   const files = new Map<string, string>();
+  const detachedFiles = new Map<string, string>();
   const started: string[] = [];
   const alive = new Set<string>();
   let publishPid = true;
@@ -29,9 +30,18 @@ function fakeSandbox() {
       return handle;
     },
     running: async (handle: string) => alive.has(handle),
+    ...(syncFiles
+      ? {
+          refresh: async () => {
+            for (const [path, value] of detachedFiles) files.set(path, value);
+            detachedFiles.clear();
+          },
+        }
+      : {}),
   };
   return {
     files,
+    detachedFiles,
     started,
     alive,
     runs: fileRuns(port, processes, () => 42),
@@ -109,5 +119,21 @@ describe("runs kept in the sandbox's files", () => {
     sandbox.alive.clear();
     expect(await sandbox.runs.result("conv-call_2-0")).toEqual({ status: "lost", startedAt: 42 });
     expect(await sandbox.runs.result("conv-call_3-0")).toEqual({ status: "unknown" });
+  });
+
+  it("observes completion when a detached process wrote its result outside the workspace view", async () => {
+    const sandbox = fakeSandbox(true);
+    sandbox.delayPid();
+    await sandbox.runs.start("conv-call_1-0", "exit 7");
+    sandbox.detachedFiles.set(`${dir}/pid`, "1\n");
+    sandbox.detachedFiles.set(`${dir}/exit`, "7\n");
+    sandbox.alive.clear();
+
+    expect(await sandbox.runs.result("conv-call_1-0")).toMatchObject({
+      status: "done",
+      result: { exitCode: 7 },
+    });
+    expect(await sandbox.runs.start("conv-call_1-0", "exit 7")).toBe(false);
+    expect(sandbox.started).toHaveLength(1);
   });
 });
