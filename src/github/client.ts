@@ -127,10 +127,11 @@ export class GitHubError extends Error {
 /** GitHub's REST API for one repository. */
 export function githubClient(options: {
   readonly repo: string;
-  readonly token: string;
+  readonly token: string | (() => Promise<string>);
   readonly fetch?: typeof fetch;
 }): GitHubPort {
   const send = options.fetch ?? fetch;
+  const token = async () => (typeof options.token === "string" ? options.token : options.token());
   const request: typeof fetch = async (input, init) => {
     try {
       return await send(input, init);
@@ -149,7 +150,7 @@ export function githubClient(options: {
       ...init,
       headers: {
         Accept: accept,
-        Authorization: `Bearer ${options.token}`,
+        Authorization: `Bearer ${await token()}`,
         "User-Agent": "pi-superagent",
         "X-GitHub-Api-Version": "2022-11-28",
         ...(init?.body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -181,7 +182,7 @@ export function githubClient(options: {
       await request("https://api.github.com/graphql", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${options.token}`,
+          Authorization: `Bearer ${await token()}`,
           "Content-Type": "application/json",
           "User-Agent": "pi-superagent",
         },
@@ -492,7 +493,7 @@ export function githubClient(options: {
       const response = await send(`https://api.github.com/users/${encodeURIComponent(login)}`, {
         headers: {
           Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${options.token}`,
+          Authorization: `Bearer ${await token()}`,
           "User-Agent": "pi-superagent",
           "X-GitHub-Api-Version": "2022-11-28",
         },

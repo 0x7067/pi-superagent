@@ -88,6 +88,7 @@ const endFor = (runtime: Runtime, message: string): void => {
 };
 
 type Runtime = {
+  readonly instanceId: string;
   state: SessionState;
   views: Map<number, ConversationView>;
   windows: Map<number, TranscriptWindow>;
@@ -124,14 +125,17 @@ const redirected = (response: Response): boolean =>
 
 type ListState = "ok" | "none" | "token" | "signin" | "error";
 
-const listSessions = async (token: string): Promise<Result<"listSessions">> => {
+const instanceApi = (instance: string): string =>
+  instance === "" ? "/api" : `/api/instances/${encodeURIComponent(instance)}`;
+
+const listSessions = async (token: string, instance: string): Promise<Result<"listSessions">> => {
   const failure = (state: Exclude<ListState, "ok">): Result<"listSessions"> => ({
     state,
     sessions: [],
   });
   let response: Response;
   try {
-    response = await fetch(`${origin}/api/sessions`, {
+    response = await fetch(`${origin}${instanceApi(instance)}/sessions`, {
       headers: authorized(token),
       redirect: "manual",
     });
@@ -168,54 +172,7 @@ const listSessions = async (token: string): Promise<Result<"listSessions">> => {
   return sessions.length === 0 ? failure("none") : { state: "ok", sessions };
 };
 
-const createToken = async (): Promise<Result<"createToken">> => {
-  const generic = "Could not create a device token.";
-  try {
-    const response = await fetch(`${origin}/api/tokens`, { method: "POST", redirect: "error" });
-    const body: unknown = await response.json().catch(() => undefined);
-    if (!response.ok) {
-      const message =
-        typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
-      return {
-        ok: false,
-        token: "",
-        error: typeof message === "string" && message !== "" ? message : generic,
-      };
-    }
-    const token =
-      typeof body === "object" && body !== null && "token" in body ? body.token : undefined;
-    return typeof token === "string" && token !== ""
-      ? { ok: true, token, error: "" }
-      : { ok: false, token: "", error: generic };
-  } catch {
-    return { ok: false, token: "", error: generic };
-  }
-};
-
-const loadIdentity = async (token: string, stored: string): Promise<Result<"loadIdentity">> => {
-  if (stored !== "") return { name: "" };
-  try {
-    const response = await fetch(`${origin}/api/identity`, {
-      headers: authorized(token),
-      redirect: "error",
-    });
-    if (!response.ok) return { name: "" };
-    const body: unknown = await response.json();
-    return {
-      name:
-        typeof body === "object" &&
-        body !== null &&
-        "username" in body &&
-        typeof body.username === "string"
-          ? normalizeUsername(body.username)
-          : "",
-    };
-  } catch {
-    return { name: "" };
-  }
-};
-
-/** The config override as the API states it, and as the config screen shows it. */
+/** The config override as the API states it, and as the config sheet shows it. */
 type ConfigView = {
   ok: boolean;
   error: string;
@@ -266,9 +223,9 @@ const configOf = (body: unknown): ConfigView => {
 };
 
 /** The override in force, and the file's keys it may name. */
-const readConfig = async (token: string): Promise<ConfigView> => {
+const readConfig = async (token: string, instance: string): Promise<ConfigView> => {
   try {
-    const response = await fetch(`${origin}/api/config`, {
+    const response = await fetch(`${origin}${instanceApi(instance)}/config`, {
       headers: authorized(token),
       redirect: "error",
     });
@@ -282,11 +239,12 @@ const readConfig = async (token: string): Promise<ConfigView> => {
 /** Writes the override, or clears it: the Worker refuses one a decision could not read. */
 const writeConfig = async (
   token: string,
+  instance: string,
   method: "PUT" | "DELETE",
   text: string,
 ): Promise<ConfigView> => {
   try {
-    const response = await fetch(`${origin}/api/config`, {
+    const response = await fetch(`${origin}${instanceApi(instance)}/config`, {
       method,
       headers: {
         ...authorized(token),
@@ -307,13 +265,70 @@ const writeConfig = async (
   }
 };
 
+const createToken = async (): Promise<Result<"createToken">> => {
+  const generic = "Could not create a device token.";
+  try {
+    const response = await fetch(`${origin}/api/tokens`, { method: "POST", redirect: "error" });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const message =
+        typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
+      return {
+        ok: false,
+        token: "",
+        error: typeof message === "string" && message !== "" ? message : generic,
+      };
+    }
+    const token =
+      typeof body === "object" && body !== null && "token" in body ? body.token : undefined;
+    return typeof token === "string" && token !== ""
+      ? { ok: true, token, error: "" }
+      : { ok: false, token: "", error: generic };
+  } catch {
+    return { ok: false, token: "", error: generic };
+  }
+};
+
+const loadIdentity = async (
+  token: string,
+  instance: string,
+  stored: string,
+): Promise<Result<"loadIdentity">> => {
+  if (stored !== "") return { name: "" };
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/identity`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    if (!response.ok) return { name: "" };
+    const body: unknown = await response.json();
+    return {
+      name:
+        typeof body === "object" &&
+        body !== null &&
+        "username" in body &&
+        typeof body.username === "string"
+          ? normalizeUsername(body.username)
+          : "",
+    };
+  } catch {
+    return { name: "" };
+  }
+};
+
 // ---- A session's state, through the reducer.
 
 const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number, username: string, wanted: string): Runtime => ({
+const newRuntime = (
+  conversation: number,
+  username: string,
+  wanted: string,
+  instanceId: string,
+): Runtime => ({
+  instanceId,
   state: initialSessionState,
   views: new Map(),
   windows: new Map(),
@@ -1366,7 +1381,10 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemGrant: detail?.grant ?? "",
     itemKey: detail?.key ?? "",
     itemHref: detail?.href ?? "",
-    itemLink: detail === undefined ? "" : `${origin}${detail.href}`,
+    itemLink:
+      detail === undefined
+        ? ""
+        : `${origin}${runtime.instanceId === "" ? "" : `/i/${runtime.instanceId}`}${detail.href}`,
     itemConversation:
       wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
@@ -1401,9 +1419,10 @@ const follow = (
   wanted: string,
 ): Promise<Result<"follow">> => {
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
+  const instance = id === "repo" ? "" : id;
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, wanted);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, wanted, instance);
     runtimes.set(id, runtime);
   }
   const current = runtime;
@@ -1411,7 +1430,7 @@ const follow = (
   current.username = username;
   const query = new URLSearchParams({ username });
   if (token !== "") query.set("token", token);
-  return fetch(`${socketOrigin}/api/sessions/${encodeURIComponent(id)}?${query.toString()}`, {
+  return fetch(`${socketOrigin}${instanceApi(instance)}/sessions/repo?${query.toString()}`, {
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
         current.generation = attempt;
@@ -1459,11 +1478,11 @@ const follow = (
 };
 
 const sources: Sources = {
-  listSessions: ([token]) => listSessions(token),
-  loadIdentity: ([token, stored]) => loadIdentity(token, stored),
-  readConfig: ([token]) => readConfig(token),
-  saveConfig: ([token, text]) => writeConfig(token, "PUT", text),
-  clearConfig: ([token]) => writeConfig(token, "DELETE", ""),
+  listSessions: ([token, scope]) => listSessions(token, scope),
+  loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
+  readConfig: ([token, scope]) => readConfig(token, scope),
+  saveConfig: ([token, scope, text]) => writeConfig(token, scope, "PUT", text),
+  clearConfig: ([token, scope]) => writeConfig(token, scope, "DELETE", ""),
   retryList: () => ack(true),
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);

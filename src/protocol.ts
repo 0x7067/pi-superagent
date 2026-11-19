@@ -178,6 +178,25 @@ export function personInput(
   };
 }
 
+/**
+ * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the
+ * item, such as putting it on hold. A passive entry, so it starts nothing and enters no model context.
+ */
+export const WORK_ITEM_NOTE_KIND = "app.work-item-note";
+export function workItemNote(entry: {
+  readonly kind: string;
+  readonly data?: unknown;
+}): { text: string; at: number } | undefined {
+  if (
+    entry.kind !== WORK_ITEM_NOTE_KIND ||
+    !isRecord(entry.data) ||
+    typeof entry.data.text !== "string" ||
+    typeof entry.data.at !== "number"
+  )
+    return undefined;
+  return { text: entry.data.text, at: entry.data.at };
+}
+
 export function workItemFailure(entry: {
   readonly kind: string;
   readonly data?: unknown;

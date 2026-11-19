@@ -105,7 +105,7 @@ const connections = new Map<string, number>();
 const cors = {
   "access-control-allow-origin": "*",
   "access-control-allow-headers": "authorization, content-type",
-  "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
 };
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -293,6 +293,17 @@ const view = (socket: Socket, conversationId: number): unknown => {
           at: stamp(42),
         },
       });
+  }
+  // s-work's held item: the main agent's hold, as the quiet machine line its control wrote in the conversation.
+  if (socket.data.id === "s-work" && conversationId === 8) {
+    entries = [
+      {
+        id: 2,
+        conversationId,
+        kind: "app.work-item-note",
+        data: { text: "On hold for ada until the product design is settled.", at: stamp(2) },
+      },
+    ];
   }
   if (socket.data.id === "s-tools" && conversationId === 1) {
     entries = [
@@ -1428,7 +1439,11 @@ const server = Bun.serve<Data>({
       minted += 1;
       return json({ token: `pst_minted_${minted}`, expiresAt: 1_900_000_000 });
     }
-    if (url.pathname === "/api/config") {
+    const scoped = /^\/api\/instances\/([0-9a-f-]+)(\/.*)$/u.exec(url.pathname);
+    if (scoped !== null && scoped[1] !== "294eceac-3fd0-4502-a25a-88976d40a457")
+      return json({ error: "Not found" }, 404);
+    const apiPath = scoped === null ? url.pathname : "/api" + scoped[2];
+    if (apiPath === "/api/config") {
       // The Worker's own answers: the file's keys, and the override a person set, refused when it cannot be read.
       if (request.method === "GET") {
         return json({
@@ -1494,13 +1509,13 @@ const server = Bun.serve<Data>({
       }
       return json({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
     }
-    if (url.pathname === "/api/identity") {
+    if (apiPath === "/api/identity") {
       received.set("identity", (received.get("identity") ?? 0) + 1);
       return mode.identity === ""
         ? json({ error: "No signed-in identity" }, 404)
         : json({ username: mode.identity });
     }
-    if (url.pathname === "/api/sessions") {
+    if (apiPath === "/api/sessions") {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
       if (mode.sessions === "redirect")
         return new Response(null, {
@@ -1517,13 +1532,13 @@ const server = Bun.serve<Data>({
                 title: SESSION_TITLE,
                 repo: "acme/web",
                 activeAt: 2000,
-                url: "/chat/1",
+                url: scoped === null ? "/chat/1" : `/i/${scoped[1]}/chat/1`,
               },
             ]
           : [],
       });
     }
-    const match = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname);
+    const match = /^\/api\/sessions\/([^/]+)$/.exec(apiPath);
     if (match !== null) {
       if (mode.offline) return json({ error: "offline" }, 503);
       if (mode.socket === "stall") return new Promise<Response>(() => {});
