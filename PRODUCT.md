@@ -104,9 +104,13 @@ everything else stays quiet and legible without competing for attention.
 - **Background pulse and Activity sheet**: When session-level `Triage` or a background `Subagent` runs, a quiet
   1-line pulse appears at the foot of the sidebar and taps into the `Activity & Schedules` sheet; when idle, it takes
   no space. The `Activity & Schedules` sheet lists `Stuck`, `Working`, `Waiting` (with next-look time), and
-  `Scheduled` jobs in plain words, hiding engine plumbing. A scheduled row's long press (a right click on the web)
-  opens the platform's own menu with `Cancel instruction`: it stops there and then, with no confirmation, because
-  scheduling the instruction again undoes it.
+  `Scheduled` jobs in plain words, hiding engine plumbing. A busy session never makes it jump: every row is one
+  height whatever it says (the next-look time takes no more room than the words it follows), a row keeps its place
+  while the work it stands for stays in its section and only moves when that work moves to another one, an update
+  that changes nothing a person sees draws nothing, and a graph that empties for a moment neither blanks the sheet
+  nor blinks the pulse away — the empty line and the idle foot come once the gap outlasts its grace. A scheduled
+  row's long press (a right click on the web) opens the platform's own menu with `Cancel instruction`: it stops
+  there and then, with no confirmation, because scheduling the instruction again undoes it.
 
 ### Conversation Header and Editorial Thread
 

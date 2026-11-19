@@ -561,7 +561,8 @@ and uses the Access subject as the owner of every instance. Allow GitHub to reac
 App's signature and installation
 and repository IDs. The setup pages, GitHub browser callbacks, and the instance's chat and HTTP API require Access.
 
-Open the shared URL, choose **Create instance**, create and install a private GitHub App, and select one
+Open [production](https://pi-superagent.pedroguimaraes.workers.dev/), sign in with your Ravn email, and choose
+**Create instance**. Create and install a private GitHub App, and select one
 repository you administer. Choose a provider and sign in with one of Pi's built-in methods, select a model, and
 review the repository policy. **Finish setup** verifies that the model responds and adds the policy if the
 repository does not have one. Where the default branch requires a pull request, the setup page links to the
@@ -570,7 +571,9 @@ PR. Chat opens immediately, and repository work follows the policy once it reach
 Each instance owns its GitHub App, installation credentials, provider credentials, chat, and sandboxes. GitHub
 installation tokens are restricted to the selected repository and renewed as needed. The runtime credentials
 are supplied through setup, so a shared deployment does not need repository or inference secrets in Wrangler.
-Use a separate Access application and hostname when enabling shared setup alongside an existing installation.
+The existing production repository is the first entry in **Your instances**, available to every signed-in
+Ravn teammate. Its chat, API, and webhooks keep their addresses. A personal instance cannot connect that
+repository again.
 
 The repository keeps [Ravn staging](https://pi-superagent-verify.pedroguimaraes.workers.dev/) deployed for testing
 shared instances. `pnpm run deploy:verify` preserves its shared mode and reads the current staging Access audience
@@ -655,6 +658,17 @@ The session's events carry what the app shows first: each work item says when it
 failed, so automatic feedback waits for a person), its `holds` (each person who asked to wait, with what lifts it)
 and when its pull request is `prReady` (the worker finished and the pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions
 waiting to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
+
+A scheduled instruction is the session's own reminder: at its deadline the conversation resumes with the instruction as
+its input, carries it out, and either answers in the conversation or, by calling `nothing_to_report` on its own, ends
+without a word — so a check that finds nothing costs a person nothing. A recurring instruction schedules its next
+occurrence as it runs, with the same text and cadence. A check that must look again — whether the auto-merge fired,
+then whether the deploy landed — may instead schedule one follow-up of itself: one instruction that runs once, at its
+own deadline, carrying `from`, the id of the instruction whose run created it, so a chain reads back. The bound is
+small and fixed: one follow-up per run, and three follow-ups in a chain, after which `schedule` refuses in a sentence
+that names the limit. A scheduled run may start no other work. In everything else a follow-up is an ordinary
+instruction: `session.scheduled` lists it while it waits, and it is cancelled with its conversation like any other
+waiting task.
 
 ### A message with an image
 
