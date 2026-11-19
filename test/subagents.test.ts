@@ -107,15 +107,23 @@ async function open(
     },
     context,
   );
-  // A reopened storage already holds the main conversation: the first ownerless one.
+  // A reopened storage already holds the main conversation: the one its subagents were spawned in. A live Session's
+  // own conversation sits beside it and holds none, so the record says which one the main is.
   const main =
     options.existing === true
-      ? (await harness.conversation(
-          (await harness.commit((tx) => tx.scanConversations({}, 1), context)).items[0]!.id,
-          context,
-        ))!
+      ? await reopenedMain(harness)
       : await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
   return { harness, main, sandboxes, agent };
+}
+
+/** The conversation a reopened storage's subagents were spawned in; its first conversation when it has none. */
+async function reopenedMain(harness: Harness): Promise<Conversation> {
+  const page = await harness.commit((tx) => tx.scanConversations({}, 10), context);
+  for (const { id } of page.items) {
+    if ((await harness.snapshot(Subagents, id, context)) !== undefined)
+      return (await harness.conversation(id, context))!;
+  }
+  return (await harness.conversation(page.items[0]!.id, context))!;
 }
 
 async function ask(conversation: Conversation, content: string): Promise<void> {

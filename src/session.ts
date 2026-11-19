@@ -501,10 +501,20 @@ export class Session extends DurableObject<SessionEnv> {
               reportError("Restarting a faulted work item run failed", failure),
             );
           }
+          // A supervisor that faulted leaves the session with nothing armed: it repairs itself here, at the next
+          // opportunity, rather than going quiet.
+          if (report.kind === "task_faulted" && report.task?.kind === TASK_KIND.supervisor) {
+            void this.#supervise();
+          }
         },
         // Called after open and whenever the next wake changes. With `onWake`, the Harness keeps no timer for
         // sleeps: the alarm calls `resume()`. A failed alarm write resets the object; it arms again on restart.
-        onWake: (wake) => void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed")),
+        onWake: (wake) => {
+          void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed"));
+          // Nothing armed at all — no live task, no sleep, no alarm: the session fixes that here, at the next
+          // opportunity, instead of watching nothing in silence.
+          if (!wake.active && wake.at === undefined) void this.#supervise();
+        },
       },
       BACKGROUND_CONTEXT,
     );
@@ -534,6 +544,11 @@ export class Session extends DurableObject<SessionEnv> {
       }
       await this.ctx.storage.delete(CONVERSATION_DELETIONS);
     }
+
+    // The session's main conversation is opened here, before the supervisor is armed: the supervisor's task names it
+    // as its owner, and a task needs its owner to exist. Opening it here keeps that write out of the alarm and report
+    // callbacks, where a second document write can collide with the Harness's own commit.
+    await harness.root(BACKGROUND_CONTEXT);
 
     // Read committed chat markers outside the upgrade transaction. A snapshot takes the same session lane.
     const conversations = await harness.commit(async (tx) => {
@@ -677,8 +692,8 @@ export class Session extends DurableObject<SessionEnv> {
       // Work that waited behind the limit the file had when it was queued starts here, at the limit it has now: a
       // raised maxConcurrent starts it as the session opens, without a request having to arrive first.
       await promoteNow(harness, agent.workItems, BACKGROUND_CONTEXT);
-      // The work this session has to watch gets its supervisor: one durable task, which an earlier instance's sleep
-      // carries or which starts now and looks on its own schedule.
+      // The session's next look is armed: one durable task, which an earlier instance's sleep carries or which starts
+      // now and looks on its own schedule.
       await this.#supervise();
     } catch (error) {
       await activity?.stop();
@@ -998,8 +1013,8 @@ export class Session extends DurableObject<SessionEnv> {
     // Armed before `resume()` can start work, as on open.
     await this.#arm({ ...this.#harness.wake(), active: true });
     this.#harness.resume();
-    // The session's supervisor keeps its own schedule: an alarm carries the sleep it left, and one that ended when
-    // nothing was alive starts again now that work is.
+    // The session's supervisor keeps its own schedule: an alarm carries the sleep it left, and one that is missing —
+    // a fault took it, or nothing was armed — starts again here rather than going quiet.
     await this.#supervise();
     // Alarms are at-least-once, and `onWake` repeats no unchanged wake: an early or spurious alarm would otherwise
     // leave the heartbeat armed with nothing to do. `wake()` already counts the work `resume()` made runnable.
@@ -1689,15 +1704,25 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /**
-   * Starts the session's supervisor when it has work to watch and none runs: one durable task that looks at the work
-   * in code on its own schedule, which an earlier instance's alarm carries or which starts here. A session with
-   * nothing to watch runs none, so an idle one costs nothing.
+   * Arms the session's next look: one durable task that looks at the work in code on its own schedule, which an
+   * earlier instance's alarm carries or which starts here. It is armed whether or not anything is watched, because a
+   * session that watches nothing must never look healthy. When even that fails, the session says once, in one
+   * sentence, that it has stopped watching.
    */
   async #supervise(): Promise<void> {
+    const harness = this.#harness;
+    if (harness === undefined) return;
     try {
-      await this.#agent.supervisor.ensure(this.#harness, BACKGROUND_CONTEXT);
+      const arming = await this.#agent.supervisor.ensure(harness, BACKGROUND_CONTEXT);
+      if (arming.armed) return;
+      // Nothing is armed to look at this session's work: it says so once, in one sentence, rather than looking healthy.
+      await this.#agent.supervisor.stoppedWatching(
+        harness,
+        arming.reason ?? "the supervisor could not be started",
+        BACKGROUND_CONTEXT,
+      );
     } catch (error) {
-      reportError("Starting the session supervisor failed", error);
+      reportError("Arming the session supervisor failed", error);
     }
   }
 
