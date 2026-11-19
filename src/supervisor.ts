@@ -336,7 +336,7 @@ const conflictJob = (item: WorkItem, pull: PullRequest): Job => ({
  * - a branch that conflicts with its base goes back to its worker as its next step, and a held or stopped one wakes a
  *   person once;
  * - a check that stayed red on a resting item hands back to its worker once per head;
- * - a ready, proven pull request under `merge: auto` gets the delivery turn the policy asks for, once per head;
+ * - a ready, proven pull request under `merge: auto` gets the delivery its item takes, once per head;
  * - a merge that is not the deployed build after `SUPERVISOR_DEPLOY_GRACE_MS` wakes a person once per build and
  *   version;
  * - an ended item whose own record still reports a failure, a wait or a hold it no longer has is corrected.
@@ -565,9 +565,9 @@ export async function superviseSession(
     }
 
     const mergeId = `merge:${key}`;
-    // Ready, proven and green under a rule that lets the agent merge — and resting, so no run of its own owns it.
-    // What the harness does about it is the delivery turn the policy names, once per head: arming auto-merge in code
-    // would decide, on facts this code cannot read, whether a repository instruction requires an approver first.
+    // Ready, proven and green under a rule that lets the item merge — and resting, so no run of its own owns it.
+    // What the harness does about it is the item's own delivery, once per head: `mergeDecision` decides it from the
+    // rule, the proof, the checks, the review state and whether the change is one a person sees.
     const ready =
       item.status === "done" &&
       item.prReady === true &&
