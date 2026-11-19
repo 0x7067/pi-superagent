@@ -52,7 +52,6 @@ import {
   WORKER_INPUT_KIND,
   WORK_ITEM_FAILURE_KIND,
   WORK_ITEM_NOTE_KIND,
-  type ForkKind,
   type PromptImage,
   TASK_KIND,
   workStage,
@@ -5371,8 +5370,8 @@ export type ForkInput = {
   readonly kind?: ForkKind;
 };
 
-/** The two kinds of fork a work item's message offers, as `fork.submit` names them. */
-export type { ForkKind };
+/** The two kinds of fork a work item's message offers. */
+export type ForkKind = "correct" | "new";
 
 /** What a fork of any conversation of the session opened: one of the two kinds, or a conversation of its own. */
 export type ForkedAt = {
@@ -5756,7 +5755,6 @@ export async function forkFromApp(
   input: {
     readonly conversationId: ConversationId;
     readonly entryId: EntryId;
-    readonly kind: ForkKind | "conversation";
     readonly direction: string;
     readonly by: string;
     readonly identity?: string;
@@ -5784,10 +5782,7 @@ export async function forkFromApp(
       (candidate) => candidate.conversationId === input.conversationId,
     );
     if (parent === undefined) {
-      // No item owns this conversation, so there is nothing to continue: it forks into a conversation of its own.
-      if (input.kind === "correct") {
-        throw new Error("Only a work item's message can be corrected from here.");
-      }
+      // No item owns this conversation, so the fork is a conversation of its own.
       return {
         conversationId: await forkConversationInTx(tx, {
           parentConversationId: input.conversationId,
@@ -5815,7 +5810,7 @@ export async function forkFromApp(
       {
         parentConversationId: input.conversationId,
         entryId: input.entryId,
-        kind: input.kind === "new" ? "new" : "correct",
+        kind: "new",
         direction: said,
         by: input.by,
         grant,

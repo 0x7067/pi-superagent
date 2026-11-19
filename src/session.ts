@@ -1069,7 +1069,6 @@ export class Session extends DurableObject<SessionEnv> {
           {
             conversationId: conversation.id,
             entryId: command.entryId as EntryId,
-            kind: command.kind,
             direction: command.direction,
             by: connection?.username ?? "Guest",
             ...(connection?.identity === undefined ? {} : { identity: connection.identity }),

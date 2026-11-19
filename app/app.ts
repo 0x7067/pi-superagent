@@ -1693,10 +1693,11 @@ const sources: Sources = {
     });
   },
   /**
-   * Forks one message: a work item's into a correction or a new item, the main chat's into a conversation of its own.
-   * The direction is required, so a fork with none starts nothing; the server's refusal is the app's error line.
+   * Forks one message: a work item's into a work item of its own, a message of any other conversation into a
+   * conversation of its own. The direction is required, so a fork with none starts nothing; the server's refusal is
+   * the app's own error line.
    */
-  forkMessage: ([id, conversationId, entryId, kind, direction]) => {
+  forkMessage: ([id, conversationId, entryId, direction]) => {
     const runtime = runtimes.get(id);
     const refuse = (message: string): Result<"forkMessage"> => {
       if (runtime !== undefined) dispatch(runtime, { type: "error", message });
@@ -1718,7 +1719,6 @@ const sources: Sources = {
         requestId,
         conversationId,
         entryId,
-        kind: kind === "new" ? "new" : "correct",
         direction: wanted,
       });
       if (sent) return;

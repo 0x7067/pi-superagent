@@ -105,10 +105,8 @@ const usernames = new Set<string>();
 let lastPrompt: string | undefined;
 let lastPromptImages = 0;
 let lastOpened: number | undefined;
-/** The last fork the app asked for, as `/test/forked/<command>/<kind>/<direction>` reads it. */
-let lastFork:
-  | { conversationId: number; entryId: number; kind: string; direction: string }
-  | undefined;
+/** The last fork the app asked for, as `/test/forked/<conversation>/<entry>/<direction>` reads it. */
+let lastFork: { conversationId: number; entryId: number; direction: string } | undefined;
 // The conversations forked from a message in this run, and the work items a fork left behind: what every socket of a
 // scenario sees, as the session's real store would.
 const forkedViews = new Map<number, unknown[]>();
@@ -1646,8 +1644,7 @@ const server = Bun.serve<Data>({
       const asked = decodeURIComponent(forked[1]!);
       const holds =
         lastFork !== undefined &&
-        asked ===
-          `${lastFork.conversationId}/${lastFork.entryId}/${lastFork.kind}/${lastFork.direction}`;
+        asked === `${lastFork.conversationId}/${lastFork.entryId}/${lastFork.direction}`;
       return json({ holds }, holds ? 200 : 409);
     }
     const counted = /^\/test\/prompt-images\/(\d+)$/.exec(url.pathname);

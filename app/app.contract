@@ -920,7 +920,7 @@ component App
       // One Fork action, and what it makes is what the place allows: a work item's message opens a work item of its
       // own, and a message of any other conversation opens a conversation of its own. The direction is the first
       // request there.
-      send forked = forkMessage(openId, live.active, forkAt, "new", forkDirection.trim())
+      send forked = forkMessage(openId, live.active, forkAt, forkDirection.trim())
   action afterForked
     if forkedOk
       forkAt = 0

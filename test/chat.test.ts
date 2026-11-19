@@ -478,7 +478,6 @@ describe("chat application", () => {
         requestId: "fork-1",
         conversationId: 4,
         entryId: 3,
-        kind: "correct",
         direction: "  Retry the charge from the queue.  ",
         ...over,
       });
@@ -487,13 +486,10 @@ describe("chat application", () => {
       requestId: "fork-1",
       conversationId: 4,
       entryId: 3,
-      kind: "correct",
       direction: "  Retry the charge from the queue.  ",
     });
-    expect(parseClientCommand(fork({ kind: "new" }))).toMatchObject({ kind: "new" });
     // A fork without a direction starts nothing, so the command that names none is refused.
     expect(() => parseClientCommand(fork({ direction: "   " }))).toThrow(InvalidClientCommand);
-    expect(() => parseClientCommand(fork({ kind: "branch" }))).toThrow(InvalidClientCommand);
     expect(() => parseClientCommand(fork({ entryId: 0 }))).toThrow(InvalidClientCommand);
   });
 

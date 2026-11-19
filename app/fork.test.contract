@@ -25,7 +25,7 @@ test "a work item's message is forked from here into a work item of its own, kee
   type "fork-direction" "Retry the charge from the queue worker instead."
   expect enabled "fork-go"
   tap "fork-go"
-  request GET "/test/forked/4/3/new/Retry%20the%20charge%20from%20the%20queue%20worker%20instead."
+  request GET "/test/forked/4/3/Retry%20the%20charge%20from%20the%20queue%20worker%20instead."
   clock until state live.active == 901 within 15000
   clock until state live.loaded == true within 15000
   expect tree missing "fork-box"
@@ -50,7 +50,7 @@ test "the main chat forks a message into a conversation of its own"
   expect text "fork-go" == "Fork"
   type "fork-direction" "Try the retry in the deploy job."
   tap "fork-go"
-  request GET "/test/forked/1/3/new/Try%20the%20retry%20in%20the%20deploy%20job."
+  request GET "/test/forked/1/3/Try%20the%20retry%20in%20the%20deploy%20job."
   clock until state live.active == 901 within 15000
   clock until state live.loaded == true within 15000
   // No item owns this conversation, so the fork is a conversation of its own, named by its first request and kept

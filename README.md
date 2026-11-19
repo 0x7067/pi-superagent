@@ -415,8 +415,7 @@ with `conversation_fork`. The app's one action opens a conversation carrying the
 work item's message a work item of its own, with its own sandbox, branch and draft pull request, and from the main
 chat a conversation of its own, so a direction can be tried without disturbing the chat it came from. That
 conversation is listed under `Forks` in the sidebar and named by its first request, so a person can open it again
-after leaving it. Correcting a work item from one of its messages — `conversation_fork` with `kind=correct`, which
-continues the same item on its branch and pull request — stays the agent's tool; the app does not offer it.
+after leaving it.
 
 Either way the fork opens a field for what to do differently, in the place the composer sits, with `Cancel` beside
 the primary action; the primary action stays disabled until the direction has words, so a fork with no direction

@@ -615,13 +615,7 @@ async function open(
       context,
     );
   /** A fork a person picked in the app's message row, as the session's `fork.submit` takes it. */
-  const forkApp = (
-    conversationId: number,
-    entryId: number,
-    kind: "correct" | "new",
-    direction: string,
-    by = "kim",
-  ) =>
+  const forkApp = (conversationId: number, entryId: number, direction: string, by = "kim") =>
     forkFromApp(
       harness,
       agent.workItems,
@@ -629,7 +623,6 @@ async function open(
       {
         conversationId: conversationId as never,
         entryId: entryId as never,
-        kind,
         direction,
         by,
         identity: "kim@example.com",
@@ -9604,12 +9597,7 @@ describe("forking a work item's message", () => {
         )
       ).wait(context);
       const entry = await latest(harness, ROOT_CONVERSATION_ID);
-      const forked = await forkApp(
-        ROOT_CONVERSATION_ID,
-        entry,
-        "new",
-        "Retry the charge with a queue.",
-      );
+      const forked = await forkApp(ROOT_CONVERSATION_ID, entry, "Retry the charge with a queue.");
       // No item owns the main chat, so its message forks into a conversation of its own, and no work item appears.
       expect(forked.kind).toBe("conversation");
       expect(forked.conversationId).not.toBe(ROOT_CONVERSATION_ID);
@@ -9647,7 +9635,7 @@ describe("forking a work item's message", () => {
     }
   });
 
-  it("refuses to correct a conversation no work item owns, and to fork a result with no message of its own", async () => {
+  it("refuses to fork a result with no message of its own, and a fork with no direction", async () => {
     const w = world();
     const { harness, dispatch, fork, forkApp } = await open(fixer, w);
     try {
@@ -9661,9 +9649,6 @@ describe("forking a work item's message", () => {
         )
       ).wait(context);
       const entry = await latest(harness, ROOT_CONVERSATION_ID);
-      await expect(forkApp(ROOT_CONVERSATION_ID, entry, "correct", "Again.")).rejects.toThrow(
-        "Only a work item's message can be corrected from here",
-      );
       // The history up to a message is a message's: a tool result stands for no message of its own.
       const parent = (await item(harness, 7))!;
       const worker = (await harness.conversation(parent.conversationId, context))!;
@@ -9672,11 +9657,11 @@ describe("forking a work item's message", () => {
       await expect(
         fork(parent.conversationId, result.id, "Again.", "kim", "correct"),
       ).rejects.toThrow("A tool result is not a message");
-      await expect(forkApp(parent.conversationId, result.id, "correct", "Again.")).rejects.toThrow(
+      await expect(forkApp(parent.conversationId, result.id, "Again.")).rejects.toThrow(
         "A tool result is not a message",
       );
       // A fork with no direction starts nothing at all.
-      await expect(forkApp(parent.conversationId, entry, "new", "   ")).rejects.toThrow(
+      await expect(forkApp(parent.conversationId, entry, "   ")).rejects.toThrow(
         "Say what should be different before forking",
       );
     } finally {

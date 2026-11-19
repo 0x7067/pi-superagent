@@ -67,9 +67,7 @@ everything else stays quiet and legible without competing for attention.
   opens a conversation of its own carrying the history up to that message — a work item of its own from a work item's
   message, and a conversation of its own from the main chat — so a direction can be tried without disturbing the chat
   it came from, and the first thing the person sends there is what it is to do differently. The fork asks for that
-  direction before anything runs. Correcting a work item from one of its messages — continuing the same item on its
-  branch and pull request — is the agent's own tool, not the app's. A work item's work is still its worker's work,
-  not a new chat.
+  direction before anything runs. A work item's work is still its worker's work, not a new chat.
 - A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
   Copy link control places on the clipboard with a 2-second `Copied` confirmation. An address no work item answers
   opens the main chat, as does an unknown `/chat/<id>`.
