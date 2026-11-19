@@ -26,7 +26,14 @@ import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
 import { handleSlack } from "./slack/handle.ts";
 import type { SlackEvent } from "./slack/events.ts";
-import { CONFIG_PATH, parseConfig } from "./github/config.ts";
+import {
+  CONFIG_PATH,
+  configFileKeys,
+  configKeysOfDocument,
+  type ConfigOverride,
+  effectiveConfig,
+  type EffectiveConfig,
+} from "./github/config.ts";
 import { handleGitHub } from "./github/handle.ts";
 import {
   REPO_SESSION_ID,
@@ -61,13 +68,14 @@ import {
   MAX_CLIENT_FRAME_CHARACTERS,
   type ActivityGraph,
   parseClientCommand,
+  PERSON_INPUT_KIND,
   promptContent,
   type ClientCommand,
   type ConversationSummary,
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
-import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
+import { cancelInstruction, DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import {
   lookAtSession,
   MONITOR_INTERVAL_MS,
@@ -101,6 +109,10 @@ const reportError = (
 const HEARTBEAT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
 const CONVERSATION_DELETIONS = "pending-conversation-deletions";
+/** The repair in force, as a person set it: a document of the file's own keys. */
+const CONFIG_OVERRIDE = "config-override";
+/** The last config problem told to the conversation, so a decision that keeps failing says it once. */
+const CONFIG_REPORT = "config-report";
 
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
@@ -184,6 +196,23 @@ const reciprocateClose = (socket: WebSocket, code: number, reason: string): void
 };
 
 const attributedPrompt = (username: string, content: string): string => `[${username}]\n${content}`;
+
+/**
+ * A config problem as the conversation reads it, naming the file: the parse error is the one a broken file gives, with
+ * the path a person can edit.
+ */
+const configProblemLine = (message: string): string => {
+  const prefix = "superagent.yml: ";
+  const detail = message.startsWith(prefix) ? message.slice(prefix.length) : message;
+  return `Cannot read ${CONFIG_PATH}: ${detail}`;
+};
+
+/** The one line an override setting writes, naming who set it and the keys it holds. */
+const configOverrideSetLine = (by: string, keys: readonly string[]): string =>
+  `${CONFIG_PATH} override set by ${by}: ${keys.join(", ")}. The file decides every other key until it is cleared.`;
+
+const configOverrideClearedLine = (by: string): string =>
+  `${CONFIG_PATH} override cleared by ${by}: the file decides alone again.`;
 
 const conversationSummary = (conversation: ConversationRecord): ConversationSummary => ({
   id: conversation.id,
@@ -304,6 +333,8 @@ export class Session extends DurableObject<SessionEnv> {
     const agent = createAgent({
       repo: this.#repo,
       ...(models === undefined ? {} : { models }),
+      // The schedule tools end and move deliveries, which only the session's own Harness can do; it opens below.
+      harness: () => this.#harness,
       // The session list keeps the title, and reads it back as the title the session has: a stored one that names a
       // repository this deployment does not serve is no title, so a request names the session again.
       sessionTitles: {
@@ -339,7 +370,9 @@ export class Session extends DurableObject<SessionEnv> {
           ).find((candidate) => candidate.conversationId === conversationId);
           const pull = Number(/\/pull\/(\d+)$/.exec(item?.prUrl ?? "")?.[1]);
           if (github !== undefined && Number.isSafeInteger(pull) && item !== undefined) {
-            if (item.merge === "auto") await github.disableAutoMerge(pull);
+            // Whether the item ever prepared under an automatic rule: a request armed then is withdrawn now, whatever
+            // the file says, because the stop must leave nothing merging this item on its own.
+            if (item.mergeAccount !== undefined) await github.disableAutoMerge(pull);
             const remote = await github.pullRequest(pull);
             if (remote?.state === "merged")
               await this.#harness.commit(async (tx) => {
@@ -390,6 +423,8 @@ export class Session extends DurableObject<SessionEnv> {
                 instanceGitHub === undefined
                   ? { username: this.env.GITHUB_BOT_LOGIN, token: this.env.GITHUB_TOKEN }
                   : { username: `${instanceGitHub.app.slug}[bot]`, token: this.#instanceToken },
+              // Every worker decision reads the file with the session's override over it, at the decision itself.
+              readConfig: async (ref?: string) => (await this.#decisionConfig(ref))?.config,
             },
           }),
     });
@@ -612,6 +647,131 @@ export class Session extends DurableObject<SessionEnv> {
       : slackClient({ token, ...(apiUrl === undefined || apiUrl === "" ? {} : { apiUrl }) });
   }
 
+  /** The repair in force, as a person set it. It lives in this session, not in the repository. */
+  #configOverride(): Promise<ConfigOverride | undefined> {
+    return this.ctx.storage.get<ConfigOverride>(CONFIG_OVERRIDE);
+  }
+
+  /**
+   * The configuration one decision reads: `.pi/superagent.yml` with the session's override merged over it, at the
+   * decision that depends on it (c11). A file that gives no keys, and no override that repairs it, decides nothing.
+   */
+  async #decisionConfig(ref?: string): Promise<EffectiveConfig | undefined> {
+    const github = this.#github();
+    const file = github === undefined ? null : await github.readFile(CONFIG_PATH, ref);
+    const override = await this.#configOverride();
+    try {
+      const effective = effectiveConfig(file, override);
+      // The override may decide while the file cannot: the file's own problem is still worth the one line, so a
+      // person knows the repository needs the commit the override is standing in for.
+      if (effective.fileProblem === undefined) await this.#clearConfigReport();
+      else await this.#reportConfigProblem(effective.fileProblem);
+      return effective;
+    } catch (error) {
+      await this.#reportConfigProblem(error instanceof Error ? error.message : String(error));
+      return undefined;
+    }
+  }
+
+  /**
+   * Tells the conversation, once, that a decision could not read the file. One line for the same problem however many
+   * decisions meet it; a file that reads again clears it, so a later break says so again.
+   */
+  async #reportConfigProblem(message: string): Promise<void> {
+    const line = configProblemLine(message);
+    if ((await this.ctx.storage.get<string>(CONFIG_REPORT)) === line) return;
+    await this.ctx.storage.put(CONFIG_REPORT, line);
+    await this.#machineLine(line);
+  }
+
+  async #clearConfigReport(): Promise<void> {
+    if ((await this.ctx.storage.get<string>(CONFIG_REPORT)) !== undefined) {
+      await this.ctx.storage.delete(CONFIG_REPORT);
+    }
+  }
+
+  /** One quiet line in the session's conversation: the host saying what it did, with no request in it. */
+  async #machineLine(text: string): Promise<void> {
+    // Before the harness of this instance is open (a recovered work item reads the config), there is no conversation
+    // to write to; the decision's own result still says what happened.
+    if (this.#harness === undefined) return;
+    // The session's main conversation, opened when nothing has opened it yet: the line belongs there.
+    const root = await this.#harness.root(BACKGROUND_CONTEXT);
+    await this.#harness.commit(
+      (tx) =>
+        tx.appendEntry(root.id, {
+          kind: PERSON_INPUT_KIND,
+          data: { author: "", text, images: [], at: Date.now() },
+        }),
+      BACKGROUND_CONTEXT,
+    );
+  }
+
+  /** The override in force and the file's keys it may name: what the app shows and edits. */
+  async configView(): Promise<{
+    readonly file: { readonly keys: readonly string[]; readonly problem?: string };
+    readonly override?: {
+      readonly text: string;
+      readonly by: string;
+      readonly at: number;
+      readonly keys: readonly string[];
+    };
+  }> {
+    const github = this.#github();
+    // A file that cannot be read is a file the screen names, not an error it hides.
+    const file = github === undefined ? null : await github.readFile(CONFIG_PATH).catch(() => null);
+    const keys = configFileKeys(file);
+    const override = await this.#configOverride();
+    return {
+      file: keys,
+      ...(override === undefined
+        ? {}
+        : {
+            override: {
+              text: override.text,
+              by: override.by,
+              at: override.at,
+              keys: configKeysOfDocument(override.text),
+            },
+          }),
+    };
+  }
+
+  /**
+   * Sets the session's override, refusing one a decision could not read: it may name only keys the file defines, and
+   * the document it makes must normalize, or it would become the second silent failure this exists to prevent.
+   */
+  async setConfigOverride(input: {
+    readonly text: string;
+    readonly by: string;
+  }): Promise<{ ok: true; keys: readonly string[] } | { ok: false; error: string }> {
+    const github = this.#github();
+    const file = github === undefined ? null : await github.readFile(CONFIG_PATH).catch(() => null);
+    const override: ConfigOverride = { text: input.text, by: input.by, at: Date.now() };
+    let keys: readonly string[];
+    try {
+      keys = effectiveConfig(file, override).overridden;
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    await this.ctx.storage.put(CONFIG_OVERRIDE, override);
+    await this.#clearConfigReport();
+    await this.#machineLine(configOverrideSetLine(override.by, keys));
+    await this.#broadcastSessionSnapshot();
+    return { ok: true, keys };
+  }
+
+  /** Clears the override: the file decides alone again, exactly as it did before. */
+  async clearConfigOverride(by: string): Promise<{ readonly ok: true }> {
+    const had = await this.#configOverride();
+    await this.ctx.storage.delete(CONFIG_OVERRIDE);
+    if (had !== undefined) {
+      await this.#machineLine(configOverrideClearedLine(by));
+      await this.#broadcastSessionSnapshot();
+    }
+    return { ok: true };
+  }
+
   /**
    * A verified Slack event for this session's repository. A mention starts or continues work, judged by the same
    * allow list as GitHub; a plain message counts only in a thread a work item owns.
@@ -626,9 +786,9 @@ export class Session extends DurableObject<SessionEnv> {
       return { result: "ignored: nothing to do" };
     }
     await this.#arm({ ...this.#harness.wake(), active: true });
-    const text = await github.readFile(CONFIG_PATH);
-    if (text === null) return { result: `ignored: no ${CONFIG_PATH}` };
-    const config = parseConfig(text);
+    const effective = await this.#decisionConfig();
+    if (effective === undefined) return { result: `ignored: ${CONFIG_PATH} cannot be read` };
+    const { config } = effective;
     if (config.repo.toLowerCase() !== this.#repo.toLowerCase()) {
       return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
     }
@@ -679,9 +839,9 @@ export class Session extends DurableObject<SessionEnv> {
       };
     }
 
-    const text = await github.readFile(CONFIG_PATH);
-    if (text === null) return { result: `ignored: no ${CONFIG_PATH}` };
-    const config = parseConfig(text);
+    const effective = await this.#decisionConfig();
+    if (effective === undefined) return { result: `ignored: ${CONFIG_PATH} cannot be read` };
+    const { config } = effective;
     if (config.repo.toLowerCase() !== event.repo.toLowerCase()) {
       return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
     }
@@ -889,6 +1049,18 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "schedule.cancel": {
+        // A person's cancel from Activity, the same stop the agent's cancel_schedule makes: the delivery's task ends
+        // through its abort protocol, and the list a person sees loses the row as that commit publishes.
+        await cancelInstruction(this.#harness, command.scheduleId, BACKGROUND_CONTEXT);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+        });
+        return;
+      }
       case "prompt.submit": {
         this.#setTyping(socket, false);
         // Refused before the session list hears of it: a prompt to a chat the session does not hold names nothing.
@@ -1035,6 +1207,7 @@ export class Session extends DurableObject<SessionEnv> {
     const workItems = workItemSummaries(state);
     const proposals = proposalSummaries(state);
     const scheduled = this.#scheduled.list();
+    const override = await this.#configOverride();
     return {
       type: "session.snapshot",
       session: {
@@ -1043,6 +1216,16 @@ export class Session extends DurableObject<SessionEnv> {
         ...(workItems.length === 0 ? {} : { workItems }),
         ...(proposals.length === 0 ? {} : { proposals }),
         ...(scheduled.length === 0 ? {} : { scheduled }),
+        // The repair in force, so the app says so wherever a person looks: its keys, who set it and since when.
+        ...(override === undefined
+          ? {}
+          : {
+              config: {
+                keys: configKeysOfDocument(override.text),
+                by: override.by,
+                at: override.at,
+              },
+            }),
         ...(this.env.VERSION.tag === undefined || this.env.VERSION.tag === ""
           ? {}
           : { version: this.env.VERSION.tag }),

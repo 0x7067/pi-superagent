@@ -9,10 +9,13 @@ import {
 export interface GitHubPort {
   /** Text of a file at a ref; `null` when it does not exist. */
   readFile(path: string, ref?: string): Promise<string | null>;
-  /** Bodies of an issue's comments, oldest first. */
-  commentBodies(issue: number): Promise<string[]>;
+  /** An issue's or pull request's comments, oldest first, with the ids they are written under. */
+  comments(issue: number): Promise<IssueComment[]>;
   threadMessages(issue: number): Promise<AdmissionMessage[]>;
-  comment(issue: number, body: string): Promise<void>;
+  /** Writes a new comment and returns the id it is written under. */
+  comment(issue: number, body: string): Promise<number>;
+  /** Rewrites a comment in place; `false` when GitHub no longer has it. */
+  editComment(commentId: number, body: string): Promise<boolean>;
   /** The remote tip of `branch`, or `null` when the branch does not exist. */
   branchHead(branch: string): Promise<string | null>;
   /** URL of the open pull request from `branch`; `null` when there is none. */
@@ -35,8 +38,8 @@ export interface GitHubPort {
   issueTitle(number: number): Promise<string | null>;
   /** An issue or pull request as a mention names it; `null` when the number does not exist. */
   issue(number: number): Promise<IssueInfo | null>;
-  /** Closes a pull request, leaving the reason as a comment. Closing a closed one changes nothing. */
-  closePullRequest(number: number, reason: string): Promise<"closed" | "merged">;
+  /** Closes a pull request. Closing a closed one changes nothing. */
+  closePullRequest(number: number): Promise<"closed" | "merged">;
   /**
    * Reopens a closed pull request; `false` when GitHub refuses, as it does when its branch is gone or another open pull
    * request has the same branch.
@@ -89,6 +92,12 @@ export type ReviewThread = {
   readonly resolved: boolean;
   /** The bodies of its comments, oldest first. */
   readonly bodies: readonly string[];
+};
+
+/** A comment as the thread holds it: what it says, and the id a rewrite of it goes to. */
+export type IssueComment = {
+  readonly id: number;
+  readonly body: string;
 };
 
 export type IssueInfo = {
@@ -261,23 +270,36 @@ export function githubClient(options: {
         if (comments.length < 100) return messages;
       }
     },
-    commentBodies: async (issue) => {
-      const bodies: string[] = [];
+    comments: async (issue) => {
+      const written: IssueComment[] = [];
       for (let page = 1; ; page++) {
         const response = await ok(
           await call(`/issues/${issue}/comments?per_page=100&page=${page}`),
           `list comments of #${issue}`,
         );
-        const comments = (await response.json()) as Array<{ body?: string | null }>;
-        bodies.push(...comments.map((comment) => comment.body ?? ""));
-        if (comments.length < 100) return bodies;
+        const comments = (await response.json()) as Array<{ id: number; body?: string | null }>;
+        written.push(...comments.map((comment) => ({ id: comment.id, body: comment.body ?? "" })));
+        if (comments.length < 100) return written;
       }
     },
     comment: async (issue, body) => {
-      await ok(
+      const created = await ok(
         await call(`/issues/${issue}/comments`, { method: "POST", body: JSON.stringify({ body }) }),
         `comment on #${issue}`,
       );
+      const written = (await created.json()) as { id?: unknown };
+      if (typeof written.id !== "number") throw new Error(`comment on #${issue}: no id`);
+      return written.id;
+    },
+    editComment: async (commentId, body) => {
+      const response = await call(`/issues/comments/${commentId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ body }),
+      });
+      // Gone from GitHub: the caller writes its words somewhere new rather than losing them.
+      if (response.status === 404) return false;
+      await ok(response, `edit comment ${commentId}`);
+      return true;
     },
     branchHead: async (branch) => {
       const response = await call(`/branches/${encodeURIComponent(branch)}`);
@@ -375,18 +397,11 @@ export function githubClient(options: {
         closed: Reflect.get(found, "state") === "closed",
       };
     },
-    closePullRequest: async (number, reason) => {
+    closePullRequest: async (number) => {
       const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
       const pull = (await found.json()) as { state: string; merged?: boolean };
       if (pull.merged === true) return "merged";
       if (pull.state !== "open") return "closed";
-      await ok(
-        await call(`/issues/${number}/comments`, {
-          method: "POST",
-          body: JSON.stringify({ body: `${AUTOMATED_NOTICE}\n\nClosed: ${reason}` }),
-        }),
-        `comment on #${number}`,
-      );
       const updated = await ok(
         await call(`/pulls/${number}`, {
           method: "PATCH",

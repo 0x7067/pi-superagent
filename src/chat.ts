@@ -14,6 +14,7 @@ import {
   configure,
   createRegistry,
   defineExtension,
+  type Harness,
   ROOT_CONVERSATION_ID,
   section,
   type HarnessOptions,
@@ -39,8 +40,11 @@ import {
   type SessionTitlePort,
 } from "./session-title.ts";
 import {
+  createCancelScheduleTool,
+  createChangeScheduleTool,
   DEPLOYED_VERSION_TOOL_NAME,
   deployedVersionTool,
+  listSchedulesTool,
   nothingToReportTool,
   scheduleTool,
 } from "./tools.ts";
@@ -115,13 +119,18 @@ export type AgentConfig = {
   /** Minimum time between progress reports delivered per subagent. */
   readonly progressThrottleMs?: number;
   /** The GitHub side of work items; without it the session opens none. */
-  readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack">;
+  readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack" | "readConfig">;
   /** `owner/name` of the served repository, for the `gh` of a work item's worker. */
   readonly repo?: string;
   /** The session list that keeps the title the agent gives the session; without it a session keeps none. */
   readonly sessionTitles?: SessionTitlePort;
   /** The commit the deployed Worker runs, as `/api/sessions` reports it; empty when its build has no tag. */
   readonly version?: string;
+  /**
+   * The session's Harness, read when a tool needs it: `cancel_schedule` and `change_schedule` end and move delivery
+   * tasks, which a tool's own transaction cannot reach. The session hands it in as it opens one.
+   */
+  readonly harness?: () => Harness | undefined;
 };
 
 export type Agent = {
@@ -177,6 +186,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     coding,
   );
   const versionTool = deployedVersionTool(config.version ?? "");
+  const sessionHarness = (): Harness | undefined => config.harness?.();
+  const cancelScheduleTool = createCancelScheduleTool(sessionHarness);
+  const changeScheduleTool = createChangeScheduleTool(sessionHarness);
   const deployedVersionExtension = defineExtension({
     name: "deployed-version",
     tools: [versionTool],
@@ -184,7 +196,15 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const chatExtension = defineExtension({
     name: "chat",
     tasks: [DeliverScheduledInstruction],
-    tools: [scheduleTool, nothingToReportTool, searchHistoryTool, fetchUrlTool],
+    tools: [
+      scheduleTool,
+      listSchedulesTool,
+      cancelScheduleTool,
+      changeScheduleTool,
+      nothingToReportTool,
+      searchHistoryTool,
+      fetchUrlTool,
+    ],
     // This conversation is where a person's images arrive: each one is checked before a request carries it.
     hooks: imageGuardHooks,
     sections: [
@@ -238,6 +258,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     deps: workItemDeps,
     promote: workItems.promote,
     currentConfig: workItems.currentConfig,
+    ...(config.workItems?.readConfig === undefined
+      ? {}
+      : { readConfig: config.workItems.readConfig }),
     worker: workItems.worker,
     decideAdmission: workItems.decideAdmission,
     ...(config.conversations === undefined
@@ -263,6 +286,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     ],
     tools: [
       scheduleTool,
+      listSchedulesTool,
+      cancelScheduleTool,
+      changeScheduleTool,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,
