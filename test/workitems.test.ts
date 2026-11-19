@@ -10223,12 +10223,20 @@ describe("the state comment of a work item", () => {
     try {
       await dispatch(trigger());
       await settle(harness);
+      // A run that failed: what it reports is the failure it still has.
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items["7"]!;
+        current.status = "running";
+        current.error = "git push failed: Push rejected because it was not a simple fast-forward";
+        current.held = true;
+      }, context);
+      expect((await listed(harness))!.error).toContain("git push failed");
+      expect((await listed(harness))!.held).toBe(true);
+
       // What an item that stopped under a person's hold carries.
       await harness.commit(async (tx) => {
         const current = (await tx.doc(WorkItems)).items["7"]!;
         current.status = "needs-human";
-        current.error = "git push failed: Push rejected because it was not a simple fast-forward";
-        current.held = true;
         current.holds = [
           { by: "ada", until: "the product design is settled", to: { kind: "comment", on: 7 } },
         ];
