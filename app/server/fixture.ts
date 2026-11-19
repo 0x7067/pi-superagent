@@ -117,6 +117,7 @@ const forkedViews = new Map<number, unknown[]>();
 const forkedConversations = new Map<number, string>();
 let forkedItems: unknown[] | undefined;
 let forkSeq = 0;
+const personChats: { id: number; title: string }[] = [];
 const received = new Map<string, number>();
 let credentials = 0;
 // Each mint returns a distinct token so a test can tell an old one from a new one.
@@ -164,6 +165,7 @@ function selectScenario(scenario: string) {
   forkedConversations.clear();
   forkedItems = undefined;
   forkSeq = 0;
+  personChats.length = 0;
   // s-config opens with a repair in force, as a person leaves one while the file is fixed: the line says so.
   configOverride =
     mode.scenario === "s-config"
@@ -270,8 +272,6 @@ type Data = {
   connection: number;
   /** Accepted and then saying nothing, never closing: the connection the network stopped delivering on. */
   silent: boolean;
-  /** The chats a person started in session s-chats, as the Worker would list them. */
-  chats: { id: number; title: string }[];
 };
 type Socket = Bun.ServerWebSocket<Data>;
 const sockets = new Set<Socket>();
@@ -1279,7 +1279,7 @@ const sessionOf = (socket: Socket): unknown => {
   return {
     conversations: [
       ...conversationsOf(socket.data.id),
-      ...socket.data.chats.map(({ id, title }) => (title === "" ? { id } : { id, title })),
+      ...personChats.map(({ id, title }) => (title === "" ? { id } : { id, title })),
     ],
     ...(socket.data.id === "s-work" || isWorkHistory(socket.data.id)
       ? { proposals: workProposals("first") }
@@ -1421,9 +1421,11 @@ const handle = (socket: Socket, raw: string): void => {
       });
       return;
     }
-    const id = 40 + socket.data.chats.length;
-    socket.data.chats.push({ id, title: "" });
-    send(socket, { type: "session.snapshot", session: sessionOf(socket) });
+    const id = 40 + personChats.length;
+    personChats.push({ id, title: "" });
+    for (const each of sockets)
+      if (each.data.id === socket.data.id)
+        send(each, { type: "session.snapshot", session: sessionOf(each) });
     send(socket, { ...result, ok: true, conversationId: id });
   } else if (command.type === "conversation.open") {
     lastOpened = command.conversationId;
@@ -1466,10 +1468,12 @@ const handle = (socket: Socket, raw: string): void => {
       user(100 + socket.data.next, command.conversationId, content),
     );
     // A chat a person started is named after its first message, as the Worker's naming task titles it.
-    const chat = socket.data.chats.find(({ id }) => id === command.conversationId);
+    const chat = personChats.find(({ id }) => id === command.conversationId);
     if (chat !== undefined && chat.title === "") {
       chat.title = "Retry the deploy";
-      send(socket, { type: "session.snapshot", session: sessionOf(socket) });
+      for (const each of sockets)
+        if (each.data.id === socket.data.id)
+          send(each, { type: "session.snapshot", session: sessionOf(each) });
       append(socket, command.conversationId, assistant(200, command.conversationId, "On it."));
     }
     send(socket, { ...result, ok: true, submissionId: 1 });
@@ -1855,7 +1859,6 @@ const server = Bun.serve<Data>({
             next: 0,
             connection,
             silent: mode.socket === "silent",
-            chats: [],
           },
         })
       )

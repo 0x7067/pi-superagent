@@ -90,6 +90,7 @@ import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { settledOrWait } from "./settle.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import { gitHttpTemporary, temporaryFailure } from "./sandbox/transport-failure.ts";
+import { isChat } from "./person-chat.ts";
 import { conversationEntriesTool } from "./conversation-entries.ts";
 
 export type { WorkStatus };
@@ -103,6 +104,8 @@ export type Job = {
   request: string;
   /** Marks a direct chat request; older runs use it when the message was not recorded at pickup. */
   chat?: true;
+  /** The conversation that asked for this work, when it was outside the main chat. */
+  reportTo?: ConversationId;
   images?: PromptImage[];
   /** Private source context for the worker's independent admission check; never quoted into a pull request. */
   admissionContext?: string;
@@ -2082,7 +2085,7 @@ type RunState =
        */
       occasion?: string;
     }
-  | { phase: "report"; commentId?: number; key?: string; report: string }
+  | { phase: "report"; commentId?: number; key?: string; report: string; reportTo?: ConversationId }
   /**
    * The item came to rest, and its state comment says where: the one write that follows a turn which changed the item
    * without answering anyone.
@@ -4332,6 +4335,7 @@ export function createWorkItemExtension(
               checkpoint: {
                 phase: "report",
                 key: answerKey(jobKey(reply.job)),
+                ...(reply.job.reportTo === undefined ? {} : { reportTo: reply.job.reportTo }),
                 report: withOutcome(
                   `[work item ${itemName(current)} "${current.title}"] is merged: ${current.prUrl ?? "no pull request"}`,
                   current,
@@ -4462,6 +4466,7 @@ export function createWorkItemExtension(
             checkpoint: {
               phase: "report",
               key: answerKey(jobKey(reply.job)),
+              ...(reply.job.reportTo === undefined ? {} : { reportTo: reply.job.reportTo }),
               report: outcomeReport(current),
             },
           };
@@ -4540,7 +4545,7 @@ export function createWorkItemExtension(
 
       // The main conversation hears of an outcome once: a person can use the result or must act.
       report: async (task, runtime, context) => {
-        const { commentId, key, report } = task.state.checkpoint as Extract<
+        const { commentId, key, report, reportTo } = task.state.checkpoint as Extract<
           RunState,
           { phase: "report" }
         >;
@@ -4548,7 +4553,7 @@ export function createWorkItemExtension(
         await syncState(runtime, keyOf(task.input), context);
         await wake(
           runtime,
-          ROOT_CONVERSATION_ID,
+          reportTo ?? ROOT_CONVERSATION_ID,
           report,
           `${HOST_REQUEST_PREFIX.workItemReport}${key ?? commentId}`,
           context,
@@ -7392,6 +7397,7 @@ export function createRepositoryExtension(options: {
             `chat-${String(api.taskId)}`,
             await chatGrant(tx, api, fromProposal ? "inferred" : "explicit"),
           );
+          if (api.conversationId !== ROOT_CONVERSATION_ID) job.reportTo = api.conversationId;
           if (fromSlack !== undefined) {
             job.thread = { channel: fromSlack.channel, ts: fromSlack.ts };
             if (fromSlack.text !== "") job.request += `\n\nThe Slack message:\n${fromSlack.text}`;
@@ -7571,6 +7577,7 @@ export function createRepositoryExtension(options: {
       const by = requestedBy.trim();
       const byTask = String(api.taskId);
       const conversationId = conversation as ConversationId;
+      const personChat = await isChat(api, conversationId, context);
       const forked = await api.commit(async (tx): Promise<ForkAt | string> => {
         const state = await tx.doc(WorkItems);
         const parent = Object.values(state.items).find(
@@ -7604,7 +7611,7 @@ export function createRepositoryExtension(options: {
             result: { conversationId: made.conversationId, kind: "conversation" },
           };
         const record = await tx.conversation(conversationId);
-        if (record === undefined || !inSession(record))
+        if (record === undefined || (!inSession(record) && !personChat))
           return `Conversation ${conversation} does not exist.`;
         const newest = entry ?? (await tx.latestEntryId(conversationId));
         if (newest === undefined)

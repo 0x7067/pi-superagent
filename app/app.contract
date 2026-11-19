@@ -1078,7 +1078,7 @@ component App
   action afterMade
     let created = match made { case some(r) => (r.ok ? r.conversationId : 0), case none => 0 }
     if created != 0
-      follow(path("chat", `${created}`))
+      follow(instancePath(instanceId, `/chat/${created}`))
       focus("composer")
   action createToken
     if not pending(minted)

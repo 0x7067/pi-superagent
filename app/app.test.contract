@@ -1311,4 +1311,9 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   expect text "attention-heading" == "Needs you"
   expect state live.rows.length == 3
   expect state live.needs.length == 1
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "row-title-40" == "Retry the deploy"
+  expect state live.rows.length == 3
 

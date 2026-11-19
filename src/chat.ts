@@ -19,6 +19,7 @@ import {
   section,
   type HarnessOptions,
   type Tx,
+  type ConversationId,
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
 import { imageGuardHooks } from "./image-guard.ts";
@@ -149,7 +150,7 @@ export type Agent = {
   readonly mainThinking: string;
   readonly upgradeIdleWorker: WorkerCoding["upgradeIdle"];
   /** Gives the main conversation the agent this session's new conversations start with. */
-  configureMain(tx: Tx): Promise<void>;
+  configureMain(tx: Tx, conversationId?: ConversationId): Promise<void>;
   /** Names the session after its first request, once. */
   readonly sessionTitles: SessionTitles;
   /** Names a chat a person started after its first message, once. */
@@ -346,6 +347,6 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     mainTools: defaultAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     upgradeIdleWorker: coding.upgradeIdle,
-    configureMain: (tx) => configure(tx, ROOT_CONVERSATION_ID, defaultAgent),
+    configureMain: (tx, id = ROOT_CONVERSATION_ID) => configure(tx, id, defaultAgent),
   };
 }

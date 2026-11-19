@@ -495,6 +495,20 @@ export class Session extends DurableObject<SessionEnv> {
         const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
         for (const { id } of page.items) {
           if (id === ROOT_CONVERSATION_ID) continue;
+          const record = await tx.conversation(id);
+          if (record?.owner === undefined && record?.parent === undefined) {
+            // A person-created chat uses the main agent, including after a provider change.
+            if ((await harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.chat === true) {
+              const { model } = await tx.doc(AgentDoc, id);
+              if (
+                model?.provider !== agent.mainModel.provider ||
+                model?.modelId !== agent.mainModel.modelId
+              ) {
+                await agent.configureMain(tx, id);
+              }
+              continue;
+            }
+          }
           await agent.upgradeIdleWorker(tx, id);
           const { model } = await tx.doc(AgentDoc, id);
           if (model !== undefined && model.provider !== agent.workerModel.provider) {
