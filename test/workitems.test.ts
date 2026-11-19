@@ -678,14 +678,15 @@ type World = {
   slack: FakeSlack;
   codemodeSandbox?: CodemodeSandboxBase;
 };
-const world = (): World => {
+/** `extra` is added to the file the base branch holds, as an edit to it would: every decision reads it there. */
+const world = (extra = ""): World => {
   const sandboxes = new MemorySandboxes();
   const github = new FakeGitHub();
   const git = new FakeGit(sandboxes, github.branches);
   github.gitHead = (branch) => git.tips.get(branch)?.head;
   sandboxes.run = git.run;
   // The repository's file, which every decision reads: a test that changes it changes the next decision.
-  github.files.set(`main:${CONFIG_PATH}`, CONFIG_TEXT);
+  github.files.set(`main:${CONFIG_PATH}`, `${CONFIG_TEXT}${extra}`);
   return { sandboxes, github, git, slack: new FakeSlack() };
 };
 
@@ -1414,7 +1415,7 @@ describe("a person's request to wait", () => {
   });
 
   it("merges nothing when the turn that lifts the hold finds the unchanged change unproven", async () => {
-    const w = world();
+    const w = world("merge: auto\n");
     const { harness, dispatch } = await open(({ role, text }) => {
       if (role === "user" && isReport(text)) return say("Noted.");
       if (role === "user" && text.includes("go ahead")) return call("work_item_hold", {});
@@ -1456,7 +1457,7 @@ describe("a person's request to wait", () => {
   });
 
   it("does not merge under merge: auto while a person's hold stands, and marks the proven pull request ready", async () => {
-    const w = world();
+    const w = world("merge: auto\n");
     const { harness, dispatch } = await open(holder([], []), w);
     try {
       await dispatch(trigger(), config("merge: auto\n"));
@@ -1985,7 +1986,7 @@ describe("GitHub work items", () => {
   it.each([false, true])(
     "delivers results before auto-merge closes the item, with interrupted verification: %s",
     async (interrupt) => {
-      const w = world();
+      const w = world("merge: auto\nsandbox: linux\n");
       let now = 1_800_000_000_000;
       if (interrupt)
         w.github.checkResults.push(
@@ -2111,7 +2112,7 @@ describe("GitHub work items", () => {
   it.each([false, true])(
     "revokes active delivery and reassesses after a no-change reply, answered=%s",
     async (answered) => {
-      const w = world();
+      const w = world("merge: auto\nsandbox: linux\n");
       w.sandboxes.onGit = (operation, id) => {
         if (operation === "clone")
           w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
@@ -2186,7 +2187,7 @@ describe("GitHub work items", () => {
   );
 
   it("withdraws auto-merge again immediately before a worker's own push", async () => {
-    const w = world();
+    const w = world("merge: auto\n");
     let enabled = false;
     let observed: boolean | undefined;
     let pushed = false;
@@ -2226,7 +2227,7 @@ describe("GitHub work items", () => {
   });
 
   it("leaves an unproven or failing pull request unmerged under merge: auto, and merges nothing without the rule", async () => {
-    const w = world();
+    const w = world("merge: auto\n");
     const { harness, dispatch } = await open(({ role, text }) => {
       if (role === "user")
         return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
@@ -2252,8 +2253,229 @@ describe("GitHub work items", () => {
     }
   });
 
+  /**
+   * The merge rule decides when it decides something, not when an item opens: a rule the team changed on the base
+   * branch reaches the pull requests already open, and a failed read never merges what the file did not allow.
+   */
+  describe("the merge rule read when the item is ready to merge", () => {
+    const AUTO = "Auto-merge uses your existing GitHub account";
+
+    /**
+     * A worker that fixes and pushes, and a delivery turn that does what the policy it reads allows: one told that a
+     * person merges asks GitHub for nothing, and one told auto-merge enables it on the head it verified.
+     */
+    const merging = () => {
+      const briefs: string[] = [];
+      const deliveries: string[] = [];
+      const merges: string[] = [];
+      const route: Route = ({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && text.startsWith("Delivery turn:")) {
+          deliveries.push(text);
+          if (!text.includes(AUTO)) return say("A person merges this one.");
+          merges.push("head-1");
+          return call("bash", {
+            command: "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
+          });
+        }
+        if (role === "user") {
+          briefs.push(text);
+          return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+        }
+        return say("Fixed the typo.\nOUTCOME: The typo is fixed.\nVERIFIED");
+      };
+      return { briefs, deliveries, merges, route };
+    };
+
+    /** A world whose base branch holds `extra`, with the Linux sandbox's clone landing as GitHub's would. */
+    const linux = (extra: string): World => {
+      const w = world(extra);
+      w.sandboxes.onGit = (operation, id) => {
+        if (operation === "clone")
+          w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+      };
+      return w;
+    };
+
+    /** GitHub's own merge of the item's pull request, which ends the item as the agent's merge does. */
+    const mergedOnGitHub = (
+      w: World,
+      close: (closed: Parameters<typeof closeWorkItem>[2]) => Promise<unknown>,
+    ) => {
+      const run = w.sandboxes.run;
+      w.sandboxes.run = async (command) => {
+        if (!command.command.startsWith("gh pr merge ")) return run(command);
+        w.github.merged.add(1);
+        await close({ issue: 7 });
+        await close({ branch: "superagent/7", merged: { sha: "merged-head", by: "widget-bot" } });
+        return { exitCode: 0, stdout: "Merged.", stderr: "" };
+      };
+    };
+
+    it("merges an item opened under merge: person once the file says auto and its checks are green", async () => {
+      const w = linux("sandbox: linux\n");
+      const worker = merging();
+      const { harness, dispatch, promoteWaiting, close } = await open(worker.route, w);
+      try {
+        await dispatch(trigger(), config("sandbox: linux\n"));
+        await settle(harness);
+        // Opened under a person's rule: the proven result waits for one, and no delivery turn runs.
+        expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+        expect(worker.deliveries).toEqual([]);
+
+        // The team's file lets the agent merge now, and the session applies it to the work already open.
+        wroteConfig(w, "merge: auto\nsandbox: linux\n");
+        mergedOnGitHub(w, close);
+        await promoteWaiting();
+        await settle(harness);
+
+        expect(worker.deliveries).toHaveLength(1);
+        expect(worker.deliveries[0]).toContain(AUTO);
+        expect(worker.merges).toEqual(["head-1"]);
+        // The merge it enabled was the agent's own, so its commit is the one that ends the item.
+        expect(await item(harness)).toMatchObject({ status: "closed", mergedSha: "merged-head" });
+      } finally {
+        await harness.close(context);
+      }
+    });
+
+    it("leaves the same item with a person while the file says person", async () => {
+      const w = linux("sandbox: linux\n");
+      const worker = merging();
+      const { harness, dispatch, promoteWaiting } = await open(worker.route, w);
+      try {
+        await dispatch(trigger(), config("sandbox: linux\n"));
+        await settle(harness);
+        expect(worker.deliveries).toEqual([]);
+
+        // The same rule the item opened under: the session asks for no delivery turn, however often it looks.
+        await promoteWaiting();
+        await settle(harness);
+
+        expect(worker.deliveries).toEqual([]);
+        expect(worker.merges).toEqual([]);
+        expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      } finally {
+        await harness.close(context);
+      }
+    });
+
+    it("never merges an item its worker did not prove, under auto", async () => {
+      const w = linux("merge: auto\nsandbox: linux\n");
+      const delivered: string[] = [];
+      const { harness, dispatch, promoteWaiting } = await open(({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && text.startsWith("Delivery turn:")) {
+          delivered.push(text);
+          return say("A person merges this one.");
+        }
+        if (role === "user")
+          return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+        return say(
+          text.includes("change") ? "Changed it.\nUNVERIFIED: no test covers it" : "unexpected",
+        );
+      }, w);
+      try {
+        await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+        await settle(harness);
+        // The rule is already auto when the item opens, and the rule in force at its next look changes nothing.
+        await promoteWaiting();
+        await settle(harness);
+
+        expect(delivered).toEqual([]);
+        expect(w.github.merged.size).toBe(0);
+        expect(w.github.drafts.has(1)).toBe(true);
+        expect(await item(harness)).toMatchObject({
+          status: "needs-human",
+          unproven: { missing: "no test covers it" },
+        });
+      } finally {
+        await harness.close(context);
+      }
+    });
+
+    it("never merges an item whose checks are red", async () => {
+      const w = linux("merge: auto\nsandbox: linux\n");
+      // Every read of the checks a failure: the automatic rounds run out and the item waits for a person.
+      for (let round = 0; round < 8; round++)
+        w.github.checkResults.push([{ name: "test", result: "failure" }]);
+      const delivered: string[] = [];
+      const { harness, dispatch, promoteWaiting } = await open(({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && text.startsWith("Delivery turn:")) {
+          delivered.push(text);
+          return say("A person merges this one.");
+        }
+        if (role === "user")
+          return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+        return say("Fixed the check.\nVERIFIED");
+      }, w);
+      try {
+        await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+        await settle(harness);
+        await promoteWaiting();
+        await settle(harness);
+
+        expect(delivered).toEqual([]);
+        expect(w.github.merged.size).toBe(0);
+        expect(w.github.drafts.has(1)).toBe(true);
+        expect((await item(harness))!.status).toBe("needs-human");
+      } finally {
+        await harness.close(context);
+      }
+    });
+
+    it("keeps the rule an item opened under when the file cannot be read, and never defaults to auto", async () => {
+      // Opened under a person's rule while the file now lets the agent merge: the read fails, so nothing merges.
+      const person = linux("sandbox: linux\n");
+      const waiting = merging();
+      const first = await open(waiting.route, person);
+      try {
+        await first.dispatch(trigger(), config("sandbox: linux\n"));
+        await settle(first.harness);
+        wroteConfig(person, "merge: auto\nsandbox: linux\n");
+        person.github.failFileReads = true;
+        await first.promoteWaiting();
+        await settle(first.harness);
+
+        expect(waiting.deliveries).toEqual([]);
+        expect(waiting.merges).toEqual([]);
+        expect(await item(first.harness)).toMatchObject({ status: "done", prReady: true });
+      } finally {
+        await first.harness.close(context);
+      }
+
+      // Opened under auto-merge: the read fails too, and the rule the item already had still governs what its worker
+      // hears about merging, so the delivery it asks for is the one the file could not give.
+      const auto = linux("");
+      const mergingItem = merging();
+      const second = await open(mergingItem.route, auto);
+      try {
+        auto.github.failFileReads = true;
+        await second.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+        // Nothing starts while the file cannot be read, so the delivery it enqueued waits as a queued request.
+        await drain(second.harness);
+        expect(mergingItem.briefs[0]).toContain(AUTO);
+        expect(mergingItem.deliveries).toEqual([]);
+        expect((await item(second.harness))!.status).toBe("queued");
+
+        // Once the file reads again, the delivery the stored rule asked for runs and merges the proven head.
+        wroteConfig(auto, "merge: auto\nsandbox: linux\n");
+        auto.github.failFileReads = false;
+        await second.promoteWaiting();
+        await settle(second.harness);
+
+        expect(mergingItem.deliveries).toHaveLength(1);
+        expect(mergingItem.deliveries[0]).toContain(AUTO);
+        expect(mergingItem.merges).toEqual(["head-1"]);
+      } finally {
+        await second.harness.close(context);
+      }
+    });
+  });
+
   it("gives a workflow that failed on its own merge to a new worker, and to a person after three fixes in a row", async () => {
-    const w = world();
+    const w = world("merge: auto\n");
     const prompts: string[] = [];
     const { harness, dispatch, runFailed } = await open(({ role, text }) => {
       if (role === "user" && !isReport(text)) prompts.push(text);
@@ -2595,7 +2817,7 @@ describe("GitHub work items", () => {
   });
 
   it("keeps an unproven draft a draft when an automated review is declined without a commit", async () => {
-    const w = world();
+    const w = world("merge: auto\n");
     const { harness, dispatch, feedback } = await open(({ role, text }) => {
       if (role === "user" && isReport(text)) return say("Noted.");
       if (role === "user" && text.startsWith("An automated reviewer")) {
@@ -2683,7 +2905,7 @@ describe("GitHub work items", () => {
   });
 
   it("leaves a merge a person made alone: its commit is not the agent's to repair", async () => {
-    const w = world();
+    const w = world("merge: auto\n");
     w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
     let now = 1_800_000_000_000;
     const { harness, dispatch, runFailed } = await open(fixer, w, new MemoryStorage(), () => now);
@@ -2753,7 +2975,7 @@ describe("GitHub work items", () => {
   });
 
   it("reports proven work ready without a check run, and never merges it from the harness", async () => {
-    const w = world();
+    const w = world("merge: auto\n");
     w.github.checkResults.push([], []);
     let now = 1_800_000_000_000;
     const { harness, dispatch } = await open(fixer, w, new MemoryStorage(), () => now);
@@ -2929,6 +3151,7 @@ describe("GitHub work items", () => {
         pending: [],
       },
       { id: "m1", chat: true, author: "Pedro", request: "Keep the composer above the keyboard." },
+      "person",
     );
     // The logic half: the platform's input, fed in the web host, through the app's own code path.
     expect(prompt).toContain("is proven in two named halves, never as a whole");
@@ -2945,6 +3168,71 @@ describe("GitHub work items", () => {
     expect(prompt).toContain(
       "a pull request that touches such a path without that line fails review",
     );
+  });
+
+  it("tells the main agent to rebuild what it says about work from a read taken now", async () => {
+    // The rule lives in the repository section of the main agent's prompt, and in the work_items description it reads.
+    const w = world();
+    const faux = fauxProvider();
+    const sent: Message[][] = [];
+    const step: FauxResponseStep = (request) => {
+      sent.push([...request.messages]);
+      return say("No work items.");
+    };
+    faux.setResponses(Array.from({ length: 4 }, () => step));
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const agent = createAgent({
+      mainModel: model,
+      workerModel: model,
+      sessionKey: "test",
+      sandboxes: w.sandboxes.provider,
+      workItems: { github: w.github, git: { username: "bot", token: TOKEN } },
+    });
+    const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
+    try {
+      const main = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
+      await (
+        await main.submit({ type: "input", content: "Is anything waiting?" }, context)
+      ).wait(context);
+      const prompt = (sent.at(-1) ?? [])
+        .flatMap((message) => {
+          if ((message.role as string) !== "system") return [];
+          const system = message as Extract<Message, { role: "system" }>;
+          return [
+            textOf(system),
+            ...Object.values(system.sections ?? {}).filter((text): text is string => text !== null),
+          ];
+        })
+        .join("\n");
+      // An earlier read is not evidence, and a list of what is waiting is rebuilt each time it is said.
+      expect(prompt).toContain(
+        "An earlier read in this conversation is not evidence, however recent",
+      );
+      expect(prompt).toContain("never carry a list of what is waiting forward");
+      expect(prompt).toContain("rebuild it from a fresh work_items read each time you say it");
+      // The same for its account of its own work: only what a read at that moment supports.
+      expect(prompt).toContain("say about your own work only what a read at that moment supports");
+      // A source that contradicts itself is named as disagreeing, not repeated and not quietly resolved.
+      expect(prompt).toContain("When a source contradicts itself");
+      expect(prompt).toContain(
+        "stage says merged while its own line still reports a failure or a hold",
+      );
+      expect(prompt).toContain("say plainly which parts disagree");
+      expect(prompt).toContain(
+        "never repeat the stale half, quietly pick one, or present the contradiction as fact",
+      );
+      // The tool that lists the items says the same, so a call cannot be mistaken for a remembered list.
+      const list = agent.options.registry
+        ?.snapshot()
+        .tools()
+        .find((entry) => entry.tool.name === "work_items");
+      expect(list?.tool.description).toContain(
+        "a list of what is waiting comes from this call, never from an earlier one",
+      );
+    } finally {
+      await harness.close(context);
+    }
   });
 
   it("starts work asked for in the chat without an issue, steers it and drops it", async () => {
@@ -4322,7 +4610,7 @@ describe("GitHub work items", () => {
       }
     });
 
-    it("keeps the merge policy read when each item opens", async () => {
+    it("records the merge rule an item opened under, while the file decides the rule in force", async () => {
       const w = world();
       const { harness, deliver } = await open(fixer, w);
       try {
@@ -4337,7 +4625,8 @@ describe("GitHub work items", () => {
         await settle(harness, 8);
         expect((await item(harness, 8))!.merge).toBe("auto");
         expect(w.github.merged.size).toBe(0);
-        // The merge rule is the item's own, written as it opened: the first item keeps the one it had.
+        // The copy is a record of the rule an item opened under — what a rollback meets, and what stands while the file
+        // cannot be read — and no longer decides: who merges these two is the file's answer for both.
         expect((await item(harness, 7))!.merge).toBeUndefined();
       } finally {
         await harness.close(context);
