@@ -1,6 +1,6 @@
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
-import { appManifest, registerApp } from "../src/github/app.ts";
+import { appManifest, githubUser, registerApp } from "../src/github/app.ts";
 import { instanceModels, ProviderSetup, providerChoices } from "../src/instance-inference.ts";
 
 it("registers the private GitHub App under the repository owner with instance-specific endpoints", () => {
@@ -98,6 +98,37 @@ it("reports an unreadable GitHub registration response as a registration error",
       status: 502,
       message: "GitHub did not return readable App credentials.",
     });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("rejects redirects during both GitHub credential exchanges in Workerd", async () => {
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    expect(request.redirect).toBe("manual");
+    return new Response(null, {
+      status: 307,
+      headers: { Location: "https://example.invalid/unexpected-redirect" },
+    });
+  });
+  try {
+    await expect(registerApp("example-registration-code")).rejects.toMatchObject({ status: 307 });
+    await expect(
+      githubUser(
+        {
+          id: 1,
+          slug: "app",
+          pem: "fixture",
+          webhookSecret: "fixture",
+          clientId: "id",
+          clientSecret: "secret",
+        },
+        "https://agent.example/callback",
+        "example-sign-in-code",
+        "example-verifier",
+      ),
+    ).rejects.toMatchObject({ status: 307 });
   } finally {
     vi.unstubAllGlobals();
   }
