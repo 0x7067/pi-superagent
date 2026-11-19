@@ -155,6 +155,12 @@ everything else stays quiet and legible without competing for attention.
     can be picked, pasted from the clipboard, or dragged and dropped. On desktop pointers `Enter` sends and
     `Shift+Enter` inserts a newline (`Cmd+Enter` / `Ctrl+Enter` also sends). Subtle haptics accompany Send, Copy, and
     Decision actions on supported devices.
+  - **Above the keyboard**: The stack floats on whatever the keys leave, from the keyboard's height the platform
+    reports rather than from the surface shrinking under it, so the composer and the field being typed in stay above
+    the keys and the transcript's end stays visible above them. The space under the last message is the floating
+    column's measured height plus that height, so when the keys go every distance returns to the one it had and the
+    reader's place does not move. A window that changes without the keys — a rotation — keeps a reader who was at the
+    end there, and never moves one who had scrolled up.
 
 ### Colour, Type and Material
 
