@@ -486,37 +486,48 @@ export class Session extends DurableObject<SessionEnv> {
       await this.ctx.storage.delete(CONVERSATION_DELETIONS);
     }
 
-    // A conversation made before today's configuration gets it now, before `resume()` runs any of its work: the main
-    // conversation today's model, tools, role and thinking level, and any other on another provider the worker
-    // model, so a provider change reaches running work. One on the worker's provider keeps a model its spawner chose.
-    await harness.commit(async (tx) => {
+    // Read committed chat markers outside the upgrade transaction. A snapshot takes the same session lane.
+    const conversations = await harness.commit(async (tx) => {
+      const records: ConversationRecord[] = [];
       let cursor: Cursor | undefined;
       do {
         const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        for (const { id } of page.items) {
-          if (id === ROOT_CONVERSATION_ID) continue;
-          const record = await tx.conversation(id);
-          if (record?.owner === undefined && record?.parent === undefined) {
-            // A person-created chat uses the main agent, including after a provider change.
-            if ((await harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.chat === true) {
-              const { model } = await tx.doc(AgentDoc, id);
-              if (
-                model?.provider !== agent.mainModel.provider ||
-                model?.modelId !== agent.mainModel.modelId
-              ) {
-                await agent.configureMain(tx, id);
-              }
-              continue;
-            }
-          }
-          await agent.upgradeIdleWorker(tx, id);
-          const { model } = await tx.doc(AgentDoc, id);
-          if (model !== undefined && model.provider !== agent.workerModel.provider) {
-            await configure(tx, id, { model: agent.workerModel });
-          }
-        }
+        records.push(...page.items);
         cursor = page.next;
       } while (cursor !== undefined);
+      return records;
+    }, BACKGROUND_CONTEXT);
+    const personChats = new Set<ConversationId>();
+    for (const record of conversations) {
+      if (
+        record.id === ROOT_CONVERSATION_ID ||
+        record.owner !== undefined ||
+        record.parent !== undefined
+      )
+        continue;
+      if (await isChat(harness, record.id, BACKGROUND_CONTEXT)) personChats.add(record.id);
+    }
+
+    // Update configuration before resume can run any work with the old model.
+    await harness.commit(async (tx) => {
+      for (const { id } of conversations) {
+        if (id === ROOT_CONVERSATION_ID) continue;
+        if (personChats.has(id)) {
+          const { model } = await tx.doc(AgentDoc, id);
+          if (
+            model?.provider !== agent.mainModel.provider ||
+            model?.modelId !== agent.mainModel.modelId
+          ) {
+            await agent.configureMain(tx, id);
+          }
+          continue;
+        }
+        await agent.upgradeIdleWorker(tx, id);
+        const { model } = await tx.doc(AgentDoc, id);
+        if (model !== undefined && model.provider !== agent.workerModel.provider) {
+          await configure(tx, id, { model: agent.workerModel });
+        }
+      }
       if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
       const stored = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
       const tools = stored.tools;
@@ -1338,7 +1349,11 @@ export class Session extends DurableObject<SessionEnv> {
         all.push(...page.items);
         cursor = page.next;
       } while (cursor !== undefined);
-      return { all, forkTitles: (await tx.doc(MadeForks)).forks };
+      const forks = (await tx.doc(MadeForks)).forks;
+      const forkTitles = Object.fromEntries(
+        Object.entries(forks).map(([id, fork]) => [id, fork.title]),
+      );
+      return { all, forkTitles };
     }, BACKGROUND_CONTEXT);
     const conversations: ConversationSummary[] = [];
     for (const record of records) {
@@ -1349,7 +1364,7 @@ export class Session extends DurableObject<SessionEnv> {
       conversations.push(
         conversationSummary(
           record,
-          chat?.chat === true ? chat.title : forkTitles[String(record.id)]?.title,
+          chat?.chat === true ? chat.title : forkTitles[String(record.id)],
         ),
       );
     }
