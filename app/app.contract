@@ -1436,6 +1436,12 @@ component App
                                     background-color="surface.well"
                                   Icon(kind="reply", size=12)
                                   text "Quote reply"
+                                if m.forkable
+                                  button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 34 : 26) min-height=(phone ? 34 : 26) padding="0 6px" border-radius=999 color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.well" : "transparent") transition="background-color 120ms ease, color 120ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                                    :hover
+                                      background-color="surface.well"
+                                      color="text.primary"
+                                    Icon(kind="ellipsis", size=13)
                         if m.role == "note"
                           // Background work milestone: compact callout line aligned on the reading spine.
                           row gap=8 align-self="flex-start" max-width="100%" box-sizing="border-box" align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius=10 background-color=(m.detail == "failed" ? "signal.fail-soft" : "surface.well") border-width=1 border-style="solid" border-color=(m.detail == "failed" ? "signal.fail" : "line.hair") font-size=13 color=(m.detail == "failed" ? "signal.fail" : "text.secondary")
@@ -1476,6 +1482,12 @@ component App
                                     background-color="surface.well"
                                   Icon(kind="reply", size=12)
                                   text "Quote reply"
+                                if m.forkable
+                                  button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 34 : 26) min-height=(phone ? 34 : 26) padding="0 6px" border-radius=999 color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.well" : "transparent") transition="background-color 120ms ease, color 120ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                                    :hover
+                                      background-color="surface.well"
+                                      color="text.primary"
+                                    Icon(kind="ellipsis", size=13)
                         if m.tools.length > 0
                           WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                         for r in m.relays key=r.key
@@ -1483,31 +1495,26 @@ component App
                             Icon(kind="arrow", size=12)
                             text "Messaged"
                             text r.text font-weight=500 color="text.primary" min-width=0 line-clamp=1
-                        if m.forkable
-                          // The row a message's own tap reveals: its exact time, and the actions that belong to it.
-                          row align-self=(m.mine ? "flex-end" : "flex-start") gap=8 align-items="center" flex-wrap="wrap" padding="0 14px" testId=`message-more-${m.id}`
-                            if revealed == m.id
-                              row gap=8 align-items="center" flex-wrap="wrap"
-                                if m.at != 0
-                                  row gap=4 align-items="center" color="text.tertiary" testId=`exact-${m.id}`
-                                    Icon(kind="clock", size=11)
-                                    Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`exact-date-${m.id}`, timeId=`exact-time-${m.id}`, seconds=true)
-                                if live.itemKey != ""
-                                  button press=startFork(m.id, "correct", m.text) appearance="none" retainFocus=true min-height=26 padding="0 10px" border-radius=999 border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId=`fork-correct-${m.id}`
-                                    :hover
-                                      background-color="surface.hover"
-                                      color="text.primary"
-                                    text "Correct from here"
-                                button press=startFork(m.id, "new", m.text) appearance="none" retainFocus=true min-height=26 padding="0 10px" border-radius=999 border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId=`fork-new-${m.id}`
+                        // The row a message's own tap reveals: its exact time, and the fork it offers.
+                        if revealed == m.id
+                          row align-self=(m.mine ? "flex-end" : "flex-start") gap=8 align-items="center" flex-wrap="wrap" padding="0 14px" animation="fadein 120ms ease both" testId=`message-more-${m.id}`
+                            if m.at != 0
+                              row gap=4 align-items="center" font-size=12 color="text.tertiary" testId=`exact-${m.id}`
+                                Icon(kind="clock", size=11)
+                                Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`exact-date-${m.id}`, timeId=`exact-time-${m.id}`, seconds=true)
+                            if m.forkable
+                              if live.itemKey != ""
+                                button press=startFork(m.id, "correct", m.text) appearance="none" retainFocus=true min-height=26 padding="0 10px" border-radius=999 border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId=`fork-correct-${m.id}`
                                   :hover
                                     background-color="surface.hover"
                                     color="text.primary"
-                                  text newForkLabel
-                            button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=26 min-height=26 padding="0 6px" border-radius=999 color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.well" : "transparent") transition="background-color 120ms ease, color 120ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
-                              :hover
-                                background-color="surface.well"
-                                color="text.primary"
-                              Icon(kind="ellipsis", size=13)
+                                  text "Correct from here"
+                              button press=startFork(m.id, "new", m.text) appearance="none" retainFocus=true min-height=26 padding="0 10px" border-radius=999 border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId=`fork-new-${m.id}`
+                                :hover
+                                  background-color="surface.hover"
+                                  color="text.primary"
+                                text newForkLabel
+
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`
                         text "Load missing messages"
