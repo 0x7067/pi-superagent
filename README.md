@@ -222,6 +222,48 @@ New input and every push withdraw an auto-merge a person may have enabled, inclu
 failed withdrawal stops the push. The ready result is delivered before any merge, so a close webhook cannot lose that
 result.
 
+### The pull request stays watched
+
+A work item does not end when its pull request is ready for review: it stays with that pull request until it merges,
+closes, or a person drops or stops it, and settles what stands in the way. The watch is the run's own durable phase,
+not a conversation: it reads the pull request through the GitHub client in code — its state, mergeability, head and
+checks — decides in code, and sleeps between looks with a growing wait, soon after the push that rested the item and
+then less often, never past five minutes. No model call, prompt or transcript line is spent on a look, and a look that
+finds nothing wrong writes nothing at all: no comment, no description, no notification, and no space in the Activity
+tab, as a healthy state takes none. An eviction loses nothing, because the schedule is durable.
+
+On each look it acts on what it finds:
+
+- **A conflict with the base branch** returns the item to its worker through the normal queue. The worker merges the
+  base in its sandbox, resolves the conflict, and pushes. The new head runs verification before delivery resumes.
+- **A red check** wakes the worker with the failing check and what it says of itself, bounded: never a log.
+- **A review that asks for changes** reaches the worker as any review does, through the delivery the review came in.
+- **A pull request the file lets the agent merge, with no delivery turn ever decided**, is the merge it should have made:
+  that turn is asked for once.
+- **Green and proven** is otherwise left to the merge rule: `merge: auto` merges it through the delivery turn described
+  above, and `merge: person` waits, silently, while the watch keeps looking in case the base moves under it.
+
+Nothing is counted, and nothing is capped: a pull request that needs a fix twenty times is woken twenty times, and one
+waiting a week keeps being watched. What stops a loop is the state a wake was spent on. A wake is owed when the pull
+request's head and what is wrong with it differ from the finding recorded on the item — those failing checks, or that
+conflict; anything else about the pull request is ignored. A look that finds the same finding again wakes nobody, the
+worker having already been given it and nothing having changed since, and a look that finds nothing wrong clears the
+record so a later failure is a new wake. The record is a field of the work item, so it is as durable as the item: a
+restart, an eviction or a replayed round repeats no wake. A changed pull request — a new head, another check failing, a
+conflict that appeared — is a new finding, and one turn.
+
+What it costs: a waiting pull request costs no tokens at all — a look is a few GitHub reads and no model call, where the
+sleep-and-poll loop it replaces spent a whole turn, with its growing context, at every wake. A pull request that merges
+on its first try costs the turn that did the work and, under `merge: auto`, the delivery turn that merges it; the watch
+adds none.
+
+The session's own look at its work and this watch divide the ground. The session looks every five minutes at what runs
+— a stalled turn, a run that ended without its request, a subagent nothing runs — and never reads GitHub; it counts a
+sleeping watch as nothing alive. The watch looks at one pull request and never at runs, and wakes the worker through the
+ordinary queue, so the limit on items running at once still decides when that turn starts. An item that rested ready
+before this version begins watching as the session opens, so the pull requests already open, including the ones that
+conflict now, are settled without a person asking.
+
 ### Threads
 
 A work item subscribes to the threads of the messages that started or joined it (its issue, its Slack threads) and

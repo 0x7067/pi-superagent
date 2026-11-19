@@ -154,6 +154,11 @@ export type PullRequest = {
     /** What the check says about its result, when it says anything. */
     readonly detail?: string;
   }>;
+  /**
+   * Its head conflicts with its base branch, so GitHub will not merge it until the conflict is resolved: the flag its
+   * watch reads to merge the base in rather than leaving it to a person.
+   */
+  readonly conflicts?: boolean;
 };
 
 /** The line that begins what the agent writes on GitHub. */
@@ -455,6 +460,7 @@ export function githubClient(options: {
         merge_commit_sha?: string | null;
         merged_by?: { login?: string } | null;
         mergeable?: boolean | null;
+        mergeable_state?: string;
         additions: number;
         deletions: number;
         changed_files: number;
@@ -501,6 +507,11 @@ export function githubClient(options: {
         additions: pull.additions,
         deletions: pull.deletions,
         files: pull.changed_files,
+        // GitHub computes mergeability in the background and answers `null` until it has: a look reads the
+        // conflict only when GitHub says there is one.
+        ...(pull.mergeable === false || pull.mergeable_state === "dirty"
+          ? { conflicts: true }
+          : {}),
         checks: runs.map((run) => {
           const detail = [run.output?.title, run.output?.summary]
             .filter((part): part is string => typeof part === "string" && part !== "")

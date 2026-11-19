@@ -354,11 +354,29 @@ export async function superviseSession(
   const record = (await harness.snapshot(Supervision, context)) ?? { conditions: {}, deployed: [] };
   const items = Object.values(state?.items ?? {});
   const github = typeof deps.github === "function" ? deps.github() : deps.github;
+  // The per-item task owns repair and delivery of a resting PR while it is alive. The supervisor still watches
+  // everything else, including a merged item's deployment and a PR whose work watch has stopped.
+  const watched = new Set<string>();
+  const owned = items.filter(
+    (item) => item.status === "done" && item.watchTask !== undefined && !isHolding(item),
+  );
+  if (owned.length > 0) {
+    await harness.commit(async (tx) => {
+      for (const item of owned) {
+        const task = await tx.task(item.watchTask!);
+        if (task !== undefined && task.state.status !== "terminal" && !task.abortRequested)
+          watched.add(itemKey(item));
+      }
+    }, context);
+  }
   const pullItems =
     github === undefined
       ? []
       : items.filter(
-          (item) => isWatched(item, record.deployed) && pullNumberOf(item) !== undefined,
+          (item) =>
+            !watched.has(itemKey(item)) &&
+            isWatched(item, record.deployed) &&
+            pullNumberOf(item) !== undefined,
         );
   // The file decides which merge rule and which limit apply: read once for this look, and only when something alive or
   // a pull request needs it.
