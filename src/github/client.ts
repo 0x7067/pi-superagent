@@ -34,6 +34,11 @@ export interface GitHubPort {
   markDraft(number: number): Promise<void>;
   /** Withdraws auto-merge before new input is assessed or a new head is pushed. */
   disableAutoMerge(number: number): Promise<void>;
+  /**
+   * Arms auto-merge for exactly the head named, as `gh pr merge --auto --match-head-commit <sha>` does: GitHub merges
+   * it once its own required checks and reviews pass. A pull request already armed, closed or merged stays as it is.
+   */
+  enableAutoMerge(number: number, head: string): Promise<void>;
   /** Title of an issue or pull request; `null` when it does not exist. */
   issueTitle(number: number): Promise<string | null>;
   /** An issue or pull request as a mention names it; `null` when the number does not exist. */
@@ -107,8 +112,17 @@ export type PullRequest = {
   readonly body: string;
   readonly state: "open" | "draft" | "merged" | "closed";
   readonly branch: string;
+  /** The branch it merges into. */
+  readonly base?: string;
   /** The head commit, which the checks below belong to. */
   readonly head: string;
+  /**
+   * Whether GitHub can merge it as the branches stand: `false` for one that conflicts with its base, and absent or
+   * `null` while GitHub is still working that out.
+   */
+  readonly mergeable?: boolean | null;
+  /** An auto-merge is armed: GitHub merges it once its required checks and reviews pass. */
+  readonly autoMerge?: boolean;
   readonly mergedSha?: string;
   readonly additions: number;
   readonly deletions: number;
@@ -355,6 +369,22 @@ export function githubClient(options: {
         `withdraw auto-merge of pull request #${number}`,
       );
     },
+    enableAutoMerge: async (number, head) => {
+      const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
+      const pull = (await found.json()) as {
+        node_id: string;
+        auto_merge?: unknown;
+        state: string;
+        merged?: boolean;
+      };
+      // Already armed, or no longer open to a merge: nothing to arm.
+      if (pull.auto_merge != null || pull.merged === true || pull.state !== "open") return;
+      await graphql(
+        "mutation($id: ID!, $head: GitObjectID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $head, mergeMethod: MERGE }) { clientMutationId } }",
+        { id: pull.node_id, head },
+        `enable auto-merge of pull request #${number}`,
+      );
+    },
     issueTitle: async (number) => {
       const response = await call(`/issues/${number}`);
       if (response.status === 404) return null;
@@ -419,9 +449,12 @@ export function githubClient(options: {
         draft?: boolean;
         merged?: boolean;
         merge_commit_sha?: string | null;
+        mergeable?: boolean | null;
+        auto_merge?: unknown;
         additions: number;
         deletions: number;
         changed_files: number;
+        base: { ref: string };
         head: { ref: string; sha: string };
       };
       const runs = (await (
@@ -449,8 +482,11 @@ export function githubClient(options: {
                 ? "draft"
                 : "open",
         branch: pull.head.ref,
+        base: pull.base.ref,
         head: pull.head.sha,
         ...(pull.merge_commit_sha ? { mergedSha: pull.merge_commit_sha } : {}),
+        ...(pull.mergeable === undefined ? {} : { mergeable: pull.mergeable }),
+        autoMerge: pull.auto_merge != null,
         additions: pull.additions,
         deletions: pull.deletions,
         files: pull.changed_files,

@@ -78,12 +78,7 @@ import { handleSlack } from "../src/slack/handle.ts";
 import { handleGitHub } from "../src/github/handle.ts";
 import { InvalidClientCommand, parseClientCommand, workStage } from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
-import {
-  lookAtSession,
-  MONITOR_REPORT_MS,
-  MONITOR_STALL_MS,
-  nextLookAfter,
-} from "../src/monitor.ts";
+import { lookAtSession, MONITOR_REPORT_MS, MONITOR_STALL_MS } from "../src/monitor.ts";
 import { Subagents } from "../src/subagents.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
@@ -210,6 +205,11 @@ class FakeGitHub implements GitHubPort {
   };
   markReady = async (number: number) => {
     this.drafts.delete(number);
+  };
+  /** Auto-merges the supervisor armed, by pull request and the head it was armed for. */
+  readonly armed = new Map<number, string>();
+  enableAutoMerge = async (number: number, head: string) => {
+    if (!this.merged.has(number) && !this.closedPulls.has(number)) this.armed.set(number, head);
   };
   markDraft = async (number: number) => {
     if (!this.merged.has(number) && !this.closedPulls.has(number)) this.drafts.add(number);
@@ -10417,10 +10417,10 @@ describe("the session's look at its own work", () => {
       expect(await nudges(storage, worker)).toEqual([]);
       expect(await reports(storage)).toEqual([]);
 
-      // A session with nothing left to watch costs nothing, and keeps no look either.
+      // A session with nothing left to watch costs nothing: this look acts on nothing, which is what ends the
+      // supervisor's watch of it.
       const rested = await look(harness, workItems, NOW + 24 * 60 * 60_000);
       expect(rested).toMatchObject({ alive: 0, nudged: [], repaired: [], lost: [], told: [] });
-      expect(nextLookAfter(rested.alive, NOW)).toBeUndefined();
     } finally {
       gate.resolve();
       await harness.close(context);

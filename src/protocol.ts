@@ -33,6 +33,8 @@ export const TASK_KIND = {
   anchor: "app.subagent-anchor",
   /** Sleeps until a scheduled instruction is due, then delivers it. */
   scheduledDelivery: "app.deliver-scheduled-instruction",
+  /** Sleeps between the session's own looks at its work, which need no model turn. */
+  supervisor: "app.session-supervisor",
 } as const;
 
 /**
