@@ -29,7 +29,7 @@ export type ConversationMatch = SearchMatch;
 /** The speaker the Session puts in front of a person's prompt: "[kim]\ncontent". */
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
 
-/** Internal delivery turns carry merge policy rather than conversation prose. */
+/** A delivery turn an older version ran carries the harness's words rather than a person's, and is not searched. */
 const INTERNAL_DELIVERY = /^(?:Current time: \S+\.?\n\n)?Delivery turn: /;
 
 function messageText(message: Message | undefined): string {

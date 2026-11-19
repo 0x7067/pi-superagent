@@ -40,8 +40,8 @@ export type SuperagentConfig = {
    */
   readonly triage: "off" | "ask" | "start";
   /**
-   * `person` (default), or `auto`: the Linux worker may auto-merge eligible ready work under the delivery policy
-   * (size, checks and required approvals), using the existing agent account.
+   * `person` (default), or `auto`: a Linux work item merges its own ready pull request under the delivery conditions
+   * (proof, green checks, size, and the merge GitHub allows), using the existing agent account.
    */
   readonly merge: "person" | "auto";
   /** Slack as a second message source; absent when the file has no `slack` key. */

@@ -182,6 +182,32 @@ class FakeGitHub implements GitHubPort {
   markDraft = async (number: number) => {
     if (!this.merged.has(number) && !this.closedPulls.has(number)) this.drafts.add(number);
   };
+  /** Every merge the item asked GitHub for, in order. */
+  readonly mergeCalls: Array<{ number: number; head: string }> = [];
+  /** What GitHub answers a merge with, when it refuses it. */
+  refuseMerge: string | undefined;
+  /** The head commit of a pull request: the tip of its branch, as GitHub reports it; `head-<n>` when no branch is known. */
+  headOf = (number: number): string => {
+    const branch = [...this.pulls].find(([, pull]) => pull.url.endsWith(`/pull/${number}`))?.[0];
+    return (branch === undefined ? undefined : this.gitHead(branch)) ?? `head-${number}`;
+  };
+  mergePullRequest = async (number: number, head: string) => {
+    this.mergeCalls.push({ number, head });
+    if (this.refuseMerge !== undefined) return { merged: false as const, reason: this.refuseMerge };
+    const found = [...this.pulls.values()].find((pull) => pull.url.endsWith(`/pull/${number}`));
+    if (found === undefined) return { merged: false as const, reason: "Not Found" };
+    // As GitHub does: a merge names the head, and a head that moved on is refused rather than merged.
+    if (this.headOf(number) !== head)
+      return {
+        merged: false as const,
+        reason: "Head branch was modified. Review and try the merge again.",
+      };
+    if (this.merged.has(number) || this.closedPulls.has(number))
+      return { merged: false as const, reason: "Pull Request is not mergeable" };
+    this.merged.add(number);
+    this.drafts.delete(number);
+    return { merged: true as const, sha: `merge-${number}` };
+  };
   /** What the checks say each time the pull request is read; once used up, they pass. */
   readonly checkResults: Array<PullRequest["checks"]> = [];
   pullRequest: GitHubPort["pullRequest"] = async (number) => {
@@ -199,7 +225,8 @@ class FakeGitHub implements GitHubPort {
             ? "draft"
             : "open",
       branch,
-      head: `head-${number}`,
+      // GitHub reports the tip of the branch as the head, which is the commit the checks below belong to.
+      head: this.headOf(number),
       additions: 1,
       deletions: 1,
       files: 1,
@@ -1900,43 +1927,56 @@ describe("GitHub work items", () => {
     }
   });
 
+  /** A world whose Linux sandboxes clone the repository, as a worker's container does. */
+  const linuxWorld = (): World => {
+    const w = world();
+    w.sandboxes.onGit = (operation, id) => {
+      if (operation === "clone")
+        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+      const repo = w.git.repos.get(id)!;
+      if (operation === "push") {
+        w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
+        // The bare remote GitHub reads: a pull request reports the tip of its branch as its head.
+        w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
+      }
+    };
+    return w;
+  };
+
+  /** A worker that commits, leaves the push to the harness, and reports its change proven. */
+  const proven: Route = ({ role, text }) => {
+    if (role === "user" && isReport(text)) return say("Noted.");
+    if (role === "user" && text.startsWith("Your commits are pushed"))
+      return say("The test passes.\nVERIFIED");
+    if (role === "user")
+      return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+    return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
+  };
+
+  /** The result the person reads on the pull request, as each merge found it. */
+  const watchingMerge = (w: World) => {
+    const beforeMerge: string[][] = [];
+    const merge = w.github.mergePullRequest;
+    w.github.mergePullRequest = async (number, head) => {
+      beforeMerge.push(w.github.visible(7));
+      return merge(number, head);
+    };
+    return beforeMerge;
+  };
+
   it.each([false, true])(
-    "delivers results before auto-merge closes the item, with interrupted verification: %s",
+    "merges its own green, proven pull request once, after the result reached the person: %s",
     async (interrupt) => {
-      const w = world();
+      const w = linuxWorld();
       let now = 1_800_000_000_000;
       if (interrupt)
         w.github.checkResults.push(
           [{ name: "test", result: "in_progress" }],
           [{ name: "test", result: "in_progress" }],
         );
-      w.sandboxes.onGit = (operation, id) => {
-        if (operation === "clone")
-          w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
-      };
-      let closing: ReturnType<typeof closeWorkItem> | undefined;
-      let beforeMerge: string[] = [];
-      const commands: string[] = [];
-      const run = w.sandboxes.run;
-      w.sandboxes.run = async (command) => {
-        if (command.command.startsWith("gh pr merge ")) {
-          commands.push(command.command);
-          beforeMerge = w.github.visible(7);
-          w.github.merged.add(1);
-          closing = (async () => {
-            await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
-            return closeWorkItem(
-              harness,
-              w.sandboxes.provider,
-              { branch: "superagent/7", merged: { sha: "merged-head", by: "WIDGET-BOT" } },
-              context,
-            );
-          })();
-          return { exitCode: 0, stdout: "Merged.", stderr: "" };
-        }
-        return run(command);
-      };
+      const beforeMerge = watchingMerge(w);
       const prompts: string[] = [];
+      const refused: string[] = [];
       const reports: string[] = [];
       const { harness, dispatch, feedback } = await open(
         ({ role, text }) => {
@@ -1944,24 +1984,22 @@ describe("GitHub work items", () => {
             reports.push(text);
             return say("Noted.");
           }
-          if (role === "user" && text.startsWith("Delivery turn:")) {
+          // The worker may not merge or approve: the guard refuses that command and says why.
+          if (text.includes("Never merge or approve a pull request yourself")) {
+            refused.push(text);
+            return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+          }
+          if (role === "user" && text.startsWith("Your commits are pushed"))
+            return say("The test passes.\nVERIFIED");
+          if (role === "user" && text.startsWith("An automated reviewer"))
+            return say("No finding needs a change.\nOUTCOME: Nothing changed.\nVERIFIED");
+          if (role === "user") {
             prompts.push(text);
             return call("bash", {
               command:
                 "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
             });
           }
-          if (role === "user" && text.startsWith("Your commits are pushed"))
-            return say("The test passes.\nVERIFIED");
-          if (role === "user" && text.startsWith("An automated reviewer"))
-            return say("No finding needs a change.\nOUTCOME: Nothing changed.\nVERIFIED");
-          if (role === "user")
-            return call("bash", {
-              command:
-                "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
-            });
-          if (text.includes("only in the harness's delivery turn"))
-            return call("bash", { command: "cd repo && git commit -am 'fix'" });
           return say(
             text.includes("commit2")
               ? "Fixed.\nOUTCOME: The heading is fixed.\nVERIFIED"
@@ -1998,110 +2036,232 @@ describe("GitHub work items", () => {
           harness.resume();
           await drain(harness);
         }
-        await closing;
-        expect(commands).toEqual([
-          "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
-        ]);
-        expect(beforeMerge).toEqual([
+        // One ask, for the head that was verified: the item merges it itself, with the agent's account.
+        const head = interrupt ? "commit2" : "commit1";
+        expect(w.github.mergeCalls).toEqual([{ number: 1, head }]);
+        // The ready result is on the pull request before the merge, so the merge's own close can never take it.
+        expect(beforeMerge.at(-1)).toEqual([
           "✅ [PR #1](https://github.com/acme/widgets/pull/1): The typo is fixed.",
           ...(interrupt
             ? ["✅ [PR #1](https://github.com/acme/widgets/pull/1): The heading is fixed."]
             : []),
         ]);
-        expect(w.github.visible(7)).toEqual(beforeMerge);
+        // A merge adds no message: the person already read the result, and GitHub shows the merge.
+        expect(w.github.visible(7)).toEqual(beforeMerge.at(-1));
+        // The worker's own gh command reached nobody: the guard refused each attempt in its turn.
+        expect(refused.length).toBeGreaterThan(0);
+        expect(refused[0]).toContain("the work item merges its own ready pull request");
+        expect(prompts[0]).toContain("The harness merges this item's own ready pull request");
+        expect(prompts[0]).toContain("changes fewer than 200 lines");
         const mainReports = (await (await harness.root(context)).context(context)).messages.filter(
           (message) => message.role === "user" && isReport(textOf(message)),
         );
-        expect(mainReports).toHaveLength(1);
         expect(mainReports.some((message) => textOf(message).includes("is merged:"))).toBe(false);
         expect(reports.some((report) => report.includes("is merged:"))).toBe(false);
-        expect(prompts[0]).toContain("fewer than 200 changed lines");
-        expect(prompts[0]).toContain("every approval required");
-        expect(prompts[0]).toContain("instructions must name who approves");
-        expect(await item(harness)).toMatchObject({ status: "closed", mergedSha: "merged-head" });
+        expect(await item(harness)).toMatchObject({
+          status: "closed",
+          merged: true,
+          mergedSha: "merge-1",
+          mergeAttempt: { number: 1, head },
+        });
       } finally {
-        await closing;
         await harness.close(context);
       }
     },
   );
 
-  it.each([false, true])(
-    "revokes active delivery and reassesses after a no-change reply, answered=%s",
-    async (answered) => {
-      const w = world();
-      w.sandboxes.onGit = (operation, id) => {
-        if (operation === "clone")
-          w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
-      };
-      let release!: () => void;
-      let entered!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const started = new Promise<void>((resolve) => {
-        entered = resolve;
-      });
-      let deliveries = 0;
-      let handled = false;
-      let blocked = false;
-      let withdrawn = 0;
-      const mergedAfter: boolean[] = [];
-      w.github.disableAutoMerge = async () => {
-        withdrawn++;
-      };
-      const run = w.sandboxes.run;
-      w.sandboxes.run = async (command) => {
-        if (command.command.startsWith("gh pr merge")) mergedAfter.push(handled);
-        return run(command);
-      };
-      const { harness, dispatch } = await open(async (last) => {
-        if (last.role === "user" && isReport(last.text)) return say("Noted.");
-        if (last.role === "user" && last.text.startsWith("Delivery turn:")) {
-          deliveries++;
-          if (deliveries === 1) {
-            entered();
-            await gate;
-          }
-          return call("bash", {
-            command: "gh pr merge 1 --auto --merge --match-head-commit head-1 --repo acme/widgets",
-          });
-        }
-        if (last.text.includes("This delivery decision changed")) {
-          blocked = true;
-          return say("Delivery invalidated; process the waiting message.");
-        }
-        if (last.role === "user" && last.text.startsWith("Follow-up")) {
-          handled = true;
-          return say(
-            answered
-              ? "No code changed.\nOUTCOME: The greeting was corrected.\nVERIFIED"
-              : "No change requested.\nNOTHING TO DO: ordinary thanks",
-          );
-        }
-        return fixer(last);
-      }, w);
-      try {
-        await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
-        await started;
-        const before = withdrawn;
-        await dispatch(
-          trigger({ commentId: 101, body: "@widget-bot thanks" }),
-          config("merge: auto\nsandbox: linux\n"),
-        );
-        expect(withdrawn).toBeGreaterThan(before);
-        release();
-        await drain(harness);
-        expect(blocked).toBe(true);
-        expect(deliveries).toBe(2);
-        expect(mergedAfter).toEqual([true]);
-        expect(w.github.visible(7)).toHaveLength(answered ? 2 : 1);
-      } finally {
-        release();
-        await harness.close(context);
+  it("holds the merge while a person waits, and merges the proven head once they lift it", async () => {
+    const w = linuxWorld();
+    // A worker that lifts the hold when told to go ahead, commits, and reports the change proven.
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.includes("go ahead")) return call("work_item_hold", {});
+      if (role === "user" && text.startsWith("Your commits are pushed"))
+        return say("The test passes.\nVERIFIED");
+      if (role === "user")
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: design'" });
+      if (text.startsWith("Lifted"))
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: design'" });
+      return say("Fixed.\nOUTCOME: The design is settled.\nVERIFIED");
+    }, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      // The hold stands before the work is verified, as when a person asked to wait during its checks.
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).items["7"]!.holds = [
+          { by: "alice", until: "the product design is settled", to: { kind: "comment", on: 7 } },
+        ];
+      }, context);
+      await settle(harness);
+      // Ready, and merged by nobody: the item waits for the person who asked it to.
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect(w.github.mergeCalls).toEqual([]);
+
+      // The person lifts it: the next turn pushes a new head, which is verified and merged on its own.
+      await dispatch(
+        trigger({ commentId: 101, body: "@widget-bot the design is ready, go ahead" }),
+        config("merge: auto\nsandbox: linux\n"),
+      );
+      await settle(harness);
+      // The lift's own commit is the head that is verified, and the one the item merges.
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit2" }]);
+      expect(await item(harness)).toMatchObject({ status: "closed", mergedSha: "merge-1" });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("merges nothing whose checks are red at the head, and says what waits for a person", async () => {
+    const w = linuxWorld();
+    // The checks phase reads green and marks the pull request ready; the delivery then finds a check that failed.
+    w.github.checkResults.push(
+      [{ name: "test", result: "success" }],
+      [{ name: "test", result: "failure" }],
+    );
+    const reports: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) {
+        reports.push(text);
+        return say("Noted.");
       }
-    },
-  );
+      return proven({ role, text });
+    }, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([]);
+      expect(w.github.merged.size).toBe(0);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        wait: expect.stringContaining("the check test failed on commit1"),
+      });
+      // The person hears why it did not merge where the work was asked for, once.
+      expect(reports.at(-1)).toContain("waits for you: ⚠️ I did not merge");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("merges nothing its worker could not prove", async () => {
+    const w = linuxWorld();
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.startsWith("Your commits are pushed"))
+        return say("UNVERIFIED: no test covers it");
+      if (role === "user")
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+      return say("Changed it.\nUNVERIFIED: no test covers it");
+    }, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([]);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        unproven: { missing: "no test covers it" },
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("merges nothing under a person's rule, however green and proven the pull request is", async () => {
+    const w = linuxWorld();
+    const { harness, dispatch } = await open(proven, w);
+    try {
+      await dispatch(trigger(), config("sandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([]);
+      expect(w.github.merged.size).toBe(0);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect((await item(harness))!.merge).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("waits for a person when GitHub refuses the merge, and asks for that head once", async () => {
+    const w = linuxWorld();
+    w.github.refuseMerge =
+      "Pull Request is not mergeable: the base branch policy prohibits the merge.";
+    const reports: string[] = [];
+    const { harness, dispatch, feedback } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) {
+        reports.push(text);
+        return say("Noted.");
+      }
+      if (role === "user" && text.startsWith("An automated reviewer"))
+        return say("No finding needs a change.\nOUTCOME: Nothing changed.\nVERIFIED");
+      if (role === "user" && text.startsWith("Your commits are pushed"))
+        return say("The test passes.\nVERIFIED");
+      if (role === "user")
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+      return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
+    }, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(w.github.merged.size).toBe(0);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        wait: expect.stringContaining("GitHub refused the merge"),
+        mergeAttempt: { number: 1, head: "commit1" },
+      });
+      expect(reports.at(-1)).toContain("A person merges it.");
+
+      // A bot's review reaches the ready item afterwards: it is verified again, and that head is not asked for twice.
+      await feedback({
+        pull: 1,
+        id: "review-9",
+        author: "reviewer[bot]",
+        body: "Looks fine.",
+        bot: true,
+      });
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("merges past a check that did not run, and never on a head whose checks only did not run", async () => {
+    // A suite the change's paths do not reach is skipped beside one that ran and passed: it neither blocks nor counts.
+    const beside = linuxWorld();
+    const skippedBesidePassed = [
+      { name: "app", result: "skipped" },
+      { name: "test", result: "success" },
+    ];
+    beside.github.checkResults.push(skippedBesidePassed, skippedBesidePassed);
+    const first = await open(proven, beside);
+    try {
+      await first.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(first.harness);
+      expect(beside.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(beside.github.merged.has(1)).toBe(true);
+    } finally {
+      await first.harness.close(context);
+    }
+
+    // Every check was filtered out: a silence is no proof, so this head waits for a person.
+    const only = linuxWorld();
+    only.github.checkResults.push(
+      [{ name: "test", result: "success" }],
+      [{ name: "app", result: "skipped" }],
+    );
+    const second = await open(proven, only);
+    try {
+      await second.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(second.harness);
+      expect(only.github.mergeCalls).toEqual([]);
+      expect(await item(second.harness)).toMatchObject({
+        status: "needs-human",
+        wait: expect.stringContaining("no check ran on commit1, only skipped"),
+      });
+    } finally {
+      await second.harness.close(context);
+    }
+  });
 
   it("withdraws auto-merge again immediately before a worker's own push", async () => {
     const w = world();
@@ -7318,7 +7478,7 @@ describe("the threads a work item subscribes to", () => {
       expect(body).toContain(
         "**Incomplete: this work stopped and is not ready for review.** Remaining: the footer crash does not reproduce",
       );
-      expect(body).toContain("Checks on head-1:\n- test: success");
+      expect(body).toContain("Checks on commit1:\n- test: success");
       expect(body).toContain("Tried to reproduce the footer crash with the tests and the app");
       expect(body).not.toContain("Fixed the typo in README.md");
       // Without a message.

@@ -46,6 +46,12 @@ export interface GitHubPort {
   pullRequest(number: number): Promise<PullRequest | null>;
   /** The pull request's changes as a unified diff. */
   pullRequestDiff(number: number): Promise<string>;
+  /**
+   * Merges the pull request's head commit into its base, as the agent's own account, and answers what GitHub did with
+   * it: the merge commit, or why it refused and changed nothing. Being told the head is what makes the merge a merge
+   * of the commit the item verified: a head that moved on is refused rather than merged.
+   */
+  mergePullRequest(number: number, head: string): Promise<MergeResult>;
   /** Whether `login` has write access: admin or write permission, which GitHub also reports for maintainers. */
   canWrite(login: string): Promise<boolean>;
   /** Rewrites a pull request's description with `edit`; a description `edit` leaves unchanged is not written. */
@@ -92,6 +98,11 @@ export type IssueInfo = {
   readonly pullRequest: boolean;
   readonly closed: boolean;
 };
+
+/** What GitHub answered a merge request: the commit it made, or why it refused and changed nothing. */
+export type MergeResult =
+  | { readonly merged: true; readonly sha?: string }
+  | { readonly merged: false; readonly reason: string };
 
 export type PullRequest = {
   readonly title: string;
@@ -585,5 +596,31 @@ export function githubClient(options: {
           `read the diff of pull request #${number}`,
         )
       ).text(),
+    mergePullRequest: async (number, head) => {
+      const response = await call(`/pulls/${number}/merge`, {
+        method: "PUT",
+        body: JSON.stringify({ sha: head, merge_method: "merge" }),
+      });
+      const answer = (await response.json().catch(() => ({}))) as {
+        merged?: boolean;
+        sha?: string;
+        message?: string;
+      };
+      if (response.ok) {
+        // GitHub answers 200 for a merge it made, and for one it finds already made.
+        if (answer.merged !== true)
+          return { merged: false, reason: "GitHub did not merge the pull request" };
+        return answer.sha === undefined ? { merged: true } : { merged: true, sha: answer.sha };
+      }
+      // A refusal is GitHub's answer, not a failure of the call: the head moved, a rule of the branch is unmet, the
+      // branch is protected or the pull request is not mergeable. Anything else is retried by the phase that asked.
+      if ([404, 405, 409, 422].includes(response.status))
+        return {
+          merged: false,
+          reason: answer.message ?? `GitHub refused the merge (HTTP ${response.status})`,
+        };
+      await ok(response, `merge pull request #${number}`);
+      return { merged: false, reason: "GitHub did not merge the pull request" };
+    },
   };
 }

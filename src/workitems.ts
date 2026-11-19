@@ -296,10 +296,15 @@ export type WorkItem = {
   sandboxId: string;
   /** Absent on items opened before sandboxes had kinds: those run on Nimbus. */
   sandbox?: SandboxKind;
-  /** The worker may enable head-matched auto-merge under the delivery conditions. */
+  /** The item merges its own ready pull request when the delivery conditions hold; absent, a person merges it. */
   merge?: "auto";
   /** The account allowed to merge this item's work automatically. */
   mergeAccount?: string;
+  /**
+   * The merge this item asked GitHub for, recorded before it asked: one attempt per head commit, so a restarted or
+   * retried delivery never asks twice, and a merge found once it was asked for is this item's own.
+   */
+  mergeAttempt?: { readonly number: number; readonly head: string };
   /** The commit on the base branch the agent's own merge of this item made. A workflow that fails on it comes back. */
   mergedSha?: string;
   /** The current PR has merged, regardless of who merged it. */
@@ -569,6 +574,8 @@ function bindPull(item: WorkItem, url: string, branch: string): void {
     delete item.merged;
     delete item.mergedSha;
   }
+  // Another pull request, or another head, is a merge of its own.
+  delete item.mergeAttempt;
   item.prUrl = url;
   item.pulls = pullsOf(item);
   if (item.branch !== branch || item.newBranch !== undefined) {
@@ -1314,6 +1321,77 @@ const FAILED_CHECKS = new Set([
   "action_required",
   "startup_failure",
 ]);
+/**
+ * What GitHub reports for a check that did not run on the change: a job a condition skipped, or a suite the paths of
+ * the change do not reach. It says nothing about the head in either direction, so it never blocks a merge — and it
+ * never counts for one either, because a suite filtered out for the wrong reason must not pass for a proof. A head
+ * merges on a check that ran and passed, never on a silence.
+ */
+const NOT_RUN_CHECKS = new Set(["skipped", "neutral"]);
+
+/** How many changed lines a pull request may have for its item to merge it without a person. */
+export const MERGE_LINE_LIMIT = 200;
+
+/**
+ * What the item does with its ready pull request. `merge` names the head the item asks GitHub to merge; `quiet`
+ * leaves the item as it stands, since nothing is owed to a person; `person` says what a person must know, as the
+ * sentence the item waits on.
+ */
+export type MergeDecision =
+  | { readonly merge: true; readonly number: number; readonly head: string }
+  | { readonly merge: false; readonly settle: "quiet"; readonly why: string }
+  | { readonly merge: false; readonly settle: "person"; readonly why: string };
+
+/**
+ * The function that decides an automatic merge, and the only one: it runs in the delivery phase, after the ready
+ * result has reached the person, on the item's own rule (`merge: auto`), the proof the item recorded for its head
+ * commit (`prReady`, `unproven`), the checks GitHub reports for that head, the size of the change, and the attempt
+ * already made. It merges nothing unproven, nothing whose check failed or has not finished, and nothing whose only
+ * checks did not run; each head commit is asked for at most once.
+ */
+export function mergeDecision(item: WorkItem, pull: PullRequest, number: number): MergeDecision {
+  const head = pull.head;
+  const quiet = (why: string): MergeDecision => ({ merge: false, settle: "quiet", why });
+  const person = (why: string): MergeDecision => ({ merge: false, settle: "person", why });
+  if (item.merge !== "auto") return quiet("this item leaves every merge to a person");
+  if (item.prReady !== true) return quiet("the pull request is not ready for review");
+  // A person's input, hold or question is decided before any merge: the delivery is stale until it is.
+  if (item.pending.length > 0 || holding(item) || item.question !== undefined)
+    return quiet("the item has input, a hold or a question to settle first");
+  if (head !== item.pushedSha)
+    return quiet("the pull request's head moved on since it was verified");
+  const attempt = item.mergeAttempt;
+  if (attempt !== undefined && attempt.number === number && attempt.head === head)
+    return quiet("this head's merge was asked for already");
+  if (item.unproven !== undefined && item.unproven.sha === head)
+    return person(`the change is not proven: ${item.unproven.missing}`);
+  const failing = pull.checks.filter((check) => FAILED_CHECKS.has(check.result));
+  if (failing.length > 0)
+    return person(
+      `the check ${failing.map((check) => check.name).join(", ")} failed on ${head.slice(0, 7)}`,
+    );
+  const running = pull.checks.filter((check) => PENDING_CHECKS.has(check.result));
+  if (running.length > 0)
+    return person(
+      `the check ${running.map((check) => check.name).join(", ")} has not finished on ${head.slice(0, 7)}`,
+    );
+  // A check that did not run is no proof that the change passes: it neither blocks nor counts, so a head whose checks
+  // never ran waits for a person.
+  if (!pull.checks.some((check) => check.result === "success"))
+    return person(
+      pull.checks.length === 0
+        ? `no check ran on ${head.slice(0, 7)}`
+        : `no check ran on ${head.slice(0, 7)}, only ${[
+            ...new Set(pull.checks.map((check) => check.result)),
+          ].join(", ")}`,
+    );
+  const changed = pull.additions + pull.deletions;
+  if (changed >= MERGE_LINE_LIMIT)
+    return person(
+      `it changes ${changed} lines, over the ${MERGE_LINE_LIMIT} an item merges on its own`,
+    );
+  return { merge: true, number, head };
+}
 
 /** What a worker is told about a failing check: find the cause, fix it and push again, so the check runs again. */
 const checksPrompt = (item: WorkItem, job: Job): string =>
@@ -1854,8 +1932,6 @@ type RunState =
       recovery?: Recovery;
       /** What the worker says is missing; the pull request then stays a draft. */
       unverified?: string;
-      /** The head commit the agent set out to merge, recorded before it asks GitHub: a merge found later is its own. */
-      merging?: string;
       /** The review threads the worker settled were resolved on this pass. */
       threadsResolved?: true;
       /**
@@ -1909,6 +1985,11 @@ type RunState =
        */
       occasion?: string;
     }
+  /**
+   * The delivery of a ready pull request: the item decides from its own rule, the proof it holds and GitHub's answer
+   * about the pull request whether it merges the head itself, and what a person owes when it does not.
+   */
+  | { phase: "deliver"; job: Job; recovery?: Recovery }
   | { phase: "report"; commentId?: number; key?: string; report: string }
   /** Work the worker dropped while its pull request was open: the pull request becomes an incomplete draft first. */
   | { phase: "incomplete"; job: Job; summary: string; reason: string }
@@ -1923,7 +2004,10 @@ type RunState =
 
 type Recovery = { started: number; retries: number; step: string; reason: string };
 
-type RecoverablePhase = Extract<RunState, { phase: "prepare" | "publish" | "checks" | "reply" }>;
+type RecoverablePhase = Extract<
+  RunState,
+  { phase: "prepare" | "publish" | "checks" | "deliver" | "reply" }
+>;
 
 /** Sleep at the original checkpoint. A restart continues that phase, not the request or the model turn. */
 function recoverPhase(
@@ -2874,8 +2958,13 @@ export function createWorkItemExtension(
           }
           // A worker made before a setting or a tool of today's workers gets it from its next request on.
           await configure(tx, item.conversationId, { thinkingLevel: THINKING_LEVEL, ...worker });
-          if (job.delivery === true)
-            return { status: "running", checkpoint: { phase: "prepare", job } };
+          // A delivery needs no sandbox and no worker turn: the item reads its rule, the proof it recorded and its pull
+          // request, and merges the head itself when they allow it.
+          if (job.delivery === true) {
+            if (item.merge === "auto" && item.mergeAccount === undefined)
+              item.mergeAccount = need().git.username;
+            return { status: "running", checkpoint: { phase: "deliver", job } };
+          }
           // The request is visible even when setup fails. The later model input carries instructions, not another row.
           await tx.appendEntry(item.conversationId, {
             kind: PERSON_INPUT_KIND,
@@ -3083,16 +3172,14 @@ export function createWorkItemExtension(
                   ? []
                   : [contextBlock(job.context)]),
                 ...(item.crediting === undefined ? [] : [creditPrompt(item, item.crediting)]),
-                ...(!first && job.delivery !== true && correction?.needsBrief === true
+                ...(!first && correction?.needsBrief === true
                   ? [correctionBrief(item, correction.entry)]
                   : []),
-                job.delivery === true
-                  ? `Delivery turn: the verified ready result for ${item.prUrl} has reached the person. Change no code, acknowledge nothing and post no other message. Read the current head, checks, required reviews and repository instructions, then apply this delivery policy. End with a short internal account saying whether auto-merge was enabled or a person merges.\n${mergePolicy(true)}`
-                  : first
-                    ? workerPrompt(item, job)
-                    : job.auto === true
-                      ? autoPrompt(item, job)
-                      : followUpPrompt(item, job),
+                first
+                  ? workerPrompt(item, job)
+                  : job.auto === true
+                    ? autoPrompt(item, job)
+                    : followUpPrompt(item, job),
               ].join("\n\n"),
               job.images,
             ),
@@ -3120,17 +3207,6 @@ export function createWorkItemExtension(
           context,
         );
         if (settled === undefined) return;
-        if (job.delivery === true) {
-          return runtime.commit(async (tx) => {
-            const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
-            if (current !== undefined && current.prReady === true && !holding(current))
-              current.resting = { status: "done" };
-            return {
-              status: "running",
-              checkpoint: { phase: "reply", job, status: "done", message: "", quiet: true },
-            };
-          }, context);
-        }
         // Whether the turn's credit rewrite reached GitHub, read now that the turn is over.
         let rewritten: string | undefined;
         if (item.crediting !== undefined) {
@@ -3545,6 +3621,7 @@ export function createWorkItemExtension(
               delete current.settledThreads;
               delete current.mergedSha;
               delete current.merged;
+              delete current.mergeAttempt;
             }
             current.pushedSha = head;
             // A new commit has a verification of its own, which answers the requests the interrupted one owed.
@@ -3732,7 +3809,14 @@ export function createWorkItemExtension(
             // repeated, so its commit is still recorded and its answer still given.
             // A merge with no attempt recorded is a person's: its commit is not the agent's to repair.
             if (item.mergedSha !== undefined) return ready();
-            if (waiting.merging === undefined) {
+            // The merge the item asked for is its own, read again rather than repeated: its commit is recorded and its
+            // answer still given. A merge the item never asked for is a person's, and its commit is not the agent's to
+            // repair.
+            const own =
+              item.mergeAttempt !== undefined &&
+              item.mergeAttempt.number === number &&
+              item.mergeAttempt.head === pull.head;
+            if (!own) {
               const config = await currentConfig();
               return runtime.commit(async (tx) => {
                 const state = await tx.doc(WorkItems);
@@ -3822,12 +3906,7 @@ export function createWorkItemExtension(
             if (pull.state === "draft") await github.markReady(number);
             if ((item.holds?.length ?? 0) > 0) {
               return ready(true, (current) => {
-                const {
-                  merging: _merging,
-                  question: _question,
-                  awaiting: _awaiting,
-                  ...paused
-                } = healthy;
+                const { question: _question, awaiting: _awaiting, ...paused } = healthy;
                 current.paused = paused;
               });
             }
@@ -3891,6 +3970,127 @@ export function createWorkItemExtension(
         }
       },
 
+      /**
+       * The delivery of a ready pull request: the item merges it itself, from `mergeDecision`, and GitHub's answer
+       * decides what happens next. It runs after the ready result has reached the person, so the merge's own close can
+       * never take that result, and it records the attempt before GitHub is asked, so each head commit is asked for
+       * once. A refusal, a change over the size bound, checks that are not green and checks that never ran are said to
+       * a person, once: nothing here is left as a silence.
+       */
+      deliver: async (task, runtime, context) => {
+        const delivering = task.state.checkpoint as Extract<RunState, { phase: "deliver" }>;
+        const { job } = delivering;
+        const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
+        if (item === undefined || item.status === "closed")
+          return runtime.commit(() => done, context);
+        /** The item goes back to where it rests without words: nothing found here is owed to a person. */
+        const rest = () =>
+          runtime.commit(async (tx) => {
+            const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+            if (current !== undefined && current.prReady === true && !holding(current))
+              current.resting = { status: "done" };
+            return {
+              status: "running" as const,
+              checkpoint: {
+                phase: "reply" as const,
+                job,
+                status: "done" as const,
+                message: "",
+                quiet: true as const,
+              },
+            };
+          }, context);
+        /** What a person must know, as the sentence the item waits on. Once: the attempt is recorded, so it never repeats. */
+        const tell = (message: string) =>
+          runtime.commit(
+            () => ({
+              status: "running" as const,
+              checkpoint: {
+                phase: "reply" as const,
+                job,
+                status: "needs-human" as const,
+                message,
+                summary: item.summary,
+              },
+            }),
+            context,
+          );
+        const number = pullNumberOf(item);
+        if (number === undefined) return rest();
+        // Read before the commit that ends the item: the slot its close frees starts waiting work at the limit the file
+        // sets now.
+        const config = await currentConfig();
+        try {
+          const { github } = need();
+          const pull = await github.pullRequest(number);
+          if (pull === null || pull.state === "closed") return rest();
+          /** The merge is this item's own: its commit is kept, and the item ends with the answer a merge owes. */
+          const merged = (sha: string | undefined) =>
+            runtime.commit(async (tx) => {
+              const state = await tx.doc(WorkItems);
+              const current = state.items[keyOf(task.input)];
+              if (current === undefined || current.status === "closed") return done;
+              if (sha !== undefined) current.mergedSha = sha;
+              const closed = await markClosed(tx, { key: keyOf(task.input) });
+              if (closed === undefined) return done;
+              current.merged = true;
+              await promote(tx, state, config);
+              // No message: the person read the result already, and GitHub shows the merge. Only a merge that did not
+              // happen costs them a word.
+              return {
+                status: "running" as const,
+                checkpoint: {
+                  phase: "release" as const,
+                  sandboxId: closed.sandboxId,
+                  name: itemName(closed),
+                  ...(closed.sandbox === undefined ? {} : { sandbox: closed.sandbox }),
+                },
+              };
+            }, context);
+          if (pull.state === "merged") {
+            // A stop between GitHub's merge and this record: the merge is read again, never asked for twice.
+            if (item.mergedSha !== undefined) return rest();
+            const own =
+              item.mergeAttempt !== undefined &&
+              item.mergeAttempt.number === number &&
+              item.mergeAttempt.head === pull.head;
+            // A merge nobody here asked for is a person's, and its own close already ends the item.
+            if (!own) return rest();
+            return merged(pull.mergedSha);
+          }
+          const decision = mergeDecision(item, pull, number);
+          if (!decision.merge) {
+            if (decision.settle === "quiet") return rest();
+            return tell(
+              `⚠️ I did not merge ${prLink(item)}: ${decision.why}. A person merges it, or asks me to fix it.`,
+            );
+          }
+          // Written before GitHub is asked: an attempt a stop interrupted is not repeated, and the merge found later
+          // is this item's own.
+          await runtime.commit(async (tx) => {
+            const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+            if (current === undefined) return;
+            current.mergeAttempt = { number, head: decision.head };
+            if (current.merge === "auto" && current.mergeAccount === undefined)
+              current.mergeAccount = need().git.username;
+          }, context);
+          // Readiness is the item's own decision: a draft here is one a hold left behind, and GitHub merges only a
+          // ready pull request.
+          if (pull.state === "draft") await github.markReady(number);
+          const result = await github.mergePullRequest(number, decision.head);
+          if (!result.merged)
+            return tell(
+              `⚠️ GitHub refused the merge of ${prLink(item)}: ${result.reason}. A person merges it.`,
+            );
+          return merged(result.sha ?? (await github.pullRequest(number))?.mergedSha);
+        } catch (error) {
+          const step = "I could not merge the pull request";
+          const next = recover(delivering, step, error, runtime.now());
+          if (next.kind === "retry")
+            return runtime.sleepUntil(next.until, next.checkpoint, context);
+          await runtime.commit(() => failed(job, step, error, next), context);
+        }
+      },
       reply: async (task, runtime, context) => {
         const reply = task.state.checkpoint as Extract<RunState, { phase: "reply" }>;
         /** What this answer is posted and reported under: its request's key, and its occasion when it has one. */
@@ -4326,7 +4526,12 @@ export function createWorkItemExtension(
         item?.sandboxId !== task.input.sandboxId
       )
         return runtime.commit(() => done, context);
-      if (phase.phase === "prepare" || phase.phase === "publish" || phase.phase === "checks") {
+      if (
+        phase.phase === "prepare" ||
+        phase.phase === "publish" ||
+        phase.phase === "checks" ||
+        phase.phase === "deliver"
+      ) {
         const recovery = expiredRecovery(phase.recovery, runtime.now());
         if (recovery !== undefined)
           return runtime.commit(async (tx) => {
@@ -4586,13 +4791,18 @@ export function createWorkItemExtension(
       item.sandbox !== "linux" ||
       item.pending.length > 0 ||
       holding(item) ||
-      item.question !== undefined
+      item.question !== undefined ||
+      // Each head commit is asked for once: a ready result for a head the item already asked GitHub to merge schedules
+      // nothing, so a repeated answer or a restarted run never asks twice.
+      (item.mergeAttempt !== undefined &&
+        item.mergeAttempt.number === pullNumberOf(item) &&
+        item.mergeAttempt.head === item.pushedSha)
     )
       return;
     await enqueue(tx, state, promote, config, item, {
       id: `delivery-${key}`,
       author: need().git.username,
-      request: "Apply the ready pull request's delivery policy.",
+      request: "Merge this work item's ready pull request.",
       auto: true,
       delivery: true,
     });
@@ -4755,27 +4965,12 @@ export function createWorkItemExtension(
           );
           if (item !== undefined) await withdraw(item);
         },
-        async (command, api, context) => {
-          if (!/\bgh\s+pr\s+merge\b/.test(command) || /--disable-auto\b/.test(command))
-            return undefined;
-          const item = Object.values((await api.snapshot(WorkItems, context))?.items ?? {}).find(
-            (candidate) => candidate.conversationId === api.conversationId,
-          );
-          if (item?.active?.job.delivery !== true)
-            return "Enable auto-merge only in the harness's delivery turn, after the current ready result reaches the person. Finish this turn first.";
-          if (
-            item.pending.length > 0 ||
-            item.prReady !== true ||
-            holding(item) ||
-            item.question !== undefined ||
-            (item.creditDue?.length ?? 0) > 0
-          ) {
-            await withdraw(item);
-            return "This delivery decision changed: process pending input, holds, questions and reviewer credit before a fresh verified delivery turn.";
-          }
-          if (!/--auto\b/.test(command) || !/--match-head-commit\b/.test(command))
-            return "Delivery requires --auto and --match-head-commit for the inspected head.";
-          return undefined;
+        async (command) => {
+          // The merge is the item's, never the worker's: it decides from its rule, its recorded proof and the checks of
+          // the head, and GitHub's answer goes to the item. A worker that merges, or approves for a reviewer, would put
+          // the merge outside every one of those guarantees.
+          if (!/\bgh\s+pr\s+(merge|review)\b/.test(command)) return undefined;
+          return "Never merge or approve a pull request yourself: the work item merges its own ready pull request when its rule, its proof and the checks allow it, and a person merges everything else.";
         },
       ),
     ],
@@ -4824,7 +5019,7 @@ export function createWorkItemExtension(
           item.conversationId,
           at,
           item.active.job.delivery === true
-            ? "The worker stopped while applying the pull request's delivery policy."
+            ? "The delivery of the ready pull request stopped before it said what happened."
             : "The worker stopped before it answered the last request.",
         );
       if (item.pending.length > 0) {
@@ -4837,6 +5032,10 @@ export function createWorkItemExtension(
       else delete item.wait;
       if (item.resting?.held === true) item.held = true;
       delete item.resting;
+      // A delivery is the item's last step, and a run that died in it must not leave the ready pull request to nobody:
+      // when no attempt was recorded for its head, the delivery is scheduled again, once, and never in a loop.
+      if (item.active?.job.delivery === true && item.status === "done" && item.merge === "auto")
+        await scheduleDelivery(tx, state, item, `restart-${at}`, config);
     }
     if (ended.size > 0) await promote(tx, state, config);
     return ended;

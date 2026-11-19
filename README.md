@@ -172,17 +172,24 @@ rewrite replaced. The rewritten head has the old head's tree, so it keeps that h
 attaches no new evidence unless the worker commits on top of it. Bots and the agent's own account are never credited; a merged pull request is not rewritten, and its
 reviewer is recorded as uncredited.
 
-People merge by default. With `merge: auto` and `sandbox: linux`, the worker gets a delivery turn after the verified
-ready result reaches the person. It may then run `gh pr merge --auto --merge --match-head-commit <sha>` for its own
-ready PR only when it changes fewer than 200 lines and every approval required by the assignment, rules and repository
-instructions covers that head. A user-visible change also needs the approver those instructions name. Otherwise a
-person merges. Readiness is reported without waiting for approvals. The owner approved using the existing agent
-account; no separate merge token is needed. Production runs `merge: auto`, so a work item that stays under
-those bounds lands without a person; anything else still waits for one.
+People merge by default. With `merge: auto` and `sandbox: linux`, the item merges its own ready pull request: a
+delivery step that runs after the verified ready result reaches the person reads the item's rule, the proof it recorded
+for its head commit, the checks GitHub reports for that head, and the size of the change, and asks GitHub to merge that
+head when they allow it. The worker never merges and never approves: `gh pr merge` and `gh pr review` are refused in
+its sandbox. The owner approved using the existing agent account; no separate merge token is needed. Production runs
+`merge: auto`, so a work item that stays under those bounds lands without a person.
 
-New input and every push withdraw auto-merge first, including a reviewer's credit rewrite. A failed withdrawal stops
-the push. The worker reassesses the new head before enabling it again. The ready result is delivered before any
-merge, so a close webhook cannot lose that result or cause an extra completion message.
+The merge is decided by `mergeDecision` and performed once per head commit: the attempt is written on the item before
+GitHub is asked, so a restarted or re-run delivery never asks twice, and a merge found afterwards is the item's own.
+A head merges only when it is proven and every check on it passed. A check GitHub reports as `skipped` or `neutral`
+did not run: it never blocks a merge and never counts for one, so a head whose checks were all filtered out waits for a
+person, and one green check beside a skipped suite merges. Anything else — a change of 200 lines or more, a check that
+failed or has not finished, a merge GitHub refuses — waits for a person, and the item says in one sentence why. A
+merge that happens adds no message: the person already read the result, and GitHub shows the merge.
+
+New input and every push withdraw an auto-merge a person may have enabled, including a reviewer's credit rewrite. A
+failed withdrawal stops the push. The ready result is delivered before any merge, so a close webhook cannot lose that
+result.
 
 ### Threads
 
@@ -276,9 +283,9 @@ with the person and where they asked, so it outlasts follow-ups, restarts and th
 of the worker names it. Questions and new technical clues do not lift it: only the person who set it does, by a
 message the worker reads as lifting it (`work_item_hold` without a condition); the harness refuses anyone else's lift.
 While it stands, bot reviews are recorded but not delivered, a failing check waits silently in the item's queue and
-reaches the worker once the hold lifts, after the person's message. Delivery turns wait too: a hold never enables
-auto-merge. When the last hold lifts, verification and delivery continue even when nothing new was pushed; a change
-the lifting turn finds unproven goes back to a draft. In the chat, the main agent passes a request to wait on to the worker, and `work_items`
+reaches the worker once the hold lifts, after the person's message. Delivery waits too: a held item merges nothing.
+When the last hold lifts, verification and delivery continue even when nothing new was pushed; a change the lifting
+turn finds unproven goes back to a draft. In the chat, the main agent passes a request to wait on to the worker, and `work_items`
 shows each hold. The web app's row says who asked to wait ("On hold for ada"), and the work item's detail line adds
 what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
 workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
@@ -291,7 +298,7 @@ does not apply, changes nothing when it is called twice, and is stored on the it
 
 - `work_item_pause` puts the item on hold for a person and their release condition in one sentence: it starts nothing
   new. A queued request waits, automatic feedback is recorded and not delivered, its pull request is not verified
-  further, and no delivery turn runs. `work_item_unpause` lifts it, and the queue goes on. Dropping the item and the
+  further, and no delivery runs. `work_item_unpause` lifts it, and the queue goes on. Dropping the item and the
   rest of the close path work while it stands. This is the main agent's own hold: a hold a person asked for is a
   different one, and only that person lifts it.
 - `work_item_cancel` drops one request the worker has not picked up, by its place in the queue (1 is the oldest) or by
@@ -597,7 +604,7 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
    sandbox: nimbus # or linux: any runtime and test runner, in a container
    # What a new issue does: ask offers it to a person first, start starts it, and off ignores it.
    triage: off
-   merge: person # auto: the Linux worker may auto-merge a ready pull request under its delivery policy
+   merge: person # auto: the item merges its own ready pull request under the delivery conditions
    rules:
      - id: internal-copy
        instruction: Fix settled small internal copy defects in this repository.
