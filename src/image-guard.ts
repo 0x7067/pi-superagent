@@ -1,5 +1,5 @@
 import type { ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
-import { defineExtension, GenerationTask, hook } from "@earendil-works/pi-durable";
+import { GenerationTask, hook } from "@earendil-works/pi-durable";
 import { checkPromptImage, imageDroppedNote, IMAGE_PROBLEMS } from "./image.ts";
 
 /** One message's content with every image checked, or `undefined` when each image already checks. */
@@ -52,12 +52,3 @@ export const imageGuardHooks = [
     },
   }),
 ];
-
-/**
- * The image guard as an extension of its own, for an agent that selects nothing else this module is part of. The
- * conversations that receive images already select the `chat` and `coding` extensions, which carry the same hooks.
- */
-export const imageGuardExtension = defineExtension({
-  name: "image-guard",
-  hooks: imageGuardHooks,
-});

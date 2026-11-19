@@ -643,13 +643,21 @@ function parsePromptImages(value: unknown): PromptImage[] {
   });
 }
 
-/** `parsePromptImages` of an entry already stored: an image it holds that no longer checks is left out. */
+/**
+ * The images of an entry already stored, for display: an image that no longer checks is left out rather than thrown, and
+ * one whose bytes are another type the model takes is shown as what it is.
+ */
 function storedPromptImages(value: unknown): PromptImage[] {
-  try {
-    return parsePromptImages(value);
-  } catch {
-    return [];
+  if (!Array.isArray(value)) return [];
+  const images: PromptImage[] = [];
+  for (const image of value.slice(0, MAX_IMAGES_PER_MESSAGE)) {
+    if (!isRecord(image) || typeof image.type !== "string" || typeof image.data !== "string") {
+      continue;
+    }
+    const checked = checkPromptImage({ type: image.type, data: image.data });
+    if (checked.ok) images.push({ type: checked.type, data: checked.data });
   }
+  return images;
 }
 
 /**
