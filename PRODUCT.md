@@ -76,9 +76,10 @@ everything else stays quiet and legible without competing for attention.
   sidebar away for focus mode and persists across launches. On phones, the sidebar is the home screen and tapping any
   conversation pushes it full-screen.
 - **Header and menu**: The sidebar header shows the repository name (`owner/repo` on wide windows, short name on
-  phones), a 44-point `New chat` compose action (the platform's own create affordance, beside the `⋯` menu on a
-  phone and beside the list on a wide window; it sits on the header's own row, so the search field keeps its row
-  beneath and `Needs you` keeps its place), and a trailing `⋯` menu. The menu shows the signed-in display name,
+  phones), which takes the row's leftover width and ellipsizes there, so a long name never reaches the actions; a
+  `New chat` compose action in the app's accent (the platform's own create affordance, in the header row beside the
+  `⋯` menu, on every host a 44-point target; the search field keeps its row beneath and `Needs you` keeps its
+  place), and a trailing `⋯` menu (44 points on a phone, 32 on a wide window). The menu shows the signed-in display name,
   opens `Activity & Schedules`,
   `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
