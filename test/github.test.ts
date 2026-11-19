@@ -53,16 +53,9 @@ describe("superagent.yml", () => {
     expect(withRule("triage: off").triage).toBe("off");
     expect(withRule("triage: ask").triage).toBe("ask");
     expect(withRule("triage: start").triage).toBe("start");
-    // The older word for `ask`, and the booleans from before `start` existed, still read as the same meaning.
-    expect(withRule("triage: propose").triage).toBe("ask");
-    expect(withRule("triage: true").triage).toBe("ask");
-    expect(withRule("triage: false").triage).toBe("off");
     expect(() => withRule("triage: always")).toThrow("`triage` must be off, ask or start");
     expect(withRule("record: true").record).toBe(true);
     expect(withRule("record: false").record).toBe(false);
-    // `dryRun` is the older name for `record`.
-    expect(withRule("dryRun: true").record).toBe(true);
-    expect(withRule("dryRun: false").record).toBe(false);
     expect(withRule("merge: auto").merge).toBe("auto");
     expect(() => withRule("merge: always")).toThrow("`merge` must be person or auto");
   });
@@ -73,13 +66,27 @@ describe("superagent.yml", () => {
     expect(absent.triage).toBe("off");
   });
 
+  it("refuses the replaced spellings and names the word to use instead", () => {
+    const withRule = (rule: string) =>
+      parseConfig('repo: a/b\nmention: "@bot"\nallow: [a]\n' + rule + "\n");
+    expect(() => withRule("triage: propose")).toThrow(
+      /triage: propose.*no longer read; say.*triage: ask/,
+    );
+    expect(() => withRule("triage: true")).toThrow(
+      /triage: true.*no longer read; say.*triage: ask/,
+    );
+    expect(() => withRule("triage: false")).toThrow(
+      /triage: false.*no longer read; say.*triage: off/,
+    );
+    expect(() => withRule("dryRun: true")).toThrow(/dryRun.*no longer read; say.*record/);
+    expect(() => withRule("dryRun: false")).toThrow(/dryRun.*no longer read; say.*record/);
+  });
+
   it("describes the three plain settings the same way in its own file and the README", () => {
     for (const line of [
       "# Who may ask for work: the GitHub logins listed, and anyone with write access when `allowWriters` is true.",
       "# What the mute does: when true, record what the agent would do and act on nothing.",
       "# What a new issue does: ask offers it to a person first, start starts it, and off ignores it.",
-      "# `dryRun` is the older word for `record`.",
-      "# `propose` is the older word for `ask`.",
     ]) {
       expect(configText).toContain(line);
       expect(readmeText).toContain(line);
@@ -88,6 +95,9 @@ describe("superagent.yml", () => {
     expect(configText).toMatch(/^triage: (?:off|ask|start)$/m);
     expect(readmeText).toContain("record: true");
     expect(readmeText).toContain("triage: off");
+    expect(configText).not.toContain("dryRun");
+    expect(configText).not.toContain("propose");
+    expect(readmeText).not.toContain("dryRun");
   });
 
   it("lets a repository choose the Linux sandbox and refuses an unknown one", () => {
@@ -111,7 +121,7 @@ describe("superagent.yml", () => {
 
   it("keeps logins that YAML would read as numbers, booleans or null", () => {
     const parsed = parseConfig(
-      'repo: 0x7067/playground\nmention: "@0x7067-bot"\nallow: [0x7067, 123, true, NULL]\ndryRun: true\nmaxConcurrent: 3\n',
+      'repo: 0x7067/playground\nmention: "@0x7067-bot"\nallow: [0x7067, 123, true, NULL]\nrecord: true\nmaxConcurrent: 3\n',
     );
     expect(parsed.allow).toEqual(["0x7067", "123", "true", "null"]);
     expect(parsed.record).toBe(true);

@@ -145,7 +145,7 @@ describe("POST /api/slack/events", () => {
       expect(second.status).toBe(200);
       expect(reads).toBe(2);
       // Nothing was claimed by the failed delivery: the redelivery opens the item instead of finding a duplicate.
-      expect(await second.json()).toEqual({ result: "dry-run" });
+      expect(await second.json()).toEqual({ result: "record" });
       expect(await (await post(event, { repo })).json()).toEqual({ result: "duplicate" });
     } finally {
       await set({

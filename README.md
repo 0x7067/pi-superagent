@@ -518,11 +518,9 @@ Put Cloudflare Access in front of the agent Worker:
    baseBranch: main
    maxConcurrent: 1 # work items running at once; raising it starts the waiting ones without a restart
    # What the mute does: when true, record what the agent would do and act on nothing.
-   # `dryRun` is the older word for `record`.
    record: true
    sandbox: nimbus # or linux: any runtime and test runner, in a container
    # What a new issue does: ask offers it to a person first, start starts it, and off ignores it.
-   # `propose` is the older word for `ask`.
    triage: off
    merge: person # auto: the Linux worker may auto-merge a ready pull request under its delivery policy
    rules:
@@ -533,10 +531,9 @@ Put Cloudflare Access in front of the agent Worker:
      - { label: no-agent, action: ignore } # a label that never acts
    ```
 
-   The older names `propose` (for `ask`) and `dryRun` (for `record`) are still read, so an existing file
-   keeps working. Every value in this file is read again at the moment a decision depends on it: a GitHub or Slack
-   delivery, starting an issue's work, promoting the items waiting behind the ones running, a tool call from the
-   chat, a closed or dropped item, and the session as it opens. A change merged to the base branch takes effect at the next such decision, with
+   Every value in this file is read again at the moment a decision depends on it: a GitHub or Slack delivery,
+   starting an issue's work, promoting the items waiting behind the ones running, a tool call from the chat, a
+   closed or dropped item, and the session as it opens. A change merged to the base branch takes effect at the next such decision, with
    no restart, no redeploy and no new request needed to shake the old value loose, and it costs one read of the file
    per decision. Raising `maxConcurrent` starts the waiting items at once; lowering it only means fewer new ones
    start, since work already running is never stopped. A file that cannot be read or parsed starts nothing new and

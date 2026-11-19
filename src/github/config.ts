@@ -30,14 +30,13 @@ export type SuperagentConfig = {
   /** Work items running at once; further ones queue. */
   readonly maxConcurrent: number;
   readonly rules: readonly Rule[];
-  /** Record work items without acting on them; the file calls this `record`, and still reads `dryRun`. */
+  /** Record work items without acting on them. */
   readonly record: boolean;
   /** Where work items run: `nimbus` (default), or `linux` for any runtime and test runner. */
   readonly sandbox: SandboxKind;
   /**
    * `off` (default), `ask` to offer written-rule candidates to a person first, or `start` to also start the
-   * accepted ones from allowed authors; `record` always observes. `propose` is still read as the older word for
-   * `ask`.
+   * accepted ones from allowed authors; `record` always observes.
    */
   readonly triage: "off" | "ask" | "start";
   /**
@@ -122,20 +121,30 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
   if (merge !== "person" && merge !== "auto") {
     throw new ConfigError("superagent.yml: `merge` must be person or auto");
   }
-  // `true` and `false` are how the file said ask and off before `start` existed; `propose` is the older
-  // word for `ask`.
-  const triage =
-    config.triage === undefined || config.triage === "false" || config.triage === false
-      ? "off"
-      : config.triage === "true" || config.triage === true || config.triage === "propose"
-        ? "ask"
-        : config.triage;
+  if (config.dryRun !== undefined) {
+    throw new ConfigError("superagent.yml: `dryRun` is no longer read; say `record` instead");
+  }
+  if (config.triage === "propose") {
+    throw new ConfigError(
+      "superagent.yml: `triage: propose` is no longer read; say `triage: ask` instead",
+    );
+  }
+  if (config.triage === "true" || config.triage === true) {
+    throw new ConfigError(
+      "superagent.yml: `triage: true` is no longer read; say `triage: ask` instead",
+    );
+  }
+  if (config.triage === "false" || config.triage === false) {
+    throw new ConfigError(
+      "superagent.yml: `triage: false` is no longer read; say `triage: off` instead",
+    );
+  }
+  const triage = config.triage ?? "off";
   if (triage !== "off" && triage !== "ask" && triage !== "start") {
     throw new ConfigError("superagent.yml: `triage` must be off, ask or start");
   }
   const maxConcurrent = Number(config.maxConcurrent ?? 1);
-  // `record` is the file's word; `dryRun` is its older name and still reads when `record` is absent.
-  const record = config.record ?? config.dryRun;
+  const record = config.record === true || config.record === "true";
   return {
     repo,
     mention,
@@ -144,7 +153,7 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     baseBranch: typeof config.baseBranch === "string" ? config.baseBranch : "main",
     maxConcurrent: Number.isInteger(maxConcurrent) && maxConcurrent >= 1 ? maxConcurrent : 1,
     rules: parsedRules,
-    record: record === true || record === "true",
+    record,
     sandbox,
     triage,
     merge,

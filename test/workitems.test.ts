@@ -3594,11 +3594,11 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("records the work item without acting on it in dry-run mode", async () => {
+  it("records the work item without acting on it in record mode", async () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);
     try {
-      expect(await dispatch(trigger(), config("record: true"))).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"))).toBe("record");
       await harness.waitForIdle(context);
 
       expect(await item(harness)).toMatchObject({
@@ -4117,7 +4117,7 @@ describe("GitHub work items", () => {
         wrote(w, file("[alice, dana]", "record: true\n"));
         expect(
           await deliver(comment(101, { author: "dana", body: "@widget-bot fix the typo" })),
-        ).toBe("dry-run: mentioned by allowed user");
+        ).toBe("record: mentioned by allowed user");
       } finally {
         await harness.close(context);
       }
@@ -4150,7 +4150,7 @@ describe("GitHub work items", () => {
       const { harness, deliver } = await open(fixer, w);
       try {
         wrote(w, `${CONFIG_TEXT}record: true\n`);
-        expect(await deliver(comment(100))).toBe("dry-run: mentioned by allowed user");
+        expect(await deliver(comment(100))).toBe("record: mentioned by allowed user");
         await drain(harness);
         expect(await item(harness, 7)).toMatchObject({ status: "queued" });
         expect(w.sandboxes.calls).toEqual([]);
@@ -4228,14 +4228,14 @@ describe("GitHub work items", () => {
         expect(await deliver(fromDana(100))).toBe("skipped: author dana not in allow list");
 
         wrote(w, `${CONFIG_TEXT}allowWriters: true\nrecord: true\n`);
-        expect(await deliver(fromDana(101))).toBe("dry-run: mentioned by allowed user");
+        expect(await deliver(fromDana(101))).toBe("record: mentioned by allowed user");
 
         // The mention is the file's too: the name it no longer lists asks for nothing.
         const renamed = 'repo: acme/widgets\nmention: "@other-bot"\nallow: [alice]\nrecord: true\n';
         wrote(w, renamed);
         expect(await deliver(comment(102, { issue: 12 }))).toBe("skipped: no mention");
         expect(await deliver(comment(103, { issue: 13, body: "@other-bot fix the typo" }))).toBe(
-          "dry-run: mentioned by allowed user",
+          "record: mentioned by allowed user",
         );
       } finally {
         await harness.close(context);
@@ -4582,7 +4582,7 @@ describe("GitHub work items", () => {
       const { harness, dispatch, promoteWaiting } = await open(fixer, w);
       try {
         wroteConfig(w, "record: true\n");
-        expect(await dispatch(request(7, 100, "alpha"), config("record: true\n"))).toBe("dry-run");
+        expect(await dispatch(request(7, 100, "alpha"), config("record: true\n"))).toBe("record");
         await promoteWaiting();
         await harness.waitForIdle(context);
         expect((await item(harness, 7))?.status).toBe("queued");
@@ -4754,7 +4754,7 @@ describe("GitHub work items", () => {
       const closed = { issue: 7, delivery: "closed-before-work" };
       expect(await close(closed)).toBeUndefined();
       wroteConfig(w, "record: true\n");
-      expect(await dispatch(trigger(), config("record: true"))).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"))).toBe("record");
       expect(await close(closed)).toBe("duplicate");
       expect(await item(harness)).toMatchObject({
         status: "queued",
@@ -5793,11 +5793,11 @@ describe("the grant a job carries", () => {
     }
   });
 
-  it("keeps the grant on a pending job in dry-run mode", async () => {
+  it("keeps the grant on a pending job in record mode", async () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);
     try {
-      expect(await dispatch(trigger(), config("record: true"), writer)).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"), writer)).toBe("record");
       await harness.waitForIdle(context);
       expect(await item(harness)).toMatchObject({ pending: [{ commentId: 100, grant: writer }] });
     } finally {
@@ -6192,7 +6192,7 @@ describe("Slack as a source of requests", () => {
       `slack:\n  users:\n    U2: ${login}\n`;
     try {
       wrote(w, mapped("alice"));
-      expect(await deliver(mention({ user: "U2" }))).toBe("dry-run");
+      expect(await deliver(mention({ user: "U2" }))).toBe("record");
 
       // The file maps U2 to somebody the allow list does not hold: the next message, in a thread of its own, is
       // refused and its author is told once.
@@ -6270,7 +6270,7 @@ describe("Slack as a source of requests", () => {
     const w = world();
     const { harness, slackEvent } = await open(fixer, w);
     try {
-      expect(await slackEvent(mention(), slackConfig("record: true\n"))).toBe("dry-run");
+      expect(await slackEvent(mention(), slackConfig("record: true\n"))).toBe("record");
       // The first request's reply went out before the step was replayed.
       await harness.commit(async (tx) => {
         (await tx.doc(WorkItems)).items.c1!.slackReplied = ["slack-C1-100.1"];
@@ -6378,10 +6378,10 @@ describe("Slack as a source of requests", () => {
     const { harness, slackEvent } = await open(fixer, w);
     const rules = slackConfig("record: true\n");
     try {
-      expect(await slackEvent(mention(), rules)).toBe("dry-run");
+      expect(await slackEvent(mention(), rules)).toBe("record");
       const reply = (overrides: Partial<SlackMessage>) =>
         twin({ eventId: "Ev5", ts: "100.9", user: "U1", ...overrides });
-      expect(await slackEvent(reply({ text: "also fix the footer" }), rules)).toBe("dry-run");
+      expect(await slackEvent(reply({ text: "also fix the footer" }), rules)).toBe("record");
       expect(await slackEvent(reply({ eventId: "Ev6", ts: "100.10", user: "U2" }), rules)).toBe(
         "context",
       );
@@ -6390,7 +6390,7 @@ describe("Slack as a source of requests", () => {
       ).toBe("ignored: thread has no work item");
       expect(
         await slackEvent(reply({ eventId: "Ev8", threadTs: "100.1", ts: "100.11" }), rules),
-      ).toBe("dry-run");
+      ).toBe("record");
       const current = await item(harness, "c1");
       expect(current?.pending.map((job) => job.request)).toEqual([
         "fix the typo in the README",
@@ -6416,11 +6416,11 @@ describe("Slack as a source of requests", () => {
     }
   });
 
-  it("records a dry-run mention as a pending job and starts nothing", async () => {
+  it("records a record mention as a pending job and starts nothing", async () => {
     const w = world();
     const { harness, slackEvent } = await open(fixer, w);
     try {
-      expect(await slackEvent(mention(), slackConfig("record: true\n"))).toBe("dry-run");
+      expect(await slackEvent(mention(), slackConfig("record: true\n"))).toBe("record");
       await harness.waitForIdle(context);
       expect(await item(harness, "c1")).toMatchObject({
         status: "queued",
@@ -8567,7 +8567,7 @@ describe("a message a worker hands back, and a thread it detaches", () => {
             mention({ eventId: `Ev${thread}`, ts, threadTs: ts, text: "<@UBOT> is #12 related?" }),
             slackConfig("record: true\n"),
           ),
-        ).toBe("dry-run");
+        ).toBe("record");
       }
       expect((await item(harness, 12))!.joined).toHaveLength(22);
       // The work starts, and the worker detaches the first thread that joined.
@@ -9878,8 +9878,8 @@ describe("the session's look at its own work", () => {
     );
     try {
       // Two requests nobody picked up: the first is the one the run held, the second still waits behind it.
-      expect(await dispatch(trigger(), config("record: true"))).toBe("dry-run");
-      expect(await dispatch(trigger({ commentId: 101 }), config("record: true"))).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"))).toBe("record");
+      expect(await dispatch(trigger({ commentId: 101 }), config("record: true"))).toBe("record");
       await endedRun(harness, 0);
       expect((await item(harness))!.pending).toHaveLength(1);
 
@@ -9910,7 +9910,7 @@ describe("the session's look at its own work", () => {
       () => NOW,
     );
     try {
-      expect(await dispatch(trigger(), config("record: true"))).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"))).toBe("record");
       await endedRun(harness, 0);
       expect((await item(harness))!.pending).toEqual([]);
 
@@ -9953,7 +9953,7 @@ describe("the session's look at its own work", () => {
       () => NOW,
     );
     try {
-      expect(await dispatch(trigger(), config("record: true"))).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"))).toBe("record");
       await endedRun(harness, 0);
       // The session repairs the run itself when it opens, and when the harness faults a run, before any look.
       await restartStalledRuns();

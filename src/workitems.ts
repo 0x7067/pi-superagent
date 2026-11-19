@@ -4794,7 +4794,7 @@ export function createWorkItemExtension(
   };
 }
 
-export type DispatchResult = "opened" | "continued" | "resumed" | "duplicate" | "dry-run";
+export type DispatchResult = "opened" | "continued" | "resumed" | "duplicate" | "record";
 
 /**
  * Where and how a new work item runs: the part of `.pi/superagent.yml` an item keeps as its own, written once as it
@@ -4835,10 +4835,10 @@ async function deliverTo(
   config: Promotion,
   item: WorkItem,
   job: Job,
-): Promise<"continued" | "resumed" | "dry-run"> {
+): Promise<"continued" | "resumed" | "record"> {
   if (config.record) {
     item.pending.push(job);
-    return "dry-run";
+    return "record";
   }
   const ended = item.status === "closed";
   if (ended) await reopen(tx, item);
@@ -5381,7 +5381,7 @@ export async function dispatchWorkItem(
       if (config.record) item.pending.push({ ...job });
       else await enqueue(tx, state, workItems.promote, config, item, { ...job });
       result = config.record
-        ? "dry-run"
+        ? "record"
         : opened
           ? "opened"
           : resumed === true
@@ -5898,7 +5898,7 @@ export async function dispatchSlack(
     else join(item, thread);
     if (config.record) {
       item.pending.push(job);
-      return "dry-run";
+      return "record";
     }
     await enqueue(tx, state, workItems.promote, config, item, job);
     return opened ? "opened" : resumed === true ? "resumed" : "continued";
