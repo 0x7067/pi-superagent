@@ -96,8 +96,9 @@ Object and lets the alarm start it again. `docs/durability.md` is the audit behi
 - **Work continues where it stopped.** A work item's run resumes in the phase it was in: the clone is marked ready in
   the sandbox, so a resumed run does not clone or prepare again; a turn whose answer is already committed is not asked
   of the model again; a subagent resumes at its report; a scheduled delivery resumes at its instruction; a watch sleeps
-  and looks again. A model request the host died during is retried by the object itself, and only the answer reaches
-  the transcript.
+  and looks again. A model request the host died during is retried by the object itself, so a provider may be asked
+  twice; the answer the run keeps is the one that landed, and a partial answer a cut-off request streamed is kept as an
+  aborted entry rather than as a second answer.
 - **What repeats is found again.** A step that writes outside the host is asked for again, and each repeat reads first
   what is already there: the branch head (pushing a pushed branch changes nothing), the pull request of the branch (one
   pull request), a comment's marker in the thread (one result, one acknowledgement, one question), the settled
