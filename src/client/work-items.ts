@@ -7,11 +7,12 @@ import {
 } from "../protocol.ts";
 
 /**
- * A conversation's label: its work item's issue number and title; "Chat" for the main conversation of a session that
- * has work items (`inRepository`), where a person talks to the agent about the work; else its place in the session.
+ * A conversation's label: its work item's issue number and title; the name its first request gave a conversation a
+ * person forked; "Chat" for the main conversation of a session that has work items (`inRepository`), where a person
+ * talks to the agent about the work; else its place in the session.
  */
 export const conversationLabel = (
-  { id, owner }: ConversationSummary,
+  { id, owner, title }: ConversationSummary,
   workItem?: WorkItemSummary,
   inRepository = false,
 ): string => {
@@ -20,6 +21,7 @@ export const conversationLabel = (
   }
   if (id === ROOT_CONVERSATION_ID && inRepository) return "Chat";
   if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
+  if (title !== undefined && title !== "") return title;
   return owner === undefined
     ? `Conversation (id: ${id})`
     : `Subagent (id: ${id}, owner: ${owner.conversationId})`;

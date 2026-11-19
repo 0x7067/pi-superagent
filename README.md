@@ -414,9 +414,22 @@ A released sandbox has no working tree left to read, so the fork starts at that 
 working tree cannot be read or the patch does not apply, the fork starts cleanly from the base branch and its worker is
 told in one sentence that the work in progress could not be carried.
 
-A fork is asked for in words: a person says in the main conversation that the work should go another way, and the
-main agent forks with `conversation_fork`. A fork with no direction runs nothing until the person writes in its
-conversation: the message is then the item's request, as one passed on from the chat is.
+Either way it is asked for the same: a person taps the quiet `⋯` on a message, which reveals its exact time and one
+`Fork from here` action; or they say in the main conversation that the work should go another way, and the main agent
+forks with `conversation_fork`. The app's one action continues the work somewhere else: a work item of its own from a
+work item's message, and a conversation of its own from the main chat, each carrying the history up to that message
+and the work the conversation had done, so a direction can be tried without disturbing the chat it came from. It
+reads as carrying the work on, never as starting it over, and its branch begins at the parent's work rather than at
+the base branch. That conversation is listed under `Forks` in the sidebar and named by its first request, so a person
+can open it again after leaving it.
+
+Either way the fork opens a field for what to do differently, in the place the composer sits, with `Cancel` beside
+the primary action; the primary action stays disabled until the direction has words, so a fork with no direction
+starts nothing. An item forked from another says where it came from ("From #7"). A message a fork cannot take — a tool result
+shown alone, a tool call with no words of its own, a line the host wrote — reveals its time and offers no fork, and a
+fork the server refuses says why in the app's own error line. A fork taken from the app is the same fork the tool
+makes: the direction the app sends is the fork's first request, and a work item's worker or the conversation's own
+agent takes it from there.
 
 Any conversation of the session can be forked, not only a work item's, and at any of its entries: `conversation_fork`
 takes the chat ID `work_items` shows as `/chat/…` and an entry ID `conversation_entries` lists, and `before=true`

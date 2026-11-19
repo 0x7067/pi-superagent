@@ -102,6 +102,7 @@ type Runtime = {
   windows: Map<number, TranscriptWindow>;
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
+  forks: Map<string, (forked: Result<"forkMessage">) => void>;
   outbox: CommandOutbox;
   /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
   probes: Set<string>;
@@ -346,6 +347,7 @@ const newRuntime = (
   windows: new Map(),
   pages: new Map(),
   searches: new Map(),
+  forks: new Map(),
   outbox: new CommandOutbox(),
   probes: new Set(),
   connection: { kind: "connecting" },
@@ -519,6 +521,19 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     );
     return;
   }
+  if (parsed.type === "command.result" && parsed.command === "fork.submit") {
+    const settle = runtime.forks.get(parsed.requestId);
+    runtime.forks.delete(parsed.requestId);
+    if (settle === undefined) return;
+    if (!parsed.ok) {
+      // The server's refusal is the app's own error line: a fork that cannot be made says why.
+      dispatch(runtime, { type: "error", message: parsed.error.message });
+      settle({ ok: false, conversationId: 0, error: parsed.error.message });
+      return;
+    }
+    settle({ ok: true, conversationId: parsed.conversationId ?? 0, error: "" });
+    return;
+  }
   if (parsed.type === "command.result" && parsed.command === "conversation.entries") {
     const pending = runtime.pages.get(parsed.requestId);
     runtime.pages.delete(parsed.requestId);
@@ -635,6 +650,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   rows: [],
   doneRows: [],
   doneCount: 0,
+  forks: [],
   decisions: [],
   itemIssue: "",
   itemIssueUrl: "",
@@ -687,7 +703,7 @@ const clipped = (words: string, limit = 120): string => {
 };
 
 const named = (item: WorkItemSummary): string =>
-  item.issue === undefined ? item.title : `${item.title} · Issue #${item.issue}`;
+  item.issue === undefined ? item.title : `${item.title} (issue #${item.issue})`;
 
 const asked = (item: WorkItemSummary): string => {
   const words = item.question ?? item.wait ?? item.summary;
@@ -817,7 +833,7 @@ const eventOf = (
   said: string,
 ): { label: string; tone: "ready" | "failed" | ""; text: string; url: string } => {
   const item = /^work item (\S+) "(.*)"$/.exec(source);
-  const label = item === null ? source : `${item[2]} · ${item[1]}`;
+  const label = item === null ? source : `${item[2]} (${item[1]})`;
   const ready = /^ready for review:\s*(https?:\/\/\S+)$/.exec(said);
   if (ready !== null) {
     return { label, tone: "ready", text: "Ready for review", url: ready[1] ?? "" };
@@ -835,6 +851,13 @@ const failSearches = (runtime: Runtime): void => {
     settle({ term, error: "The session is not connected", truncated: false, results: [] });
   }
   runtime.searches.clear();
+};
+
+/** Settles every fork waiting for an answer with the reason it got none: a lost socket answers none of them. */
+const failForks = (runtime: Runtime, reason: string): void => {
+  for (const settle of runtime.forks.values())
+    settle({ ok: false, conversationId: 0, error: reason });
+  runtime.forks.clear();
 };
 
 const plainMarkdown = (text: string): string => text.replace(/[\\`*_{}[\]()#+!|<>~&-]/g, "\\$&");
@@ -1003,7 +1026,7 @@ const messagesOf = (
         const id = typeof args.id === "string" ? args.id : "";
         const item = workItems.find((candidate) => candidate.id === id);
         const target = execution.name === "work_item_message" ? "worker" : "subagent";
-        relayStrings.push(item === undefined ? target : `${target} · ${item.title}`);
+        relayStrings.push(item === undefined ? target : `${target}: ${item.title}`);
         continue;
       }
       const idx = tools.length;
@@ -1025,6 +1048,13 @@ const messagesOf = (
     const toolsFailed = tools.some(({ status }) => status === "failed");
     const prevAt = before;
     if (row.at !== 0) before = row.at;
+    // A fork of a message takes the history up to it: a tool result, a tool call alone, or a line the host wrote has
+    // no message of its own to fork.
+    const forkable =
+      row.id > 0 &&
+      (role === "user" || role === "assistant") &&
+      label !== "" &&
+      detail !== "Tool request";
     messages.push({
       id: row.id,
       entryIds: [...row.entryIds],
@@ -1050,6 +1080,7 @@ const messagesOf = (
       timeIso: row.timeIso,
       diagnostics: row.diagnostics.map((d, dIdx) => ({ key: `${dIdx}`, ...d })),
       gapBefore,
+      forkable,
     });
   }
   return { messages, gapEnd: gaps[next]?.after ?? 0 };
@@ -1151,21 +1182,21 @@ const kindOf = (item: WorkItemSummary): string =>
 
 const phraseOf = (item: WorkItemSummary): string => {
   const waiting = item.waiting?.length ?? 0;
-  return waiting === 0 ? stateWords(item) : `${stateWords(item, true)} · ${queuedWords(waiting)}`;
+  return waiting === 0 ? stateWords(item) : `${stateWords(item, true)} (${queuedWords(waiting)})`;
 };
 
 const stateWords = (item: WorkItemSummary, brief = false): string => {
   const issue = item.issue === undefined || brief ? "" : `Issue #${item.issue}`;
-  const plain = (word: string): string => (issue === "" ? word : `${word} · ${issue}`);
+  const plain = (word: string): string => (issue === "" ? word : `${word} (${issue})`);
   const stage = workStage(item);
   const held = holdersOf(item);
   if (held !== "" && stage !== "closed") return plain(held);
   switch (stage) {
     case "closed":
-      return issue === "" ? "Closed" : `${issue} · closed`;
+      return issue === "" ? "Closed" : `${issue} (closed)`;
     case "review": {
       const pull = pullRequestOf(item);
-      return `${pull[0]!.toUpperCase()}${pull.slice(1)} · ready`;
+      return `${pull[0]!.toUpperCase()}${pull.slice(1)} (ready)`;
     }
     case "answer":
       return plain("Needs your answer");
@@ -1211,9 +1242,10 @@ const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
 const homeOf = (
   state: SessionState,
   items: Map<number, WorkItemSummary>,
-): { rows: Row[]; doneRows: Row[] } => {
+): { rows: Row[]; doneRows: Row[]; forks: Row[] } => {
   const rows: Row[] = [];
   const done: Row[] = [];
+  const forks: Row[] = [];
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
   if (main !== undefined) {
     const phrase = lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository";
@@ -1250,7 +1282,22 @@ const homeOf = (
     };
     (RANK[workStage(item)] === DONE_RANK ? done : rows).push(row);
   }
-  return { rows, doneRows: done };
+  // A conversation a person forked from a message keeps a row of its own, named by the request that opened it, so a
+  // person can open it again after leaving it. A subagent's conversation carries no such name and stays in Activity.
+  for (const conversation of state.conversations) {
+    if (conversation.title === undefined || conversation.id === ROOT_CONVERSATION_ID) continue;
+    const title = conversationLabel(conversation, items.get(conversation.id), true);
+    const phrase = lastSaid(state.snapshots[conversation.id]) || "Forked conversation";
+    forks.push({
+      id: conversation.id,
+      kind: "fork",
+      title,
+      phrase,
+      mark: "",
+      searchText: `${title} ${phrase}`.toLowerCase(),
+    });
+  }
+  return { rows, doneRows: done, forks };
 };
 
 const needsOf = (
@@ -1259,7 +1306,7 @@ const needsOf = (
 ): Result<"follow">["needs"] => [
   ...proposals.map((proposal) => {
     const sentence = planned(proposal);
-    const sub = `${proposal.title} · proposed from ${proposalOrigin(proposal)}`;
+    const sub = `${proposal.title} (proposed from ${proposalOrigin(proposal)})`;
     return {
       key: `p-${proposal.id}`,
       kind: "start",
@@ -1304,7 +1351,7 @@ const decisionsOf = (
         identity: `p-${proposal.id}`,
         kind: "start",
         title: planned(proposal),
-        sub: `${proposal.title} · proposed from ${origin}. Nothing runs until you start it.`,
+        sub: `${proposal.title} (proposed from ${origin}). Nothing runs until you start it.`,
         label: "Start",
         prompt: startPrompt(proposal),
         url: "",
@@ -1354,7 +1401,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
   const activity = buildActivity(state.activity);
   const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
-  const { rows, doneRows } = homeOf(state, items);
+  const { rows, doneRows, forks } = homeOf(state, items);
   return {
     activeLabel:
       activeSummary === undefined
@@ -1397,6 +1444,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     rows,
     doneRows,
     doneCount: doneRows.length,
+    forks,
     decisions: decisionsOf(activeId, state.workItems, state.proposals),
     itemIssue: detail?.issue ?? "",
     itemIssueUrl: detail?.issueUrl ?? "",
@@ -1502,6 +1550,7 @@ const follow = (
         current.pages.clear();
         current.probes.clear();
         failSearches(current);
+        failForks(current, "The session is not connected");
         const reason = event.type === "close" ? (event.reason ?? "") : "";
         const ended =
           was.kind === "open" && was.ending !== undefined
@@ -1639,6 +1688,40 @@ const sources: Sources = {
         },
         accepted,
       );
+    });
+  },
+  /**
+   * Forks one message: a work item's into a work item of its own, a message of any other conversation into a
+   * conversation of its own. The direction is required, so a fork with none starts nothing; the server's refusal is
+   * the app's own error line.
+   */
+  forkMessage: ([id, conversationId, entryId, direction]) => {
+    const runtime = runtimes.get(id);
+    const refuse = (message: string): Result<"forkMessage"> => {
+      if (runtime !== undefined) dispatch(runtime, { type: "error", message });
+      return { ok: false, conversationId: 0, error: message };
+    };
+    if (runtime === undefined) return refuse("The session is not connected");
+    const wanted = direction.trim();
+    if (wanted === "") return refuse("Say what should be different before forking");
+    if (wanted.length > MAX_PROMPT_CHARACTERS)
+      return refuse(
+        `A direction cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`,
+      );
+    if (entryId < 1) return refuse("That message cannot be forked");
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      runtime.forks.set(requestId, resolve);
+      const sent = sendFrame(runtime, {
+        type: "fork.submit",
+        requestId,
+        conversationId,
+        entryId,
+        direction: wanted,
+      });
+      if (sent) return;
+      runtime.forks.delete(requestId);
+      resolve({ ok: false, conversationId: 0, error: runtime.state.error ?? "" });
     });
   },
   // A person cancelled a scheduled instruction from the Activity list: the session ends its delivery and sends the
