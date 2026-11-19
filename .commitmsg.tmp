@@ -1,7 +1,0 @@
-Delivers a ready pull request the session finds waiting, as it opens
-
-A work item is merged by the version running when its ready result was
-reported. An item the previous version left ready for review keeps that state,
-so the item nobody asked to merge it again would wait forever. The session now
-looks for ready pull requests whose head commit was never asked for as it
-opens, and schedules the delivery itself: once per head, and no message.
