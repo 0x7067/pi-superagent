@@ -39,6 +39,19 @@ request. Where requests come from, and the kinds without an issue, are under [St
   branch, and `work_item_result` gives the worker's own account. It can also hold an item, cancel a queued
   request, stop a turn and move a waiting item to the front (see Holding, stopping and moving an item). It changes
   nothing in the repository; workers do.
+  It reads CI and deployment state from GitHub itself, never from a work item's report or a version label, through
+  **one generic read-only `gh` path**: `gh` runs one allowed command line with the bot's own account already
+  signed in — `gh api` (any GET of GitHub's API, which is every question and the next ones too), `gh run list`,
+  `gh run view [--log-failed]`, `gh pr view` and `gh issue view` — and answers with the command, its output cut
+  to a bounded size with the cut visible, and GitHub's own words and exit code when it fails. A command that would
+  write, authenticate as another account, read another repository or fall outside that list is refused in plain
+  words, and nothing is run. Three questions people actually ask are wrapped thinly over the same path, never over
+  a method of their own: `ci_runs` (a commit's or branch's workflow runs, and for a failed run the job and step
+  that failed with a bounded end of its log, where a queued run is not a failure), `base_checks` (whether the base
+  branch's own checks are green, and the failing test its log names) and `deploy_state` (the commit the deployed
+  Worker reports placed against the base branch's head, or a commit named, by ancestry — which contains which, and
+  how many commits apart — never by comparing two strings, with the workflow runs covering it). Nothing is polled
+  and nothing is written, and a refusal or a rate limit is reported as one rather than as no CI.
   Its tools, its extensions and its prompt are the served repository's own files, and the Worker it runs in is that
   repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
   before calling a capability unavailable.
@@ -65,6 +78,12 @@ request. Where requests come from, and the kinds without an issue, are under [St
   A work item's worker gets the bot's token in its environment (`GH_TOKEN` for `gh`, and git asks `gh` for it
   through a credential helper); the guard refuses commands that name the token, and output that repeats it is
   masked. That is a default, not a security boundary: the worker acts as the agent's account. Nimbus has no `gh`.
+
+  The agent's own `gh` reads do not run in a sandbox: [`src/github/gh.ts`](src/github/gh.ts) is a read-only command
+  path in the Worker that speaks GitHub's API with the same bot token, so one look costs one request rather than a
+  container. A `linux` sandbox is where the real `gh` binary lives, for a command the API cannot answer; it starts
+  on demand as a `standard-4` instance and stops after ten idle minutes, and the session's deploy watch looks every
+  fifteen minutes, which would keep one warm around the clock for reads the API answers in milliseconds.
 
 - **Guard.** Subagents run without approval prompts, so a denylist blocks dangerous `bash` calls (sudo, `rm -rf /`,
   force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary. A work item's
@@ -1019,6 +1038,8 @@ records no person.
 - [`src/sandbox/`](src/sandbox): the sandbox port, the pi-durable execution environment over it, and the Nimbus client.
 - [`src/workitems.ts`](src/workitems.ts): GitHub work items: dispatch, the durable run task, close.
 - [`src/github/`](src/github): the config file, dispatch rules, webhook verification and the REST client.
+- [`src/github/gh.ts`](src/github/gh.ts): the one read-only `gh` path: the command allowlist and its refusals, the bounded answers, and the `gh` tool.
+- [`src/github/state.ts`](src/github/state.ts): the thin `ci_runs`, `base_checks` and `deploy_state` wrappers over that path, and `deployStanding`, the commit comparison the supervisor's deploy alarm and the `deploy_state` tool share.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.

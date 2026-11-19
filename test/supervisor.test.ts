@@ -6,13 +6,9 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@ear
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import type { GitHubPort, PullRequest } from "../src/github/client.ts";
+import { sameCommit } from "../src/github/gh.ts";
 import { DeliverScheduledInstruction, type ScheduledInstruction } from "../src/schedule.ts";
-import {
-  Supervision,
-  createSupervisorExtension,
-  sameCommit,
-  staleRecord,
-} from "../src/supervisor.ts";
+import { Supervision, createSupervisorExtension, staleRecord } from "../src/supervisor.ts";
 import type { WorkItem, WorkItemsState } from "../src/workitems.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 import { MAX_AUTO_ROUNDS, WorkItems } from "../src/workitems.ts";
@@ -73,11 +69,41 @@ class FakeGitHub implements GitHubPort {
   reviewThread = unused;
   replyToReviewComment = unused;
   resolveReviewThread = unused;
+  /** The CI reads the deploy tool makes, which the supervisor's own alarm never does. */
+  workflowRuns = unused;
+  runJobs = unused;
+  jobLog = unused;
+  checkRuns = unused;
   /**
    * The base branch as GitHub holds it: what each commit contains, itself and every commit before it. Empty until a
    * test places a branch here, so a commit nobody placed is one GitHub does not hold, as its comparison refuses it.
    */
   history = new Map<string, string[]>();
+  /** Whether `part` is the start of `whole`: one commit's ancestry contains the other's, or they are the same. */
+  private static starts(whole: readonly string[], part: readonly string[]): boolean {
+    return part.every((sha, index) => whole[index] === sha);
+  }
+  /**
+   * The comparison the deploy watch reads through the session's gh path: GitHub's own status and how far apart the
+   * two lines stand, or a refusal for a commit GitHub does not hold. Any other read is one this suite never makes.
+   */
+  api: GitHubPort["api"] = async (path) => {
+    this.reads++;
+    const found = /\/compare\/([^/?]+)\.\.\.([^/?]+)/.exec(path);
+    if (found === null) throw new Error(`unscripted read of ${path}`);
+    const base = this.history.get(found[1]!);
+    const head = this.history.get(found[2]!);
+    if (base === undefined || head === undefined) {
+      const message = JSON.stringify({ message: "Not Found" });
+      return { status: 404, body: message };
+    }
+    const answer = FakeGitHub.starts(head, base)
+      ? { status: "ahead", ahead_by: head.length - base.length, behind_by: 0 }
+      : FakeGitHub.starts(base, head)
+        ? { status: "behind", ahead_by: 0, behind_by: base.length - head.length }
+        : { status: "diverged", ahead_by: base.length, behind_by: head.length };
+    return { status: 200, body: JSON.stringify(answer) };
+  };
   /**
    * Places the base branch, one line per argument, each oldest first: `branch(["a", "b"], ["c"])` makes `a` an
    * ancestor of `b`, and `c` a commit of a line that contains neither.
@@ -87,21 +113,8 @@ class FakeGitHub implements GitHubPort {
       lines.flatMap((line) => line.map((sha, index) => [sha, line.slice(0, index + 1)] as const)),
     );
   }
-  /**
-   * GitHub's comparison, as the deploy watch reads it: the commits `head` has that `base` lacks — empty means
-   * `base` contains `head` — and a refusal for a commit GitHub does not hold, as an unknown ref is to the real
-   * client.
-   */
-  compareCommits: GitHubPort["compareCommits"] = async (base, head) => {
-    this.reads++;
-    const held = this.history.get(head);
-    const lacks = this.history.get(base);
-    if (held === undefined || lacks === undefined)
-      throw new Error(`GitHub has no commit ${base} or ${head} of acme/widgets`);
-    return held.flatMap((sha) =>
-      lacks.includes(sha) ? [] : [{ sha, tree: sha, message: sha, author: "", committer: "" }],
-    );
-  };
+  /** The branch comparison the deploy watch used to read directly; the watch reads `api` now. */
+  compareCommits = unused;
   user = unused;
   /** The merge the item asks GitHub for itself, which this suite's supervisor never reaches. */
   mergePullRequest = unused;
@@ -170,6 +183,8 @@ async function open(github: FakeGitHub, deployed = "") {
     workerModel: model,
     sessionKey: "supervisor-test",
     sandboxes: sandboxes.provider,
+    // The supervisor's deploy watch reads the comparison against this repository through the session's gh path.
+    repo: "acme/widgets",
     workItems: { github, git: { username: "widget-bot", token: "token" } },
     deployedVersion: () => tag,
     harness: () => harness,

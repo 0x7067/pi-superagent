@@ -75,6 +75,14 @@ export interface GitHubPort {
   resolveReviewThread(threadId: string): Promise<void>;
   /** The commits on `head` that `base` lacks, oldest first, as the branches stand now (at most 250). */
   compareCommits(base: string, head: string): Promise<BranchCommit[]>;
+  /**
+   * One read of the API root, which is what `gh api` reads: `path` is what follows `https://api.github.com`, such
+   * as `/repos/o/n/actions/runs?per_page=20`, and the answer is GitHub's own: the status, the body (JSON text, or
+   * the plain text of a body such as a job's log) and the path of the next page when GitHub paginates one. A path
+   * GitHub refuses answers here with its status and words rather than throwing, so a caller reports what GitHub said
+   * instead of guessing, and only a failure of the connection itself is thrown.
+   */
+  api(path: string): Promise<ApiAnswer>;
   /** A GitHub account's id and display name; `null` when no account has that login. */
   user(login: string): Promise<{ readonly id: number; readonly name: string | null } | null>;
 }
@@ -162,6 +170,14 @@ export type PullRequest = {
    * watch reads to merge the base in rather than leaving it to a person.
    */
   readonly conflicts?: boolean;
+};
+
+/** GitHub's own answer to one read, as `gh api` would print it: the status, the body, and the next page's path. */
+export type ApiAnswer = {
+  readonly status: number;
+  readonly body: string;
+  /** The path of the next page, when GitHub answered with one; absent when it holds no more. */
+  readonly next?: string;
 };
 
 /** The line that begins what the agent writes on GitHub. */
@@ -256,6 +272,19 @@ export function githubClient(options: {
       throw new GitHubError(200, message);
     }
     return result.data;
+  };
+
+  /** The path of the next page GitHub names in its `Link` header, or `undefined` when it holds no more. */
+  const nextPage = (response: Response): string | undefined => {
+    const link = response.headers.get("link") ?? "";
+    const found = /<([^>]+)>;\s*rel="next"/.exec(link);
+    if (found?.[1] === undefined) return undefined;
+    try {
+      const url = new URL(found[1]);
+      return `${url.pathname}${url.search}`;
+    } catch {
+      return undefined;
+    }
   };
 
   return {
@@ -616,6 +645,21 @@ export function githubClient(options: {
         );
         if (listed.length < 100) return commits;
       }
+    },
+    api: async (path) => {
+      const response = await request(`https://api.github.com${path}`, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${await token()}`,
+          "User-Agent": "pi-superagent",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      });
+      // GitHub's own words, whatever its status: a 404 or a rate limit is what the caller reports, not a throw that
+      // would read as the resource being empty.
+      const body = await response.text();
+      const next = nextPage(response);
+      return { status: response.status, body, ...(next === undefined ? {} : { next }) };
     },
     user: async (login) => {
       const response = await send(`https://api.github.com/users/${encodeURIComponent(login)}`, {
