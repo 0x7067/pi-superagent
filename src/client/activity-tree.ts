@@ -39,6 +39,7 @@ const QUIET: ReadonlySet<string> = new Set([
   TASK_KIND.anchor,
   TASK_KIND.subagentFlush,
   TASK_KIND.scheduledDelivery,
+  TASK_KIND.supervisor,
 ]);
 
 /** A work item's run, by the phase it is in or wakes into. */

@@ -1,0 +1,12 @@
+Merges main again: the supervisor's own merge look meets the item-side delivery
+
+Main added a supervisor that looks at its own work, including a ready pull request under `merge: auto`, and its own
+GitHub fake. Resolutions:
+
+- The supervisor's look still schedules the delivery once per head, through `deliverReady`, which now queues the
+  item's own delivery rather than a worker turn; its test's expectation follows the request id, which names the head.
+- Its fake GitHub gains the two port methods this branch added.
+- Its comment and doc line no longer say the decision is a worker turn the supervisor cannot make in code: the
+  decision is `mergeDecision`, and the supervisor only schedules it.
+
+No migration, no Durable Object change, no sandbox image change.

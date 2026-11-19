@@ -136,7 +136,14 @@ export type PullRequest = {
   readonly branch: string;
   /** The head commit, which the checks below belong to. */
   readonly head: string;
+  /**
+   * Whether GitHub can merge it as the branches stand: `false` for one that conflicts with its base, and absent or
+   * `null` while GitHub is still working that out.
+   */
+  readonly mergeable?: boolean | null;
   readonly mergedSha?: string;
+  /** The account that merged it, as GitHub names it; absent when GitHub does not say. */
+  readonly mergedBy?: string;
   readonly additions: number;
   readonly deletions: number;
   readonly files: number;
@@ -446,6 +453,8 @@ export function githubClient(options: {
         draft?: boolean;
         merged?: boolean;
         merge_commit_sha?: string | null;
+        merged_by?: { login?: string } | null;
+        mergeable?: boolean | null;
         additions: number;
         deletions: number;
         changed_files: number;
@@ -487,6 +496,8 @@ export function githubClient(options: {
         branch: pull.head.ref,
         head: pull.head.sha,
         ...(pull.merge_commit_sha ? { mergedSha: pull.merge_commit_sha } : {}),
+        ...(typeof pull.merged_by?.login === "string" ? { mergedBy: pull.merged_by.login } : {}),
+        ...(pull.mergeable === undefined ? {} : { mergeable: pull.mergeable }),
         additions: pull.additions,
         deletions: pull.deletions,
         files: pull.changed_files,

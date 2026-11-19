@@ -28,6 +28,7 @@ import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { DeliverScheduledInstruction } from "./schedule.ts";
+import { createSupervisorExtension, type SupervisorExtension } from "./supervisor.ts";
 import { conversationSearchExtension, searchHistoryTool } from "./search.ts";
 import {
   createSubagentExtensions,
@@ -129,6 +130,11 @@ export type AgentConfig = {
   /** The commit the deployed Worker runs, as `/api/sessions` reports it; empty when its build has no tag. */
   readonly version?: string;
   /**
+   * The commit the deployed Worker runs, read each time it is needed: a deploy reaches a live session's object without
+   * reopening it, so the supervisor asks rather than keeping the value it saw first.
+   */
+  readonly deployedVersion?: () => string;
+  /**
    * The session's Harness, read when a tool needs it: `cancel_schedule` and `change_schedule` end and move delivery
    * tasks, which a tool's own transaction cannot reach. The session hands it in as it opens one.
    */
@@ -148,6 +154,8 @@ export type Agent = {
   readonly mainTools: readonly string[];
   /** The thinking level a new main conversation of this session gets. */
   readonly mainThinking: string;
+  /** The session's supervisor: one durable task that looks at the work in code, and the session starts it. */
+  readonly supervisor: SupervisorExtension;
   readonly upgradeIdleWorker: WorkerCoding["upgradeIdle"];
   /** Gives the main conversation the agent this session's new conversations start with. */
   configureMain(tx: Tx, conversationId?: ConversationId): Promise<void>;
@@ -198,9 +206,16 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     name: "deployed-version",
     tools: [versionTool],
   });
+  const supervisor = createSupervisorExtension({
+    workItems,
+    ...(config.workItems?.github === undefined ? {} : { github: config.workItems.github }),
+    ...(sandboxes === undefined ? {} : { sandboxes }),
+    deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
+    ...(config.harness === undefined ? {} : { harness: config.harness }),
+  });
   const chatExtension = defineExtension({
     name: "chat",
-    tasks: [DeliverScheduledInstruction],
+    tasks: [DeliverScheduledInstruction, supervisor.task],
     tools: [
       scheduleTool,
       listSchedulesTool,
@@ -339,6 +354,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   return {
     options,
     workItems,
+    supervisor,
     sessionTitles,
     personChats,
     workItemDeps,
