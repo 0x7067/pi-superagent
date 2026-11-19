@@ -3,11 +3,11 @@
 A plugin is an extension this repository did not write itself. The unit already exists: an `Extension` in
 `@earendil-works/pi-durable` 1.5.2 is `{ name, tools?, sections?, hooks?, wraps?, tasks? }`
 (`node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts`), `defineExtension` only types it, and a
-`Registry` composes the installed ones by name. [`src/chat.ts`](src/chat.ts) installs a fixed list of them
+`Registry` composes the installed ones by name. [`src/chat.ts`](../src/chat.ts) installs a fixed list of them
 today, in a fixed order.
 
 This document plans three ways to bring an extension in from outside that order, in the sequence they should be
-built. It ships no code, no `plugins/` folder and no change to [`.pi/superagent.yml`](.pi/superagent.yml): a plan is
+built. It ships no code, no `plugins/` folder and no change to [`.pi/superagent.yml`](../.pi/superagent.yml): a plan is
 cheaper to argue with than a design that is already wired in.
 
 ## What the platform gives, and what it does not
@@ -22,11 +22,11 @@ Every claim here is checked against the installed package (`dist/harness/*.d.ts`
   leaves stored conversations readable.
 - Installed is not selected. `AgentState.extensions` is a stored list of names — "An array selects exactly these
   extensions, in order" — and `tools` is a stored list of names as well.
-- `defaultAgent` in [`src/chat.ts`](src/chat.ts) sets both arrays, so a main conversation carries the list it was
-  created with. [`src/session.ts`](src/session.ts) rewrites it at session start only when it is out of date, judged
+- `defaultAgent` in [`src/chat.ts`](../src/chat.ts) sets both arrays, so a main conversation carries the list it was
+  created with. [`src/session.ts`](../src/session.ts) rewrites it at session start only when it is out of date, judged
   by `agent.mainTools.every((name) => tools.includes(name))`: an extension that adds a tool reaches an existing main
   conversation at the next session start, and one that adds only a section does not. `upgradeIdle` in
-  [`src/coding.ts`](src/coding.ts) is the same move for a worker's stored agent.
+  [`src/coding.ts`](../src/coding.ts) is the same move for a worker's stored agent.
 - A task definition is selected by nothing: "Resolved by name for every task, whichever conversations select this
   extension." Once an extension is installed, its tasks run.
 - Names collide in three places and only one of them is loud:
@@ -42,15 +42,15 @@ Every claim here is checked against the installed package (`dist/harness/*.d.ts`
   kind.
 - A `Registry` has no dynamic entry point: an extension exists when its module is imported, and a Worker bundles its
   imports at deploy (`vite build`, run again by `pnpm check`). Code cannot arrive at run time except through Worker
-  Loader, which [`wrangler.jsonc`](wrangler.jsonc) does not bind. The one `worker_loaders` binding in this
-  repository is in [`wrangler.sandboxes.jsonc`](wrangler.sandboxes.jsonc), where Nimbus spawns its isolates.
+  Loader, which [`wrangler.jsonc`](../wrangler.jsonc) does not bind. The one `worker_loaders` binding in this
+  repository is in [`wrangler.sandboxes.jsonc`](../wrangler.sandboxes.jsonc), where Nimbus spawns its isolates.
 
 ## Seam 1: plugins in this repository
 
 The smallest seam, and the one that removes the hard-coded list. Today an extension is named in three places:
-`registry.install(...)` in [`src/chat.ts`](src/chat.ts), the `defaultAgent` extension and tool arrays beside it,
+`registry.install(...)` in [`src/chat.ts`](../src/chat.ts), the `defaultAgent` extension and tool arrays beside it,
 and `coding.agent(roleExtensions, controls)` for the two worker agents
-([`src/subagents.ts`](src/subagents.ts), [`src/workitems.ts`](src/workitems.ts)).
+([`src/subagents.ts`](../src/subagents.ts), [`src/workitems.ts`](../src/workitems.ts)).
 
 - `plugins/<name>/index.ts` exports one `Extension`, built with `defineExtension`.
 - `src/plugin.ts` adds `definePlugin({ name, extension, enabledBy })`, a local identity function that types the pair
@@ -62,8 +62,9 @@ and `coding.agent(roleExtensions, controls)` for the two worker agents
   `pnpm check` adds that flag after the formatter.
 - `pnpm plugins:new <name>` writes the folder from a template and regenerates the file.
 - One existing extension moves onto the seam as the proof. `deployed-version` is the smallest: one tool, no task, no
-  document ([`src/chat.ts`](src/chat.ts), [`src/tools.ts`](src/tools.ts)). `search` follows, because it adds two
-  tools and creates a conversation of its own to run one of them in ([`src/search.ts`](src/search.ts)).
+  document ([`src/chat.ts`](../src/chat.ts), [`src/tools.ts`](../src/tools.ts)). `search` follows by moving
+  the `conversationSearchExtension` and its tool. Keep `search_history` in the chat extension until a separate move
+  can carry its child conversation and task together ([`src/search.ts`](../src/search.ts), [`src/chat.ts`](../src/chat.ts)).
 
 **What it proves.** The extension API is the whole surface a plugin needs, and the install order can be read from
 the folder instead of from a line of code. A move that keeps the extension's name changes no behaviour.
@@ -78,7 +79,7 @@ disappears from a conversation nobody re-created. The check script asserts `name
 asserts the extension names the session installs are the ones stored conversations already name.
 
 **Proof.** `pnpm test --changed <base>` reaches
-[`test/chat.test.ts`](test/chat.test.ts) and [`test/prompt.test.ts`](test/prompt.test.ts), which build the real
+[`test/chat.test.ts`](../test/chat.test.ts) and [`test/prompt.test.ts`](../test/prompt.test.ts), which build the real
 harness; the moved extension keeps its tool in `agent.mainTools` in the same position, and the prompt test's
 expected section text stays the same. The generated file is checked by `pnpm check` in CI.
 
@@ -95,17 +96,17 @@ A plugin someone else writes ships as a package, and the dependency is the decla
 - One generated module, `src/plugins.external.generated.ts`, imports the `plugin` export of every dependency with
   that field, so the bundle contains exactly the installed plugins and the imports are visible to `vite build`.
 - `.pi/superagent.yml` gains one key: `plugins: [linear]`, a list of names. It is validated in `normalizeConfig`
-  ([`src/github/config.ts`](src/github/config.ts)) beside `sandbox` and `merge`, and a name no bundled plugin
+  ([`src/github/config.ts`](../src/github/config.ts)) beside `sandbox` and `merge`, and a name no bundled plugin
   provides is a `ConfigError`, so the whole file starts nothing new until it is fixed — the same answer the file
   gives today for a `sandbox` it cannot read. `pnpm check` knows the bundled names too, so a typo is caught before the
   deploy rather than at the decision that first needs the file.
 - The enabled list decides what is **installed**, at the registry built in `#initialize`
-  ([`src/session.ts`](src/session.ts)), not what a conversation selects. A plugin with a task cannot be installed
+  ([`src/session.ts`](../src/session.ts)), not what a conversation selects. A plugin with a task cannot be installed
   and disabled, because a task resolves whatever the conversation selects.
 - `pnpm check` runs `node scripts/plugins.mjs --check`, which fails when: the generated module is stale; two plugin
   packages declare the same plugin name; or a `pi.durable` range does not match the installed version. The range is
-  compared as the caret prefix it is, against the version in `node_modules/@earendil-works/pi-durable/package.json`;
-  a range that is not a caret fails the check rather than being guessed at, and no semver package is added for it.
+  evaluated by a SemVer range matcher against `node_modules/@earendil-works/pi-durable/package.json`. For example,
+  `^1.5.2` accepts `1.6.0` and rejects `2.0.0`. Reject invalid ranges and test supported ranges at their boundaries.
 - Versions are pinned by the lockfile like every other dependency, and CI installs with `--frozen-lockfile`.
 
 **What it proves.** An extension written outside this repository can be composed into the same registry, read the
@@ -123,16 +124,17 @@ task — and asserts that the enabled one is offered, the disabled one's task do
 name fails the install with the harness's own message. The check script gets its own Node test: a stale generated
 file, a mismatched range and a duplicate name each exit non-zero.
 
-**Rollback.** Remove the dependency from `package.json` and the name from the file, and deploy: the next session
-installs without it, and a stored conversation that named it skips the missing extension. A plugin's documents stay
-in storage and are read by nothing; that is the one residue, and it is bounded by the plugin's own retention.
+**Rollback.** For a plugin with tasks, first deploy a version that keeps their definitions and stops creating new
+ones. Let existing tasks finish or cancel them through the harness, then verify no nonterminal tasks remain by name
+before removing the dependency. The next session skips missing extension names in stored conversations. Retained
+documents stay subject to the plugin's retention policy.
 
 ## Seam 3: plugins loaded at run time
 
 The only way code can arrive after deploy. Recommended only for code someone else writes, where the alternative is
 running their module in the agent's isolate.
 
-- [`wrangler.jsonc`](wrangler.jsonc) gains `"worker_loaders": [{ "binding": "LOADER" }]` — a binding, not a
+- [`wrangler.jsonc`](../wrangler.jsonc) gains `"worker_loaders": [{ "binding": "LOADER" }]` — a binding, not a
   Durable Object class, so no migration. The agent calls `LOADER.load({ compatibilityDate, mainModule, modules })`,
   then `getEntrypoint()` and a function on it (workers-types `WorkerLoader.load`, `getEntrypoint`).
 - What is installed is still an `Extension`, in this repository: tools, sections and wraps are thin proxies that
@@ -184,7 +186,7 @@ while a shape it requires fails at load.
 
 **Documents.** A plugin that needs a document defines it with `defineDoc`, its own `kind` prefixed by the plugin
 name (`linear.cache`, as the repository's own kinds are prefixed `app.`), and its own `version` and `migrate` — the
-shape [`src/subagents.ts`](src/subagents.ts) already uses for `app.subagents` at version 2. Nothing migrates at
+shape [`src/subagents.ts`](../src/subagents.ts) already uses for `app.subagents` at version 2. Nothing migrates at
 deploy: `materializeDocumentValue` runs `migrate(value, fromVersion)` when the document is read, and throws when the
 stored version is older and there is no `migrate`, and when it is newer than the definition — which is what a
 rollback to a build without the new version meets. So a plugin's migration is tested against a fixture of the
@@ -192,7 +194,7 @@ previous version, and a plugin that cannot write one ships a new kind instead.
 
 **What a plugin may not do.** It may not:
 
-- open its own Durable Object: a class in [`wrangler.jsonc`](wrangler.jsonc) is a migration that cannot be rolled
+- open its own Durable Object: a class in [`wrangler.jsonc`](../wrangler.jsonc) is a migration that cannot be rolled
   back, and `AGENTS.md` says so; a plugin that needs storage uses its documents;
 - add a key to `.pi/superagent.yml`: the file is one team's settings, validated in `normalizeConfig`, and a plugin's
   own configuration is prompt text or a document its code seeds;
@@ -207,11 +209,11 @@ dependency in `definePlugin`, which the generator sorts by. Without it the wrap 
 
 ## The philosophy test
 
-[PHILOSOPHY.md](PHILOSOPHY.md) asks for few concepts and few settings. A plugin system is usually a new concept; here
+[PHILOSOPHY.md](../PHILOSOPHY.md) asks for few concepts and few settings. A plugin system is usually a new concept; here
 it is not:
 
 - **The concept is already there.** `Extension` is what this repository composes its own features from — the list
-  installed in [`src/chat.ts`](src/chat.ts) — and a plugin is an extension whose module lives somewhere else. Nothing new is
+  installed in [`src/chat.ts`](../src/chat.ts) — and a plugin is an extension whose module lives somewhere else. Nothing new is
   introduced to the agent: no lifecycle, no plugin API, no install DSL, no loader in seams one and two. The only new
   thing is where the list of installed extensions comes from.
 - **The only setting is a list of enabled names.** `plugins: [linear]` in `.pi/superagent.yml`, read the way the
@@ -259,7 +261,7 @@ installed package or in a file here.
 
 **Phase 1, in-repo plugins.** One pull request: the folder, `src/plugin.ts`, the generator and its `--check` in
 `pnpm check`, the scaffolding command, `deployed-version` moved. Proof is
-[`test/chat.test.ts`](test/chat.test.ts) and [`test/prompt.test.ts`](test/prompt.test.ts) unchanged in what they
+[`test/chat.test.ts`](../test/chat.test.ts) and [`test/prompt.test.ts`](../test/prompt.test.ts) unchanged in what they
 assert about tools and prompt text. Cost is one generated file. Rollback is a revert.
 
 **Phase 2, external plugins.** One pull request: the package contract, the generated imports, `plugins:` in the
