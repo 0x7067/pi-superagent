@@ -5,7 +5,7 @@ import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
-import { parseQuotedReply, quotedReply } from "./shared/client/quote.ts";
+import { parseQuotedReply, quotedReply, type QuotedMessage } from "./shared/client/quote.ts";
 import {
   initialSessionState,
   sessionReducer,
