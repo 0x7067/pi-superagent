@@ -190,10 +190,11 @@ everything else stays quiet and legible without competing for attention.
 
 ### Colour, Type and Material
 
-- **Surfaces**: graphite chrome and a lighter transcript in dark mode. Cool paper carries the same hierarchy
+- **Surfaces**: graphite chrome and a lighter transcript in dark mode. Warm paper carries the same hierarchy
   in light mode. Hairlines separate work regions without stacks of inset cards.
-- **Accents**: lime for active controls in dark mode and deep olive for its light equivalent. Amber marks
-  work that needs a person, and crimson marks failures. Every text token meets at least 4.5:1 against its ground.
+- **Accents**: orange fills the active controls, bright in dark mode and deep burnt orange in its light
+  equivalent. Amber marks work that needs a person, and crimson marks failures. Every text token meets at
+  least 4.5:1 against its ground.
 - **Typography**: `Geist` (400, 500, 600) for all interface chrome and prose; `Ioskeley Mono` (400, 500, 600) strictly
   for code, paths, commands, tool outputs and tokens.
 
