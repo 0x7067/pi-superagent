@@ -653,12 +653,26 @@ that carries it. The command keeps its `content` (the words, bounded at 100,000 
 `images`: up to four `{type, data}` parts, `data` the image's bytes in base64. An image alone is a message:
 `content` may be empty then, and the text part the model receives is the speaker's name.
 
-The protocol takes three types, PNG, JPEG and WebP — what every provider accepts inline and what the app's picker
-offers. A message may carry 256 KB per image and 512 KB in all; the app downscales a larger picture to 1280 pixels
-on its longer side and re-encodes a type no provider takes (a phone's HEIC), and a file it cannot make fit is
-refused in the composer in plain words ("An image can be at most 256 KB."). The Worker checks the same bounds at
-`parseClientCommand` and refuses with the same sentence, so another client meets the same limit. `MAX_CLIENT_FRAME_CHARACTERS`
-grows by what the images take in base64, so the frame that carries a full message is still refused past its bound.
+The protocol takes four types, PNG, JPEG, WebP and GIF — what every provider accepts inline. The app's picker
+offers PNG, JPEG and WebP, and turns anything else into one of them. A message may carry 256 KB per image and 512 KB
+in all; the app downscales a larger picture to 1280 pixels on its longer side, re-encodes a type no provider takes (a
+phone's HEIC, a GIF), and refuses a file it cannot make fit in the composer in plain words ("An image can be at most
+256 KB."). The Worker checks the same bounds at `parseClientCommand` and refuses with the same sentence, so another
+client meets the same limit. `MAX_CLIENT_FRAME_CHARACTERS` grows by what the images take in base64, so the frame that
+carries a full message is still refused past its bound.
+
+The bytes decide the type, never the file's name or the picker's label. The app and the Worker both read the
+container's signature (`src/image.ts`) and check that the image runs to its end, holds one picture and declares no
+more than 8000 by 8000 pixels. A cut-short file, a file that is no image, an APNG or an animated WebP is refused
+where it was attached, in a sentence a person reads ("That image is damaged or cut short."); an animated GIF is a GIF,
+which providers read. An image whose bytes are another type the model takes is stored as the type its bytes are: that
+relabel is the one conversion, and nothing converts it again. Nothing is re-encoded in the Worker, so no image grows a
+message frame; a picture that needs shrinking is shrunk by the app before it is sent.
+
+An image stored before those checks can still hold bytes no model reads. Every request checks the images it carries
+once more, in the `beforeRequest` hook of the `chat` and `coding` extensions: an image that fails is not sent, and
+its place in that request carries a one-line note saying so and why (`[An image was not sent: it is damaged or cut
+short.]`). A stored image therefore never fails a run, and the model is never told it saw one.
 
 The limits exist because an image is not stored on a file host: it is a part of the conversation's own entry, in
 the Durable Object's SQLite row, and travels in one WebSocket frame. 512 KB in base64 is about 700 KB — well under

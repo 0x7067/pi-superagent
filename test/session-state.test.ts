@@ -13,6 +13,7 @@ import {
   type SessionState,
 } from "../src/client/session-state.ts";
 import { parseServerEventEnvelope, formatScheduledInstruction } from "../src/protocol.ts";
+import { PNG_IMAGE } from "./images.ts";
 
 const usage = {
   input: 0,
@@ -68,7 +69,7 @@ const show = (
 
 describe("session state", () => {
   it("renders original attributed person input and images instead of generated worker instructions", () => {
-    const images = [{ type: "image/png", data: "AQID" }];
+    const images = [{ type: "image/png", data: PNG_IMAGE }];
     const entry = {
       id: 2,
       conversationId: 1,

@@ -160,6 +160,19 @@ test "a picture of a type the agent cannot read is shrunk to JPEG before preview
   expect state shots.0 .type == "image/jpeg"
   expect tree has "shot-image-0"
 
+test "an image cut short is refused in the composer, in plain words"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "attach"
+  pick "attach" "fixtures/broken.png"
+  clock until state shotError == "That image is damaged or cut short." within 15000
+  expect text "attach-error" == "That image is damaged or cut short."
+  expect tree missing "shot-0"
+  expect disabled "send"
+
 test "an image attached in the composer can be removed before sending"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}

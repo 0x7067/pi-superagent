@@ -20,6 +20,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
+import { imageGuardHooks } from "./image-guard.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
@@ -184,6 +185,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     name: "chat",
     tasks: [DeliverScheduledInstruction],
     tools: [scheduleTool, nothingToReportTool, searchHistoryTool, fetchUrlTool],
+    // This conversation is where a person's images arrive: each one is checked before a request carries it.
+    hooks: imageGuardHooks,
     sections: [
       section(
         "preamble",

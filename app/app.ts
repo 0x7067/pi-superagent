@@ -29,6 +29,13 @@ import {
 } from "./shared/client/work-items.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
+  completeImageBytes,
+  imagePixels,
+  IMAGE_PROBLEMS,
+  MAX_IMAGE_SIDE,
+  sniffImageBytes,
+} from "./shared/image.ts";
+import {
   IMAGE_REFUSALS,
   IMAGE_TYPES,
   MAX_ENTRY_PAGE,
@@ -590,45 +597,6 @@ const MAX_IMAGE_DIMENSION = 1280;
 const imageType = (type: string): ImageType | undefined =>
   IMAGE_TYPES.find((each) => each === type);
 
-const sniffMime = (bytes: Uint8Array, path: string): string => {
-  if (
-    bytes.length >= 4 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47
-  )
-    return "image/png";
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
-    return "image/jpeg";
-  if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  )
-    return "image/webp";
-  if (
-    bytes.length >= 4 &&
-    bytes[0] === 0x47 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x38
-  )
-    return "image/gif";
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".png")) return "image/png";
-  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-  if (lower.endsWith(".webp")) return "image/webp";
-  if (lower.endsWith(".gif")) return "image/gif";
-  return "application/octet-stream";
-};
-
 const basenameOf = (path: string): string => path.split("/").at(-1) ?? "image";
 
 const toBase64 = (bytes: Uint8Array): string => {
@@ -648,9 +616,14 @@ const refusedShot = (error: string): Result<"prepareShot"> => ({
   bytes: 0,
 });
 
+/**
+ * A shot prepared for sending, or why it cannot be sent. The bytes decide the type, never the file's name or the type
+ * the picker reported: one the model takes passes unchanged, and any other image, or one too large, is re-encoded once
+ * to a type and size it takes. A file that is not an image at all, or is cut short, is refused here, where it was
+ * attached, in plain words.
+ */
 const prepareSingleImage = async (
   path: string,
-  givenType: string,
   name: string,
   count: number,
   storage: Storage,
@@ -662,12 +635,19 @@ const prepareSingleImage = async (
   } catch {
     return refusedShot("That file could not be read.");
   }
-  const type = givenType === "" ? sniffMime(bytes, path) : givenType;
-  const kind = imageType(type);
-  if (kind !== undefined && bytes.length <= MAX_IMAGE_BYTES) {
-    return { ok: true, error: "", path, type: kind, name, bytes: bytes.length };
+  const data = toBase64(bytes);
+  const kind = sniffImageBytes(data);
+  if (kind === undefined) return refusedShot(IMAGE_PROBLEMS.unreadable.refusal);
+  const whole = completeImageBytes(data, kind);
+  const pixels = imagePixels(data, kind);
+  const sendable = imageType(kind);
+  const tooLarge =
+    pixels === undefined || pixels.width > MAX_IMAGE_SIDE || pixels.height > MAX_IMAGE_SIDE;
+  if (whole && !tooLarge && sendable !== undefined && bytes.length <= MAX_IMAGE_BYTES) {
+    return { ok: true, error: "", path, type: sendable, name, bytes: bytes.length };
   }
-  const png = type === "image/png";
+  // The image the model gets is the re-encoded one: a smaller picture, in a type it takes, is what the message stores.
+  const png = kind === "image/png";
   const to = `app:/tmp/upload/${crypto.randomUUID()}${png ? ".png" : ".jpg"}`;
   try {
     await storage.fs.mkdir("app:/tmp/upload").catch(() => undefined);
@@ -678,15 +658,18 @@ const prepareSingleImage = async (
     });
     return { ok: true, error: "", path: out.path, type: out.type, name, bytes: out.size };
   } catch {
-    return refusedShot(kind === undefined ? IMAGE_REFUSALS.type : IMAGE_REFUSALS.size);
+    if (!whole || pixels === undefined) return refusedShot(IMAGE_PROBLEMS.broken.refusal);
+    if (tooLarge) return refusedShot(IMAGE_PROBLEMS.huge.refusal);
+    // A GIF is a type the model reads, so what failed is turning it into the smaller still picture a message carries.
+    return refusedShot(sendable === undefined ? IMAGE_REFUSALS.convert : IMAGE_REFUSALS.size);
   }
 };
 
 const preparePicked = async (
-  [path, type, name, count]: Args<"prepareShot">,
+  [path, name, count]: Args<"prepareShot">,
   _store: Store,
   storage: Storage,
-): Promise<Result<"prepareShot">> => prepareSingleImage(path, type, name, count, storage);
+): Promise<Result<"prepareShot">> => prepareSingleImage(path, name, count, storage);
 
 const prepareFiles = async (
   [paths, existingCount]: Args<"prepareFiles">,
@@ -697,7 +680,7 @@ const prepareFiles = async (
   let error = "";
   let count = existingCount;
   for (const path of paths) {
-    const res = await prepareSingleImage(path, "", basenameOf(path), count, storage);
+    const res = await prepareSingleImage(path, basenameOf(path), count, storage);
     if (res.ok) {
       shots.push({ path: res.path, type: res.type, name: res.name, bytes: res.bytes });
       count += 1;
