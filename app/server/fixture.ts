@@ -274,6 +274,17 @@ const view = (socket: Socket, conversationId: number): unknown => {
         },
       });
   }
+  // s-work's held item: the main agent's hold, as the quiet machine line its control wrote in the conversation.
+  if (socket.data.id === "s-work" && conversationId === 8) {
+    entries = [
+      {
+        id: 2,
+        conversationId,
+        kind: "app.work-item-note",
+        data: { text: "On hold for ada until the product design is settled.", at: stamp(2) },
+      },
+    ];
+  }
   if (socket.data.id === "s-tools" && conversationId === 1) {
     entries = [
       user(2, 1, "Check the build"),

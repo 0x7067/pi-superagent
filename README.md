@@ -36,7 +36,9 @@ request. Where requests come from, and the kinds without an issue, are under [St
 - **Main agent.** A chat conversation in a Durable Object. It has no files or shell of its own; it delegates. In
   the served repository's session it follows the work items and can look at the work itself: `work_items` lists
   them, `work_item_changes` shows a pull request with its checks and diff, `repository_file` reads a file at any
-  branch, and `work_item_result` gives the worker's own account. It changes nothing in the repository; workers do.
+  branch, and `work_item_result` gives the worker's own account. It can also hold an item, cancel a queued
+  request, stop a turn and move a waiting item to the front (see Holding, stopping and moving an item). It changes
+  nothing in the repository; workers do.
   Its tools, its extensions and its prompt are the served repository's own files, and the Worker it runs in is that
   repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
   before calling a capability unavailable.
@@ -268,6 +270,30 @@ the lifting turn finds unproven goes back to a draft. In the chat, the main agen
 shows each hold. The web app's row says who asked to wait ("On hold for ada"), and the work item's detail line adds
 what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
 workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
+
+### Holding, stopping and moving an item
+
+Between passing an item a message and dropping it, the main agent can hold it, and let it go. Each of the four writes
+one quiet line into the item's conversation, says in the chat what it changed, is refused in one plain sentence when it
+does not apply, changes nothing when it is called twice, and is stored on the item, so it outlasts a restart.
+
+- `work_item_pause` puts the item on hold for a person and their release condition in one sentence: it starts nothing
+  new. A queued request waits, automatic feedback is recorded and not delivered, its pull request is not verified
+  further, and no delivery turn runs. `work_item_unpause` lifts it, and the queue goes on. Dropping the item and the
+  rest of the close path work while it stands. This is the main agent's own hold: a hold a person asked for is a
+  different one, and only that person lifts it.
+- `work_item_cancel` drops one request the worker has not picked up, by its place in the queue (1 is the oldest) or by
+  the words it carries. The item, its branch and its pull request are untouched, and the queued count falls. A request
+  the worker already picked up is refused in one sentence, since stopping the turn or dropping the item is what applies
+  then.
+- `work_item_stop_turn` stops the turn a worker is running now and leaves the item, its sandbox, its branch and its
+  pull request as they are: what it already pushed stays pushed, nothing is rolled back, failed or dropped, and the
+  item waits for the next request with a request already queued starting next.
+- `work_item_promote` marks a waiting item so the next free worker takes it before the others, and the mark clears
+  itself when it starts.
+
+The app shows them where it already shows state: a held item reads as held, its queued count falls as requests are
+cancelled, and a stopped turn stops reading as running. `work_items` carries the hold and the queue position.
 
 ### The session watches its own work
 

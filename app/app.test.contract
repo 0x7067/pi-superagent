@@ -614,6 +614,19 @@ test "a held work item surfaces its hold in the slim status strip beneath the he
   clock until state live.active == 8 within 15000
   expect text "item-hold" == "On hold for ada until the product design is settled"
 
+test "a control's hold reads as a quiet machine line in the work item's own conversation"
+  at "/chat/8"
+  request POST "/test/mode" {"scenario": "s-work"}
+  reload
+  clock +1
+  clock +1
+  clock until state live.active == 8 within 15000
+  // The row reads the hold, and the worker's conversation carries the one line its control wrote.
+  expect text "item-hold" == "On hold for ada until the product design is settled"
+  expect text "role-2" == "System"
+  expect text "text-2-0" == "On hold for ada until the product design is settled."
+  expect tree missing "bubble-2"
+
 test "a corrected work item surfaces which message corrected it in the status strip"
   at "/chat/4"
   request POST "/test/mode" {"scenario": "s-fork"}
