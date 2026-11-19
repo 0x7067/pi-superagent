@@ -2207,6 +2207,58 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("waits for check runs that have not appeared yet, and merges the head once they do", async () => {
+    // GitHub's check runs for a head appear after the push: the delivery's first look finds none, which is not a
+    // verdict. It looks again, and the head's green checks are what merges it, once.
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    w.github.checkResults.push(
+      [{ name: "test", result: "success" }],
+      [],
+      [{ name: "test", result: "success" }],
+    );
+    const { harness, dispatch } = await open(proven, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await drain(harness);
+      // The first delivery read the empty set and went back to sleep without deciding anything.
+      expect(w.github.mergeCalls).toEqual([]);
+      expect((await item(harness))!.status).toBe("running");
+
+      now += CHECKS_POLL_MS;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("waits for a person when no check run ever appears, after the same bound", async () => {
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    w.github.checkResults.push([{ name: "test", result: "success" }], [], []);
+    const { harness, dispatch } = await open(proven, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([]);
+
+      // A check that never arrives is not green: past the bound the item says so and waits for a person.
+      now += CHECKS_MAX_MS;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([]);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        wait: expect.stringContaining("no check run has appeared on commit1 yet"),
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("merges a large proven change itself, and none that is unproven or red", async () => {
     // The owner removed the size rule: a change of thousands of lines with green checks merges as a small one does.
     const large = linuxWorld("merge: auto\nsandbox: linux\n");

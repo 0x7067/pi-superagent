@@ -1376,12 +1376,14 @@ const NOT_RUN_CHECKS = new Set(["skipped", "neutral"]);
 
 /**
  * What the item does with its ready pull request. `merge` names the head the item asks GitHub to merge; `quiet`
- * leaves the item as it stands, since nothing is owed to a person; `person` says what a person must know, as the
- * sentence the item waits on.
+ * leaves the item as it stands, since nothing is owed to a person; `wait` means the checks are not a settled set yet —
+ * none has appeared, or one is still running — so the delivery looks again rather than deciding; `person` says what a
+ * person must know, as the sentence the item waits on.
  */
 export type MergeDecision =
   | { readonly merge: true; readonly number: number; readonly head: string }
   | { readonly merge: false; readonly settle: "quiet"; readonly why: string }
+  | { readonly merge: false; readonly settle: "wait"; readonly why: string }
   | { readonly merge: false; readonly settle: "person"; readonly why: string };
 
 /**
@@ -1401,6 +1403,7 @@ export function mergeDecision(
 ): MergeDecision {
   const head = pull.head;
   const quiet = (why: string): MergeDecision => ({ merge: false, settle: "quiet", why });
+  const wait = (why: string): MergeDecision => ({ merge: false, settle: "wait", why });
   const person = (why: string): MergeDecision => ({ merge: false, settle: "person", why });
   if (rule !== "auto") return quiet("the rule in force leaves every merge to a person");
   if (item.prReady !== true) return quiet("the pull request is not ready for review");
@@ -1419,20 +1422,22 @@ export function mergeDecision(
     return person(
       `the check ${failing.map((check) => check.name).join(", ")} failed on ${head.slice(0, 7)}`,
     );
+  // GitHub's check runs for a head appear after the push and fill in over the next minute, so a read that finds none
+  // of them, or one still running, has not settled anything: the delivery looks again. Reading either as "not green"
+  // would hold a green pull request for a person for ever, because nothing else revisits a ready item.
+  if (pull.checks.length === 0) return wait(`no check run has appeared on ${head.slice(0, 7)} yet`);
   const running = pull.checks.filter((check) => PENDING_CHECKS.has(check.result));
   if (running.length > 0)
-    return person(
+    return wait(
       `the check ${running.map((check) => check.name).join(", ")} has not finished on ${head.slice(0, 7)}`,
     );
-  // A check that did not run is no proof that the change passes: it neither blocks nor counts, so a head whose checks
-  // never ran waits for a person.
+  // Every check that exists is settled, and none of them ran: that is a settled "no proof", not a passing one. A check
+  // that did not run neither blocks nor counts, so this head waits for a person.
   if (!pull.checks.some((check) => check.result === "success"))
     return person(
-      pull.checks.length === 0
-        ? `no check ran on ${head.slice(0, 7)}`
-        : `no check ran on ${head.slice(0, 7)}, only ${[
-            ...new Set(pull.checks.map((check) => check.result)),
-          ].join(", ")}`,
+      `no check ran on ${head.slice(0, 7)}, only ${[
+        ...new Set(pull.checks.map((check) => check.result)),
+      ].join(", ")}`,
     );
   return { merge: true, number, head };
 }
@@ -2161,7 +2166,13 @@ type RunState =
    * The delivery of a ready pull request: the item decides from its own rule, the proof it holds and GitHub's answer
    * about the pull request whether it merges the head itself, and what a person owes when it does not.
    */
-  | { phase: "deliver"; job: Job; recovery?: Recovery }
+  | {
+      phase: "deliver";
+      job: Job;
+      recovery?: Recovery;
+      /** When this delivery first found the head's checks unsettled, so waiting for them is bounded. */
+      since?: number;
+    }
   | { phase: "report"; commentId?: number; key?: string; report: string }
   /**
    * The item came to rest, and its state comment says where: the one write that follows a turn which changed the item
@@ -4319,6 +4330,20 @@ export function createWorkItemExtension(
           );
           if (!decision.merge) {
             if (decision.settle === "quiet") return rest();
+            // The checks are not a settled set yet: look again until they are, for as long as the readiness of a new
+            // pull request is given before it waits for a person. A check that never arrives is not a green one.
+            if (decision.settle === "wait") {
+              const since = delivering.since ?? runtime.now();
+              if (runtime.now() - since < CHECKS_MAX_MS)
+                return runtime.sleepUntil(
+                  runtime.now() + CHECKS_POLL_MS,
+                  { phase: "deliver", job, since },
+                  context,
+                );
+              return tell(
+                `⏳ ${decision.why}, and the checks did not settle in ${CHECKS_MAX_MS / 60_000} minutes, so I did not merge ${prLink(item)}. A person merges it.`,
+              );
+            }
             return tell(
               `⚠️ I did not merge ${prLink(item)}: ${decision.why}. A person merges it, or asks me to fix it.`,
             );
