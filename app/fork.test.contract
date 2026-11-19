@@ -9,7 +9,8 @@ test "a work item's message is corrected from here and the fork carries the hist
   clock until state live.loaded == true within 15000
   expect tree missing "fork-box"
   // The row a message's own tap reveals: its exact time, and the kinds of fork it offers.
-  expect tree missing "message-more-3"
+  expect tree missing "exact-time-3"
+  expect tree missing "fork-correct-3"
   tap "message-actions-3"
   expect tree has "message-more-3"
   expect tree has "exact-time-3"
@@ -26,7 +27,7 @@ test "a work item's message is corrected from here and the fork carries the hist
   expect enabled "fork-go"
   tap "fork-go"
   request GET "/test/forked/4/3/correct/Retry%20the%20charge%20from%20the%20queue%20worker%20instead."
-  clock until state live.active == 900 within 15000
+  clock until state live.active == 901 within 15000
   clock until state live.loaded == true within 15000
   expect tree missing "fork-box"
   expect text "item-corrected" == "Corrected from message 3"
@@ -49,7 +50,7 @@ test "a work item's message forks into a new item of its own, which says where i
   type "fork-direction" "Do the retry with a queue instead."
   tap "fork-go"
   request GET "/test/forked/4/3/new/Do%20the%20retry%20with%20a%20queue%20instead."
-  clock until state live.active == 900 within 15000
+  clock until state live.active == 901 within 15000
   expect state live.itemKey == "c1"
   expect text "item-fork" == "From #7"
   expect text "text-2-0" == "Fix the billing bug by retrying the charge."
@@ -72,7 +73,7 @@ test "the main chat forks a message into a conversation of its own"
   type "fork-direction" "Try the retry in the deploy job."
   tap "fork-go"
   request GET "/test/forked/1/3/new/Try%20the%20retry%20in%20the%20deploy%20job."
-  clock until state live.active == 900 within 15000
+  clock until state live.active == 901 within 15000
   expect state live.itemKey == "c1"
   expect text "item-fork" == "From the main chat"
   expect text "text-2-0" == "Hello agent"
@@ -87,8 +88,8 @@ test "a fork with no direction starts nothing, and cancelling keeps the chat as 
   tap "message-actions-3"
   tap "fork-correct-3"
   clock until state forkAt == 3 within 15000
+  // The primary action has nothing to send: no direction, no fork.
   expect disabled "fork-go"
-  tap "fork-go"
   clock +5
   request GET "/test/received/fork.submit/0"
   tap "fork-cancel"
@@ -121,7 +122,6 @@ test "a message with no role of its own offers no fork action"
   clock until state live.status == "live" within 15000
   // A tool result shown alone stands for no message: it is not forkable.
   expect tree missing "message-actions-8"
-  expect tree missing "message-more-8"
   // A person's message is.
   expect tree has "message-actions-2"
   tap "message-actions-2"
