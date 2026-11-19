@@ -1972,8 +1972,11 @@ describe("GitHub work items", () => {
       if (operation === "clone")
         w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
       const repo = w.git.repos.get(sandboxId)!;
-      if (operation === "push")
+      if (operation === "push") {
         w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
+        // The bare remote GitHub reads: a pull request reports the tip of its branch as its head.
+        w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
+      }
     };
     const prompts: string[] = [];
     const { harness, dispatch } = await open((last) => {
@@ -2889,6 +2892,117 @@ describe("GitHub work items", () => {
         wait: expect.stringContaining("I could not prove this change"),
       });
       expect(stateBody((await item(harness))!)).toContain("Not proven yet: no Before capture");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("merges a proven change whose worker handed the merge to a person, and never reads its prose", async () => {
+    // A person's hypothesis: a worker that ends by handing the pull request to a person puts its item where the merge
+    // rule will not act. It does not: nothing reads a summary for that, and the only lines read are the verdict, a
+    // give-up and a drop. The turn's prose is the worker's belief, not a condition of a rule the team wrote.
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    w.github.review = {
+      reviewRequired: false,
+      changesRequested: false,
+      paths: ["app/app.ts", "src/client/work-items.ts"],
+    };
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.startsWith("Your commits are pushed"))
+        return say("The app test passes.\nVERIFIED");
+      if (role === "user")
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+      // The report a person reads on the pull request, with the harness's own sentence in it, and no give-up line.
+      return say(
+        "Fixed.\nOUTCOME: The New chat action is findable.\nI did not merge it: it changes what a person sees, and a person merges those. A person merges it, or asks me to fix it.\nVERIFIED",
+      );
+    }, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        merged: true,
+        mergedSha: "merge-1",
+      });
+    } finally {
+      await harness.close(context);
+    }
+
+    // A give-up line is the one thing a worker can say that does stop it, by design: it said it cannot go on.
+    const blocked = linuxWorld("merge: auto\nsandbox: linux\n");
+    const gave = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user")
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+      return say("I could not verify the change.\nBLOCKED: a person must merge it.");
+    }, blocked);
+    try {
+      await gave.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(gave.harness);
+      expect(blocked.github.mergeCalls).toEqual([]);
+      const stopped = (await item(gave.harness))!;
+      expect(stopped.status).toBe("needs-human");
+      expect(stopped.prReady).not.toBe(true);
+      expect(stateBody(stopped)).toContain("waiting on you");
+    } finally {
+      await gave.harness.close(context);
+    }
+  });
+
+  it("asks its worker about a head the pull request shows that this item never verified, once", async () => {
+    // A person can push to the item's branch. The merge rule's precondition is that the head it merges is the commit
+    // its checks ran on, so with that head in place nothing could merge and nothing was said: the item rested ready
+    // for ever. The look now hands it to the worker, once per head, with both commits named.
+    const w = linuxWorld("sandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const asked: string[] = [];
+    const { harness, dispatch } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && text.startsWith("Your commits are pushed"))
+          return say("The test passes.\nVERIFIED");
+        if (role === "user" && text.includes("now shows head")) {
+          asked.push(text);
+          return say("It is a person's commit on top; nothing to change.\nVERIFIED");
+        }
+        if (role === "user")
+          return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+        return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger(), config("sandbox: linux\n"));
+      await settle(harness);
+      // Ready for review under a rule that keeps the merge a person's: watched, and nothing merged.
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect(w.github.mergeCalls).toEqual([]);
+
+      // A person pushes to the branch: the pull request shows a head this item never verified.
+      w.git.tips.set("superagent/7", { head: "person99", commits: 3 });
+      now += WATCH_POLL_MAX_MS;
+      harness.resume();
+      await drain(harness);
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain("person99");
+      expect(asked[0]).toContain("commit1");
+      // The item says which head it has not verified, where a person reads it, and merges nothing on it.
+      expect((await item(harness))!.moved).toBe("person99");
+      expect(stateBody((await item(harness))!)).toContain(
+        "Its head moved on: the pull request shows person9,",
+      );
+      expect(w.github.mergeCalls).toEqual([]);
+
+      // Once per head: another look at the same pull request asks nothing again.
+      now += WATCH_POLL_MAX_MS;
+      harness.resume();
+      await drain(harness);
+      expect(asked).toHaveLength(1);
     } finally {
       await harness.close(context);
     }
@@ -5136,7 +5250,13 @@ describe("GitHub work items", () => {
     let now = 1_800_000_000_000;
     let clones = 0;
     w.sandboxes.onGit = (operation, sandboxId) => {
-      if (operation !== "clone") return;
+      if (operation !== "clone") {
+        // A push moves the bare remote GitHub reads, so the pull request reports that head.
+        const repo = w.git.repos.get(sandboxId);
+        if (operation === "push" && repo !== undefined)
+          w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
+        return;
+      }
       if (++clones === 1)
         throw new TemporaryTransportError({
           message: "HTTP Error: 429 Too Many Requests",

@@ -377,6 +377,13 @@ export type WorkItem = {
    * clears this.
    */
   unsettled?: { sha: string; names: string };
+  /**
+   * The head the pull request shows that this item never verified — a person pushed one, or a head reached GitHub
+   * outside a turn of this item's. What its state comment says while its worker brings that head into the branch, and
+   * why the merge rule does not act on a head whose checks and proof belong to another commit. Cleared when the item
+   * publishes a head of its own, or when it takes up a new pull request.
+   */
+  moved?: string;
   /** Review comments whose threads the worker settled (fixed or declined): resolved once the pull request is proven. */
   settledThreads?: number[];
   prUrl?: string;
@@ -650,6 +657,7 @@ function bindPull(item: WorkItem, url: string, branch: string): void {
   delete item.prReady;
   delete item.unproven;
   delete item.unsettled;
+  delete item.moved;
   delete item.settledThreads;
   delete item.paused;
 }
@@ -1854,6 +1862,11 @@ function proofWords(item: WorkItem): string | undefined {
   if (sha === undefined) return undefined;
   if (item.unproven !== undefined && item.unproven.sha === sha) {
     return `Not proven yet: ${truncate(item.unproven.missing, STATE_MAX_CHARS)}`;
+  }
+  // A head the pull request shows that this item never verified: nothing merges on it, and the item says which head
+  // it is until its worker brings that one into the branch.
+  if (item.moved !== undefined) {
+    return `Its head moved on: the pull request shows ${item.moved.slice(0, 7)}, which this item never verified.`;
   }
   // A green pull request a person might merge is never a mystery: once the item has stopped waiting for the head's
   // checks, what it waits for is written where a person reads it. A run that is still waiting for them says so as it
@@ -4294,8 +4307,10 @@ export function createWorkItemExtension(
               delete current.mergeAttempt;
             }
             current.pushedSha = head;
-            // A new commit has a verification of its own, which answers the requests the interrupted one owed.
+            // A new commit has a verification of its own, which answers the requests the interrupted one owed, and the
+            // head the pull request shows is this one from here.
             delete current.paused;
+            delete current.moved;
             // The head waits on its checks from here, which is a state of the item and not only of this run: a run that
             // dies before they settle — the harness's fault, a restart that loses it — leaves an item the watch picks
             // up, instead of a green pull request nothing revisits. The turn's verdict is recorded with it, so a head
@@ -5092,6 +5107,32 @@ export function createWorkItemExtension(
           /** Keeps watching, silently: this look found nothing a person can act on. */
           const watchOn = () =>
             runtime.sleepUntil(now + watchWait(watched.looks + 1), again(), context);
+          // The head the pull request shows is not the one this item verified: every other finding is about that
+          // commit, and the merge rule's own precondition — the head is the commit its checks ran on — can never be met
+          // while the two differ. A person can push to the branch, or a head can reach GitHub outside a turn of this
+          // item's; without this the item rests ready, and nothing is merged, said or revisited.
+          if (item.pushedSha !== undefined && pull.head !== item.pushedSha) {
+            const movedKey = findingKey(pull.head, "head");
+            if (item.woke === movedKey) return watchOn();
+            // Said on the item from here, in the same transaction that wakes the worker.
+            await runtime.commit(async (tx) => {
+              const current = (await tx.doc(WorkItems)).items[key];
+              if (current !== undefined && current.watchTask === task.id) current.moved = pull.head;
+            }, context);
+            return handBack(
+              {
+                conflict: false,
+                what: "shows a head this item never verified",
+                names: pull.head.slice(0, 12),
+                request: [
+                  `The pull request ${item.prUrl ?? ""} now shows head ${pull.head.slice(0, 12)}, and this item verified ${item.pushedSha.slice(0, 12)}.`,
+                  `Fetch that head and bring it into your branch on ${item.branch} so it is the head the checks run on (a fast-forward merge, or a merge of it), then carry on: the pull request settles on the checks of the head it shows.`,
+                  "If the new head changes what the work should do, say so in one line and settle it with this request.",
+                ].join("\n"),
+              },
+              movedKey,
+            );
+          }
           if (pull.conflicts === true) {
             await withdraw(item);
             const conflictKey = findingKey(pull.head, "conflict");
@@ -6024,8 +6065,9 @@ export function createWorkItemExtension(
       holding(item) ||
       item.question !== undefined ||
       // A head whose checks had not settled is the watch's work, not the delivery's: the look that finds them settled
-      // proves the head, and the delivery that follows merges it.
+      // proves the head, and the delivery that follows merges it. Nor does a head the item never verified owe one.
       unsettledHead(item) ||
+      item.moved !== undefined ||
       // Each head commit is asked for once: a ready result for a head the item already asked GitHub to merge schedules
       // nothing, so a repeated answer or a restarted run never asks twice.
       mergeAsked(item)
@@ -6489,6 +6531,7 @@ export const deliveryOwed = (item: WorkItem): boolean =>
   item.prReady === true &&
   item.sandbox === "linux" &&
   !unsettledHead(item) &&
+  item.moved === undefined &&
   !mergeAsked(item) &&
   !item.pending.some((pending) => pending.delivery === true);
 
