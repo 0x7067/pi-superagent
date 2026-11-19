@@ -1,9 +1,11 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Message } from "@earendil-works/pi-ai";
-import { createModels } from "@earendil-works/pi-ai/models";
+import type { AssistantMessage, Message, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type StreamFunction } from "@earendil-works/pi-ai";
+import { createModels, createProvider, type Provider } from "@earendil-works/pi-ai/models";
 import {
+  type FauxProviderHandle,
   type FauxResponseStep,
   fauxAssistantMessage,
   fauxProvider,
@@ -14,6 +16,7 @@ import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudfl
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   Harness,
+  type HarnessSettings,
   MemoryStorage,
   defineDoc,
   ROOT_CONVERSATION_ID,
@@ -97,8 +100,10 @@ import { lookAtSession, MONITOR_REPORT_MS, MONITOR_STALL_MS } from "../src/monit
 import { Subagents } from "../src/subagents.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
+import { crashable, runningPhase } from "./crash.ts";
 import { uniqueName } from "./names.ts";
 import { TemporaryTransportError } from "../src/sandbox/transport-failure.ts";
+import { createSpendWatch, type SpendPort } from "../src/model-spend.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -326,11 +331,13 @@ class FakeGitHub implements GitHubPort {
   pullRequestDiff = async () => "--- a/README.md\n+++ b/README.md\n-colour\n+color\n";
   /** Descriptions written after a pull request opened, in order. */
   readonly bodyUpdates: string[] = [];
-  editPullRequestBody = async (number: number, edit: (body: string) => string) => {
+  editPullRequestBody: GitHubPort["editPullRequestBody"] = async (number, edit) => {
     const found = [...this.pulls.values()].find((pull) => pull.url.endsWith(`/pull/${number}`));
-    if (found === undefined || edit(found.body) === found.body) return;
-    found.body = edit(found.body);
-    this.bodyUpdates.push(found.body);
+    if (found === undefined) return;
+    const body = edit(found.body, this.headOf(number));
+    if (body === found.body) return;
+    found.body = body;
+    this.bodyUpdates.push(body);
   };
   /** Review threads by the id of a review comment they hold. */
   readonly threads = new Map<
@@ -351,6 +358,10 @@ class FakeGitHub implements GitHubPort {
   };
   resolveReviewThread = async (threadId: string) => {
     for (const thread of this.threads.values()) if (thread.id === threadId) thread.resolved = true;
+  };
+  /** The one read the gh path makes, which this suite's repository never asks for. */
+  api = async () => {
+    throw new Error("this suite makes no direct API read");
   };
   /** The commits each branch has that the base lacks, oldest first, as GitHub holds them. */
   readonly commits = new Map<string, BranchCommit[]>();
@@ -627,11 +638,64 @@ type Route = (last: {
 /** A report of a finished request, as the main conversation receives it. */
 const isReport = (text: string): boolean => text.startsWith("[work item ");
 
+/**
+ * What a suite that drives the session's model spend hands in: the clock the watch reads (the test moves it), where
+ * its state is kept and its one line lands, and, when the test prices answers (`meter`), that the models the agent is
+ * built with carry the watch — the gate is created inside `createAgent`, so the models must go through it.
+ */
+type SpendHarness = { clock: () => number; port: SpendPort; meter?: number };
+
+/**
+ * The faux provider with a price: every answer reports what it billed, as the APIs of providers that bill do, so a
+ * ceiling test is driven by spend rather than by a seeded number.
+ */
+function metered(faux: FauxProviderHandle, usd: number): Provider {
+  const priced =
+    (
+      inner: StreamFunction<string, SimpleStreamOptions>,
+    ): StreamFunction<string, SimpleStreamOptions> =>
+    (model, context, options) => {
+      const stream = createAssistantMessageEventStream();
+      void (async () => {
+        const source = inner(model, context, options);
+        for await (const event of source) {
+          // The price goes on the message the terminal event carries, before it is pushed: a stream's result is its
+          // terminal event's message, not what its end() is given.
+          if (event.type === "done") price(event.message);
+          else if (event.type === "error") price(event.error);
+          stream.push(event);
+        }
+        stream.end(await source.result());
+      })();
+      return stream;
+    };
+  return createProvider({
+    id: faux.provider.id,
+    name: faux.provider.name,
+    auth: faux.provider.auth,
+    models: faux.models,
+    api: {
+      [faux.api]: {
+        stream: priced(faux.provider.stream as StreamFunction<string, SimpleStreamOptions>),
+        streamSimple: priced(
+          faux.provider.streamSimple as StreamFunction<string, SimpleStreamOptions>,
+        ),
+      },
+    },
+  });
+
+  function price(message: AssistantMessage): void {
+    message.usage.cost = { ...message.usage.cost, total: usd, totalFromProvider: true };
+  }
+}
+
 async function open(
   route: Route,
   world: World,
   storage: Storage = new MemoryStorage(),
   now?: () => number,
+  settings?: HarnessSettings,
+  spend?: SpendHarness,
 ) {
   const faux = fauxProvider();
   const step: FauxResponseStep = (request) => {
@@ -640,7 +704,9 @@ async function open(
   };
   faux.setResponses(Array.from({ length: 60 }, () => step));
   const models = createModels();
-  models.setProvider(faux.provider);
+  models.setProvider(spend?.meter === undefined ? faux.provider : metered(faux, spend.meter));
+  // A suite that drives the watch must give it the models the session runs on: the gate is built inside createAgent.
+  const watched = spend !== undefined;
   const agent = createAgent({
     mainModel: model,
     workerModel: model,
@@ -652,10 +718,36 @@ async function open(
       slack: world.slack,
       git: { username: world.botLogin ?? "widget-bot", token: TOKEN },
     },
+    // A suite that drives the watch gives it its models and its clock; every other suite keeps the plain provider.
+    ...(watched ? { models } : {}),
+    ...(spend === undefined ? {} : { spendClock: spend.clock, spend: spend.port }),
   });
+  /**
+   * A test that sets one policy keeps the harness's own prompt sections, and the watch keeps its own answer about
+   * spending: the watch's is a getter on the base settings, which a spread would freeze into a value, so it is defined
+   * again on the merge and still read at each resolution.
+   */
+  const settingsWithBase = (): HarnessSettings | undefined => {
+    if (settings === undefined) return undefined;
+    const base = typeof agent.options.settings === "function" ? undefined : agent.options.settings;
+    if (base === undefined) return settings;
+    const merged: HarnessSettings = { ...base, ...settings };
+    Object.defineProperty(merged, "retry", {
+      enumerable: true,
+      get: () => base.retry ?? settings.retry,
+    });
+    return merged;
+  };
+  const merged = settingsWithBase();
   const harness = await Harness.open(
     storage,
-    { ...agent.options, models, ...(now === undefined ? {} : { now }) },
+    {
+      ...agent.options,
+      // A suite that drives the watch runs on the models the gate wrapped; every other suite keeps the plain provider.
+      ...(watched ? {} : { models }),
+      ...(now === undefined ? {} : { now }),
+      ...(merged === undefined ? {} : { settings: merged }),
+    },
     context,
   );
   const feedback = (input: Feedback, rules = config()) =>
@@ -768,6 +860,8 @@ async function open(
       context,
     );
   return {
+    agent,
+    faux,
     harness,
     dispatch,
     deliver,
@@ -805,6 +899,21 @@ const world = (extra = ""): World => {
   // The repository's file, which every decision reads: a test that changes it changes the next decision.
   github.files.set(`main:${CONFIG_PATH}`, `${CONFIG_TEXT}${extra}`);
   return { sandboxes, github, git, slack: new FakeSlack() };
+};
+
+/** The Linux transport pushes to the same remote GitHub reads. */
+const linuxWorld = (extra = ""): World => {
+  const w = world(extra);
+  w.sandboxes.onGit = (operation, id) => {
+    if (operation === "clone") {
+      w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+      return;
+    }
+    const repo = w.git.repos.get(id)!;
+    w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
+    w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
+  };
+  return w;
 };
 
 const item = async (harness: Harness, key: number | string = 7) =>
@@ -1972,8 +2081,11 @@ describe("GitHub work items", () => {
       if (operation === "clone")
         w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
       const repo = w.git.repos.get(sandboxId)!;
-      if (operation === "push")
+      if (operation === "push") {
         w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
+        // The bare remote GitHub reads: a pull request reports the tip of its branch as its head.
+        w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
+      }
     };
     const prompts: string[] = [];
     const { harness, dispatch } = await open((last) => {
@@ -2242,25 +2354,6 @@ describe("GitHub work items", () => {
     }
   });
 
-  /**
-   * A world whose Linux sandboxes clone the repository, as a worker's container does. `extra` is added to the file on
-   * the base branch, which is where the merge rule is read at each decision.
-   */
-  const linuxWorld = (extra = ""): World => {
-    const w = world(extra);
-    w.sandboxes.onGit = (operation, id) => {
-      if (operation === "clone")
-        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
-      const repo = w.git.repos.get(id)!;
-      if (operation === "push") {
-        w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
-        // The bare remote GitHub reads: a pull request reports the tip of its branch as its head.
-        w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
-      }
-    };
-    return w;
-  };
-
   /** A worker that commits, leaves the push to the harness, and reports its change proven. */
   const proven: Route = ({ role, text }) => {
     if (role === "user" && isReport(text)) return say("Noted.");
@@ -2270,6 +2363,41 @@ describe("GitHub work items", () => {
       return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
     return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
   };
+
+  it.each(["never", "before edit", "during edit"])(
+    "delivers newly recorded evidence only on the matching head (head moved: %s)",
+    async (when) => {
+      const w = linuxWorld();
+      const moveHead = () => w.git.tips.set("superagent/7", { head: "human111", commits: 2 });
+      if (when === "during edit") {
+        const edit = w.github.editPullRequestBody;
+        w.github.editPullRequestBody = async (number, update) => {
+          await edit(number, update);
+          moveHead();
+        };
+      }
+      const { harness, dispatch } = await open((last) => {
+        if (last.role === "user" && last.text.startsWith("Your commits are pushed")) {
+          if (when === "before edit") moveHead();
+          return say('```json\n{"exitCode":0,"checked":23}\n```\nVERIFIED');
+        }
+        return proven(last);
+      }, w);
+      try {
+        await dispatch(trigger(), config("sandbox: linux"));
+        await settle(harness);
+        const pull = w.github.pulls.get("superagent/7");
+        const evidence = pull?.body.match(/```json\n(.*?)\n```/g) ?? [];
+        expect(evidence.map((block) => JSON.parse(block.split("\n")[1]!))).toEqual(
+          when === "never" ? [{ exitCode: 0, checked: 23 }] : [],
+        );
+        expect(w.github.drafts.size).toBe(Number(when !== "never"));
+        expect(w.github.visible(7)).toHaveLength(1);
+      } finally {
+        await harness.close(context);
+      }
+    },
+  );
 
   /** The result the person reads on the pull request, as each merge found it. */
   const watchingMerge = (w: World) => {
@@ -2492,31 +2620,83 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("waits for a person when no check run ever appears, after the same bound", async () => {
+  it("waits, and never merges a head whose checks never appear, after the same bound", async () => {
     const w = linuxWorld("merge: auto\nsandbox: linux\n");
     let now = 1_800_000_000_000;
-    w.github.checkResults.push([{ name: "test", result: "success" }], [], []);
+    // No check run ever appears for the head, however often it is read.
+    w.github.stuckChecks = [];
     const { harness, dispatch } = await open(proven, w, new MemoryStorage(), () => now);
     try {
       await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
       await drain(harness);
       expect(w.github.mergeCalls).toEqual([]);
 
-      // A check that never arrives is not green: past the bound the item says so and waits for a person.
+      // Past the readiness grace the item is ready and its delivery reads the empty set, which decides nothing.
+      now += CHECKS_MAX_MS;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([]);
+      expect((await item(harness))!.status).toBe("running");
+
+      // A check that never arrives is not green: past the delivery's own bound the item says so, keeps looking, and
+      // merges nothing.
       now += CHECKS_MAX_MS;
       harness.resume();
       await drain(harness);
       expect(w.github.mergeCalls).toEqual([]);
       expect(await item(harness)).toMatchObject({
         status: "needs-human",
+        unsettled: { sha: "commit1", names: "no check run has appeared" },
         wait: expect.stringContaining("no check run has appeared on commit1 yet"),
       });
+      expect(stateBody((await item(harness))!)).toContain(
+        "Checks not green yet on commit1: no check run has appeared",
+      );
+      // Looking again changes nothing while they never arrive: no merge, and no second guess at the head.
+      now += WATCH_POLL_MAX_MS * 4;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([]);
+      expect((await item(harness))!.status).toBe("needs-human");
     } finally {
       await harness.close(context);
     }
   });
 
-  it("merges nothing a review holds back, and nothing a person sees without their approval", async () => {
+  it("merges a green, proven change to what a person sees itself, and nothing a review holds back", async () => {
+    // A change to what a person sees — the files it touches are the app's own — green and proven, with the app's
+    // suites run and passed on its head. It is not held for a person: the rule reads the proof, the checks and the
+    // review state, and the owner's rule merges it as any other change.
+    const visible = linuxWorld("merge: auto\nsandbox: linux\n");
+    visible.github.review = {
+      reviewRequired: false,
+      changesRequested: false,
+      paths: ["app/app.ts", "src/client/work-items.ts"],
+    };
+    const appChecks = [
+      { name: "app-build", result: "success" },
+      { name: "app-test (1/3)", result: "success" },
+      { name: "app-test (2/3)", result: "success" },
+      { name: "app-test (3/3)", result: "success" },
+      { name: "check", result: "success" },
+      { name: "test", result: "success" },
+      { name: "changes", result: "success" },
+    ];
+    visible.github.checkResults.push(appChecks, appChecks);
+    const shown = await open(proven, visible);
+    try {
+      await shown.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(shown.harness);
+      expect(visible.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(shown.harness)).toMatchObject({
+        status: "closed",
+        merged: true,
+        mergedSha: "merge-1",
+      });
+    } finally {
+      await shown.harness.close(context);
+    }
+
     // A review that was requested and not given.
     const requested = linuxWorld("merge: auto\nsandbox: linux\n");
     requested.github.review = {
@@ -2553,29 +2733,456 @@ describe("GitHub work items", () => {
         status: "needs-human",
         wait: expect.stringContaining("a reviewer asked for changes"),
       });
+      // The state comment says why the green pull request is still open: a person is not left guessing.
+      expect(stateBody((await item(second.harness))!)).toContain("a reviewer asked for changes");
     } finally {
       await second.harness.close(context);
     }
+  });
 
-    // A change to what a person sees: the approver its instructions name is not something code can read, so a person
-    // merges it, however green and proven it is.
-    const visible = linuxWorld("merge: auto\nsandbox: linux\n");
-    visible.github.review = {
+  it("keeps watching a head whose checks had not settled, and merges it when they pass", async () => {
+    // GitHub's runners can be queued for longer than the item waits for a head's checks. That is no verdict on the
+    // head, and nothing else revisits an item that is not ready: the item says what is still open, keeps its watch,
+    // and merges the head itself once the set settles — without a person.
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const queued = [
+      { name: "check", result: "queued" },
+      { name: "app-build", result: "skipped" },
+      { name: "app-test (1/3)", result: "skipped" },
+    ];
+    w.github.stuckChecks = queued;
+    const reports: string[] = [];
+    const { harness, dispatch } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) {
+          reports.push(text);
+          return say("Noted.");
+        }
+        return proven({ role, text });
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await drain(harness);
+      // Waiting on the checks: nothing merged, and nothing claimed about the head.
+      expect(w.github.mergeCalls).toEqual([]);
+      expect((await item(harness))!.status).toBe("running");
+
+      // An hour in they have still not settled: the item stops waiting for them and says where it stands.
+      now += CHECKS_MAX_MS;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([]);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        prReady: false,
+        unsettled: { sha: "commit1", names: "check" },
+        wait: expect.stringContaining("had not finished"),
+      });
+      // The item's own comment says what it waits for, and a person hears the same, once.
+      expect(stateBody((await item(harness))!)).toContain("Checks not green yet on commit1: check");
+      expect(reports.at(-1)).toContain("I keep watching the head");
+
+      // The queued jobs finish green: the watch finishes the verification in code, and the delivery merges that head.
+      w.github.stuckChecks = [
+        { name: "check", result: "success" },
+        { name: "app-build", result: "skipped" },
+        { name: "app-test (1/3)", result: "skipped" },
+      ];
+      now += WATCH_FIRST_MS;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        merged: true,
+        mergedSha: "merge-1",
+      });
+      // The ready result the person had not been given reached them before the merge, as any ready result does.
+      expect(reports.at(-1)).toContain("ready for review");
+
+      // That head was asked for once, however many looks follow.
+      now += WATCH_POLL_MAX_MS;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.mergeCalls).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+
+    // Under a rule that keeps every merge a person's the same late set proves the head and stops there: the item is
+    // ready for review, its result is posted, and GitHub is asked for nothing.
+    const held = linuxWorld("sandbox: linux\n");
+    held.github.stuckChecks = queued;
+    let later = 1_800_000_000_000;
+    const heard: string[] = [];
+    const { harness: second, dispatch: secondDispatch } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) {
+          heard.push(text);
+          return say("Noted.");
+        }
+        return proven({ role, text });
+      },
+      held,
+      new MemoryStorage(),
+      () => later,
+    );
+    try {
+      await secondDispatch(trigger(), config("sandbox: linux\n"));
+      await drain(second);
+      later += CHECKS_MAX_MS;
+      second.resume();
+      await drain(second);
+      expect(await item(second)).toMatchObject({ status: "needs-human", prReady: false });
+      held.github.stuckChecks = [{ name: "check", result: "success" }];
+      later += WATCH_FIRST_MS;
+      second.resume();
+      await drain(second);
+      expect(held.github.mergeCalls).toEqual([]);
+      expect(await item(second)).toMatchObject({ status: "done", prReady: true });
+      expect(heard.at(-1)).toContain("ready for review");
+    } finally {
+      await second.close(context);
+    }
+  });
+
+  it("keeps watching a ready head whose checks unsettle again, and merges it when they settle", async () => {
+    // A check run can appear on a head after the checks phase read it green — a person's review, a re-run. The
+    // delivery waits for it; when it does not settle, the item says so and keeps watching instead of waiting for a
+    // person for ever, and the head merges itself once the set settles.
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const green = [{ name: "test", result: "success" }];
+    const unsettled = [
+      { name: "test", result: "success" },
+      { name: "Devin Review", result: "in_progress" },
+    ];
+    // The first look is the checks phase reading the head green; every look after it finds a check still running.
+    let later = unsettled as PullRequest["checks"];
+    const read = w.github.pullRequest;
+    let looks = 0;
+    w.github.pullRequest = async (number) => {
+      const pull = await read(number);
+      if (pull === null) return null;
+      looks++;
+      return { ...pull, checks: looks === 1 ? green : later };
+    };
+    const reports: string[] = [];
+    const { harness, dispatch } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) {
+          reports.push(text);
+          return say("Noted.");
+        }
+        return proven({ role, text });
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await drain(harness);
+      // Ready, and waiting for the check that appeared on its head: nothing merged.
+      expect(w.github.mergeCalls).toEqual([]);
+      expect(await item(harness)).toMatchObject({ status: "running", prReady: true });
+
+      // The wait is bounded: past it the item records what is open, says it, and keeps watching the head.
+      now += CHECKS_MAX_MS;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([]);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        unsettled: { sha: "commit1", names: "Devin Review" },
+        wait: expect.stringContaining("has not finished"),
+      });
+      expect(stateBody((await item(harness))!)).toContain(
+        "Checks not green yet on commit1: Devin Review",
+      );
+      expect(reports.at(-1)).toContain("I keep watching the head");
+
+      // The review finishes green: the watch proves the head again, and the item merges it once.
+      later = green;
+      now += WATCH_FIRST_MS;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
+      expect(looks).toBeGreaterThan(2);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("finishes a verification whose run died before the checks settled, and merges the head itself", async () => {
+    // A run can die between the push and the checks settling — the harness faults it, a restart loses it. The head
+    // waits on its checks as a state of the item, so a look finishes the verification: a settled green set proves it
+    // and the delivery merges it, with no person and no nudge.
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const reports: string[] = [];
+    const { harness, dispatch, promoteWaiting } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) {
+          reports.push(text);
+          return say("Noted.");
+        }
+        return proven({ role, text });
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+
+      // The state a run that died in the checks leaves: pushed, waiting on the head's checks, its verdict recorded,
+      // not ready, and no run of its own left.
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items["7"]!;
+        current.status = "needs-human";
+        current.prReady = false;
+        current.unsettled = { sha: "commit1", names: "its checks" };
+        delete current.merged;
+        delete current.mergedSha;
+        delete current.mergeAttempt;
+        delete current.watchTask;
+        delete current.active;
+      }, context);
+      w.github.merged.clear();
+      w.github.mergeCalls.length = 0;
+
+      // The session's own look as it opens gives the item a watch, and the look proves the head and merges it.
+      await promoteWaiting();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        merged: true,
+        mergedSha: "merge-1",
+      });
+      expect(reports.at(-1)).toContain("ready for review");
+      expect((await item(harness))!.unsettled).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("never proves a head whose worker called the change unproven, whatever its checks say", async () => {
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const { harness, dispatch, promoteWaiting } = await open(
+      proven,
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      w.github.merged.clear();
+      w.github.mergeCalls.length = 0;
+
+      // The same resting state, with the worker's own verdict on that head: unproven.
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items["7"]!;
+        current.status = "needs-human";
+        current.prReady = false;
+        current.unsettled = { sha: "commit1", names: "its checks" };
+        current.unproven = { sha: "commit1", missing: "no Before capture" };
+        delete current.merged;
+        delete current.mergedSha;
+        delete current.mergeAttempt;
+        delete current.watchTask;
+        delete current.active;
+      }, context);
+
+      await promoteWaiting();
+      await drain(harness);
+      // Nothing merges and nothing is proven: the item says what is missing, and waits for a person.
+      expect(w.github.mergeCalls).toEqual([]);
+      expect(w.github.merged.size).toBe(0);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        prReady: false,
+        unproven: { sha: "commit1", missing: "no Before capture" },
+        wait: expect.stringContaining("I could not prove this change"),
+      });
+      expect(stateBody((await item(harness))!)).toContain("Not proven yet: no Before capture");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("merges a proven change whose worker handed the merge to a person, and never reads its prose", async () => {
+    // A person's hypothesis: a worker that ends by handing the pull request to a person puts its item where the merge
+    // rule will not act. It does not: nothing reads a summary for that, and the only lines read are the verdict, a
+    // give-up and a drop. The turn's prose is the worker's belief, not a condition of a rule the team wrote.
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    w.github.review = {
       reviewRequired: false,
       changesRequested: false,
-      paths: ["app/app.ts", "src/workitems.ts"],
+      paths: ["app/app.ts", "src/client/work-items.ts"],
     };
-    const third = await open(proven, visible);
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text.startsWith("Your commits are pushed"))
+        return say("The app test passes.\nVERIFIED");
+      if (role === "user")
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+      // The report a person reads on the pull request, with the harness's own sentence in it, and no give-up line.
+      return say(
+        "Fixed.\nOUTCOME: The New chat action is findable.\nI did not merge it: it changes what a person sees, and a person merges those. A person merges it, or asks me to fix it.\nVERIFIED",
+      );
+    }, w);
     try {
-      await third.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
-      await settle(third.harness);
-      expect(visible.github.mergeCalls).toEqual([]);
-      expect(await item(third.harness)).toMatchObject({
-        status: "needs-human",
-        wait: expect.stringContaining("it changes what a person sees"),
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        merged: true,
+        mergedSha: "merge-1",
       });
     } finally {
-      await third.harness.close(context);
+      await harness.close(context);
+    }
+
+    // A give-up line is the one thing a worker can say that does stop it, by design: it said it cannot go on.
+    const blocked = linuxWorld("merge: auto\nsandbox: linux\n");
+    const gave = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user")
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+      return say("I could not verify the change.\nBLOCKED: a person must merge it.");
+    }, blocked);
+    try {
+      await gave.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(gave.harness);
+      expect(blocked.github.mergeCalls).toEqual([]);
+      const stopped = (await item(gave.harness))!;
+      expect(stopped.status).toBe("needs-human");
+      expect(stopped.prReady).not.toBe(true);
+      expect(stateBody(stopped)).toContain("waiting on you");
+    } finally {
+      await gave.harness.close(context);
+    }
+  });
+
+  it("names a head the pull request shows that this item never verified, and merges nothing on it", async () => {
+    // A person can push to the item's branch. The merge rule's precondition is that the head it merges is the commit
+    // its checks ran on, so with such a head in place nothing could merge — and nothing was said either: the item
+    // rested ready for ever. The look now names that head on the item, where a person reads it, and owes no merge on
+    // it. It wakes nobody of its own: a person's commit on top of this item's head is the credit flow's to take up.
+    const w = linuxWorld("sandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const { harness, dispatch } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && text.startsWith("Your commits are pushed"))
+          return say("The test passes.\nVERIFIED");
+        if (role === "user")
+          return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+        return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger(), config("sandbox: linux\n"));
+      await settle(harness);
+      // Ready for review under a rule that keeps the merge a person's: watched, and nothing merged.
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect(w.github.mergeCalls).toEqual([]);
+
+      // A person pushes to the branch: the pull request shows a head this item never verified.
+      const pushes = w.sandboxes.gitCalls.length;
+      w.git.tips.set("superagent/7", { head: "person99", commits: 3 });
+      now += WATCH_POLL_MAX_MS;
+      harness.resume();
+      await drain(harness);
+
+      // The item says which head it has not verified, where a person reads it, and merges nothing on it.
+      expect((await item(harness))!.moved).toBe("person99");
+      expect(w.github.state(1)).toContain(
+        "Its head moved on: the pull request shows person9, which this item never verified.",
+      );
+      expect(stateBody((await item(harness))!)).toContain(
+        "Its head moved on: the pull request shows person9,",
+      );
+      expect(w.github.mergeCalls).toEqual([]);
+      // Nobody was woken for it: no push, no turn, and no second word about the same head.
+      expect(w.sandboxes.gitCalls).toHaveLength(pushes);
+
+      now += WATCH_POLL_MAX_MS;
+      harness.resume();
+      await drain(harness);
+      expect((await item(harness))!.moved).toBe("person99");
+      expect(w.sandboxes.gitCalls).toHaveLength(pushes);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives a ready pull request whose delivery run died its delivery again, once", async () => {
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const { harness, dispatch, restartStalledRuns } = await open(
+      proven,
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+
+      // A run the harness faulted in the delivery, before it recorded any attempt: the item is ready for review, with
+      // nothing asked of GitHub. This is the state a restart leaves behind.
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items["7"]!;
+        current.status = "running";
+        current.prReady = true;
+        current.active = {
+          job: {
+            id: "delivery-7",
+            request: "Merge this work item's ready pull request.",
+            author: "widget-bot",
+            auto: true,
+            delivery: true,
+          },
+          since: now,
+        };
+        delete current.resting;
+        delete current.mergeAttempt;
+        delete current.merged;
+        delete current.mergedSha;
+      }, context);
+      w.github.merged.clear();
+      w.github.mergeCalls.length = 0;
+
+      // The session's own repair, as it runs when the harness faults a run: the ready pull request is not left alone.
+      await restartStalledRuns();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
+
+      // Once: the item carries the head's attempt, so another look asks for nothing.
+      await restartStalledRuns();
+      await drain(harness);
+      expect(w.github.mergeCalls).toHaveLength(1);
+    } finally {
+      await harness.close(context);
     }
   });
 
@@ -2767,6 +3374,8 @@ describe("GitHub work items", () => {
         status: "needs-human",
         unproven: { missing: "no test covers it" },
       });
+      // A green pull request nobody merged says in its own comment what is missing from its proof.
+      expect(stateBody((await item(harness))!)).toContain("Not proven yet: no test covers it");
     } finally {
       await harness.close(context);
     }
@@ -3666,10 +4275,8 @@ describe("GitHub work items", () => {
 
   it("tells the main conversation what an item that waits without a question waits on, not the worker's own account", async () => {
     const w = world();
-    w.github.checkResults.push(
-      [{ name: "test", result: "in_progress" }],
-      [{ name: "test", result: "in_progress" }],
-    );
+    // The check stays unfinished however often the head is read.
+    w.github.stuckChecks = [{ name: "test", result: "in_progress" }];
     let now = 1_800_000_000_000;
     const reports: string[] = [];
     const { harness, dispatch } = await open(
@@ -3690,15 +4297,15 @@ describe("GitHub work items", () => {
       // A check remains unfinished beyond its budget: report the wait, not the worker summary.
       now += CHECKS_MAX_MS;
       harness.resume();
-      await settle(harness);
+      await drain(harness);
       const waited = (await item(harness))!;
       expect(waited.status).toBe("needs-human");
       expect(waited.wait).toBe(
-        "⏳ The checks did not finish in 60 minutes, so [PR #1](https://github.com/acme/widgets/pull/1) stays a draft.",
+        "⏳ the check test had not finished on commit1 within 60 minutes, so I have not merged [PR #1](https://github.com/acme/widgets/pull/1). I keep watching the head, and merge it when its checks pass.",
       );
       // Not the worker's completion summary, which says nothing about what the person must act on.
       expect(reports.at(-1)).toBe(
-        '[work item #7 "Typo in README"] waits for you: ⏳ The checks did not finish in 60 minutes, so [PR #1](https://github.com/acme/widgets/pull/1) stays a draft.',
+        '[work item #7 "Typo in README"] waits for you: ⏳ the check test had not finished on commit1 within 60 minutes, so I have not merged [PR #1](https://github.com/acme/widgets/pull/1). I keep watching the head, and merge it when its checks pass.',
       );
       // The list the main agent reads names the wait beside the stage, and the app's summary carries it.
       expect((await listed(harness))!.wait).toBe(waited.wait);
@@ -4768,7 +5375,13 @@ describe("GitHub work items", () => {
     let now = 1_800_000_000_000;
     let clones = 0;
     w.sandboxes.onGit = (operation, sandboxId) => {
-      if (operation !== "clone") return;
+      if (operation !== "clone") {
+        // A push moves the bare remote GitHub reads, so the pull request reports that head.
+        const repo = w.git.repos.get(sandboxId);
+        if (operation === "push" && repo !== undefined)
+          w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
+        return;
+      }
       if (++clones === 1)
         throw new TemporaryTransportError({
           message: "HTTP Error: 429 Too Many Requests",
@@ -5903,6 +6516,162 @@ describe("GitHub work items", () => {
       },
     );
   });
+
+  /**
+   * Drains the session, moving the clock past every poll it sleeps on, until the storage fails under it: the death the
+   * test set a boundary for. A host that never dies fails the test here.
+   */
+  async function drainToCrash(harness: Harness, step: () => void): Promise<void> {
+    for (let round = 0; round < 20; round++) {
+      step();
+      harness.resume();
+      try {
+        await drain(harness);
+      } catch {
+        // The storage failed under the harness: its pending waits reject with SessionFailed and the host is gone, which
+        // is what the boundary asked for. Whether the work survived is what the assertions after the restart decide.
+        return;
+      }
+    }
+    throw new Error("the host did not die at the boundary the test set");
+  }
+
+  /** A retry the crash needs costs no wall clock: the backoff sleeps on the harness clock, which a test must move. */
+  const NO_BACKOFF: HarnessSettings = { retry: { baseDelayMs: 0 } };
+
+  it("opens one pull request when the host dies between the push and the record of it", async () => {
+    const w = world();
+    const storage = new MemoryStorage();
+    // The boundary is the publish phase's own commit: the push and the pull request went through GitHub, and the commit
+    // that would have recorded them is the one the host dies at.
+    const crash = crashable(storage, [
+      (writes) => runningPhase(writes, TASK_KIND.workItemRun) === "checks",
+    ]);
+    const first = await open(fixer, w, crash.storage, undefined, NO_BACKOFF);
+    expect(await first.dispatch(trigger())).toBe("opened");
+    await crash.died();
+    await first.harness.closed;
+    // GitHub holds the branch and its pull request; nothing durable says so.
+    expect(w.git.pushed).toHaveLength(1);
+    expect(w.github.pulls.size).toBe(1);
+
+    crash.revive();
+    const second = await open(fixer, w, crash.storage, undefined, NO_BACKOFF);
+    second.harness.resume();
+    await settle(second.harness);
+
+    // The restarted host reads the branch and finds the pull request: it pushes nothing and opens nothing again.
+    expect(w.git.pushed).toHaveLength(1);
+    expect(w.github.pulls.size).toBe(1);
+    expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+    expect(await item(second.harness)).toMatchObject({
+      status: "done",
+      prUrl: "https://github.com/acme/widgets/pull/1",
+      pushedSha: "commit1",
+    });
+    await second.harness.close(context);
+  });
+
+  it("clones the repository once when the host dies before the preparation is recorded", async () => {
+    const w = world();
+    const storage = new MemoryStorage();
+    // The boundary is the commit that would have recorded the prepared clone, moving the run on to its turn.
+    const crash = crashable(storage, [
+      (writes) => runningPhase(writes, TASK_KIND.workItemRun) === "run",
+    ]);
+    const first = await open(fixer, w, crash.storage, undefined, NO_BACKOFF);
+    expect(await first.dispatch(trigger())).toBe("opened");
+    await crash.died();
+    await first.harness.closed;
+    const clones = (session: World) =>
+      session.sandboxes.calls.filter((entry) => entry.command.startsWith("git clone"));
+    // Removing the repository is how a preparation starts over; one is the first host's own.
+    const restarts = (session: World) =>
+      session.sandboxes.calls.filter((entry) => entry.command.startsWith("rm -rf repo"));
+
+    expect(clones(w)).toHaveLength(1);
+    expect(restarts(w)).toHaveLength(1);
+
+    crash.revive();
+    const second = await open(fixer, w, crash.storage, undefined, NO_BACKOFF);
+    second.harness.resume();
+    await settle(second.harness);
+
+    // The mark the preparation writes last is there, so the same sandbox carries on: one clone, one pull request.
+    expect(clones(w)).toHaveLength(1);
+    expect(restarts(w)).toHaveLength(1);
+    expect(w.github.pulls.size).toBe(1);
+    expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+    expect(await item(second.harness)).toMatchObject({ status: "done", pushedSha: "commit1" });
+    await second.harness.close(context);
+  });
+
+  it("asks the worker once when the host dies after its turn", async () => {
+    const w = world();
+    const storage = new MemoryStorage();
+    let prompts = 0;
+    const route: Route = (last) => {
+      if (last.role === "user" && !isReport(last.text)) prompts++;
+      return fixer(last);
+    };
+    // The boundary is the commit that would have recorded the worker's turn, moving the run on to publishing.
+    const crash = crashable(storage, [
+      (writes) => runningPhase(writes, TASK_KIND.workItemRun) === "publish",
+    ]);
+    const first = await open(route, w, crash.storage, undefined, NO_BACKOFF);
+    expect(await first.dispatch(trigger())).toBe("opened");
+    await crash.died();
+    await first.harness.closed;
+    expect(prompts).toBe(1);
+
+    crash.revive();
+    const second = await open(route, w, crash.storage, undefined, NO_BACKOFF);
+    second.harness.resume();
+    await settle(second.harness);
+
+    // The turn is in the transcript: the run resumes from it with the request id of its comment, and asks nothing twice.
+    expect(prompts).toBe(1);
+    expect(w.github.pulls.size).toBe(1);
+    expect(await item(second.harness)).toMatchObject({ status: "done", pushedSha: "commit1" });
+    await second.harness.close(context);
+  });
+
+  it("merges once when the host dies between the merge decision and the record of it", async () => {
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const storage = new MemoryStorage();
+    // The boundary is the commit that would have recorded the merge, ending the item: GitHub has merged the head.
+    const crash = crashable(storage, [
+      (writes) => runningPhase(writes, TASK_KIND.workItemRun) === "release",
+    ]);
+    const first = await open(proven, w, crash.storage, () => now, NO_BACKOFF);
+    await first.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+    await drainToCrash(first.harness, () => {
+      now += CHECKS_POLL_MS;
+    });
+    await first.harness.closed;
+    // One merge was asked for, and GitHub made it.
+    expect(w.github.mergeCalls).toHaveLength(1);
+    expect(w.github.merged.size).toBe(1);
+
+    crash.revive();
+    const second = await open(proven, w, crash.storage, () => now, NO_BACKOFF);
+    second.harness.resume();
+    await settle(second.harness);
+
+    // The merge GitHub already made is read back and recorded: the item is not merged a second time. The merge commit
+    // comes from the read-back (this fake reports none), not from a second merge.
+    expect(w.github.mergeCalls).toHaveLength(1);
+    expect(await item(second.harness)).toMatchObject({
+      status: "closed",
+      merged: true,
+      mergeAttempt: { number: 1, head: "commit1" },
+    });
+    expect(w.github.visible(7)).toEqual([
+      "✅ [PR #1](https://github.com/acme/widgets/pull/1): The typo is fixed.",
+    ]);
+    await second.harness.close(context);
+  });
 });
 
 describe("a worker's acknowledgement of a person's message", () => {
@@ -6635,14 +7404,7 @@ describe("a worker's question while it keeps working", () => {
   });
 
   it("clears an open question when the work is ready, as a ready report does", async () => {
-    const w = world();
-    w.sandboxes.onGit = (operation, sandboxId) => {
-      if (operation === "clone")
-        w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
-      const repo = w.git.repos.get(sandboxId)!;
-      if (operation === "push")
-        w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
-    };
+    const w = linuxWorld();
     // The worker asks while it attaches its evidence, after its turn of work ended without a question.
     const { harness, dispatch } = await open((last) => {
       if (last.role === "user" && isReport(last.text)) return say("Noted.");
@@ -10732,12 +11494,8 @@ describe("credit for people who review a work item's pull request", () => {
 
   /** A Linux work item, whose worker attaches evidence for every head it pushes, proven and ready on GitHub. */
   async function provenLinuxItem(prompts: string[]) {
-    const w = world();
+    const w = linuxWorld();
     w.github.users.set("alice", { id: 11, name: "Alice Liddell" });
-    w.sandboxes.onGit = (operation, sandboxId) => {
-      if (operation === "clone")
-        w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
-    };
     const opened = await open(worker(prompts), w);
     await opened.dispatch(trigger(), config("sandbox: linux"));
     await settle(opened.harness);
@@ -12833,5 +13591,293 @@ describe("what an item reports while it is open and once it has ended", () => {
       release.resolve();
       await harness.close(context);
     }
+  });
+});
+
+describe("the session's model spend", () => {
+  /** What a provider really sends when its plan's cap is spent, with the link it carries. */
+  const QUOTA =
+    "GoUsageLimitError: Monthly usage limit reached. Enable available balance at https://opencode.ai/billing";
+  const DAY_MS = 24 * 60 * 60_000;
+  const MINUTE_MS = 60_000;
+
+  /** The clock a suite moves, and where the watch's one line lands as the session keeps it. */
+  function spend(options: { meter?: number } = {}) {
+    // A whole instant the test moves, so a window it lets pass is a window that really passed.
+    let at = 1_800_000_000_000;
+    const lines: string[] = [];
+    const port: SpendPort = {
+      save: () => undefined,
+      say: (line: string) => lines.push(line),
+    };
+    return {
+      lines,
+      clock: () => at,
+      port,
+      ...(options.meter === undefined ? {} : { meter: options.meter }),
+      advance: (ms: number) => {
+        at += ms;
+      },
+    };
+  }
+  type Spend = ReturnType<typeof spend>;
+
+  const opened = (route: Route, w: World, s: Spend, storage: Storage = new MemoryStorage()) =>
+    open(route, w, storage, undefined, undefined, {
+      clock: s.clock,
+      port: s.port,
+      ...(s.meter === undefined ? {} : { meter: s.meter }),
+    });
+
+  /** A provider that refuses every worker turn with the message it is given, and answers anything else. */
+  const refusing =
+    (message: string): Route =>
+    (last) =>
+      last.role === "user" && !isReport(last.text)
+        ? fauxAssistantMessage([], { stopReason: "error", errorMessage: message })
+        : say("Noted.");
+
+  it("stops the work and says once what the provider said when it refuses a turn", async () => {
+    const w = world();
+    const s = spend();
+    const { faux, harness, dispatch } = await opened(refusing(QUOTA), w, s);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      // The request is not the work's fault: it goes back to the queue, and the item keeps everything it has.
+      const current = await item(harness);
+      expect(current).toMatchObject({ status: "queued", branch: "superagent/7" });
+      expect(current?.error).toBeUndefined();
+      expect(current?.held).toBeUndefined();
+      expect(current?.pending).toMatchObject([{ commentId: 100 }]);
+      expect(w.sandboxes.destroyed).toEqual([]);
+      // One sentence, with the provider, what it said and the link it carries.
+      expect(s.lines).toHaveLength(1);
+      expect(s.lines[0]).toContain("faux");
+      expect(s.lines[0]).toContain("Monthly usage limit reached");
+      expect(s.lines[0]).toContain("https://opencode.ai/billing");
+      expect(faux.state.callCount).toBe(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("does not retry a throttle in a tight loop", async () => {
+    const w = world();
+    const s = spend();
+    const { faux, harness, dispatch } = await opened(
+      refusing("429 Too Many Requests: rate limit reached"),
+      w,
+      s,
+    );
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      // The harness's own retry policy would ask twice more for a throttle; the pause is the wait, not the retry.
+      expect(faux.state.callCount).toBe(1);
+      expect(s.lines).toHaveLength(1);
+      expect(s.lines[0]).toContain("rate limit reached");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("says it once for one condition, however many turns it refuses", async () => {
+    const w = world();
+    const s = spend();
+    const { harness, dispatch } = await opened(refusing(QUOTA), w, s);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      expect(s.lines).toHaveLength(1);
+      // The window passes; another item's turn is refused on the same condition, and a person is not told again.
+      s.advance(20 * MINUTE_MS);
+      expect(await dispatch(trigger({ issue: 9, commentId: 300, title: "Another typo" }))).toBe(
+        "opened",
+      );
+      await drain(harness);
+      expect(await item(harness, 9)).toMatchObject({ status: "queued" });
+      expect(s.lines).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("starts the request again by itself once the window passes, without saying it again", async () => {
+    const w = world();
+    const s = spend();
+    let refuse = true;
+    const { harness, dispatch, promoteWaiting } = await opened(
+      (last) => {
+        if (last.role === "user" && !isReport(last.text) && refuse)
+          return fauxAssistantMessage([], { stopReason: "error", errorMessage: QUOTA });
+        return fixer(last);
+      },
+      w,
+      s,
+    );
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({ status: "queued" });
+      expect(s.lines).toHaveLength(1);
+      // A person is not needed: the window expires, and the next decision starts the request again.
+      refuse = false;
+      s.advance(20 * MINUTE_MS);
+      await promoteWaiting();
+      await settle(harness);
+      expect((await item(harness))?.status).toBe("done");
+      expect(s.lines).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("closes what needs no model while a refusal holds the work", async () => {
+    const w = world();
+    const s = spend();
+    const { agent, harness, dispatch } = await opened(refusing(QUOTA), w, s);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      // A second item at rest, its pull request merged on GitHub while it rested.
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(WorkItems);
+        doc.items["9"] = {
+          issue: 9,
+          title: "Another typo",
+          repo: "acme/widgets",
+          baseBranch: "main",
+          branch: "superagent/9",
+          conversationId: doc.items["7"]!.conversationId,
+          sandboxId: doc.items["7"]!.sandboxId,
+          status: "done",
+          prepared: true,
+          pending: [],
+          handled: [],
+          prUrl: "https://github.com/acme/widgets/pull/2",
+          prReady: true,
+        };
+      }, context);
+      w.github.pulls.set("superagent/9", {
+        url: "https://github.com/acme/widgets/pull/2",
+        title: "Another typo",
+        base: "main",
+        body: "",
+      });
+      w.github.merged.add(2);
+      const look = await agent.supervisor.supervise(harness, s.clock(), context);
+      // Reading a pull request and closing a merged item need no model, and go on.
+      expect(look.acted).toEqual(["closed #9, whose pull request merged"]);
+      expect((await item(harness, 9))?.status).toBe("closed");
+      // The refused item's request starts nothing while the session may not spend.
+      expect((await item(harness, 7))?.status).toBe("queued");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("does not mistake a real model error for a refusal", async () => {
+    const w = world();
+    const s = spend();
+    const { harness, dispatch } = await opened(
+      refusing("the prompt is too long for this model"),
+      w,
+      s,
+    );
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      // A real error is the work's or the session's to answer: it is reported as one, and nothing is paused.
+      expect(s.lines).toEqual([]);
+      const current = await item(harness);
+      expect(current?.status).not.toBe("queued");
+      expect(current?.error).toContain("too long");
+      // The next request starts at once, as it always did.
+      expect(await dispatch(trigger({ issue: 9, commentId: 300, title: "Another typo" }))).toBe(
+        "opened",
+      );
+      await drain(harness);
+      expect((await item(harness, 9))?.status).not.toBe("queued");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("pauses and reports the same way when the day has spent through the ceiling it read", async () => {
+    const w = world();
+    // Every answer bills $3, and the file allows $12 a day.
+    wroteConfig(w, "maxDailySpend: 12\n");
+    const s = spend({ meter: 3 });
+    const { faux, harness, dispatch, promoteWaiting } = await opened(() => say("Noted."), w, s);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      expect(s.lines).toEqual([]);
+      // The next request's turn crosses the ceiling: it answers, and the request after it waits.
+      expect(await dispatch(trigger({ commentId: 101, body: "@widget-bot and another" }))).toBe(
+        "continued",
+      );
+      await drain(harness);
+      expect(s.lines).toHaveLength(1);
+      expect(s.lines[0]).toContain("maxDailySpend");
+      const spent = faux.state.callCount;
+      expect(await dispatch(trigger({ commentId: 102, body: "@widget-bot and more" }))).toBe(
+        "continued",
+      );
+      await drain(harness);
+      // The request waits, and nothing more is spent on it.
+      expect(faux.state.callCount).toBe(spent);
+      expect((await item(harness))?.status).toBe("queued");
+      expect((await item(harness))?.pending).toHaveLength(1);
+      // The day turns over: the ceiling starts from nothing, and the request goes on by itself.
+      s.advance(DAY_MS);
+      await promoteWaiting();
+      await drain(harness);
+      expect(faux.state.callCount).toBeGreaterThan(spent);
+      expect((await item(harness))?.status).toBe("done");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("stops the work at once when a person throws the record-only switch", async () => {
+    const w = world();
+    const s = spend();
+    // The file turns to record: true while the item is prepared, as a person setting it in the app's config sheet does
+    // at any moment.
+    const run = w.sandboxes.run;
+    w.sandboxes.run = (call) => {
+      if (call.command.includes("git clone")) wroteConfig(w, "record: true\n");
+      return run(call);
+    };
+    const { faux, harness, dispatch, promoteWaiting } = await opened((last) => fixer(last), w, s);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      // The switch stops the work where it stands: no turn was taken, and the request waits.
+      expect(faux.state.callCount).toBe(0);
+      expect(await item(harness)).toMatchObject({ status: "queued", branch: "superagent/7" });
+      expect((await item(harness))?.pending).toHaveLength(1);
+      expect(w.sandboxes.destroyed).toEqual([]);
+      // Turning it off starts the request again, and the work is where it was.
+      wroteConfig(w, "");
+      await promoteWaiting();
+      await settle(harness);
+      expect((await item(harness))?.status).toBe("done");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("takes a person's mute as the stop for work, and not for what it tells them", () => {
+    const watch = createSpendWatch(undefined, () => 1_000);
+    expect(watch.work()).toBeUndefined();
+    watch.configure(config("record: true\n"));
+    expect(watch.work()).toBeDefined();
+    // A person who mutes the session still hears what it has to tell them: observe mode is not a silent mode.
+    expect(watch.spend()).toBeUndefined();
+    watch.configure(config("record: false\n"));
+    expect(watch.work()).toBeUndefined();
   });
 });

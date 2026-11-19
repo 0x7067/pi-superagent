@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { WorkerCoding } from "./coding.ts";
 import { guardExtension } from "./guard.ts";
+import type { SpendGate } from "./model-spend.ts";
 import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { settledOrWait } from "./settle.ts";
@@ -358,6 +359,11 @@ export async function transcriptTail(
 }
 
 export type SubagentOptions = {
+  /**
+   * The session's model spend: while it says the session may not spend, a subagent's turn waits for the pause instead
+   * of failing — it keeps its sandbox and its task — and it resumes on the look that finds the session may spend.
+   */
+  readonly spend?: SpendGate;
   /** Model of a subagent that names none. */
   readonly workerModel: ModelRef;
   /** Subagents running at once; further ones queue. */
@@ -383,7 +389,11 @@ export function createSubagentExtensions(
   coding: WorkerCoding,
 ): SubagentExtensions {
   type RunInput = { id: string; message: string };
-  type RunState = { phase: "deliver" } | { phase: "report"; report?: string };
+  /**
+   * `attempt` counts the turns this run lost to the session's pause: a turn that was refused is settled, so the next
+   * one is submitted under an id of its own, while a turn the session never started keeps the first id.
+   */
+  type RunState = { phase: "deliver"; attempt?: number } | { phase: "report"; report?: string };
 
   /** Starts the oldest queued subagent when a slot is free. */
   const promote = async (
@@ -417,6 +427,13 @@ export function createSubagentExtensions(
     initial: () => ({ phase: "deliver" }),
     phases: {
       deliver: async (task, runtime, context) => {
+        const attempt = (task.state.checkpoint as { attempt?: number }).attempt ?? 0;
+        // The session may not spend: the subagent waits where it is, with its sandbox and its task, for the pause to
+        // pass, rather than burning a turn nobody can answer.
+        const waiting = options.spend?.work();
+        if (waiting !== undefined) {
+          return runtime.sleepUntil(waiting.until, { phase: "deliver", attempt }, context);
+        }
         const registry = await runtime.snapshot(Subagents, runtime.conversationId, context);
         const record = registry?.agents[task.input.id];
         const child =
@@ -430,7 +447,7 @@ export function createSubagentExtensions(
               type: "input",
               content: task.input.message,
               whenBusy: "followUp",
-              requestId: `${HOST_REQUEST_PREFIX.subagentRun}${task.id}`,
+              requestId: `${HOST_REQUEST_PREFIX.subagentRun}${task.id}${attempt === 0 ? "" : `+${attempt}`}`,
             },
             context,
           );
@@ -442,6 +459,18 @@ export function createSubagentExtensions(
             context,
           );
           if (settled === undefined) return;
+        }
+        // The turn a provider refused while the session may not spend: the subagent is not failed, its task is not
+        // lost, and its sandbox stays for the turn that follows the pause.
+        if (settled !== undefined && settled.status !== "done") {
+          const pause = options.spend?.work();
+          if (pause !== undefined) {
+            return runtime.sleepUntil(
+              pause.until,
+              { phase: "deliver", attempt: attempt + 1 },
+              context,
+            );
+          }
         }
 
         await runtime.commit(async (tx) => {
