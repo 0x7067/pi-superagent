@@ -104,7 +104,13 @@ everything else stays quiet and legible without competing for attention.
 - **Background pulse and Activity sheet**: When session-level `Triage` or a background `Subagent` runs, a quiet
   1-line pulse appears at the foot of the sidebar and taps into the `Activity & Schedules` sheet; when idle, it takes
   no space. The `Activity & Schedules` sheet lists `Stuck`, `Working`, `Waiting` (with next-look time), and
-  `Scheduled` jobs in plain words, hiding engine plumbing.
+  `Scheduled` jobs in plain words, hiding engine plumbing. A busy session never makes it jump: every row is one
+  height whatever it says (the next-look time takes no more room than the words it follows), a row keeps its place
+  while the work it stands for stays in its section and only moves when that work moves to another one, an update
+  that changes nothing a person sees draws nothing, and a graph that empties for a moment neither blanks the sheet
+  nor blinks the pulse away — the empty line and the idle foot come once the gap outlasts its grace. A scheduled
+  row's long press (a right click on the web) opens the platform's own menu with `Cancel instruction`: it stops
+  there and then, with no confirmation, because scheduling the instruction again undoes it.
 
 ### Conversation Header and Editorial Thread
 
@@ -155,6 +161,12 @@ everything else stays quiet and legible without competing for attention.
     can be picked, pasted from the clipboard, or dragged and dropped. On desktop pointers `Enter` sends and
     `Shift+Enter` inserts a newline (`Cmd+Enter` / `Ctrl+Enter` also sends). Subtle haptics accompany Send, Copy, and
     Decision actions on supported devices.
+  - **Above the keyboard**: The stack floats on whatever the keys leave, from the keyboard's height the platform
+    reports rather than from the surface shrinking under it, so the composer and the field being typed in stay above
+    the keys and the transcript's end stays visible above them. The space under the last message is the floating
+    column's measured height plus that height, so when the keys go every distance returns to the one it had and the
+    reader's place does not move. A window that changes without the keys — a rotation — keeps a reader who was at the
+    end there, and never moves one who had scrolled up.
 
 ### Colour, Type and Material
 

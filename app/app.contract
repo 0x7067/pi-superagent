@@ -20,7 +20,9 @@ shape SessionList
 
 shape Viewport
   width: number
+  height: number
   pointer: string
+  keyboardHeight: number
 
 shape Identity
   name: string
@@ -322,7 +324,14 @@ component App
   state targetConv = 0
   state highlighted = 0
   state lightboxSrc = ""
+  state scheduleAimed = ""
   state clock = 0
+  // What the Activity sheet showed last, kept through a momentary gap in the session's tasks so the tab never blanks.
+  state heldWork: Work[] = []
+  state heldScheduled: Sched[] = []
+  state rememberedKey = ""
+  // The line at the foot of the sidebar, kept the same way so a gap never blinks it away.
+  state heldPulse = ""
 
   resource list = listSessions(token, instanceId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
@@ -332,6 +341,7 @@ component App
   mutation prepared as shape Prepared then afterPrepared
   mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
   mutation typed as shape Ack queue
+  mutation cancelled as shape Ack
   mutation opened as shape Ack then afterOpened
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
@@ -380,13 +390,29 @@ component App
   derive wide = viewport.width >= 900 or mac
   derive phone = viewport.width < 600 and not mac
   derive repoShort = match repoName.split("/").at(-1) { case some(n) => n, case none => repoName }
+  // The software keyboard's height on a native host, which draws the keys over the page and reports them there. The
+  // browser shrinks the page itself (`resizes-content`) and reports none, so the app clears only what it is told:
+  // with no keyboard, and on macOS, this is 0 and every number below is the one it was.
+  derive keysUp = max(0, viewport.keyboardHeight)
+  // What the floating column, the fade under it and the space under the last message keep clear of the keys.
+  derive stackFoot = 12 + keysUp
+  derive endRoom = floatH + 28 + keysUp
+  derive fadeRoom = floatH + 30 + keysUp
+  derive scrollRoom = floatH + 24 + keysUp
   derive body = wide or viewport.width >= 600 ? 15 : 16
   derive wideWeb = wide and onWeb
   derive sidebarHidden = wideWeb and folded
 
-  derive stuckWork = live.work.filter(w => w.section == "stuck")
-  derive workingWork = live.work.filter(w => w.section == "working")
-  derive waitingWork = live.work.filter(w => w.section == "waiting")
+  // A graph that empties for a moment keeps the rows the sheet showed, so nothing blanks and the reader keeps their
+  // place; the empty line comes only once the session has stayed empty past its grace.
+  derive workKey = live.work.map(w => `${w.id}:${w.section}:${w.doing}:${w.wakeAt}`).join("|") + "#" + live.scheduled.map(s => `${s.id}:${s.nextAt}`).join("|")
+  derive holding = live.work.length + live.scheduled.length == 0 and heldWork.length + heldScheduled.length > 0
+  derive sheetWork = holding ? heldWork : live.work
+  derive sheetScheduled = holding ? heldScheduled : live.scheduled
+  derive stuckWork = sheetWork.filter(w => w.section == "stuck")
+  derive workingWork = sheetWork.filter(w => w.section == "working")
+  derive waitingWork = sheetWork.filter(w => w.section == "waiting")
+  derive pulse = live.pulseLabel != "" ? live.pulseLabel : heldPulse
 
   derive searchTerm = searchDraft.trim()
   derive searchLower = searchTerm.toLowerCase()
@@ -445,7 +471,7 @@ component App
   task unstarting when starting != "" key=starting
     after(4000, clearStarting)
   // Smart auto-scroll: follow new messages and streaming text only while nearEnd is true and no search hit is targeted.
-  task latest when live.loaded and nearEnd and targetEntry == 0 key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${live.liveSteps} ${floatH} ${top(nav).id}`
+  task latest when live.loaded and nearEnd and targetEntry == 0 key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${live.liveSteps} ${floatH} ${keysUp} ${viewport.height} ${top(nav).id}`
     after(1, toEnd)
   // Jump to and highlight a searched message once its conversation and entry are loaded (paging across 50-entry windows).
   task loadingTarget when live.loaded and canSend and live.error == "" and targetEntry != 0 and live.active == targetConv and not targetMounted key=`load-${targetConv}-${targetEntry}-${live.entries.length}-${live.earlier}-${live.gaps}`
@@ -474,6 +500,16 @@ component App
     every(60000, tick)
   task typingPause when typingOn key=message
     after(1500, stopTyping)
+  // A busy session's graph empties for a moment while tasks hand over; the sheet keeps its rows and the foot of the
+  // sidebar keeps its line, and both let go only once the gap outlasts the grace, so neither ever flashes.
+  task holdingRows when live.activityLoaded and live.work.length + live.scheduled.length > 0 and workKey != rememberedKey key=`work ${workKey}`
+    after(1, holdRows)
+  task releasingHeld when live.activityLoaded and live.work.length + live.scheduled.length == 0 and heldWork.length + heldScheduled.length > 0 key=`held ${rememberedKey}`
+    after(1500, releaseHeld)
+  task holdingPulse when live.pulseLabel != "" and live.pulseLabel != heldPulse key=`pulse ${live.pulseLabel}`
+    after(1, holdPulse)
+  task releasingPulse when live.pulseLabel == "" and heldPulse != "" key=`gone ${heldPulse}`
+    after(1500, releasePulse)
 
   action start
     linked = routed
@@ -489,6 +525,18 @@ component App
     offlineShown = true
   action hideOfflineNow
     offlineShown = false
+  action holdRows
+    rememberedKey = workKey
+    heldWork = live.work
+    heldScheduled = live.scheduled
+  action releaseHeld
+    rememberedKey = ""
+    heldWork = []
+    heldScheduled = []
+  action holdPulse
+    heldPulse = live.pulseLabel
+  action releasePulse
+    heldPulse = ""
   action toEnd
     scrollIntoView("transcript-end", block="end", behavior="instant")
   action jumpToLatest
@@ -630,6 +678,13 @@ component App
       nameDraft = ""
   action openActivity
     nav = push(nav, instancePath(instanceId, "/activity"))
+  // A scheduled row's long press (a right click elsewhere) opens the platform's menu for that one instruction.
+  action aimSchedule(id: string)
+    scheduleAimed = id
+  action cancelScheduled
+    if scheduleAimed != ""
+      send cancelled = cancelSchedule(openId, scheduleAimed)
+      scheduleAimed = ""
   action openDevice
     shownToken = ""
     mintFailure = ""
@@ -715,7 +770,7 @@ component App
     match files.at(0)
       case some(f)
         shotError = ""
-        send prepared = prepareShot(f.path, f.type, f.name, shots.length)
+        send prepared = prepareShot(f.path, f.name, shots.length)
       case none
         shotError = ""
   action attachCancelled
@@ -842,9 +897,9 @@ component App
     minted = none
 
   view
-    main testId="root" key=globalKey interactive-widget="resizes-content" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" display="flex" flex-direction="column" background-color="surface.sidebar" color="text.primary" font-family="Geist" font-size=body position="relative" -exact-layout-transition="160ms ease"
+    main testId="root" key=globalKey interactive-widget=(onWeb ? "resizes-content" : "overlays-content") navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" display="flex" flex-direction="column" background-color="surface.sidebar" color="text.primary" font-family="Geist" font-size=body position="relative" -exact-layout-transition="160ms ease"
       if blocked
-        Gate(ident="token-screen")
+        Gate(ident="token-screen", keys=keysUp)
           text "Sign in to pi-superagent" font-size=22 font-weight=600 role="heading" aria-level=1
           if needsSignin
             text "Your sign-in could not be confirmed." color="text.secondary" testId="signin-hint"
@@ -862,20 +917,20 @@ component App
             button press=saveToken appearance="none" min-height=44 padding="0 20px" border-radius=999 background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="token-save"
               text "Save token"
       else if list.state == "error"
-        Gate(ident="list-screen")
+        Gate(ident="list-screen", keys=keysUp)
           text "Connection unavailable" font-size=22 font-weight=600 role="heading" aria-level=1
           text "Could not load sessions." color="signal.fail" testId="list-error"
           button press=retryList appearance="none" min-height=44 padding="0 20px" border-radius=999 background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="list-retry"
             text "Retry"
       else if pending(list)
-        Gate(ident="list-screen")
+        Gate(ident="list-screen", keys=keysUp)
           text "Loading…" color="text.secondary" testId="loading-list"
       else if noRepo
-        Gate(ident="no-repo-screen")
+        Gate(ident="no-repo-screen", keys=keysUp)
           text "No repository configured" font-size=22 font-weight=600 role="heading" aria-level=1
           text "No repository is served by this agent." color="text.secondary" testId="no-repo"
       else if askName
-        Gate(ident="name-screen")
+        Gate(ident="name-screen", keys=keysUp)
           text "Welcome" font-size=22 font-weight=600 role="heading" aria-level=1
           text "Choose the name others in this session see you as." color="text.secondary" testId="name-hint"
           input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" aria-label="Display name" maxlength=40 autofocus=true min-height=44 padding="0 14px" border-radius=12 border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="name-input"
@@ -1035,13 +1090,13 @@ component App
                         // the rows above never move.
                         row height=doneRoom aria-hidden=true testId="done-room"
               // Quiet 1-line background pulse only while triage or a background subagent runs.
-              if live.pulseLabel != ""
+              if pulse != ""
                 button press=openActivity appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=8 width="100%" min-height=38 padding="6px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" font-size=12 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId="background-pulse"
                   :hover
                     background-color="surface.hover"
                     color="text.primary"
                   Spin()
-                  text live.pulseLabel flex=1 min-width=0 text-align="left" line-clamp=1 testId="pulse-label"
+                  text pulse flex=1 min-width=0 text-align="left" line-clamp=1 testId="pulse-label"
 
           if routeView(e.name) == "chat" or routeView(e.name) == "session" or routeView(e.name) == "work"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
@@ -1116,7 +1171,7 @@ component App
                     link href=instancePath(instanceId, `/chat/${live.itemForkConv}`) color="fill.accent" font-weight=500 testId="item-fork"
                       text live.itemForkLabel
               column flex=1 min-height=0 position="relative"
-                scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding="18px 20px 0" scroll-padding-bottom=(floatH + 24)
+                scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding="18px 20px 0" scroll-padding-bottom=(scrollRoom)
                   column gap=18 width="100%" min-height="100%" max-width="48rem" margin="0 auto"
                     if live.error != ""
                       row padding="8px 12px" border-radius=10 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail"
@@ -1235,13 +1290,13 @@ component App
                     if live.failure != ""
                       row padding="8px 14px" border-radius=10 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail"
                         text live.failure role="alert" color="signal.fail" font-size=13 testId="failure"
-                    row id="transcript-end" flex-shrink=0 height=(floatH + 28)
+                    row id="transcript-end" flex-shrink=0 height=(endRoom)
 
                 // Soft bottom fade scrim so scrolling prose melts cleanly beneath the floating Liquid Glass controls.
-                row position="absolute" left=0 right=0 bottom=0 height=(floatH + 30) pointer-events="none" background-image="linear-gradient(to bottom, scrim.clear 0%, scrim.fade 72%, surface.page 100%)" aria-hidden=true
+                row position="absolute" left=0 right=0 bottom=0 height=(fadeRoom) pointer-events="none" background-image="linear-gradient(to bottom, scrim.clear 0%, scrim.fade 72%, surface.page 100%)" aria-hidden=true
 
                 // Floating Liquid Glass stack: Jump-to-Latest pill, Decision Card, and Single-Row Pill Composer.
-                column position="absolute" left=0 right=0 bottom=12 z-index=1 padding="0 16px" align-items="center" pointer-events="none" resize=floatResized
+                column position="absolute" left=0 right=0 bottom=(stackFoot) z-index=1 padding="0 16px" align-items="center" pointer-events="none" resize=floatResized
                   column width="100%" max-width="48rem" gap=8 align-items="stretch" glassGroup=10
                     if not nearEnd and live.entries.length > 0
                       row justify-content="center" pointer-events="auto" animation="fadein 140ms ease both"
@@ -1335,31 +1390,31 @@ component App
                 column gap=16 max-width="38rem" width="100%" margin="0 auto"
                   if not live.activityLoaded and not lostImmediate
                     text "Loading activity…" color="text.secondary" testId="activity-loading"
-                  if live.activityLoaded and live.work.length == 0 and live.scheduled.length == 0
+                  if live.activityLoaded and sheetWork.length == 0 and sheetScheduled.length == 0
                     text "Nothing is running or scheduled." color="text.secondary" testId="activity-empty"
                   if stuckWork.length > 0
                     column gap=6 testId="stuck"
                       text "Stuck" font-size=12 font-weight=600 color="signal.fail" testId="stuck-heading"
                       for w in stuckWork key=w.id
                         link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`work-${w.id}`
-                          WorkRow(w=w, day=today, offset=time.utcOffset)
+                          WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
                   if workingWork.length > 0
                     column gap=6 testId="working"
                       text "Working" font-size=12 font-weight=600 color="text.secondary" testId="working-heading"
                       for w in workingWork key=w.id
                         link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
-                          WorkRow(w=w, day=today, offset=time.utcOffset)
+                          WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
                   if waitingWork.length > 0
                     column gap=6 testId="waiting"
                       text "Waiting" font-size=12 font-weight=600 color="text.secondary" testId="waiting-heading"
                       for w in waitingWork key=w.id
                         link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
-                          WorkRow(w=w, day=today, offset=time.utcOffset)
-                  if live.scheduled.length > 0
+                          WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
+                  if sheetScheduled.length > 0
                     column gap=6 testId="scheduled"
                       text "Scheduled" font-size=12 font-weight=600 color="text.secondary" testId="scheduled-heading"
-                      for s in live.scheduled key=s.id
-                        row gap=12 align-items="center" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`scheduled-${s.id}`
+                      for s in sheetScheduled key=s.id
+                        row gap=12 align-items="center" padding="10px 12px" border-radius=12 background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimSchedule(s.id) contextPopover="scheduled-menu" testId=`scheduled-${s.id}`
                           row width=32 height=32 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
                             Icon(kind="clock", size=16)
                           column flex=1 min-width=0 gap=2
@@ -1367,6 +1422,11 @@ component App
                             text s.cadence font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
                           row font-size=12 color="text.secondary"
                             Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
+              // The scheduled row's own menu: a long press on iOS, a right click elsewhere. Cancelling asks nothing,
+              // because scheduling the instruction again undoes it.
+              column id="scheduled-menu" popover="auto" role="menu" aria-label="Scheduled instruction"
+                button press=cancelScheduled destructive=true popovertarget="scheduled-menu" popovertargetaction="hide" testId="scheduled-menu-cancel"
+                  text "Cancel instruction"
 
           if routeView(e.name) == "device"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="device-screen"
@@ -1414,9 +1474,11 @@ component App
 component Gate
   props
     ident: string
+    keys: number
   slot
   view
-    column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding="calc(var(--exact-safe-area-inset-top) + 24px) 20px calc(var(--exact-safe-area-inset-bottom) + 24px)" background-color="surface.sidebar" testId=ident
+    // A welcome card holds a field too: it centers in what the keys leave, not under them.
+    column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding-top=`calc(var(--exact-safe-area-inset-top) + 24px)` padding-right=20 padding-bottom=`calc(var(--exact-safe-area-inset-bottom) + 24px + ${keys}px)` padding-left=20 background-color="surface.sidebar" testId=ident
       column gap=14 box-sizing="border-box" width="100%" max-width="24rem" padding="28px 24px" border-radius=20 background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" box-shadow="0 10px 30px rgba(0,0,0,0.06)"
         children
 
@@ -1618,19 +1680,29 @@ component WorkRow
     w: Work
     day: string
     offset: number
+    narrow: bool
   view
     row gap=10 align-items="center" flex=1 min-width=0 testId=`work-row-${w.id}`
       row width=30 height=30 border-radius=8 background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
         Icon(kind=w.kind, size=16)
       column flex=1 min-width=0 gap=2
         text w.title font-weight=600 line-clamp=1 color="text.primary" testId=`work-title-${w.id}`
-        row gap=4 flex-wrap="wrap" font-size=12 color=(w.section == "stuck" ? "signal.fail" : "text.secondary")
-          text w.doing testId=`work-doing-${w.id}`
+        // The line holds one line of words (two for why work stopped, which a person must read) plus the next-look
+        // time: a row is the same height in every state, so what a row says never moves the rows below it.
+        row gap=4 align-items="center" height=(w.section == "stuck" ? 32 : 16) overflow="hidden" font-size=12 color=(w.section == "stuck" ? "signal.fail" : "text.secondary")
+          text w.doing flex-shrink=1 min-width=0 line-clamp=(w.section == "stuck" ? 2 : 1) testId=`work-doing-${w.id}`
           if w.wakeAt != 0
-            text "· next look"
-            Stamp(at=w.wakeAt, day=day, offset=offset, dateId=`work-wake-date-${w.id}`, timeId=`work-wake-${w.id}`, seconds=false)
-      if w.section == "working"
-        row width=20 height=20 align-items="center" justify-content="center" flex-shrink=0 testId=`work-spin-${w.id}`
+            row gap=4 align-items="center" flex-shrink=0
+              // A phone has no room for the words and the date: the clock says what the time is for.
+              if narrow
+                Icon(kind="clock", size=12)
+              else
+                text "· next look"
+              Stamp(at=w.wakeAt, day=day, offset=offset, dateId=`work-wake-date-${w.id}`, timeId=`work-wake-${w.id}`, seconds=false)
+      // The spinner's room is kept whether or not the work runs, so a row that starts or stops leaves its two lines
+      // exactly where they are.
+      row width=20 height=20 align-items="center" justify-content="center" flex-shrink=0 testId=`work-spin-${w.id}` aria-hidden=(w.section != "working")
+        if w.section == "working"
           Spin()
 
 component Stamp

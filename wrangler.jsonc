@@ -52,6 +52,7 @@
     // The one repository this deployment serves (owner/name) and the bot account that acts on it.
     "GITHUB_REPO": "0x7067/pi-superagent",
     "GITHUB_BOT_LOGIN": "0x7067-superagent",
+    "SHARED_INSTANCES": "true",
   },
   "exports": {
     "Session": {

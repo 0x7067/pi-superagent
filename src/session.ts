@@ -67,7 +67,7 @@ import {
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
-import { DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
+import { cancelInstruction, DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import {
   lookAtSession,
   MONITOR_INTERVAL_MS,
@@ -304,6 +304,8 @@ export class Session extends DurableObject<SessionEnv> {
     const agent = createAgent({
       repo: this.#repo,
       ...(models === undefined ? {} : { models }),
+      // The schedule tools end and move deliveries, which only the session's own Harness can do; it opens below.
+      harness: () => this.#harness,
       // The session list keeps the title, and reads it back as the title the session has: a stored one that names a
       // repository this deployment does not serve is no title, so a request names the session again.
       sessionTitles: {
@@ -886,6 +888,18 @@ export class Session extends DurableObject<SessionEnv> {
           ok: true,
           matches: found.matches,
           ...(found.truncated ? { truncated: true } : {}),
+        });
+        return;
+      }
+      case "schedule.cancel": {
+        // A person's cancel from Activity, the same stop the agent's cancel_schedule makes: the delivery's task ends
+        // through its abort protocol, and the list a person sees loses the row as that commit publishes.
+        await cancelInstruction(this.#harness, command.scheduleId, BACKGROUND_CONTEXT);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
         });
         return;
       }
