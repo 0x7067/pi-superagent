@@ -69,8 +69,9 @@ everything else stays quiet and legible without competing for attention.
   A message also offers one `Fork from here` action. It carries the history up to the message and opens a field for
   what to do differently. A work item forks into an item of its own, and a chat forks into a conversation of its own.
 - A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
-  Copy link control places on the clipboard with a 2-second `Copied` confirmation. An address no work item answers
-  opens the main chat, as does an unknown `/chat/<id>`.
+  Copy link control places on the clipboard with a 2-second `Copied` confirmation; work asked for in the chat also
+  answers to the short handle it carries from its title (`/w/tidy-chat`), which is the name it shows and a person
+  says. An address no work item answers opens the main chat, as does an unknown `/chat/<id>`.
 - **Two-pane layout**: On wide windows and macOS, a `300pt` unified sidebar sits beside the open conversation (which
   opens on `Main chat` by default). On wide web windows, a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds the
   sidebar away for focus mode and persists across launches. On phones, the sidebar is the home screen and tapping any
