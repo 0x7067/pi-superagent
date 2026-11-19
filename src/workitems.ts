@@ -1031,6 +1031,12 @@ const DATA_RULE =
  */
 const CHEAP_CHECKS_RULE =
   "The suites are the pull request's checks, not a sandbox run: locally, run only the cheap checks that catch a mistake before it costs a CI round — the formatter, the linter, the type-checker, and the tests covering the files you touched where those are quick — plus what CI cannot do, such as a screenshot of what a person sees.";
+/**
+ * Where a change only a device can report is proven: its logic in the web host, by feeding the input the platform would,
+ * and its platform integration nowhere here, named in the pull request instead for a person on a device.
+ */
+const PLATFORM_PROOF_RULE =
+  "A change that touches a behaviour only a device reports — the keyboard's inset, a rotation, a safe-area edge, focus after the keyboard closes, a connection that goes silent — is proven in two named halves, never as a whole. Its logic is what the app does with that input: prove it in the web host by feeding the app's own code path the input the platform would, with a contract test (the layout viewport the keys leave, a rotated size, the fixture's silent socket), never with a test-only branch in the app. Its platform integration is that the device reports it, which no test here proves: your pull request names it in one line, what was not proven and the exact steps a person follows on a device to confirm it. The change is ready for review when the logic half is green and that line is written, and it is never described as fully proven; a pull request that touches such a path without that line fails review.";
 /** The line a worker reports a pull request it opened or adopted with, as DeepSeek's workers report its `pr_number`. */
 const PULL_REQUEST_LINE = "PULL REQUEST";
 /**
@@ -1432,6 +1438,7 @@ export function workerPrompt(item: WorkItem, job: Job): string {
       : []),
     "- Prove your work, and let CI run the suites. Read .pi/AGENTS.md for how to run and test the project, or AGENTS.md or the README when it has none; when they do not say, work it out. Push early and finish your first turn after pushing: the harness opens the draft pull request after your turn ends, so a draft from the first push is expected, not a failure. Do not wait for a pull request before ending that turn. In later turns, once the pull request exists, read its checks (`gh pr checks <number>`) instead of repeating equivalent suites in your sandbox. Skip a local suite only after reading the repository's CI definition and confirming that it covers that suite for this change; when CI is absent or filters out a required suite, run that suite locally and record the result. Never assume missing checks mean a suite passed. When a check is red fix the cause and push again; three automatic rounds bound that loop, so it cannot go on forever.",
     `- ${CHEAP_CHECKS_RULE}`,
+    `- ${PLATFORM_PROOF_RULE}`,
     "- Nothing becomes less proven. An item is ready for review only when the checks of its head commit are green, and the merge rules do not change. Never mark your change proven on the strength of a run you did not see: `VERIFIED` covers what you ran and saw, and the checks covering the rest belong to the pull request, not to your claim. A change with nothing to run, such as documentation, is proven by a written check of what you read. A change to what a person sees still needs its interface test and a Before and After pair of real screenshots: the same scenario, viewport and theme, Before from the base revision (the commit your branch started from) and After from your change, each labelled with its revision. CI cannot look at a screen, so you take that pair and run that test yourself. After-only evidence is incomplete: when you cannot capture a real Before, say so and give the verdict UNVERIFIED. Size the proof to the change: one build, one pair.",
     ...(item.sandbox === "linux"
       ? [

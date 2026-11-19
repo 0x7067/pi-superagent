@@ -133,6 +133,17 @@ those checks in later turns. It skips a local suite only after confirming the re
 for this change. When CI is absent or filters out a required suite, the worker runs it locally and records its result;
 missing checks prove nothing.
 
+A change that touches behaviour only a device reports — the keyboard's inset, a rotation, a safe-area edge, focus
+after the keyboard closes, a connection that goes silent — is proven in two named halves, never as a whole, and the
+worker writes both into its pull request. The **logic** is what the app does with that input, proven in the web host
+by feeding the input the platform would to the app's own code path, with a contract test: the layout viewport the
+keys leave (`resize 390x508` for a 336-point keyboard on a 390x844 phone, iOS ending the page at the keyboard's top), a
+rotated size, or the test host's silent socket, a connection that stops delivering without closing. The **platform
+integration** is that the device reports it, which no test here can prove: the pull request names it in one line,
+what was not proven and the exact steps a person follows on a device to confirm it. The change is ready for review
+when the logic is green and that line is written; it is never described as fully proven, and its absence is a review
+failure.
+
 Nothing is proven by a run nobody saw: an item becomes ready for review only when the checks of its head commit are
 green, and a worker that says `VERIFIED` of a suite it did not run has proven nothing. It reads the repository's
 `.pi/AGENTS.md` for how to run and test, or its `AGENTS.md` or README when it has none, and works it out when they do
@@ -563,7 +574,8 @@ and uses the Access subject as the owner of every instance. Allow GitHub to reac
 App's signature and installation
 and repository IDs. The setup pages, GitHub browser callbacks, and the instance's chat and HTTP API require Access.
 
-Open the shared URL, choose **Create instance**, create and install a private GitHub App, and select one
+Open [production](https://pi-superagent.pedroguimaraes.workers.dev/), sign in with your Ravn email, and choose
+**Create instance**. Create and install a private GitHub App, and select one
 repository you administer. Choose a provider and sign in with one of Pi's built-in methods, select a model, and
 review the repository policy. **Finish setup** verifies that the model responds and adds the policy if the
 repository does not have one. Where the default branch requires a pull request, the setup page links to the
@@ -572,7 +584,9 @@ PR. Chat opens immediately, and repository work follows the policy once it reach
 Each instance owns its GitHub App, installation credentials, provider credentials, chat, and sandboxes. GitHub
 installation tokens are restricted to the selected repository and renewed as needed. The runtime credentials
 are supplied through setup, so a shared deployment does not need repository or inference secrets in Wrangler.
-Use a separate Access application and hostname when enabling shared setup alongside an existing installation.
+The existing production repository is the first entry in **Your instances**, available to every signed-in
+Ravn teammate. Its chat, API, and webhooks keep their addresses. A personal instance cannot connect that
+repository again.
 
 The repository keeps [Ravn staging](https://pi-superagent-verify.pedroguimaraes.workers.dev/) deployed for testing
 shared instances. `pnpm run deploy:verify` preserves its shared mode and reads the current staging Access audience
@@ -658,6 +672,17 @@ failed, so automatic feedback waits for a person), its `holds` (each person who 
 and when its pull request is `prReady` (the worker finished and the pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions
 waiting to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
 
+A scheduled instruction is the session's own reminder: at its deadline the conversation resumes with the instruction as
+its input, carries it out, and either answers in the conversation or, by calling `nothing_to_report` on its own, ends
+without a word — so a check that finds nothing costs a person nothing. A recurring instruction schedules its next
+occurrence as it runs, with the same text and cadence. A check that must look again — whether the auto-merge fired,
+then whether the deploy landed — may instead schedule one follow-up of itself: one instruction that runs once, at its
+own deadline, carrying `from`, the id of the instruction whose run created it, so a chain reads back. The bound is
+small and fixed: one follow-up per run, and three follow-ups in a chain, after which `schedule` refuses in a sentence
+that names the limit. A scheduled run may start no other work. In everything else a follow-up is an ordinary
+instruction: `session.scheduled` lists it while it waits, and it is cancelled with its conversation like any other
+waiting task.
+
 ### A message with an image
 
 A person can attach an image to a message in the app: the platform's picker from the composer (the photo library on
@@ -666,12 +691,26 @@ that carries it. The command keeps its `content` (the words, bounded at 100,000 
 `images`: up to four `{type, data}` parts, `data` the image's bytes in base64. An image alone is a message:
 `content` may be empty then, and the text part the model receives is the speaker's name.
 
-The protocol takes three types, PNG, JPEG and WebP — what every provider accepts inline and what the app's picker
-offers. A message may carry 256 KB per image and 512 KB in all; the app downscales a larger picture to 1280 pixels
-on its longer side and re-encodes a type no provider takes (a phone's HEIC), and a file it cannot make fit is
-refused in the composer in plain words ("An image can be at most 256 KB."). The Worker checks the same bounds at
-`parseClientCommand` and refuses with the same sentence, so another client meets the same limit. `MAX_CLIENT_FRAME_CHARACTERS`
-grows by what the images take in base64, so the frame that carries a full message is still refused past its bound.
+The protocol takes four types, PNG, JPEG, WebP and GIF — what every provider accepts inline. The app's picker
+offers PNG, JPEG and WebP, and turns anything else into one of them. A message may carry 256 KB per image and 512 KB
+in all; the app downscales a larger picture to 1280 pixels on its longer side, re-encodes a type no provider takes (a
+phone's HEIC, a GIF), and refuses a file it cannot make fit in the composer in plain words ("An image can be at most
+256 KB."). The Worker checks the same bounds at `parseClientCommand` and refuses with the same sentence, so another
+client meets the same limit. `MAX_CLIENT_FRAME_CHARACTERS` grows by what the images take in base64, so the frame that
+carries a full message is still refused past its bound.
+
+The bytes decide the type, never the file's name or the picker's label. The app and the Worker both read the
+container's signature (`src/image.ts`) and check that the image runs to its end, holds one picture and declares no
+more than 8000 by 8000 pixels. A cut-short file, a file that is no image, an APNG or an animated WebP is refused
+where it was attached, in a sentence a person reads ("That image is damaged or cut short."); an animated GIF is a GIF,
+which providers read. An image whose bytes are another type the model takes is stored as the type its bytes are: that
+relabel is the one conversion, and nothing converts it again. Nothing is re-encoded in the Worker, so no image grows a
+message frame; a picture that needs shrinking is shrunk by the app before it is sent.
+
+An image stored before those checks can still hold bytes no model reads. Every request checks the images it carries
+once more, in the `beforeRequest` hook of the `chat` and `coding` extensions: an image that fails is not sent, and
+its place in that request carries a one-line note saying so and why (`[An image was not sent: it is damaged or cut
+short.]`). A stored image therefore never fails a run, and the model is never told it saw one.
 
 The limits exist because an image is not stored on a file host: it is a part of the conversation's own entry, in
 the Durable Object's SQLite row, and travels in one WebSocket frame. 512 KB in base64 is about 700 KB — well under

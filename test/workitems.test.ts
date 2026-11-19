@@ -59,6 +59,7 @@ import {
   technicalOf,
   unverified,
   withSummary,
+  workerPrompt,
   proposalSummaries,
   stateBody,
   STATE_MARK,
@@ -71,6 +72,7 @@ import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
 import { PERSON_INPUT_KIND, personInput, TASK_KIND, workItemNote } from "../src/protocol.ts";
 import type { Grant } from "../src/grant.ts";
 import type { SlackPort } from "../src/slack/client.ts";
+import { PNG_IMAGE } from "./images.ts";
 import type { SlackEvent } from "../src/slack/events.ts";
 import { handleSlack } from "../src/slack/handle.ts";
 import { handleGitHub } from "../src/github/handle.ts";
@@ -325,7 +327,7 @@ const readComment = (body: string): string =>
 class FakeSlack implements SlackPort {
   readImage: SlackPort["readImage"] = async () => ({
     type: "image",
-    data: "iVBORw==",
+    data: PNG_IMAGE,
     mimeType: "image/png",
   });
   threadMessages: SlackPort["threadMessages"] = async () => [];
@@ -757,7 +759,7 @@ describe("a worker that pushes for itself and gives up on its own", () => {
     "keeps a direct reply's images and original person entry through worker execution: %s",
     async (text) => {
       const w = world();
-      const images = [{ type: "image/png" as const, data: "AQID" }];
+      const images = [{ type: "image/png" as const, data: PNG_IMAGE }];
       const seen: Message[] = [];
       const { harness, dispatch, workItems } = await open((last) => {
         if (last.message !== undefined) seen.push(last.message);
@@ -788,7 +790,7 @@ describe("a worker that pushes for itself and gives up on its own", () => {
           seen.some(
             (message) =>
               Array.isArray(message.content) &&
-              message.content.some((part) => part.type === "image" && part.data === "AQID"),
+              message.content.some((part) => part.type === "image" && part.data === PNG_IMAGE),
           ),
         ).toBe(true);
       } finally {
@@ -2876,6 +2878,42 @@ describe("GitHub work items", () => {
     } finally {
       await harness.close(context);
     }
+  });
+
+  it("asks every worker to prove a platform-sensitive change in two halves, and to name the half no test proves", () => {
+    // The rule lives in the brief each worker reads first, and in .pi/AGENTS.md and README.md beside it.
+    const prompt = workerPrompt(
+      {
+        id: "c1",
+        title: "Keep the composer above the keyboard",
+        repo: "acme/widgets",
+        baseBranch: "main",
+        branch: "superagent/chat-1",
+        conversationId: ROOT_CONVERSATION_ID,
+        sandboxId: "box",
+        sandbox: "linux",
+        status: "running",
+        prepared: true,
+        handled: [],
+        pending: [],
+      },
+      { id: "m1", chat: true, author: "Pedro", request: "Keep the composer above the keyboard." },
+    );
+    // The logic half: the platform's input, fed in the web host, through the app's own code path.
+    expect(prompt).toContain("is proven in two named halves, never as a whole");
+    expect(prompt).toContain(
+      "prove it in the web host by feeding the app's own code path the input the platform would, with a contract test",
+    );
+    expect(prompt).toContain("never with a test-only branch in the app");
+    // The platform half: one line on the pull request, with the steps a person follows on a device.
+    expect(prompt).toContain(
+      "your pull request names it in one line, what was not proven and the exact steps a person follows on a device to confirm it",
+    );
+    expect(prompt).toContain("it is never described as fully proven");
+    // Its absence is a review failure, and the merge rules do not change with it.
+    expect(prompt).toContain(
+      "a pull request that touches such a path without that line fails review",
+    );
   });
 
   it("starts work asked for in the chat without an issue, steers it and drops it", async () => {
