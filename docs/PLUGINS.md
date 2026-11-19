@@ -62,8 +62,8 @@ and `coding.agent(roleExtensions, controls)` for the two worker agents
   `pnpm check` adds that flag after the formatter.
 - `pnpm plugins:new <name>` writes the folder from a template and regenerates the file.
 - One existing extension moves onto the seam as the proof. `deployed-version` is the smallest: one tool, no task, no
-  document ([`src/chat.ts`](src/chat.ts), [`src/tools.ts`](src/tools.ts)). `search` follows, because it has tools
-  and a document kind of its own ([`src/search.ts`](src/search.ts)).
+  document ([`src/chat.ts`](src/chat.ts), [`src/tools.ts`](src/tools.ts)). `search` follows, because it adds two
+  tools and creates a conversation of its own to run one of them in ([`src/search.ts`](src/search.ts)).
 
 **What it proves.** The extension API is the whole surface a plugin needs, and the install order can be read from
 the folder instead of from a line of code. A move that keeps the extension's name changes no behaviour.
@@ -183,11 +183,12 @@ reason is that a field the installed version ignores fails silently (a tool's `e
 while a shape it requires fails at load.
 
 **Documents.** A plugin that needs a document defines it with `defineDoc`, its own `kind` prefixed by the plugin
-name (`linear.cache`), and its own `version` and `migrate`. Nothing migrates at deploy: `materializeDocumentValue`
-runs `migrate(value, fromVersion)` when the document is read, and throws when the stored version is older and there is
-no `migrate`, and when it is newer than the definition — which is what a rollback to a build without the new version
-meets. So a plugin's migration is tested against a fixture of the previous version, and a plugin that cannot write
-one ships a new kind instead.
+name (`linear.cache`, as the repository's own kinds are prefixed `app.`), and its own `version` and `migrate` — the
+shape [`src/subagents.ts`](src/subagents.ts) already uses for `app.subagents` at version 2. Nothing migrates at
+deploy: `materializeDocumentValue` runs `migrate(value, fromVersion)` when the document is read, and throws when the
+stored version is older and there is no `migrate`, and when it is newer than the definition — which is what a
+rollback to a build without the new version meets. So a plugin's migration is tested against a fixture of the
+previous version, and a plugin that cannot write one ships a new kind instead.
 
 **What a plugin may not do.** It may not:
 
