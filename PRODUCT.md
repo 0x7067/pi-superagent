@@ -77,9 +77,10 @@ everything else stays quiet and legible without competing for attention.
   sidebar away for focus mode and persists across launches. On phones, the sidebar is the home screen and tapping any
   conversation pushes it full-screen.
 - **Header and menu**: The sidebar header shows the repository name (`owner/repo` on wide windows, short name on
-  phones), a 44-point `New chat` compose action (the platform's own create affordance, beside the `⋯` menu on a
-  phone and beside the list on a wide window; it sits on the header's own row, so the search field keeps its row
-  beneath and `Needs you` keeps its place), and a trailing `⋯` menu. The menu shows the signed-in display name,
+  phones), which takes the row's leftover width and ellipsizes there, so a long name never reaches the actions; a
+  `New chat` compose action in the app's accent (the platform's own create affordance, in the header row beside the
+  `⋯` menu, on every host a 44-point target; the search field keeps its row beneath and `Needs you` keeps its
+  place), and a trailing `⋯` menu (44 points on a phone, 32 on a wide window). The menu shows the signed-in display name,
   opens `Activity & Schedules`,
   `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
@@ -191,10 +192,11 @@ everything else stays quiet and legible without competing for attention.
 
 ### Colour, Type and Material
 
-- **Surfaces**: graphite chrome and a lighter transcript in dark mode. Cool paper carries the same hierarchy
+- **Surfaces**: graphite chrome and a lighter transcript in dark mode. Warm paper carries the same hierarchy
   in light mode. Hairlines separate work regions without stacks of inset cards.
-- **Accents**: lime for active controls in dark mode and deep olive for its light equivalent. Amber marks
-  work that needs a person, and crimson marks failures. Every text token meets at least 4.5:1 against its ground.
+- **Accents**: orange fills the active controls, bright in dark mode and deep burnt orange in its light
+  equivalent. Amber marks work that needs a person, and crimson marks failures. Every text token meets at
+  least 4.5:1 against its ground.
 - **Typography**: `Geist` (400, 500, 600) for all interface chrome and prose; `Ioskeley Mono` (400, 500, 600) strictly
   for code, paths, commands, tool outputs and tokens.
 

@@ -1272,7 +1272,8 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect state live.rows.length == 2
   // A phone has no sidebar toggle, and the control does not become one.
   expect tree missing "sidebar-toggle-chats"
-  // A wide window shows the same control in the sidebar header, beside the list, and displaces no search hint.
+  // A wide window shows the same control in the sidebar header, beside the repository name, and displaces no search
+  // hint.
   resize 1280x840
   clock settle
   expect tree has "new-chat"
@@ -1283,6 +1284,75 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect tree has "need-i-2"
   expect text "row-title-1" == "Main chat"
   expect state live.rows.length == 2
+
+test "a 20-character repository name ellipsizes in the sidebar header and leaves the New chat and menu actions their targets"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-long-repo", "identity": "pedroguimaraes"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  // A phone names the repository's short name: it fits, both actions take the 44-point target a finger needs, and the
+  // search field keeps its row beneath the header.
+  expect text "repo-name" == "pi-superagent"
+  expect layout "sidebar-header" height == 60
+  expect layout "repo-name" width == 262
+  expect layout "new-chat" width == 44
+  expect layout "new-chat" height == 44
+  expect layout "workspace-menu-button" width == 44
+  expect layout "workspace-menu-button" height == 44
+  expect tree has "search-input"
+  // The narrowest wide window with the whole owner/name in the view: the name's box is exactly the width the row leaves
+  // it (the 145 points beside the toggle and the two actions), so the ellipsis falls inside that box and the actions
+  // keep their own boxes on the same row. A name that reached past its box would overlap the New chat target.
+  resize 900x840
+  clock settle
+  expect text "repo-name" == "0x7067/pi-superagent"
+  expect layout "sidebar-header" height == 60
+  expect layout "header-title" width == 145
+  expect layout "repo-name" width == 145
+  expect layout "repo-name" height == 22
+  expect layout "new-chat" width == 44
+  expect layout "new-chat" height == 44
+  expect layout "workspace-menu-button" width == 32
+  expect layout "workspace-menu-button" height == 32
+  expect tree has "search-input"
+  expect tree has "search-shortcut"
+  expect text "attention-heading" == "Needs you"
+  expect text "row-title-1" == "Main chat"
+  // The fold control leads the same row, before the name; the name's 145 points are what is left beside it.
+  expect tree has "sidebar-toggle-chats"
+  // The action stays usable with the longest name in the view: pressing it starts a chat of its own, as on any row.
+  tap "new-chat"
+  clock until state live.active == 40 within 15000
+  clock settle
+  // A wider window keeps the sidebar its 300 points, so the same name measures the same there.
+  resize 1280x840
+  clock settle
+  expect text "repo-name" == "0x7067/pi-superagent"
+  expect layout "sidebar-header" height == 60
+  expect layout "header-title" width == 145
+  expect layout "repo-name" width == 145
+  expect layout "new-chat" width == 44
+  expect layout "workspace-menu-button" width == 32
+  expect tree has "sidebar-toggle-chats"
+  // The name the person chose stays once the identity behind it goes: the display name is the menu's, and the header's
+  // row is the one it was either way.
+  resize 900x840
+  request POST "/test/mode" {"identity": ""}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  expect tree missing "name-input"
+  expect text "repo-name" == "0x7067/pi-superagent"
+  expect layout "sidebar-header" height == 60
+  expect layout "header-title" width == 145
+  expect layout "repo-name" width == 145
+  expect layout "repo-name" height == 22
+  expect layout "new-chat" width == 44
+  expect layout "workspace-menu-button" width == 32
 
 test "tapping New chat on a phone makes a conversation of its own and opens it with a composer and no work item"
   at "/"
