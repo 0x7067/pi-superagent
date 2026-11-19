@@ -463,7 +463,7 @@ async function open(
     workItems: {
       github: world.github,
       slack: world.slack,
-      git: { username: "widget-bot", token: TOKEN },
+      git: { username: world.botLogin ?? "widget-bot", token: TOKEN },
     },
   });
   const harness = await Harness.open(
@@ -592,6 +592,7 @@ async function open(
 }
 
 type World = {
+  botLogin?: string;
   sandboxes: MemorySandboxes;
   github: FakeGitHub;
   git: FakeGit;
@@ -7134,6 +7135,29 @@ describe("the threads a work item subscribes to", () => {
       expect((await item(harness))!.context).toEqual([
         { key: "review-7", author: "lint[bot]", where: "on #1", text: "Rename the helper." },
       ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("does not feed a GitHub App's own issue comments back to its worker", async () => {
+    const w = { ...world(), botLogin: "widget-bot[bot]" };
+    const { harness, dispatch, githubEvent } = await open(recording([]), w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
+      expect(
+        await githubEvent(
+          comment({
+            commentId: 172,
+            author: "widget-bot[bot]",
+            bot: true,
+            body: "I’ll take a look at this.",
+          }),
+        ),
+      ).toBe("skipped: own comment");
+      expect((await item(harness))?.context).toBeUndefined();
     } finally {
       await harness.close(context);
     }

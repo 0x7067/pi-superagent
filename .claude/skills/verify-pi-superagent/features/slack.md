@@ -1,8 +1,8 @@
 # Slack requests
 
-Drive this on the local Worker, or on a deployed copy, with signed synthetic events and a stand-in Slack API, so no real
+Drive this on the local Worker with signed synthetic events and a stand-in Slack API, so no real
 workspace is needed. Set `SLACK_SIGNING_SECRET` (any value), `SLACK_BOT_TOKEN=xoxb-test` and `SLACK_API_URL=$STANDIN`
-in `.dev.vars` (restart `pnpm dev`) or as the copy's secrets. The Worker reads `.pi/superagent.yml` from the test
+in `.dev.vars` (restart `pnpm dev`). The Worker reads `.pi/superagent.yml` from the test
 repository's base branch on GitHub, so commit there `slack: {users: {U1: <allowed login>, U3: <a login not in allow>}}`,
 and put the file back when the campaign ends. Logins show lowercased.
 

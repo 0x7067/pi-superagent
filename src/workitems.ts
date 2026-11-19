@@ -930,8 +930,11 @@ export type WorkItemDeps = {
    * The agent's GitHub account, for `git clone` and `git push` run by the harness and, in the worker's environment, for
    * the worker's own `git` and `gh`, as in dsh-superagent. A default, not a security boundary.
    */
-  readonly git: { readonly username: string; readonly token: string };
+  readonly git: { readonly username: string; readonly token: string | (() => Promise<string>) };
 };
+
+export const workGitToken = (git: WorkItemDeps["git"]): string | Promise<string> =>
+  typeof git.token === "string" ? git.token : git.token();
 
 const MAX_SLACK_REPLIED = 100;
 /** The cancellations `work_item_cancel` remembers, so the same call twice cancels nothing twice. */
@@ -2022,8 +2025,11 @@ export function createWorkItemExtension(
   const withdraw = async (item: WorkItem, number = pullNumberOf(item)): Promise<void> => {
     if (item.merge === "auto" && number !== undefined) await need().github.disableAutoMerge(number);
   };
-  const redact = (text: string): string =>
-    deps === undefined || deps.git.token === "" ? text : text.replaceAll(deps.git.token, "***");
+  const redact = (text: string, supplied?: string): string => {
+    const current = typeof deps?.git.token === "string" ? deps.git.token : supplied;
+    const safe = text.replace(/\bghs_[A-Za-z0-9_]+/gu, "***");
+    return current === undefined || current === "" ? safe : safe.replaceAll(current, "***");
+  };
   const recover = (phase: RecoverablePhase, step: string, error: unknown, now: number) =>
     recoverPhase(phase, error, now, {
       step,
@@ -2040,16 +2046,16 @@ export function createWorkItemExtension(
     options: { cwd?: string; credentials?: boolean; timeoutMs?: number } = {},
   ): Promise<string> => {
     const { git } = need();
+    const token = options.credentials === true ? await workGitToken(git) : undefined;
     const result = await box.exec(command, {
       cwd: options.cwd ?? box.root,
       timeoutMs: options.timeoutMs ?? 120_000,
-      ...(options.credentials === true
-        ? { env: { GIT_USERNAME: git.username, GIT_TOKEN: git.token } }
-        : {}),
+      ...(token !== undefined ? { env: { GIT_USERNAME: git.username, GIT_TOKEN: token } } : {}),
     });
     if (result.exitCode !== 0) {
       const message = redact(
         `${command} failed: ${result.stderr.trim() || result.stdout.trim() || result.exitCode}`,
+        token,
       );
       throw (
         (/^git (?:clone|fetch|push|ls-remote)\b/.test(command)

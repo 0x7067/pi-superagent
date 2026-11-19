@@ -530,6 +530,30 @@ Put Cloudflare Access in front of the agent Worker:
 4. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
    audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
 
+### Shared Ravn deployment
+
+Set `SHARED_INSTANCES=true` on a Worker that has its own Cloudflare Access application and points at the shared
+sandbox Worker. Configure Access to admit people with a verified `@ravn.co` email. Set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` to that application. The Worker also checks the verified email
+and uses the Access subject as the owner of every instance. Allow GitHub to reach
+`/api/github/webhook` without signing in. The App sends the instance ID in its webhook URL. The Worker checks the
+App's signature and installation
+and repository IDs. The setup pages, GitHub browser callbacks, and the instance's chat and HTTP API require Access.
+
+Open the shared URL, choose **Create instance**, create and install a private GitHub App, and select one
+repository you administer. Choose a provider and sign in with one of Pi's built-in methods, select a model, and
+review the repository policy. **Finish setup** verifies that the model responds and adds the policy if the
+repository does not have one. Where the default branch requires a pull request, the setup page links to the
+PR. Chat opens immediately, and repository work follows the policy once it reaches the default branch.
+
+Each instance owns its GitHub App, installation credentials, provider credentials, chat, and sandboxes. GitHub
+installation tokens are restricted to the selected repository and renewed as needed. The runtime credentials
+are supplied through setup, so a shared deployment does not need repository or inference secrets in Wrangler.
+Use a separate Access application and hostname when enabling shared setup alongside an existing installation.
+
+The repository keeps [Ravn staging](https://pi-superagent-verify.pedroguimaraes.workers.dev/) deployed for testing
+shared instances. `pnpm run deploy:verify` preserves its shared mode and reads the current staging Access audience
+using the `ravn` profile in the Cloudflare CLI. Staging deployment and test cleanup leave production alone.
+
 ## Serve a repository
 
 1. Invite the bot account to the repository with write access.
@@ -778,5 +802,5 @@ pnpm lint       # test guards: no real clocks, timers, network, retries, mocks o
 pnpm test:repeat  # every test 20 more times in a shuffled order
 pnpm check      # formatting, types, build, and deploy dry run
 pnpm run deploy  # build and deploy the agent Worker
-pnpm run deploy:verify  # build and deploy the verification copy, pi-superagent-verify
+pnpm run deploy:verify  # build and deploy permanent Ravn staging, pi-superagent-verify
 ```
