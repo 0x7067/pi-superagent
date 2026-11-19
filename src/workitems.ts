@@ -878,19 +878,8 @@ const mergeRule = (item: WorkItem, config: SuperagentConfig | undefined): "perso
 const mergePolicyFor = (item: WorkItem, merge: "person" | "auto"): string =>
   mergePolicy(merge === "auto" && item.sandbox === "linux");
 
-/**
- * Whether the item's work is over where the record stands: closed, merged or dropped, and also one a round that found
- * nothing to do for the last message left at rest where it ended, before the run that ends it writes its status. An
- * item with a request in hand is open, whatever its last round found, so a resumed item keeps the hold that still holds
- * it. Such an item reports where it ended and nothing else: the failure it carries and the hold it stopped under stay in
- * its conversation, where they were written, and on the record, which a later message resumes.
- */
-const hasEnded = (item: WorkItem): boolean =>
-  item.status === "closed" ||
-  (item.status !== "queued" &&
-    item.status !== "running" &&
-    item.active === undefined &&
-    item.resting?.status === "closed");
+/** The current terminal state. A resting snapshot may still describe the previous run of a resumed item. */
+const hasEnded = (item: WorkItem): boolean => item.status === "closed";
 
 /**
  * Whether what the item stores as a failure still explains where it stands. A merged, closed or proven item reports

@@ -11611,9 +11611,15 @@ describe("what an item reports while it is open and once it has ended", () => {
   };
 
   it("reports neither the failure nor the hold a merged item's record still carries", async () => {
-    const { harness, line } = await started();
+    const { w, harness, line } = await started();
     try {
-      await carries(harness, { status: "closed", merged: true });
+      await closeWorkItem(
+        harness,
+        w.sandboxes.provider,
+        { branch: "superagent/7", merged: { sha: "merged" } },
+        context,
+      );
+      await carries(harness, {});
       // The stage is the item's own, and nothing after it is left over from the work that merged.
       expect(await line("merged")).toContain("closed · PR merged");
       quiet(await line("merged-again"));
@@ -11627,29 +11633,6 @@ describe("what an item reports while it is open and once it has ended", () => {
       expect(ended.error).toBe(STALE_FAILURE);
       expect(stateBody(ended)).toContain("merged.");
       quiet(stateBody(ended));
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("reports neither while the item is at rest where it ended, before its status is written", async () => {
-    const { harness, line } = await started();
-    try {
-      // A run that found nothing to do for a person's last message leaves the item at rest closed; the register of
-      // what failed and what holds it must not come back while that run finishes.
-      await carries(harness, {
-        status: "needs-human",
-        merged: true,
-        resting: { status: "closed" },
-      });
-      const rest = (await item(harness))!;
-      expect(rest.status).not.toBe("closed");
-      quiet(await line("resting"));
-      const summary = (await listed(harness))!;
-      expect(summary.error).toBeUndefined();
-      quiet(JSON.stringify(summary));
-      expect(stateBody(rest)).toContain("merged.");
-      quiet(stateBody(rest));
     } finally {
       await harness.close(context);
     }
