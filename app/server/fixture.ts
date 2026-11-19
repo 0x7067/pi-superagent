@@ -2,6 +2,9 @@
 // the session protocol (src/protocol.ts), no real network. The app opens only that session, so a test picks what it holds:
 // the scenario names a set of entries and work items below (s-alpha, s-work, ...), and a socket opened after the test set
 // it holds that one. The tests steer the fixture through /test/*:
+//   GET | PUT | DELETE /api/config  the session's config override: the file's keys and the override in force ("s-config"
+//                                    opens with one), written by PUT {"text": "record: false"} and cleared by DELETE. A text
+//                                    the Worker would refuse answers 400 with its message.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
@@ -12,8 +15,9 @@
 //          another origin than this fixture, and a page's fetch sends no cookie across origins, so the page cannot carry one.
 //        sessions: how GET /api/sessions answers: "ok", "redirect" (302 to the Access sign-in, as when the cookie expired)
 //          or "broken" (500).
-//        socket: how a session socket is taken: "ok", "flap" (accepted, then closed at once) or "stall" (the handshake
-//          never completes).
+//        socket: how a session socket is taken: "ok", "flap" (accepted, then closed at once), "stall" (the handshake
+//          never completes) or "silent" (accepted, then saying nothing and never closing: the connection that stops
+//          delivering without closing, which the app must notice and recover from when a later one speaks again).
 //        identity: the name GET /api/identity answers with, "kim" at first ("" answers 404).
 //        offline: close every socket and refuse new ones until it is false.
 //        deaf: ignore every command a client sends (a drop before the server read it) until it is false.
@@ -42,6 +46,8 @@
 // s-work-history adds the failed item's original request and setup failure to its durable conversation view.
 // s-work-preparing has the request before setup finishes; an earlier model failure is still in pi.live.
 // s-many holds twelve proposals, more than a phone's first screen shows.
+// s-undelivered is a connection the network stopped delivering on: it opens and never says anything, so the app has to
+// notice that it is not live (see platform.test.contract). The shot takes it by name.
 // s-quiet holds a main conversation and one running work item, so nothing waits for a person. s-people adds to it two
 // people's prompts, the speaker named in front as the host writes it, and a message handed to the work item's worker.
 // s-waiting holds a running work item and one request its worker has not picked up yet; s-waiting-many holds three,
@@ -54,7 +60,12 @@
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 // Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
 // conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
-// sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
+// sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends
+// both again).
+//   GET  /test/cancelled/<id>               200 only when the last schedule.cancel names that instruction.
+// s-busy holds six pieces of work live at once, for a sheet watched while the session updates: POST /test/activity
+// {"tasks": "busy", "step": n} sends step n of busyGraph (2 changes only what no row shows, 3 what one row says, 4
+// puts a working row to sleep, 5 starts a second background subagent).
 // Chats: s-chats holds the main conversation, a work item whose worker asks a person a question (so Needs you shows) and
 // `conversation.create`, which makes chat 40 onward; the first message in a chat titles it "Retry the deploy", as the
 // Worker's naming task does.
@@ -63,6 +74,18 @@
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
+/** The session's config override, as the Worker keeps it; `s-config` starts with one in force. */
+type FixtureOverride = { readonly text: string; readonly by: string; readonly at: number };
+const configFile = { keys: ["repo", "mention", "allow", "record"] as string[], problem: "" };
+let configOverride: FixtureOverride | null = null;
+
+/** The keys a document names, as the Worker's own parse reads them: one per line, before its colon. */
+const overrideKeys = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((line) => /^([\w]+)\s*:/.exec(line)?.[1] ?? "")
+    .filter((key) => key !== "");
+
 const mode = {
   auth: false,
   cookie: false,
@@ -93,7 +116,7 @@ const connections = new Map<string, number>();
 const cors = {
   "access-control-allow-origin": "*",
   "access-control-allow-headers": "authorization, content-type",
-  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
 };
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -118,7 +141,15 @@ const CHART =
 let personReplyCommitted = false;
 function selectScenario(scenario: string) {
   personReplyCommitted = scenario === "s-person-committed";
+  // s-undelivered is a phone whose network stopped delivering: the connection opens and never says anything, which no
+  // test can reach from a scenario alone, and the shot names it (scripts/app-shot.mjs takes a scenario, not a mode).
+  if (scenario === "s-undelivered") mode.socket = "silent";
   mode.scenario = personReplyCommitted ? "s-waiting-many" : scenario;
+  // s-config opens with a repair in force, as a person leaves one while the file is fixed: the line says so.
+  configOverride =
+    mode.scenario === "s-config"
+      ? { text: "record: true", by: "kim", at: 1_700_000_000_000 }
+      : null;
 }
 selectScenario(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
 const personReplyEntry = () => ({
@@ -218,12 +249,18 @@ type Data = {
   entries: Map<number, number>;
   next: number;
   connection: number;
+  /** Accepted and then saying nothing, never closing: the connection the network stopped delivering on. */
+  silent: boolean;
   /** The chats a person started in session s-chats, as the Worker would list them. */
   chats: { id: number; title: string }[];
 };
 type Socket = Bun.ServerWebSocket<Data>;
 const sockets = new Set<Socket>();
-const send = (socket: Socket, value: unknown): void => socket.send(JSON.stringify(value));
+/** One frame out, unless the connection went silent: what a network that stops delivering does is drop frames, never close. */
+const send = (socket: Socket, value: unknown): void => {
+  if (socket.data.silent) return;
+  socket.send(JSON.stringify(value));
+};
 
 /** A conversation's view as a socket sends it on connect or when the conversation is opened. */
 let sendStage = 0;
@@ -679,11 +716,17 @@ const stored = (id: number): unknown =>
 const range = (from: number, to: number): unknown[] =>
   Array.from({ length: to - from + 1 }, (_, index) => stored(from + index));
 
+const owned = (ids: number[]): { id: number; owner?: { conversationId: number } }[] =>
+  ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
+
 /**
  * The session's conversations as the Worker lists them: the main one, and the others each owned by a task of it. A
  * session with the activity graph lists the conversations its tasks work in (5 to 9), as the Worker does.
  */
 const conversationsOf = (id: string): { id: number; owner?: { conversationId: number } }[] => {
+  // A busy session's six pieces of work: four work items' conversations, a subagent's, and the one a second
+  // subagent takes at the last step.
+  if (id === "s-busy") return owned([1, 5, 6, 7, 8, 9, 10]);
   const ids =
     id === "s-work" || isWorkHistory(id) || id === "s-shot"
       ? [1, 2, 3, 4, 5, 6, 7, 8, 9]
@@ -702,7 +745,7 @@ const conversationsOf = (id: string): { id: number; owner?: { conversationId: nu
               ].includes(id)
             ? [1, 2]
             : [1];
-  return ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
+  return owned(ids);
 };
 
 const grant = { source: "github", by: "kim", strength: "explicit", allowedBy: "writer" };
@@ -979,6 +1022,12 @@ const scheduledTwo = (): unknown[] => [
   { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000 },
 ];
 
+/** The instructions a person cancelled in this test, as the Worker would drop them from the list. */
+const scheduledCancelled = new Set<string>();
+const scheduledLeft = (): unknown[] =>
+  scheduledTwo().filter((each) => !scheduledCancelled.has((each as { id: string }).id));
+let lastCancelled = "";
+
 const task = (id: number, kind: string, conversationId: number, fields: object): unknown => ({
   id,
   kind,
@@ -1034,6 +1083,66 @@ const activityGraph = (): unknown => ({
     ].map((each) => [String((each as { id: number }).id), each]),
   ),
 });
+
+/**
+ * s-busy's six pieces of work, all live at once, as a busy session's graph changes between updates. Main chat thinks;
+ * #21 runs a tool beside a subagent reading the docs; #17 runs a tool; #19 sleeps between looks at its checks; #23's
+ * model sleeps before trying again. `step` says how far the session has got: 2 changes only fields no row shows, 3
+ * changes what one row says, 4 puts a working row to sleep, and 5 starts a second background subagent.
+ */
+const busyGraph = (step: number): unknown => {
+  // Fields the sheet does not draw: only these change between steps 1 and 2.
+  const tool = step === 2 ? "grep" : "call";
+  const turn = step === 2 ? "step" : "turn";
+  const run = { status: "running", phase: "run" };
+  const checks = { status: "sleeping", phase: "checks", until: 1_700_003_600_000 };
+  const retry = { status: "sleeping", phase: "retry", until: 1_700_003_900_000 };
+  return {
+    tasks: Object.fromEntries(
+      [
+        task(1, "pi.generation", 1, {
+          background: false,
+          state: { status: "running", phase: turn },
+        }),
+        // #21 runs a tool, thinks at step 3, and at step 4 sleeps between looks at its checks.
+        task(2, "app.work-item-run", 1, { subject: 5, state: step >= 4 ? checks : run }),
+        ...(step >= 4
+          ? []
+          : [
+              step === 3
+                ? task(3, "pi.generation", 5, { state: { status: "running", phase: turn } })
+                : task(3, "pi.tool", 5, { state: { status: "running", phase: tool } }),
+            ]),
+        // A subagent reads the docs for the main chat.
+        task(4, "app.subagent-run", 1, {
+          subject: 6,
+          label: "search the docs",
+          state: { status: "running", phase: "deliver" },
+        }),
+        task(5, "pi.generation", 6, { state: { status: "running", phase: turn } }),
+        // #19 sleeps between looks at its checks, and #17 runs a tool.
+        task(6, "app.work-item-run", 1, { subject: 7, state: checks }),
+        task(7, "app.work-item-run", 1, { subject: 8, state: run }),
+        task(8, "pi.tool", 8, { state: { status: "running", phase: tool } }),
+        // #23's worker: its run awaits the worker's turn, and its model sleeps before trying a failed request again.
+        task(9, "app.work-item-run", 1, { subject: 9, state: run }),
+        task(10, "pi.generation", 9, { state: retry }),
+        // A second background subagent joins at step 5, so the foot of the sidebar says that two run.
+        ...(step >= 5
+          ? [
+              task(11, "app.subagent-run", 1, {
+                subject: 10,
+                label: "read the tests",
+                state: { status: "running", phase: "deliver" },
+              }),
+              task(12, "pi.generation", 10, { state: { status: "running", phase: turn } }),
+            ]
+          : []),
+      ].map((each) => [String((each as { id: number }).id), each]),
+    ),
+  };
+};
+
 /** s-activity's work items: one per worker conversation of the graph. */
 const activityItems = (): unknown[] => [
   {
@@ -1100,7 +1209,7 @@ const sessionOf = (socket: Socket): unknown => ({
         workItems: shotItems(),
         proposals: shotProposals(),
         activity: activityGraph(),
-        scheduled: scheduledTwo(),
+        scheduled: scheduledLeft(),
       }
     : {}),
   ...(socket.data.id === "s-many" ? { proposals: manyProposals() } : {}),
@@ -1112,8 +1221,21 @@ const sessionOf = (socket: Socket): unknown => ({
   ...(socket.data.id === "s-waiting" ? { workItems: waitingItems() } : {}),
   ...(socket.data.id === "s-blocked" ? { workItems: blockedItems() } : {}),
   ...(socket.data.id === "s-waiting-many" ? { workItems: manyWaitingItems() } : {}),
+  // The repair in force, as the Worker's snapshot carries it: one line wherever a person looks.
+  ...(configOverride === null
+    ? {}
+    : {
+        config: {
+          keys: overrideKeys(configOverride.text),
+          by: configOverride.by,
+          at: configOverride.at,
+        },
+      }),
   ...(socket.data.id === "s-activity"
-    ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
+    ? { activity: activityGraph(), scheduled: scheduledLeft(), workItems: activityItems() }
+    : {}),
+  ...(socket.data.id === "s-busy"
+    ? { activity: busyGraph(1), scheduled: scheduledTwo(), workItems: activityItems() }
     : {}),
 });
 
@@ -1215,6 +1337,13 @@ const handle = (socket: Socket, raw: string): void => {
       ok: true,
       page: { items, ...(ordered.length > items.length ? { next: { more: true } } : {}) },
     });
+  } else if (command.type === "schedule.cancel") {
+    // As the Worker does: the instruction's delivery ends, and the session sends its list without it.
+    lastCancelled = String(command.scheduleId);
+    scheduledCancelled.add(lastCancelled);
+    send(socket, { ...result, ok: true });
+    for (const each of sockets)
+      send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
   } else if (command.type === "conversation.create") {
     // The Worker makes an ownerless conversation the session lists: session s-chats is where a test drives it.
     if (socket.data.id !== "s-chats") {
@@ -1327,7 +1456,11 @@ const server = Bun.serve<Data>({
             if (body.socket !== undefined) mode.socket = body.socket;
             if (body.deaf !== undefined) mode.deaf = body.deaf;
             if (body.tokens !== undefined) mode.tokens = body.tokens;
-            if (body.scenario !== undefined) selectScenario(body.scenario);
+            if (body.scenario !== undefined) {
+              scheduledCancelled.clear();
+              lastCancelled = "";
+              selectScenario(body.scenario);
+            }
             if (body.served !== undefined) mode.served = body.served;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;
@@ -1378,15 +1511,20 @@ const server = Bun.serve<Data>({
       });
     }
     if (url.pathname === "/test/activity" && request.method === "POST") {
-      return request.json().then((body: { tasks: "none" | "graph" }) => {
-        const activity = body.tasks === "none" ? { tasks: {} } : activityGraph();
+      return request.json().then((body: { tasks: "none" | "graph" | "busy"; step?: number }) => {
+        const activity =
+          body.tasks === "none"
+            ? { tasks: {} }
+            : body.tasks === "busy"
+              ? busyGraph(body.step ?? 1)
+              : activityGraph();
         for (const socket of sockets) send(socket, { type: "session.activity", activity });
         return json({ ok: true });
       });
     }
     if (url.pathname === "/test/scheduled" && request.method === "POST") {
       return request.json().then((body: { scheduled: "none" | "two" }) => {
-        const scheduled = body.scheduled === "none" ? [] : scheduledTwo();
+        const scheduled = body.scheduled === "none" ? [] : scheduledLeft();
         for (const socket of sockets) send(socket, { type: "session.scheduled", scheduled });
         return json({ ok: true });
       });
@@ -1399,6 +1537,11 @@ const server = Bun.serve<Data>({
     const counted = /^\/test\/prompt-images\/(\d+)$/.exec(url.pathname);
     if (counted !== null && request.method === "GET") {
       const holds = lastPromptImages === Number(counted[1]);
+      return json({ holds }, holds ? 200 : 409);
+    }
+    const cancelledId = /^\/test\/cancelled\/([^/]+)$/.exec(url.pathname);
+    if (cancelledId !== null && request.method === "GET") {
+      const holds = lastCancelled === decodeURIComponent(cancelledId[1]!);
       return json({ holds }, holds ? 200 : 409);
     }
     const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);
@@ -1445,13 +1588,83 @@ const server = Bun.serve<Data>({
       minted += 1;
       return json({ token: `pst_minted_${minted}`, expiresAt: 1_900_000_000 });
     }
-    if (url.pathname === "/api/identity") {
+    const scoped = /^\/api\/instances\/([0-9a-f-]+)(\/.*)$/u.exec(url.pathname);
+    if (scoped !== null && scoped[1] !== "294eceac-3fd0-4502-a25a-88976d40a457")
+      return json({ error: "Not found" }, 404);
+    const apiPath = scoped === null ? url.pathname : "/api" + scoped[2];
+    if (apiPath === "/api/config") {
+      // The Worker's own answers: the file's keys, and the override a person set, refused when it cannot be read.
+      if (request.method === "GET") {
+        return json({
+          file:
+            configFile.problem === ""
+              ? { keys: configFile.keys }
+              : { keys: [], problem: configFile.problem },
+          ...(configOverride === null
+            ? {}
+            : {
+                override: {
+                  text: configOverride.text,
+                  by: configOverride.by,
+                  at: configOverride.at,
+                  keys: overrideKeys(configOverride.text),
+                },
+              }),
+        });
+      }
+      if (request.method === "DELETE") {
+        configOverride = null;
+        for (const socket of sockets)
+          send(socket, {
+            type: "session.snapshot",
+            session: { conversations: conversationsOf(socket.data.id) },
+          });
+        return json({ ok: true });
+      }
+      if (request.method === "PUT") {
+        return request.json().then((body: { text?: string }) => {
+          const text = typeof body.text === "string" ? body.text : "";
+          if (text.includes("record: [")) {
+            return json(
+              {
+                ok: false,
+                error:
+                  "superagent.yml: Flow sequence in block collection must be inside brackets (in the override)",
+              },
+              400,
+            );
+          }
+          if (text.includes("merge:")) {
+            return json(
+              {
+                ok: false,
+                error:
+                  "superagent.yml: an override may not name \`merge\`, which this file does not define",
+              },
+              400,
+            );
+          }
+          configOverride = { text, by: "kim", at: 1_700_000_100_000 };
+          for (const socket of sockets)
+            send(socket, {
+              type: "session.snapshot",
+              session: {
+                conversations: conversationsOf(socket.data.id),
+                config: { keys: overrideKeys(text), by: configOverride.by, at: configOverride.at },
+              },
+            });
+          return json({ ok: true, keys: overrideKeys(text) });
+        });
+      }
+      return json({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
+    }
+    if (apiPath === "/api/identity") {
       received.set("identity", (received.get("identity") ?? 0) + 1);
       return mode.identity === ""
         ? json({ error: "No signed-in identity" }, 404)
         : json({ username: mode.identity });
     }
-    if (url.pathname === "/api/sessions") {
+    if (apiPath === "/api/sessions") {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
       if (mode.sessions === "redirect")
         return new Response(null, {
@@ -1468,13 +1681,13 @@ const server = Bun.serve<Data>({
                 title: SESSION_TITLE,
                 repo: "acme/web",
                 activeAt: 2000,
-                url: "/chat/1",
+                url: scoped === null ? "/chat/1" : `/i/${scoped[1]}/chat/1`,
               },
             ]
           : [],
       });
     }
-    const match = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname);
+    const match = /^\/api\/sessions\/([^/]+)$/.exec(apiPath);
     if (match !== null) {
       if (mode.offline) return json({ error: "offline" }, 503);
       if (mode.socket === "stall") return new Promise<Response>(() => {});
@@ -1485,7 +1698,15 @@ const server = Bun.serve<Data>({
       connections.set(mode.scenario, connection);
       if (
         srv.upgrade(request, {
-          data: { id: mode.scenario, username, entries: new Map(), next: 0, connection, chats: [] },
+          data: {
+            id: mode.scenario,
+            username,
+            entries: new Map(),
+            next: 0,
+            connection,
+            silent: mode.socket === "silent",
+            chats: [],
+          },
         })
       )
         return undefined;
@@ -1501,9 +1722,13 @@ const server = Bun.serve<Data>({
       }
       sockets.add(socket);
       usernames.add(socket.data.username);
+      // A silent connection is open and says nothing, as one whose network stopped delivering is: the app's own
+      // handshake gives up on it and its own retry opens another, which speaks once the socket is "ok" again.
+      if (socket.data.silent) return;
       connect(socket);
     },
     message(socket, raw) {
+      if (socket.data.silent) return;
       handle(socket, String(raw));
     },
     close(socket) {

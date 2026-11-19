@@ -17,6 +17,7 @@ import {
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
 import { arr, lit, obj, str, union } from "@earendil-works/pi-schema";
+import { imageGuardHooks } from "./image-guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 
 /** Reattach to the sandbox's existing command after a session restart instead of starting it twice. */
@@ -47,7 +48,12 @@ const otherCodingTools: readonly ToolRegistration[] = [
   restartSafeBash(),
 ];
 const codingTools = [readTool, ...otherCodingTools];
-const codingExtension = defineExtension({ name: "coding", tools: codingTools });
+const codingExtension = defineExtension({
+  name: "coding",
+  tools: codingTools,
+  // A worker's conversation can carry a person's image, from a request handed on from the chat: check it, too.
+  hooks: imageGuardHooks,
+});
 
 /** Code Mode receives structured output, not diagnostics. Keep pagination notices with the text they describe. */
 const scriptRead = wrapTool(readTool, (tool) => ({

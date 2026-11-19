@@ -3,7 +3,7 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
-import { createModels, createProvider } from "@earendil-works/pi-ai/models";
+import { createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
@@ -14,12 +14,14 @@ import {
   configure,
   createRegistry,
   defineExtension,
+  type Harness,
   ROOT_CONVERSATION_ID,
   section,
   type HarnessOptions,
   type Tx,
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
+import { imageGuardHooks } from "./image-guard.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
@@ -39,14 +41,18 @@ import {
 } from "./session-title.ts";
 import { createPersonChatTitles, type PersonChatTitles } from "./person-chat.ts";
 import {
+  createCancelScheduleTool,
+  createChangeScheduleTool,
   DEPLOYED_VERSION_TOOL_NAME,
   deployedVersionTool,
+  listSchedulesTool,
   nothingToReportTool,
   scheduleTool,
 } from "./tools.ts";
 import {
   createRepositoryExtension,
   createWorkItemExtension,
+  workGitToken,
   type WorkItemDeps,
   type WorkItemExtension,
 } from "./workitems.ts";
@@ -99,6 +105,7 @@ export function modelRef(name: string | undefined): ModelRef {
 
 export type AgentConfig = {
   readonly conversations?: ConversationLifecycle;
+  readonly models?: Models;
   /** Model of the main chat agent. */
   readonly mainModel: ModelRef;
   /** Model of subagents and work items. */
@@ -113,13 +120,18 @@ export type AgentConfig = {
   /** Minimum time between progress reports delivered per subagent. */
   readonly progressThrottleMs?: number;
   /** The GitHub side of work items; without it the session opens none. */
-  readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack">;
+  readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack" | "readConfig">;
   /** `owner/name` of the served repository, for the `gh` of a work item's worker. */
   readonly repo?: string;
   /** The session list that keeps the title the agent gives the session; without it a session keeps none. */
   readonly sessionTitles?: SessionTitlePort;
   /** The commit the deployed Worker runs, as `/api/sessions` reports it; empty when its build has no tag. */
   readonly version?: string;
+  /**
+   * The session's Harness, read when a tool needs it: `cancel_schedule` and `change_schedule` end and move delivery
+   * tasks, which a tool's own transaction cannot reach. The session hands it in as it opens one.
+   */
+  readonly harness?: () => Harness | undefined;
 };
 
 export type Agent = {
@@ -178,6 +190,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     coding,
   );
   const versionTool = deployedVersionTool(config.version ?? "");
+  const sessionHarness = (): Harness | undefined => config.harness?.();
+  const cancelScheduleTool = createCancelScheduleTool(sessionHarness);
+  const changeScheduleTool = createChangeScheduleTool(sessionHarness);
   const deployedVersionExtension = defineExtension({
     name: "deployed-version",
     tools: [versionTool],
@@ -185,7 +200,17 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const chatExtension = defineExtension({
     name: "chat",
     tasks: [DeliverScheduledInstruction],
-    tools: [scheduleTool, nothingToReportTool, searchHistoryTool, fetchUrlTool],
+    tools: [
+      scheduleTool,
+      listSchedulesTool,
+      cancelScheduleTool,
+      changeScheduleTool,
+      nothingToReportTool,
+      searchHistoryTool,
+      fetchUrlTool,
+    ],
+    // This conversation is where a person's images arrive: each one is checked before a request carries it.
+    hooks: imageGuardHooks,
     sections: [
       section(
         "preamble",
@@ -238,6 +263,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     deps: workItemDeps,
     promote: workItems.promote,
     currentConfig: workItems.currentConfig,
+    ...(config.workItems?.readConfig === undefined
+      ? {}
+      : { readConfig: config.workItems.readConfig }),
     worker: workItems.worker,
     decideAdmission: workItems.decideAdmission,
     ...(config.conversations === undefined
@@ -264,6 +292,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     ],
     tools: [
       scheduleTool,
+      listSchedulesTool,
+      cancelScheduleTool,
+      changeScheduleTool,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,
@@ -275,28 +306,29 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   };
 
   const options: HarnessOptions = {
-    models,
+    models: config.models ?? models,
     registry,
     settings: { extensions: [chatExtension] },
     // A conversation gets an execution environment only once it is assigned a sandbox, as subagents are.
     env: async ({ conversationId, cwd, read }, context) => {
       if (sandboxes === undefined) return undefined;
       const assignment = await read.snapshot(SandboxAssignment, conversationId, context);
-      return assignment?.id === undefined
-        ? undefined
-        : new SandboxExecutionEnv(
-            sandboxes(assignment.id, assignment.kind),
-            cwd,
-            assignment.github === true && config.workItems !== undefined
-              ? {
-                  GH_TOKEN: config.workItems.git.token,
-                  // Nimbus's git reads these; the container's git asks gh, through the credential helper.
-                  GIT_USERNAME: config.workItems.git.username,
-                  GIT_TOKEN: config.workItems.git.token,
-                  ...(config.repo === undefined ? {} : { GH_REPO: config.repo }),
-                }
-              : {},
-          );
+      if (assignment?.id === undefined) return undefined;
+      const git = assignment.github === true ? config.workItems?.git : undefined;
+      const token = git === undefined ? "" : await workGitToken(git);
+      return new SandboxExecutionEnv(
+        sandboxes(assignment.id, assignment.kind),
+        cwd,
+        git !== undefined
+          ? {
+              GH_TOKEN: token,
+              // Nimbus's git reads these; the container's git asks gh, through the credential helper.
+              GIT_USERNAME: git.username,
+              GIT_TOKEN: token,
+              ...(config.repo === undefined ? {} : { GH_REPO: config.repo }),
+            }
+          : {},
+      );
     },
     conversationCreated: (tx, conversation) =>
       conversation.owner === undefined && conversation.parent === undefined

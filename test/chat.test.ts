@@ -40,7 +40,9 @@ import {
   promptContent,
   queuedInputs,
 } from "../src/protocol.ts";
+import { IMAGE_PROBLEMS } from "../src/image.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
+import { PNG_IMAGE } from "./images.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
 import { Anchor, SandboxAssignment } from "../src/subagents.ts";
 import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
@@ -282,6 +284,61 @@ describe("chat application", () => {
     aliceSocket.close(1000, "test complete");
     bobSocket.close(1000, "test complete");
   });
+  it("cancels a scheduled instruction a person stops from Activity", async () => {
+    const sessionId = uniqueName("schedule-cancel");
+    await configureOfflineModel(sessionId);
+    await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      const root = await harness.root(BACKGROUND_CONTEXT);
+      await root.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              id: "schedule:plants",
+              conversationId: root.id,
+              instruction: "Water the plants",
+              runAt: Date.parse("2100-01-01T00:00:00.000Z"),
+            },
+            { ownership: { kind: "conversation" }, background: true },
+          ),
+        BACKGROUND_CONTEXT,
+      );
+    });
+
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const response = await stub.fetch(sessionSocketUrl(sessionId, "kim", "cancel-client"), {
+      headers: { Upgrade: "websocket" },
+    });
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    socket.send(
+      JSON.stringify({
+        type: "schedule.cancel",
+        requestId: "cancel-plants",
+        scheduleId: "schedule:plants",
+      }),
+    );
+    const result = await messages.nextMatching<{ type: string; requestId?: string; ok?: boolean }>(
+      (message) => message.type === "command.result" && message.requestId === "cancel-plants",
+    );
+    expect(result.ok).toBe(true);
+    socket.close(1000, "test complete");
+
+    // The delivery is abort-marked or gone: nothing under that id can be delivered again.
+    const deliveries = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      harness
+        .inspect(BACKGROUND_CONTEXT)
+        .then(({ tasks }) =>
+          tasks
+            .map(({ record }) => record)
+            .filter((record) => record.kind === DeliverScheduledInstruction.definition.name),
+        ),
+    );
+    expect(deliveries.every((record) => record.abortRequested === true)).toBe(true);
+  });
+
   it("binds the identity captured at the upgrade to the submission, and none for an unverified connection", async () => {
     const sessionId = uniqueName("prompt-identity");
     await configureOfflineModel(sessionId);
@@ -948,6 +1005,9 @@ describe("chat application", () => {
             thinkingLevel: "high",
             tools: [
               "schedule",
+              "list_schedules",
+              "cancel_schedule",
+              "change_schedule",
               "nothing_to_report",
               "search_history",
               "fetch_url",
@@ -1610,7 +1670,7 @@ describe("chat application", () => {
       const socket = response.webSocket!;
       const messages = jsonMessages(socket);
       socket.accept();
-      const images = [{ type: "image/png", data: "AQID" }];
+      const images = [{ type: "image/png", data: PNG_IMAGE }];
       socket.send(
         JSON.stringify({
           type: "prompt.submit",
@@ -1940,9 +2000,7 @@ describe("chat application", () => {
 });
 
 describe("images in a message", () => {
-  // A 1 by 1 PNG: what a prompt carries when a person attaches a picture.
-  const PNG =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOQs6kAAAFOANMiZ19PAAAAAElFTkSuQmCC";
+  const PNG = PNG_IMAGE;
   const base64Bytes = (count: number): string => {
     let binary = "";
     for (let at = 0; at < count; at += 0x8000) binary += "A".repeat(Math.min(0x8000, count - at));
@@ -1997,6 +2055,84 @@ describe("images in a message", () => {
         promptWith({ images: Array.from({ length: 5 }, () => ({ type: "image/png", data: PNG })) }),
       ),
     ).toThrow(IMAGE_REFUSALS.count);
+  });
+
+  it("refuses an image cut short, or a file that is no image, in plain words the app shows", () => {
+    // The bytes decide, so a file renamed to .png is refused where it was attached rather than in a failed run.
+    expect(() =>
+      parseClientCommand(
+        promptWith({ images: [{ type: "image/png", data: btoa("This is a text file.") }] }),
+      ),
+    ).toThrow(IMAGE_PROBLEMS.unreadable.refusal);
+    expect(() =>
+      parseClientCommand(promptWith({ images: [{ type: "image/png", data: PNG.slice(0, 64) }] })),
+    ).toThrow(IMAGE_PROBLEMS.broken.refusal);
+  });
+
+  it("stores an image as the type its bytes are, so a wrong label is converted once and never again", () => {
+    const parsed = parseClientCommand(promptWith({ images: [{ type: "image/jpeg", data: PNG }] }));
+    if (parsed.type !== "prompt.submit") throw new Error("The prompt was not parsed as one");
+    expect(parsed.images).toEqual([{ type: "image/png", data: PNG }]);
+    // What the message stores is what the request carries: checking the stored image converts nothing.
+    expect(promptContent("", parsed.images)).toEqual([
+      { type: "image", data: PNG, mimeType: "image/png" },
+    ]);
+  });
+
+  it("drops an image it cannot read from a request, says so in its place, and answers", async () => {
+    const sessionId = uniqueName("image-stored-bad");
+    const seen: Message[][] = [];
+    const models = createModels();
+    const faux = fauxProvider();
+    faux.setResponses([
+      (context) => {
+        seen.push(context.messages);
+        return fauxAssistantMessage([fauxText("I read the words, not the picture.")]);
+      },
+      (context) => {
+        seen.push(context.messages);
+        return fauxAssistantMessage([fauxText("Still here.")]);
+      },
+    ]);
+    models.setProvider(faux.provider);
+    const answered = await seedSession(
+      sessionId,
+      { ...createChatHarnessOptions(), models },
+      async (harness) => {
+        const root = await harness.root(BACKGROUND_CONTEXT, {
+          agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
+        });
+        // An image stored as an earlier version let one through: words the model can read beside it, and bytes it cannot.
+        const first = await root.submit(
+          {
+            type: "input",
+            content: [
+              { type: "text", text: "[Alice]\nThis chart ends flat" },
+              { type: "image", data: btoa("not a picture"), mimeType: "image/png" },
+            ],
+          },
+          BACKGROUND_CONTEXT,
+        );
+        const firstSettled = await first.wait(BACKGROUND_CONTEXT);
+        const second = await root.submit(
+          { type: "input", content: "[Alice]\nAnd now?" },
+          BACKGROUND_CONTEXT,
+        );
+        const secondSettled = await second.wait(BACKGROUND_CONTEXT);
+        return [firstSettled.status, secondSettled.status];
+      },
+    );
+    // Both runs finished: a stored image the model cannot read ends neither.
+    expect(answered).toEqual(["done", "done"]);
+    // The request says the image was dropped, and why, instead of carrying it.
+    const first = seen[0]?.find((message) => message.role === "user");
+    expect(first?.content).toEqual([
+      { type: "text", text: "[Alice]\nThis chart ends flat" },
+      { type: "text", text: "[An image was not sent: it is not a PNG, JPEG, WebP or GIF image.]" },
+    ]);
+    // The next request reads the same history, and the conversation still carries every word of it.
+    expect(seen[1]?.filter((message) => message.role === "user")).toHaveLength(2);
+    expect(seen[1]?.[0]?.content).toBeDefined();
   });
 
   it("asks the model with the image part, and stores it in the conversation's entry", async () => {

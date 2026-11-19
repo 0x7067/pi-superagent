@@ -104,12 +104,12 @@ pnpm exec vitest run test/chat.test.ts -t "starts with a socket left on a chat t
 Pass: `1 passed`. Put on a version before #64, the same test times out: the socket keeps watching the old chat.
 
 Cloudflare keeps a hibernated socket connected while its object adopts new code (deferred code updates, changelog
-2026-10-30), so the deployed copy shows it too: deploy 434fa7e as the copy ([SKILL.md](../SKILL.md), Deployed copy) and
+2026-10-30), so a separate Worker in single-repository mode can demonstrate it too. Start it at 434fa7e and
 seed it, run `TIMEOUT_MS=900000 node scripts/conversations-check.mjs watch <A>` in a second terminal and wait a minute
 for the object to hibernate, deploy this checkout to the copy, then run `node scripts/conversations-check.mjs snapshot`.
 Pass: `snapshot` prints the session's conversations without `<A>`, and `watch` prints `closed 1012 The conversation is
 no longer part of this session`. This step has not been driven on a copy yet; the workerd test is the proof until
-it is.
+it is. Keep permanent Ravn staging in shared mode for this legacy scenario.
 
 ## Activity opens a task's conversation
 
