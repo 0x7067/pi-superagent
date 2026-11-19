@@ -168,6 +168,45 @@ export default {
       return json(issued, 200, { "Cache-Control": "no-store" });
     }
 
+    /**
+     * The session's config override: `.pi/superagent.yml`'s own keys, kept in the session so a person can repair a
+     * file they cannot commit. Read by the app's config screen, written by an admitted person or the admin token.
+     */
+    if (url.pathname === "/api/config") {
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
+      // The name the override shows as its author: the signed-in person, or the token that wrote it.
+      const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
+      const body = request.method === "PUT" ? await verified.text() : "";
+      if (request.method === "GET") {
+        return json(await session.configView(), 200);
+      }
+      if (request.method === "DELETE") {
+        return json(await session.clearConfigOverride(by), 200);
+      }
+      if (request.method === "PUT") {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          return json({ error: "invalid JSON" }, 400);
+        }
+        if (
+          typeof parsed !== "object" ||
+          parsed === null ||
+          typeof (parsed as { text?: unknown }).text !== "string"
+        ) {
+          return json({ error: "the override needs a text document" }, 400);
+        }
+        const result = await session.setConfigOverride({
+          text: (parsed as { text: string }).text,
+          by,
+        });
+        return json(result, result.ok ? 200 : 400);
+      }
+      return json({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
+    }
+
     const sessionMatch = sessionSocketRoute.exec(url.pathname);
     if (sessionMatch !== null) {
       if (request.method !== "GET") {

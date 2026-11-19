@@ -2,6 +2,9 @@
 // the session protocol (src/protocol.ts), no real network. The app opens only that session, so a test picks what it holds:
 // the scenario names a set of entries and work items below (s-alpha, s-work, ...), and a socket opened after the test set
 // it holds that one. The tests steer the fixture through /test/*:
+//   GET | PUT | DELETE /api/config  the session's config override: the file's keys and the override in force ("s-config"
+//                                    opens with one), written by PUT {"text": "record: false"} and cleared by DELETE. A text
+//                                    the Worker would refuse answers 400 with its message.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
@@ -54,19 +57,34 @@
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/prompt-images/<n>                       200 only when the last prompt.submit carried n images.
 // Sessions with an image: s-images holds a person's message that carries a chart, and a queued message with one.
+// s-quote holds an agent's long answer, a teammate's message, and a request that already carries the quote it answers.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 // Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
 // conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends
 // both again).
+//   GET  /test/cancelled/<id>               200 only when the last schedule.cancel names that instruction.
 // s-busy holds six pieces of work live at once, for a sheet watched while the session updates: POST /test/activity
 // {"tasks": "busy", "step": n} sends step n of busyGraph (2 changes only what no row shows, 3 what one row says, 4
 // puts a working row to sleep, 5 starts a second background subagent).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
+// s-deaf keeps its socket open and reads nothing a client sends, as a half-open connection does.
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
+/** The session's config override, as the Worker keeps it; `s-config` starts with one in force. */
+type FixtureOverride = { readonly text: string; readonly by: string; readonly at: number };
+const configFile = { keys: ["repo", "mention", "allow", "record"] as string[], problem: "" };
+let configOverride: FixtureOverride | null = null;
+
+/** The keys a document names, as the Worker's own parse reads them: one per line, before its colon. */
+const overrideKeys = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((line) => /^([\w]+)\s*:/.exec(line)?.[1] ?? "")
+    .filter((key) => key !== "");
+
 const mode = {
   auth: false,
   cookie: false,
@@ -108,7 +126,7 @@ const connections = new Map<string, number>();
 const cors = {
   "access-control-allow-origin": "*",
   "access-control-allow-headers": "authorization, content-type",
-  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
 };
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -136,12 +154,20 @@ function selectScenario(scenario: string) {
   // s-undelivered is a phone whose network stopped delivering: the connection opens and never says anything, which no
   // test can reach from a scenario alone, and the shot names it (scripts/app-shot.mjs takes a scenario, not a mode).
   if (scenario === "s-undelivered") mode.socket = "silent";
+  // A scenario whose socket reads nothing a client sends: the other half of the same silence, which is what a
+  // half-open connection gives a person who presses Send.
+  mode.deaf = scenario === "s-deaf";
   mode.scenario = personReplyCommitted ? "s-waiting-many" : scenario;
   lastFork = undefined;
   forkedViews.clear();
   forkedConversations.clear();
   forkedItems = undefined;
   forkSeq = 0;
+  // s-config opens with a repair in force, as a person leaves one while the file is fixed: the line says so.
+  configOverride =
+    mode.scenario === "s-config"
+      ? { text: "record: true", by: "kim", at: 1_700_000_000_000 }
+      : null;
 }
 selectScenario(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
 const personReplyEntry = () => ({
@@ -573,6 +599,24 @@ const view = (socket: Socket, conversationId: number): unknown => {
       at(user(2, 1, "Before the change"), 1_699_128_000_000),
       at(assistant(3, 1, "After the change"), 1_700_000_100_000),
       at(user(4, 1, "Past midnight"), 1_700_007_000_000),
+    ];
+  }
+  if (socket.data.id === "s-quote" && conversationId === 1) {
+    // A person answers the agent's long reply by quoting it and quotes a teammate's message too; one request already
+    // carries the marked excerpt a reply stores, as the Worker keeps it.
+    entries = [
+      user(2, 1, "[kim]\nWhy did the deploy job run out of room?"),
+      assistant(
+        3,
+        1,
+        "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code 137.\nThe fix is a cleanup step before the export.",
+      ),
+      user(4, 1, "[lena]\nI can take the review after lunch."),
+      user(
+        5,
+        1,
+        "[kim]\n> Quoted from Agent: The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…\n\nI'll add the cleanup step before the export.",
+      ),
     ];
   }
   if (socket.data.id === "s-images" && conversationId === 1) {
@@ -1019,6 +1063,12 @@ const scheduledTwo = (): unknown[] => [
   { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000 },
 ];
 
+/** The instructions a person cancelled in this test, as the Worker would drop them from the list. */
+const scheduledCancelled = new Set<string>();
+const scheduledLeft = (): unknown[] =>
+  scheduledTwo().filter((each) => !scheduledCancelled.has((each as { id: string }).id));
+let lastCancelled = "";
+
 const task = (id: number, kind: string, conversationId: number, fields: object): unknown => ({
   id,
   kind,
@@ -1224,11 +1274,21 @@ const connect = (socket: Socket): void => {
         ? { proposals: workProposals("first") }
         : {}),
       ...(socket.data.id === "s-shot"
-        ? { proposals: shotProposals(), activity: activityGraph(), scheduled: scheduledTwo() }
+        ? { proposals: shotProposals(), activity: activityGraph(), scheduled: scheduledLeft() }
         : {}),
       ...(socket.data.id === "s-many" ? { proposals: manyProposals() } : {}),
+      // The repair in force, as the Worker's snapshot carries it: one line wherever a person looks.
+      ...(configOverride === null
+        ? {}
+        : {
+            config: {
+              keys: overrideKeys(configOverride.text),
+              by: configOverride.by,
+              at: configOverride.at,
+            },
+          }),
       ...(socket.data.id === "s-activity"
-        ? { activity: activityGraph(), scheduled: scheduledTwo() }
+        ? { activity: activityGraph(), scheduled: scheduledLeft() }
         : {}),
       ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
       ...(itemsOf(socket).length === 0 ? {} : { workItems: itemsOf(socket) }),
@@ -1330,6 +1390,13 @@ const handle = (socket: Socket, raw: string): void => {
       ok: true,
       page: { items, ...(ordered.length > items.length ? { next: { more: true } } : {}) },
     });
+  } else if (command.type === "schedule.cancel") {
+    // As the Worker does: the instruction's delivery ends, and the session sends its list without it.
+    lastCancelled = String(command.scheduleId);
+    scheduledCancelled.add(lastCancelled);
+    send(socket, { ...result, ok: true });
+    for (const each of sockets)
+      send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
   } else if (command.type === "conversation.open") {
     lastOpened = command.conversationId;
     send(socket, {
@@ -1495,7 +1562,11 @@ const server = Bun.serve<Data>({
             if (body.socket !== undefined) mode.socket = body.socket;
             if (body.deaf !== undefined) mode.deaf = body.deaf;
             if (body.tokens !== undefined) mode.tokens = body.tokens;
-            if (body.scenario !== undefined) selectScenario(body.scenario);
+            if (body.scenario !== undefined) {
+              scheduledCancelled.clear();
+              lastCancelled = "";
+              selectScenario(body.scenario);
+            }
             if (body.served !== undefined) mode.served = body.served;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;
@@ -1559,7 +1630,7 @@ const server = Bun.serve<Data>({
     }
     if (url.pathname === "/test/scheduled" && request.method === "POST") {
       return request.json().then((body: { scheduled: "none" | "two" }) => {
-        const scheduled = body.scheduled === "none" ? [] : scheduledTwo();
+        const scheduled = body.scheduled === "none" ? [] : scheduledLeft();
         for (const socket of sockets) send(socket, { type: "session.scheduled", scheduled });
         return json({ ok: true });
       });
@@ -1582,6 +1653,11 @@ const server = Bun.serve<Data>({
     const counted = /^\/test\/prompt-images\/(\d+)$/.exec(url.pathname);
     if (counted !== null && request.method === "GET") {
       const holds = lastPromptImages === Number(counted[1]);
+      return json({ holds }, holds ? 200 : 409);
+    }
+    const cancelledId = /^\/test\/cancelled\/([^/]+)$/.exec(url.pathname);
+    if (cancelledId !== null && request.method === "GET") {
+      const holds = lastCancelled === decodeURIComponent(cancelledId[1]!);
       return json({ holds }, holds ? 200 : 409);
     }
     const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);
@@ -1632,6 +1708,72 @@ const server = Bun.serve<Data>({
     if (scoped !== null && scoped[1] !== "294eceac-3fd0-4502-a25a-88976d40a457")
       return json({ error: "Not found" }, 404);
     const apiPath = scoped === null ? url.pathname : "/api" + scoped[2];
+    if (apiPath === "/api/config") {
+      // The Worker's own answers: the file's keys, and the override a person set, refused when it cannot be read.
+      if (request.method === "GET") {
+        return json({
+          file:
+            configFile.problem === ""
+              ? { keys: configFile.keys }
+              : { keys: [], problem: configFile.problem },
+          ...(configOverride === null
+            ? {}
+            : {
+                override: {
+                  text: configOverride.text,
+                  by: configOverride.by,
+                  at: configOverride.at,
+                  keys: overrideKeys(configOverride.text),
+                },
+              }),
+        });
+      }
+      if (request.method === "DELETE") {
+        configOverride = null;
+        for (const socket of sockets)
+          send(socket, {
+            type: "session.snapshot",
+            session: { conversations: conversationsOf(socket.data.id) },
+          });
+        return json({ ok: true });
+      }
+      if (request.method === "PUT") {
+        return request.json().then((body: { text?: string }) => {
+          const text = typeof body.text === "string" ? body.text : "";
+          if (text.includes("record: [")) {
+            return json(
+              {
+                ok: false,
+                error:
+                  "superagent.yml: Flow sequence in block collection must be inside brackets (in the override)",
+              },
+              400,
+            );
+          }
+          if (text.includes("merge:")) {
+            return json(
+              {
+                ok: false,
+                error:
+                  "superagent.yml: an override may not name \`merge\`, which this file does not define",
+              },
+              400,
+            );
+          }
+          configOverride = { text, by: "kim", at: 1_700_000_100_000 };
+          for (const socket of sockets)
+            send(socket, {
+              type: "session.snapshot",
+              session: {
+                conversations: conversationsOf(socket.data.id),
+                config: { keys: overrideKeys(text), by: configOverride.by, at: configOverride.at },
+              },
+            });
+          return json({ ok: true, keys: overrideKeys(text) });
+        });
+      }
+      return json({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
+    }
     if (apiPath === "/api/identity") {
       received.set("identity", (received.get("identity") ?? 0) + 1);
       return mode.identity === ""

@@ -284,6 +284,61 @@ describe("chat application", () => {
     aliceSocket.close(1000, "test complete");
     bobSocket.close(1000, "test complete");
   });
+  it("cancels a scheduled instruction a person stops from Activity", async () => {
+    const sessionId = uniqueName("schedule-cancel");
+    await configureOfflineModel(sessionId);
+    await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      const root = await harness.root(BACKGROUND_CONTEXT);
+      await root.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              id: "schedule:plants",
+              conversationId: root.id,
+              instruction: "Water the plants",
+              runAt: Date.parse("2100-01-01T00:00:00.000Z"),
+            },
+            { ownership: { kind: "conversation" }, background: true },
+          ),
+        BACKGROUND_CONTEXT,
+      );
+    });
+
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const response = await stub.fetch(sessionSocketUrl(sessionId, "kim", "cancel-client"), {
+      headers: { Upgrade: "websocket" },
+    });
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    socket.send(
+      JSON.stringify({
+        type: "schedule.cancel",
+        requestId: "cancel-plants",
+        scheduleId: "schedule:plants",
+      }),
+    );
+    const result = await messages.nextMatching<{ type: string; requestId?: string; ok?: boolean }>(
+      (message) => message.type === "command.result" && message.requestId === "cancel-plants",
+    );
+    expect(result.ok).toBe(true);
+    socket.close(1000, "test complete");
+
+    // The delivery is abort-marked or gone: nothing under that id can be delivered again.
+    const deliveries = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      harness
+        .inspect(BACKGROUND_CONTEXT)
+        .then(({ tasks }) =>
+          tasks
+            .map(({ record }) => record)
+            .filter((record) => record.kind === DeliverScheduledInstruction.definition.name),
+        ),
+    );
+    expect(deliveries.every((record) => record.abortRequested === true)).toBe(true);
+  });
+
   it("binds the identity captured at the upgrade to the submission, and none for an unverified connection", async () => {
     const sessionId = uniqueName("prompt-identity");
     await configureOfflineModel(sessionId);
@@ -906,6 +961,9 @@ describe("chat application", () => {
             thinkingLevel: "high",
             tools: [
               "schedule",
+              "list_schedules",
+              "cancel_schedule",
+              "change_schedule",
               "nothing_to_report",
               "search_history",
               "fetch_url",
