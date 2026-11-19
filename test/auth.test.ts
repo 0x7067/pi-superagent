@@ -1,4 +1,4 @@
-import { env as bindings } from "cloudflare:test";
+import { env as bindings, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS, type Fetch } from "../src/auth.ts";
@@ -441,5 +441,74 @@ describe("Ravn instance ownership", () => {
     expect(await (await call(`${path}/${id}`, { headers: alice })).json()).toEqual({
       instance: expected,
     });
+  });
+  it("keeps a shared chat display name separate from the verified GitHub identity", async () => {
+    const { sign, certs } = await accessIssuer();
+    vi.stubGlobal("fetch", certs);
+    const instance = "67d72568-a91c-4687-ac85-ffb5e6d6e2a5";
+    const token = await sign({
+      iss: `https://${TEAM}`,
+      aud: [AUD],
+      exp: NOW_SECONDS + 60,
+      email: "alice@ravn.co",
+      sub: "profile-test-owner",
+    });
+    const headers = { "Cf-Access-Jwt-Assertion": token, Origin: origin };
+    const create = await worker.fetch(
+      new Request(origin + path, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ id: instance }),
+      }),
+      shared,
+    );
+    expect(create.status).toBe(200);
+
+    const settings = bindings.SESSION_INDEX.getByName(`instance:${instance}`);
+    await runInDurableObject(settings, async (actor, state) => {
+      await actor.updateGitHubSetup(undefined, {
+        kind: "connected",
+        revision: "connected-test-fixture",
+        policy: { kind: "existing" },
+        connection: {
+          app: {
+            id: 11,
+            slug: "widget-bot",
+            clientId: "client",
+            clientSecret: "",
+            pem: "",
+            webhookSecret: "secret",
+          },
+          installation: 12,
+          repository: { id: 19, name: "ravn/test", branch: "main" },
+          login: "alice-gh",
+        },
+      });
+      await state.storage.put("finished-setup", {
+        selection: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
+      });
+    });
+    const socket = await worker.fetch(
+      new Request(`${origin}${path}/${instance}/sessions/repo?username=Alice%20Example`, {
+        headers: { ...headers, Upgrade: "websocket", "x-superagent-identity": "forged-user" },
+      }),
+      shared,
+    );
+    expect(socket.status).toBe(101);
+    const peer = socket.webSocket;
+    if (peer === null || peer === undefined) throw new Error("Expected a shared session socket");
+    peer.accept();
+    try {
+      const attached = await runInDurableObject(
+        bindings.SESSIONS.getByName(`instance:${instance}`),
+        (_actor, state) =>
+          state.getWebSockets().map((connection) => connection.deserializeAttachment()),
+      );
+      expect(attached).toEqual([
+        expect.objectContaining({ username: "Alice Example", identity: "alice-gh" }),
+      ]);
+    } finally {
+      peer.close(1000, "Test complete");
+    }
   });
 });

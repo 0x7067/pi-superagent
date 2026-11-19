@@ -8,6 +8,7 @@ import {
   REPO_SESSION_ID,
 } from "./github/webhook.ts";
 import { instanceDirectoryPage, instanceSetupPage } from "./onboarding-view.ts";
+import { normalizeUsername } from "./identity.ts";
 
 export type InstanceId = string & { readonly __brand: "InstanceId" };
 export type InstanceOwner = string & { readonly __brand: "InstanceOwner" };
@@ -236,7 +237,9 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
     const headers = new Headers(request.headers);
     headers.set(IDENTITY_HEADER, github.login);
     const socketUrl = new URL(request.url);
-    socketUrl.search = new URLSearchParams({ username: github.login }).toString();
+    socketUrl.search = new URLSearchParams({
+      username: normalizeUsername(url.searchParams.get("username") ?? "") || github.login,
+    }).toString();
     return env.SESSIONS.getByName(sessionName(id)).fetch(new Request(socketUrl, { headers }));
   }
   if (operation !== undefined) return reply({ error: "Not found" }, 404);
