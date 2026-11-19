@@ -266,7 +266,7 @@ assert about tools and prompt text. Cost is one generated file. Rollback is a re
 
 **Phase 2, external plugins.** One pull request: the package contract, the generated imports, `plugins:` in the
 config and its validation, the range check, the two-plugin test. It waits on the owner's answers about scope.
-Rollback is removing the dependency and the name; documents a plugin wrote stay and are read by nothing.
+Follow Seam 2’s rollback procedure, including draining task plugins before removal.
 
 **Phase 3, run-time plugins.** Only after phase 2 has run in production long enough to know what a plugin's failures
 look like in the reports. Rollback removes the binding and the loader code; there is no migration either way.
