@@ -867,6 +867,7 @@ records no person.
 - [`src/client/`](src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.
 - [`src/identity.ts`](src/identity.ts), [`request-ids.ts`](src/request-ids.ts), [`serial.ts`](src/serial.ts): a person's name, the host's request ids and a per-key queue.
 - [`vite.config.ts`](vite.config.ts): builds the agent Worker with the web app. [`vite.sandboxes.config.ts`](vite.sandboxes.config.ts): builds the sandbox Worker with Nimbus's runtime assets and keeps Nimbus's startup.
+- [`docs/PLUGINS.md`](docs/PLUGINS.md): the plan for plugins, in three seams, and what would be refused.
 
 ## Verify
 
