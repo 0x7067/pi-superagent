@@ -263,6 +263,59 @@ test "a server that stays down backs off exponentially up to 10s, and resets aft
   clock until state live.status == "offline" within 15000
   expect state live.retryMs == 1300
 
+test "a send the session never answers gives the composer back instead of staying read-only"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // The socket stays open and drops every command, as a half-open connection does: nothing closes, nothing answers.
+  request POST "/test/mode" {"deaf": true}
+  type "composer" "Are you there?"
+  tap "send"
+  clock until state sendable == false within 15000
+  expect disabled "send"
+  expect text "composer" == "Are you there?"
+  // Ten seconds without the answer is a dead socket, not a busy one: the app says so at once and reconnects.
+  clock +10000
+  clock +1
+  expect text "connection-chat" == "Reconnecting…"
+  expect tree has "connection-retry-chat"
+  request POST "/test/mode" {"deaf": false}
+  clock +2000
+  clock until state message == "" within 15000
+  expect tree missing "connection-row-chat"
+  expect enabled "composer"
+  expect text "composer" == ""
+  // The message the person pressed Send on went once, and the field takes the next one.
+  request GET "/test/received/prompt.submit/1"
+  type "composer" "Second try"
+  expect text "composer" == "Second try"
+  expect enabled "send"
+
+test "a socket that stays open and goes quiet while idle shows the offline row and recovers"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // Nothing is in flight: the app's own probe asks for one read every 10 s, and two go unanswered.
+  request POST "/test/mode" {"deaf": true}
+  clock +20000
+  clock +1
+  expect text "connection-chat" == "Reconnecting…"
+  expect disabled "composer"
+  request POST "/test/mode" {"deaf": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect tree missing "connection-row-chat"
+  expect enabled "composer"
+  type "composer" "Still here"
+  expect text "composer" == "Still here"
+
 test "an unacknowledged prompt is replayed once after reconnecting"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
