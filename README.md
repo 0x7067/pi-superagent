@@ -402,12 +402,14 @@ and one is the default because it is the smaller change and the common retry:
   forked and from which item and message. Both items may be alive at once, with
   two branches from the same base that will probably conflict, and the pull request says so.
 
-Both kinds are asked for either way. A person taps the quiet `⋯` on a message, which reveals its exact time and the
-fork it offers, and picks `Correct from here` or `New item from here`; or they say in the main conversation that the
-work should go another way, and the main agent forks with `conversation_fork`. A message of any other conversation —
-the main chat's included — offers `New conversation from here`, which carries the history up to the message into a
-conversation of its own, so a direction can be tried without disturbing the chat it came from. That conversation is
-listed under `Forks` in the sidebar and named by its first request, so a person can open it again after leaving it.
+Either way it is asked for the same: a person taps the quiet `⋯` on a message, which reveals its exact time and one
+`Fork` action; or they say in the main conversation that the work should go another way, and the main agent forks
+with `conversation_fork`. What the app's one action makes is what the place allows, and it is the fork the tool
+itself defaults to: a work item's message continues that item, and a message of any other conversation — the main
+chat's included — carries the history up to it into a conversation of its own, so a direction can be tried without
+disturbing the chat it came from. That conversation is listed under `Forks` in the sidebar and named by its first
+request, so a person can open it again after leaving it. The tool keeps both kinds for the agent: `kind=new` opens a
+work item of its own, which the app does not offer.
 
 Either way the fork opens a field for what to do differently, in the place the composer sits, with `Cancel` beside
 the primary action; the primary action stays disabled until the direction has words, so a fork with no direction

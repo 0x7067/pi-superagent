@@ -1,5 +1,5 @@
-// Forking a message where a person reads it: the row's actions name the kind, and the direction names the work.
-test "a work item's message is corrected from here and the fork carries the history up to it"
+// Forking a message where a person reads it: one action on the message, and the direction names the work.
+test "a work item's message is forked from here and the fork carries the history up to it"
   at "/chat/4"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-fork"}
@@ -8,20 +8,19 @@ test "a work item's message is corrected from here and the fork carries the hist
   clock until state live.active == 4 within 15000
   clock until state live.loaded == true within 15000
   expect tree missing "fork-box"
-  // The row a message's own tap reveals: its exact time, and the kinds of fork it offers.
+  // The row a message's own tap reveals: its exact time, and the one fork it offers.
   expect tree missing "exact-time-3"
-  expect tree missing "fork-correct-3"
+  expect tree missing "fork-message-3"
   tap "message-actions-3"
   expect tree has "message-more-3"
   expect tree has "exact-time-3"
-  expect text "fork-correct-3" == "Correct from here"
-  expect text "fork-new-3" == "New item from here"
-  tap "fork-correct-3"
+  expect text "fork-message-3" == "Fork"
+  tap "fork-message-3"
   clock until state forkAt == 3 within 15000
   expect tree has "fork-box"
   expect text "fork-heading" == "Fork from message 3"
-  expect text "fork-go" == "Correct from here"
-  // Nothing starts until the direction is sent.
+  // One primary action, and nothing starts until the direction is sent.
+  expect text "fork-go" == "Fork"
   expect disabled "fork-go"
   type "fork-direction" "Retry the charge from the queue worker instead."
   expect enabled "fork-go"
@@ -30,31 +29,12 @@ test "a work item's message is corrected from here and the fork carries the hist
   clock until state live.active == 901 within 15000
   clock until state live.loaded == true within 15000
   expect tree missing "fork-box"
+  // A work item's message continues that item: same item, same branch and pull request, history up to the message.
   expect text "item-corrected" == "Corrected from message 3"
   expect state live.itemKey == "7"
   expect text "text-2-0" == "Fix the billing bug by retrying the charge."
   expect text "text-3-0" == "I retried the charge in the webhook handler."
   expect text "text-4-0" == "Retry the charge from the queue worker instead."
-
-test "a work item's message forks into a new item of its own, which says where it came from"
-  at "/chat/4"
-  request POST "/test/mode" {"scenario": "s-fork"}
-  reload
-  clock settle
-  clock until state live.active == 4 within 15000
-  clock until state live.loaded == true within 15000
-  tap "message-actions-3"
-  tap "fork-new-3"
-  clock until state forkAt == 3 within 15000
-  expect text "fork-go" == "New item from here"
-  type "fork-direction" "Do the retry with a queue instead."
-  tap "fork-go"
-  request GET "/test/forked/4/3/new/Do%20the%20retry%20with%20a%20queue%20instead."
-  clock until state live.active == 901 within 15000
-  expect state live.itemKey == "c1"
-  expect text "item-fork" == "From #7"
-  expect text "text-2-0" == "Fix the billing bug by retrying the charge."
-  expect text "text-4-0" == "Do the retry with a queue instead."
 
 test "the main chat forks a message into a conversation of its own"
   at "/chat/1"
@@ -63,19 +43,17 @@ test "the main chat forks a message into a conversation of its own"
   clock settle
   clock until state live.status == "live" within 15000
   tap "message-actions-3"
-  // The main chat has no work item to correct: it offers the one kind it has, a conversation of its own.
-  expect tree missing "fork-correct-3"
-  expect text "fork-new-3" == "New conversation from here"
-  tap "fork-new-3"
+  expect text "fork-message-3" == "Fork"
+  tap "fork-message-3"
   clock until state forkAt == 3 within 15000
-  expect tree missing "fork-kinds"
-  expect text "fork-go" == "New conversation from here"
+  expect text "fork-go" == "Fork"
   type "fork-direction" "Try the retry in the deploy job."
   tap "fork-go"
   request GET "/test/forked/1/3/new/Try%20the%20retry%20in%20the%20deploy%20job."
   clock until state live.active == 901 within 15000
   clock until state live.loaded == true within 15000
-  // A conversation of its own, named by its first request, kept in the sidebar under Forks; no work item at all.
+  // No item owns this conversation, so the fork is a conversation of its own, named by its first request and kept
+  // in the sidebar under Forks; no work item appears.
   expect state live.itemKey == ""
   expect text "conversation-heading" == "Try the retry in the deploy job."
   expect tree has "forks"
@@ -91,7 +69,7 @@ test "a fork with no direction starts nothing, and cancelling keeps the chat as 
   clock settle
   clock until state live.active == 4 within 15000
   tap "message-actions-3"
-  tap "fork-correct-3"
+  tap "fork-message-3"
   clock until state forkAt == 3 within 15000
   // The primary action has nothing to send: no direction, no fork.
   expect disabled "fork-go"
@@ -110,7 +88,7 @@ test "a fork the server refuses says why in the app's own error line and keeps t
   clock settle
   clock until state live.active == 4 within 15000
   tap "message-actions-3"
-  tap "fork-correct-3"
+  tap "fork-message-3"
   clock until state forkAt == 3 within 15000
   type "fork-direction" "fail"
   tap "fork-go"
@@ -131,4 +109,4 @@ test "a message with no role of its own offers no fork action"
   expect tree has "message-actions-2"
   tap "message-actions-2"
   expect tree has "message-more-2"
-  expect text "fork-new-2" == "New conversation from here"
+  expect text "fork-message-2" == "Fork"
