@@ -151,8 +151,21 @@ not say. A change with nothing to run is proven by a written check. A change to 
 interface test and a Before and After pair of real screenshots of the changed screen, Before from the base revision
 and After from the change: CI cannot look at a screen, so the worker runs that test and takes that pair itself. In a
 Linux sandbox it has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull
-request exists it attaches screenshots, video and logs to it itself. An unproven change stays a draft and waits for a
-person.
+request exists it attaches screenshots and video to the description itself, the one place `gh` uploads a file without
+posting a comment; what each file shows goes into the summary, which the pull request's state comment carries. An
+unproven change stays a draft and waits for a person.
+
+### One state comment per work item
+
+A work item with a pull request keeps one comment on it, which always says where the item stands now: what the work is
+for, whether it is queued, running, waiting on a person, ready for review or stopped and why, what the last round came
+to, and what proves its head. Every change rewrites that comment in place, so a pull request that takes several rounds
+reads as its current state rather than a log. Its wording is a statement of the present: it never counts rounds, never
+says when it was written, and carries no mark of a rewrite. GitHub's own "edited" badge on a comment is GitHub's, and
+nothing can remove it. What a person wrote is still answered where they wrote it — a comment, a review or a line
+comment gets its reply in that thread, and a review thread is resolved as before — and the comment's id is kept on the
+item, so a redelivery, an eviction or a replayed round rewrites that comment instead of posting another. A deleted
+comment is posted again under a new id, and an item that ended leaves its last state as it was.
 
 ### Feedback and merging
 
