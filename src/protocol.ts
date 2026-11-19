@@ -354,8 +354,6 @@ export interface WorkItemSummary {
   readonly error?: string;
   /** Why the request that opened the item was accepted. */
   readonly grant?: Grant;
-  /** The item's conversation was replaced by a correction from one of its messages. */
-  readonly correctedFrom?: { readonly entry: number; readonly conversationId: number };
 }
 
 /** A person's request to wait on a work item: who asked, and what lifts it. */
@@ -936,17 +934,6 @@ const parseWaiting = (value: unknown): WaitingRequest[] => {
   });
 };
 
-const parseCorrectedFrom = (
-  value: unknown,
-): { readonly entry: number; readonly conversationId: number } | undefined => {
-  if (value === undefined) return undefined;
-  if (!isRecord(value)) throw new Error("Work item correction is invalid");
-  return {
-    entry: requireId(value.entry, "workItem.correctedFrom.entry"),
-    conversationId: requireId(value.conversationId, "workItem.correctedFrom.conversationId"),
-  };
-};
-
 const parseWorkItems = (value: unknown): WorkItemSummary[] => {
   if (!Array.isArray(value)) throw new Error("Work items payload is invalid");
   return value.map((item: unknown) => {
@@ -973,7 +960,6 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
     }
     const grant = parseGrant(item.grant);
     const waiting = parseWaiting(item.waiting);
-    const correctedFrom = parseCorrectedFrom(item.correctedFrom);
     return {
       id: item.id,
       conversationId: requireId(item.conversationId, "workItem.conversationId"),
@@ -999,7 +985,6 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       ...(typeof item.questionKey === "string" ? { questionKey: item.questionKey } : {}),
       ...(typeof item.error === "string" ? { error: item.error } : {}),
       ...(grant === undefined ? {} : { grant }),
-      ...(correctedFrom === undefined ? {} : { correctedFrom }),
     };
   });
 };

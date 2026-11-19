@@ -269,7 +269,6 @@ shape Live
   itemLink: string
   itemConversation: number
   itemHold: string
-  itemCorrected: string
   itemForkLabel: string
   itemForkConv: number
   configKeys: string
@@ -509,7 +508,7 @@ component App
   derive forkedOk = match forked { case some(r) => r.ok, case none => false }
   derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
   derive headerPillsOn = live.itemKey != ""
-  derive statusStripOn = live.itemHold != "" or live.itemCorrected != "" or live.itemForkLabel != "" or live.configKeys != ""
+  derive statusStripOn = live.itemHold != "" or live.itemForkLabel != "" or live.configKeys != ""
   derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
   derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
   derive resolvedTarget = targetEntry != 0 and live.active == targetConv ? matchedTarget : 0
@@ -1370,13 +1369,11 @@ component App
                         text `${live.tokens} tokens, ${live.cost}`
                 if live.itemGrant != ""
                   text live.itemGrant font-size=12 color="text.tertiary" padding-top=4 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="item-grant"
-              // Slim secondary status strip only when On hold, Corrected, or Forked from another item.
+              // Slim secondary status strip only when On hold, Forked from another item, or a config override is in force.
               if statusStripOn
                 row gap=12 flex-wrap="wrap" align-items="center" padding="6px 16px" background-color=(live.itemHold != "" ? "signal.wait-soft" : "surface.well") border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" font-size=13 animation="fadein 140ms ease both" testId="status-strip"
                   if live.itemHold != ""
                     text live.itemHold color="signal.wait" font-weight=500 testId="item-hold"
-                  if live.itemCorrected != ""
-                    text live.itemCorrected color="text.secondary" testId="item-corrected"
                   if live.itemForkLabel != "" and live.itemForkConv != 0
                     link href=instancePath(instanceId, `/chat/${live.itemForkConv}`) color="fill.accent" font-weight=500 testId="item-fork"
                       text live.itemForkLabel

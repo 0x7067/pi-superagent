@@ -40,7 +40,7 @@ austerity.
 - Secondary workflows — `Activity & Schedules`, `Connect another device`, and `Change display name` — open as native
   modal sheets from the sidebar header's `⋯` menu, rather than occupying top-level tabs.
 - A conversation holds a sticky translucent header (with its title, GitHub Issue and Pull request pills, a 1-tap
-  Copy link control, and an `ⓘ` runtime popover), a conditional status strip (`On hold`, `Corrected`, `Forked from`),
+  Copy link control, and an `ⓘ` runtime popover), a conditional status strip (`On hold`, `Forked from`),
   the editorial transcript with expandable Work Capsules and a full-screen image lightbox, and a `glassGroup`
   floating stack holding the active Decision Card above a single-row pill composer.
 - Every function, text and `testId` of the contract is verified by the tests in `app/*.test.contract`.
@@ -124,8 +124,8 @@ everything else stays quiet and legible without competing for attention.
 - **Sticky glass header**: Holds the conversation heading, compact `Issue #N` and `PR #N` pills, a 1-tap `Copy link`
   control, and an `ⓘ` button opening a quiet popover with `Model`, `Thinking`, `Tokens`, `Cost`, and permission
   `Grant` scope. Machine telemetry never sits in the composer or at the foot of the transcript.
-- **Secondary status strip**: Appears beneath the header only when the item is on hold (`On hold for …`), was
-  replaced (`Corrected from message …`), or forked from another item (`From #N`).
+- **Secondary status strip**: Appears beneath the header only when the item is on hold (`On hold for …`) or forked
+  from another item (`From #N`).
 - **Editorial Thread (`48rem` measure)**:
   - The viewer's own turns (`You`) sit on the right in snug rounded speaker blocks (`surface.mine` soft cobalt wash),
     while teammates sit on the left along the reading spine (`surface.well`), each headed by a 22pt monogram, display

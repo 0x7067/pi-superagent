@@ -66,6 +66,7 @@ import { stripMention, type Trigger } from "./github/decide.ts";
 import { CONFIG_PATH, parseConfig } from "./github/config.ts";
 import type { Grant } from "./grant.ts";
 import { guardHook } from "./guard.ts";
+import { shellQuote } from "./sandbox/env.ts";
 import {
   isObjectReset,
   type SandboxKind,
@@ -325,6 +326,17 @@ export type WorkItem = {
   prepared: boolean;
   /** The commit the branch started from. */
   baseSha?: string;
+  /**
+   * A fork: what it carried over from the item it came from, set once when its branch is set up. `from` is that item's
+   * pushed commit, when it had one, which the branch starts at; `work` says what became of the work in progress in
+   * that item's sandbox — `carried` onto the branch as a commit of its own, `none` because it had nothing uncommitted,
+   * `gone` because its sandbox was released, or `failed` because it could not be carried, the branch then starting at
+   * the base branch instead.
+   */
+  carried?: {
+    from?: string;
+    work: "carried" | "none" | "gone" | "failed";
+  };
   /** The newest commit already on GitHub. */
   pushedSha?: string;
   /**
@@ -424,18 +436,12 @@ export type WorkItem = {
   /** Why the request that opened this item was accepted. Written once, when the item is created. */
   grant?: Grant;
   /**
-   * The item's conversation was replaced by a correction from one of its messages: the message, and the conversation
-   * that held the replaced tail. The tail stays in storage, readable by that conversation's id.
+   * Legacy: a conversation replacement a correction made before work items had one kind of fork, and the message it
+   * started at. Nothing writes it any more and nothing acts on it: an item that already carries one reads and works
+   * as any other item, and the fields a correction once stored beside it — its barrier, its cleanup task, its brief —
+   * are ignored where a stored record still has them.
    */
-  correctedFrom?: {
-    entry: number;
-    conversationId: ConversationId;
-    byTask?: string;
-    stopping?: TaskId[];
-    cleanup?: TaskId;
-    /** A correction's first turn refreshes its checkout and verification instructions. */
-    needsBrief?: true;
-  };
+  correctedFrom?: { entry: number; conversationId: ConversationId };
   /**
    * Every pull request this item opened. With its issue and its Slack threads they are the threads it subscribes to,
    * and it keeps them after it ends: a person's message there resumes it. Items stored before this have only `prUrl`.
@@ -937,7 +943,6 @@ export const workItemSummaries = (
         : { questionKey: item.question?.key ?? item.waitingOn! }),
       ...(item.error === undefined || !stillStands(item) ? {} : { error: item.error }),
       ...(item.grant === undefined ? {} : { grant: item.grant }),
-      ...(item.correctedFrom === undefined ? {} : { correctedFrom: item.correctedFrom }),
     }))
     .sort(
       (left, right) =>
@@ -1005,6 +1010,10 @@ const RECOVERY_WINDOW_MS = 15 * 60_000;
 const REPO_DIR = "repo";
 /** Written in the clone's `.git` after checkout and configuration; its contents name the prepared branch. */
 const READY_MARK = "superagent-ready";
+/** Where a fork's branch is started and the parent's work is carried onto it, inside the fork's sandbox. */
+const CARRY_PATCH = "fork-carry.patch";
+/** A temporary index for reading the parent's working tree, so its own index is never written. */
+const CARRY_INDEX = "/tmp/pi-fork-carry.index";
 /** The worker's way out when it cannot go on: one line the harness turns into the single message people read. */
 const GIVE_UP_RULE = `If you cannot continue, end your answer with \`BLOCKED: <why>\` when only a person's decision or access can unblock you and no other work can go on meanwhile, or \`FAILED: <why>\` when you cannot do it. Commit nothing more; nothing else is posted for you.`;
 /** The line that closes a work item quietly when its work ends with nothing for a person to do. */
@@ -1412,12 +1421,26 @@ export const autoPrompt = (item: WorkItem, job: Job, merge: "person" | "auto"): 
 const checkoutOf = (item: WorkItem): string =>
   `The repository is cloned at ./${REPO_DIR} in your sandbox, on its own branch (${item.newBranch?.branch ?? item.branch}). Work there.`;
 
-const correctionBrief = (item: WorkItem, entry: number): string =>
-  [
-    `This is a correction from message ${entry} in GitHub repository ${item.repo}. ${checkoutOf(item)}`,
-    "Read .pi/AGENTS.md (or AGENTS.md, then README) and follow the repository's verification instructions.",
-    CHEAP_CHECKS_RULE,
-  ].join("\n");
+/** What a fork's branch starts from, as its own item says: nothing when it is no fork. */
+const carriedLine = (item: WorkItem): string[] => {
+  const carried = item.carried;
+  if (carried === undefined) return [];
+  const from =
+    carried.from === undefined ? "" : ` at that item's pushed commit ${carried.from.slice(0, 7)}`;
+  if (carried.work === "carried")
+    return [
+      `This branch starts${from}, with the work in progress in that item's sandbox committed on top: build on it.`,
+    ];
+  if (carried.work === "none")
+    return [`This branch starts${from}: nothing was uncommitted in that item's sandbox.`];
+  if (carried.work === "gone")
+    return [
+      `This branch starts${from}; that item's sandbox was gone, so nothing uncommitted could be carried.`,
+    ];
+  return [
+    "The work in progress in that item's sandbox could not be carried: this branch starts from the base branch.",
+  ];
+};
 
 export function workerPrompt(item: WorkItem, job: Job, merge: "person" | "auto"): string {
   const triaged = job.grant?.allowedBy === "rule" && job.run === undefined;
@@ -1432,11 +1455,7 @@ export function workerPrompt(item: WorkItem, job: Job, merge: "person" | "auto")
       ? []
       : [
           `This is a second try at ${item.grant.fork.item}, forked from its message ${item.grant.fork.entry}: the history before this request is the earlier try. Do the work differently, as the request says.`,
-        ]),
-    ...(item.correctedFrom === undefined
-      ? []
-      : [
-          `This is a correction of the earlier try from message ${item.correctedFrom.entry}: the history before this request is the earlier try, and the branch and pull request are the same. Do the work differently, as the request says.`,
+          ...carriedLine(item),
         ]),
     "",
     job.request,
@@ -1999,7 +2018,6 @@ type RunState =
       phase: "run";
       job: Job;
       resumed?: Resumed;
-      conversationId?: ConversationId;
       requestRecorded?: true;
     }
   /**
@@ -2012,7 +2030,6 @@ type RunState =
       summary: string;
       credited?: string;
       bound?: string;
-      conversationId?: ConversationId;
       recovery?: Recovery;
     }
   | {
@@ -2021,7 +2038,6 @@ type RunState =
       summary: string;
       updated: boolean;
       head: string;
-      conversationId?: ConversationId;
     }
   | {
       phase: "checks";
@@ -2291,7 +2307,9 @@ export function createWorkItemExtension(
     const result = await box.exec(command, {
       cwd: options.cwd ?? box.root,
       timeoutMs: options.timeoutMs ?? 120_000,
-      ...(token !== undefined ? { env: { GIT_USERNAME: git.username, GIT_TOKEN: token } } : {}),
+      ...(token !== undefined
+        ? { env: { GIT_USERNAME: git.username, GIT_TOKEN: token, GH_TOKEN: token } }
+        : {}),
     });
     if (result.exitCode !== 0) {
       const message = redact(
@@ -2305,6 +2323,49 @@ export function createWorkItemExtension(
       );
     }
     return result.stdout;
+  };
+
+  /**
+   * Commits the work in progress of the item a fork came from onto the fork's branch: everything that item's sandbox
+   * holds beyond the commit the branch starts at — edited files, untracked files, commits it has not pushed. Its sandbox
+   * is only read, through a temporary index of its own, so neither its index nor its working tree changes, and nothing
+   * of the fork ever reaches its branch.
+   */
+  const carryOnto = async (
+    box: SandboxPort,
+    cwd: string,
+    parent: WorkItem,
+    start: string,
+  ): Promise<NonNullable<WorkItem["carried"]>["work"]> => {
+    const parentBox = need().sandboxes(parent.sandboxId, parent.sandbox);
+    const parentCwd = `${parentBox.root}/${REPO_DIR}`;
+    let read;
+    try {
+      // A released sandbox has no clone left: the item's branch on GitHub is all there is to start from.
+      if ((await parentBox.stat(`${parentCwd}/.git`)) === null) return "gone";
+      read = await parentBox.exec(
+        `rm -f ${CARRY_INDEX}; export GIT_INDEX_FILE=${CARRY_INDEX}; git read-tree HEAD && git add -A && ` +
+          `git diff --cached --binary --no-color ${start}; status=$?; rm -f ${CARRY_INDEX}; exit $status`,
+        { cwd: parentCwd, timeoutMs: 300_000 },
+      );
+    } catch (error) {
+      if (isObjectReset(error)) throw error;
+      return "failed";
+    }
+    if (read.exitCode !== 0) return "failed";
+    if (read.stdout.trim() === "") return "none";
+    const patch = `${box.root}/${CARRY_PATCH}`;
+    await box.write(patch, read.stdout);
+    const applied = await box.exec(`git apply --binary --whitespace=nowarn ${patch}`, { cwd });
+    await box.exec(`rm -f ${patch}`, { cwd: box.root });
+    if (applied.exitCode !== 0) return "failed";
+    // Staged, then committed only when there is something to commit: a patch that changes nothing carries nothing.
+    await must(
+      box,
+      `git add -A && { git diff --cached --quiet || git commit -q -m ${shellQuote(`Carry the work in progress from ${itemName(parent)}`)}; }`,
+      { cwd },
+    );
+    return "carried";
   };
 
   /**
@@ -3140,7 +3201,8 @@ export function createWorkItemExtension(
       prepare: async (task, runtime, context) => {
         const preparing = task.state.checkpoint as Extract<RunState, { phase: "prepare" }>;
         const { job, requestRecorded } = preparing;
-        const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
+        const state = await runtime.snapshot(WorkItems, context);
+        const item = state?.items[keyOf(task.input)];
         if (item?.status !== "running") return runtime.commit(() => done, context);
         const setupFailed = (step: string, error: unknown) => {
           const next = recover(preparing, step, error, runtime.now());
@@ -3157,6 +3219,15 @@ export function createWorkItemExtension(
         }
         let baseSha = item.baseSha;
         let branch = item.branch;
+        // A fork begins at the work the item it came from has done, and the branch carries that work on.
+        const fork = item.briefed === true ? undefined : item.grant?.fork;
+        const parent =
+          fork === undefined
+            ? undefined
+            : Object.values(state?.items ?? {}).find(
+                (candidate) => candidate.conversationId === fork.conversationId,
+              );
+        let carried: WorkItem["carried"];
         // A worker that already had turns is unprepared only when its item ended and resumes: its sandbox is new.
         let resumed: Resumed | undefined;
         if (!item.prepared) {
@@ -3197,6 +3268,9 @@ export function createWorkItemExtension(
                 });
               }
               const current = (await must(box, "git rev-parse --abbrev-ref HEAD", { cwd })).trim();
+              // A fork's branch begins at that item's pushed commit, so the fork carries its work on rather than
+              // starting the same work again from the base branch.
+              let startedAtParent = false;
               if (current !== branch && continued) {
                 await must(box, `git fetch origin ${branch}`, { cwd, credentials: true });
                 await must(box, `git checkout -B ${branch} FETCH_HEAD`, { cwd });
@@ -3208,7 +3282,25 @@ export function createWorkItemExtension(
                   });
                   await must(box, `git checkout ${item.baseBranch}`, { cwd });
                 }
-                await must(box, `git checkout -b ${branch}`, { cwd });
+                // A fork may publish the carried commits even when its worker adds no new commit.
+                if (fork !== undefined)
+                  baseSha ??= (await must(box, "git rev-parse HEAD", { cwd })).trim();
+                if (fork !== undefined && parent?.pushedSha !== undefined) {
+                  try {
+                    await must(box, `git fetch origin ${parent.branch}`, {
+                      cwd,
+                      credentials: true,
+                    });
+                    await must(box, `git checkout -B ${branch} FETCH_HEAD`, { cwd });
+                    startedAtParent = true;
+                  } catch (error) {
+                    // Its branch is gone or unreadable: the fork starts from the base branch instead, and says so.
+                    runtime.report(error instanceof Error ? error : new Error(String(error)));
+                    await must(box, `git checkout -B ${branch}`, { cwd });
+                  }
+                } else {
+                  await must(box, `git checkout -B ${branch}`, { cwd });
+                }
               }
               await must(box, `git config user.name "${need().git.username}"`, { cwd });
               await must(
@@ -3216,6 +3308,23 @@ export function createWorkItemExtension(
                 `git config user.email "${need().git.username}@users.noreply.github.com"`,
                 { cwd },
               );
+              if (fork !== undefined && !continued) {
+                const start = (await must(box, "git rev-parse HEAD", { cwd })).trim();
+                const work =
+                  parent === undefined ? "gone" : await carryOnto(box, cwd, parent, start);
+                if (work === "failed" && startedAtParent) {
+                  // Half of the work in progress reached the branch: the fork starts cleanly from the base instead.
+                  await must(
+                    box,
+                    `git fetch origin ${item.baseBranch} && git reset --hard FETCH_HEAD && git clean -fd && git checkout -B ${branch} FETCH_HEAD`,
+                    { cwd, credentials: true },
+                  );
+                }
+                carried = {
+                  work,
+                  ...(work === "failed" || !startedAtParent ? {} : { from: start }),
+                };
+              }
               await box.write(ready, branch);
             }
             baseSha ??= (await must(box, "git rev-parse HEAD", { cwd })).trim();
@@ -3267,6 +3376,8 @@ export function createWorkItemExtension(
             if (resumed?.merged !== undefined && baseSha !== undefined) {
               current.newBranch = { branch, baseSha };
             } else if (baseSha !== undefined) current.baseSha = baseSha;
+            // Where the fork's branch started, and what of the item it came from reached it, said once.
+            if (carried !== undefined) current.carried = carried;
             if (comment !== undefined && root !== undefined && root !== comment) {
               const atRoot = <T extends QuestionTarget>(to: T): T =>
                 to.kind === "review" && to.comment === comment ? { ...to, comment: root } : to;
@@ -3290,24 +3401,12 @@ export function createWorkItemExtension(
       },
 
       run: async (task, runtime, context) => {
-        const {
-          job,
-          resumed,
-          conversationId: bound,
-          requestRecorded,
-        } = task.state.checkpoint as Extract<RunState, { phase: "run" }>;
+        const { job, resumed, requestRecorded } = task.state.checkpoint as Extract<
+          RunState,
+          { phase: "run" }
+        >;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
-        if (bound === undefined)
-          return runtime.commit(
-            () => ({
-              status: "running",
-              checkpoint: { ...task.state.checkpoint, conversationId: item.conversationId },
-            }),
-            context,
-          );
-        if (bound !== item.conversationId) return runtime.commit(() => done, context);
-        const conversationId = bound;
         const worker =
           item === undefined ? undefined : await runtime.conversation(item.conversationId, context);
         if (item === undefined || worker === undefined) return runtime.commit(() => done, context);
@@ -3320,7 +3419,6 @@ export function createWorkItemExtension(
           (item.briefed === undefined &&
             item.pushedSha === undefined &&
             (item.handled.length === 0 || item.handled[0] === job.commentId));
-        const correction = item.correctedFrom;
         const submission = await worker.submit(
           {
             type: "input",
@@ -3333,9 +3431,6 @@ export function createWorkItemExtension(
                 ...(item.crediting === undefined
                   ? []
                   : [creditPrompt(item, item.crediting, merge)]),
-                ...(!first && job.delivery !== true && correction?.needsBrief === true
-                  ? [correctionBrief(item, correction.entry)]
-                  : []),
                 job.delivery === true
                   ? `Delivery turn: the verified ready result for ${item.prUrl} has reached the person. Change no code, acknowledge nothing and post no other message. Read the current head, checks, required reviews and repository instructions, then apply this delivery policy. End with a short internal account saying whether auto-merge was enabled or a person merges.\n${mergePolicyFor(item, merge)}`
                   : first
@@ -3392,11 +3487,6 @@ export function createWorkItemExtension(
         }
         await runtime.commit(async (tx) => {
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
-          // A correction replaced the item's conversation while this run was answering: this is the earlier try,
-          // and the correction's request is waiting. Nothing of this run is published.
-          if (current !== undefined && current.conversationId !== conversationId) {
-            return { status: "running", checkpoint: { phase: "take" } };
-          }
           if (current?.sandboxId !== item.sandboxId) return done;
           // The turn was stopped (`work_item_stop_turn`) or the item ended while it ran: this run publishes nothing and
           // has no failure to report, since nobody waited for the turn any more.
@@ -3411,7 +3501,7 @@ export function createWorkItemExtension(
               : undefined;
           delete current?.deciding;
           if (settled.status !== "done" || settled.type !== "input") {
-            const runFailure = (await tx.doc(LiveDoc, conversationId)).runFailure;
+            const runFailure = (await tx.doc(LiveDoc, item.conversationId)).runFailure;
             return failed(
               job,
               "the worker did not answer",
@@ -3422,7 +3512,6 @@ export function createWorkItemExtension(
           }
           if (current !== undefined) {
             current.briefed = true;
-            delete current.correctedFrom?.needsBrief;
             // The worker's turn is over: what it does next is a new piece of work.
             if (current.active !== undefined) current.active.since = runtime.now();
           }
@@ -3527,7 +3616,6 @@ export function createWorkItemExtension(
             phase: "publish",
             job,
             summary,
-            conversationId,
             ...(rewritten === undefined ? {} : { credited: rewritten }),
           };
         }
@@ -3535,16 +3623,9 @@ export function createWorkItemExtension(
 
       publish: async (task, runtime, context) => {
         const publishing = task.state.checkpoint as Extract<RunState, { phase: "publish" }>;
-        const { job, summary, credited, bound, conversationId } = publishing;
+        const { job, summary, credited, bound } = publishing;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item?.status !== "running") return runtime.commit(() => done, context);
-        // A correction replaced the item's conversation: the earlier try's work is not pushed after the fork.
-        if (conversationId !== undefined && item.conversationId !== conversationId) {
-          return runtime.commit(
-            () => ({ status: "running", checkpoint: { phase: "take" } }),
-            context,
-          );
-        }
         // After a merge the work is on the new branch, from its own base, with no pull request yet.
         const fresh = item.newBranch;
         const branch = fresh?.branch ?? item.branch;
@@ -3757,10 +3838,14 @@ export function createWorkItemExtension(
               title: `[superagent] ${item.title}`.slice(0, 120),
               body:
                 `${AUTOMATED_NOTICE}\n\n${requestLine(item, job)}\n\n${summarySection(summary)}\n\n` +
-                // A fork starts from the same base as the item it came from, so the two branches may conflict.
+                // What a fork builds on, so a reviewer is not surprised by a diff that includes the earlier try's work.
                 (item.grant?.fork === undefined
                   ? ""
-                  : `A second try at ${item.grant.fork.item} from message ${item.grant.fork.entry}: both branches start from ${item.baseBranch} and may conflict.\n\n`) +
+                  : item.carried?.from !== undefined
+                    ? `A second try at ${item.grant.fork.item} from message ${item.grant.fork.entry}: it builds on that item's work, whose branch this one starts at, so this diff includes it.\n\n`
+                    : item.carried?.work === "failed"
+                      ? `A second try at ${item.grant.fork.item} from message ${item.grant.fork.entry}: the work in progress in its sandbox could not be carried, so this branch starts from ${item.baseBranch} and the two may conflict.\n\n`
+                      : `A second try at ${item.grant.fork.item} from message ${item.grant.fork.entry}: both branches start from ${item.baseBranch} and may conflict.\n\n`) +
                 // The agent's own merge finishes the issue, so GitHub closes it with the merge.
                 (merge === "auto" && item.issue !== undefined ? `Closes #${item.issue}.\n\n` : "") +
                 "---\n" +
@@ -3810,7 +3895,7 @@ export function createWorkItemExtension(
           if (item.sandbox === "linux") {
             return {
               status: "running",
-              checkpoint: { phase: "evidence", job, summary, updated, head, conversationId },
+              checkpoint: { phase: "evidence", job, summary, updated, head },
             };
           }
           const missing = unverified(summary);
@@ -3833,19 +3918,12 @@ export function createWorkItemExtension(
       },
 
       evidence: async (task, runtime, context) => {
-        const { job, summary, updated, head, conversationId } = task.state.checkpoint as Extract<
+        const { job, summary, updated, head } = task.state.checkpoint as Extract<
           RunState,
           { phase: "evidence" }
         >;
         const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
         if (item === undefined) return runtime.commit(() => done, context);
-        // A correction replaced the item's conversation: the earlier try's evidence is not asked for.
-        if (conversationId !== undefined && item.conversationId !== conversationId) {
-          return runtime.commit(
-            () => ({ status: "running", checkpoint: { phase: "take" } }),
-            context,
-          );
-        }
         const number = pullNumberOf(item);
         const worker = await runtime.conversation(item.conversationId, context);
         let settled: SettledSubmissionRecord | undefined;
@@ -4573,15 +4651,12 @@ export function createWorkItemExtension(
     abort: (_task, runtime, context) =>
       runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
   };
-  // A correction invalidates every prior lifecycle task, including a sleeping verification, before the shared
-  // sandbox can be used again. A resumed phase finishes without replaying its superseded request.
+  // A run whose phase names another sandbox, a stopped item or an ended one finishes without replaying its request.
   const guardRun =
     (handler: PhaseHandler<RunInput, RunState, RunState, null, {}>): typeof handler =>
     async (task, runtime, context) => {
       const phase = task.state.checkpoint;
       const item = (await runtime.snapshot(WorkItems, context))?.items[keyOf(task.input)];
-      if (item?.correctedFrom?.stopping?.includes(runtime.taskId))
-        return runtime.commit(() => done, context);
       if (item?.stopped === true && task.state.checkpoint.phase !== "release")
         return runtime.commit(() => done, context);
       if (
@@ -4912,25 +4987,6 @@ export function createWorkItemExtension(
     // A document an earlier version kept the limit in loses that copy: nothing reads it, and the file decides.
     if (state.maxConcurrent !== undefined) delete state.maxConcurrent;
     const items = Object.values(state.items);
-    // Cleanup is durable and precedes new work even when the repository configuration is temporarily unavailable.
-    for (const item of items) {
-      if (
-        item.status === "closed" ||
-        item.correctedFrom?.stopping === undefined ||
-        item.correctedFrom.cleanup !== undefined
-      )
-        continue;
-      item.correctedFrom.cleanup = await tx.createTask(
-        Correction,
-        {
-          conversationId: item.conversationId,
-          kind: "correct",
-          item: { key: itemKey(item), title: item.title },
-          replaced: item.correctedFrom.conversationId,
-        },
-        { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
-      );
-    }
     if (config === undefined || config.record) return;
     // New input revokes an existing GitHub auto-merge request before a running delivery may proceed.
     for (const item of items)
@@ -4947,7 +5003,6 @@ export function createWorkItemExtension(
         item.status !== "queued" ||
         item.pending.length === 0 ||
         item.closing !== undefined ||
-        item.correctedFrom?.stopping !== undefined ||
         // A held item starts nothing new: its requests wait for the lift, which promotes it again.
         agentHeld(item)
       )
@@ -4964,51 +5019,9 @@ export function createWorkItemExtension(
     }
   }
 
-  const Correction = defineTask<ForkResult, { phase: "finish"; attempts: number }, null>({
-    name: "app.work-item-correction",
-    version: 1,
-    initial: () => ({ phase: "finish", attempts: 0 }),
-    abort: (_task, runtime, context) =>
-      runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
-    phases: {
-      finish: async (task, runtime, context) => {
-        try {
-          await finishCorrection(
-            {
-              commit: async <T>(change: (tx: Tx) => T | Promise<T>, ctx: Context): Promise<T> => {
-                let value!: T;
-                await runtime.commit(async (tx) => {
-                  value = await change(tx);
-                }, ctx);
-                return value;
-              },
-              conversation: runtime.conversation.bind(runtime),
-              waitForTask: runtime.waitForTask.bind(runtime),
-            },
-            promote,
-            currentConfig,
-            task.input,
-            need().github,
-            context,
-          );
-          return runtime.commit(() => done, context);
-        } catch (error) {
-          if (runtime.signal.aborted) throw error;
-          runtime.report(error instanceof Error ? error : new Error(String(error)));
-          const attempts = task.state.checkpoint.attempts + 1;
-          return runtime.sleepUntil(
-            runtime.now() + Math.min(ACK_RETRY_MS * attempts, ACK_RETRY_MAX_MS),
-            { phase: "finish", attempts },
-            context,
-          );
-        }
-      },
-    },
-  });
-
   const extension = defineExtension({
     name: "work-items",
-    tasks: [WorkItemRun, Triage, AckDelivery, QuestionDelivery, HandbackExpiry, Correction],
+    tasks: [WorkItemRun, Triage, AckDelivery, QuestionDelivery, HandbackExpiry],
     tools: [ackTool, askTool, handbackTool, unrelatedTool, holdTool],
     // The worker's guard: the denylist subagents have, and, only in a turn that credits a reviewer, that credit's one
     // push to the item's own branch, leased against the exact remote head the turn was given.
@@ -5370,24 +5383,17 @@ export type ForkInput = {
   readonly jobId?: string;
   /** The tool call that made the fork, recorded so a rerun of it finds the item. */
   readonly byTask?: string;
-  /**
-   * `correct` continues the same item from the message, on its sandbox, branch and pull request; `new` opens an item
-   * of its own. Default `correct`: it is the smaller change, and the common retry.
-   */
-  readonly kind?: ForkKind;
 };
 
-/** The two kinds of fork a work item's message offers. */
-export type ForkKind = "correct" | "new";
-
-/** What a fork of any conversation of the session opened: one of the two kinds, or a conversation of its own. */
-export type ForkedAt = {
-  readonly conversationId: ConversationId;
-  readonly kind: ForkKind | "conversation";
-  readonly item?: { readonly key: string; readonly title: string };
-  readonly replaced?: ConversationId;
-  readonly cleanup?: TaskId;
-};
+/** What a fork of any conversation of the session opened: an item of its own, or a conversation that is no item's. */
+type ForkedAt =
+  | { readonly conversationId: ConversationId; readonly kind: "conversation" }
+  /** The item the fork started, and the conversation it does its work in. */
+  | {
+      readonly conversationId: ConversationId;
+      readonly kind: "item";
+      readonly item: { readonly key: string; readonly title: string };
+    };
 
 /** A fork the tool made, and the entry it was cut at. */
 type ForkAt = { readonly result: ForkedAt; readonly entry: EntryId };
@@ -5496,22 +5502,19 @@ async function forkConversationInTx(
   return fork.id;
 }
 
-/** What a fork opened: its conversation, its kind, and the item's key and title when it has one. */
+/** What a fork opened: its conversation, and the key and title of the item it started. */
 export type ForkResult = {
   readonly conversationId: ConversationId;
-  readonly kind: ForkKind;
-  readonly item?: { readonly key: string; readonly title: string };
-  /** The conversation a correction replaced, whose tail stays readable by its id. */
-  readonly replaced?: ConversationId;
-  readonly cleanup?: TaskId;
+  readonly item: { readonly key: string; readonly title: string };
 };
 
 /**
- * Forks a message of a work item's conversation. `new` opens a work item that does the work differently: the fork keeps
- * the history up to that message, and gets its own conversation, sandbox, branch and pull request. `correct` continues
- * the same item: the fork becomes its conversation, the tail after the message stays in storage, and the worker carries
- * on the same sandbox, branch and pull request. A fork of an issue's item is a chat-style item of its own, so one item
- * per issue still holds. Without a direction nothing runs.
+ * Forks a message of a work item's conversation into a work item of its own, the one kind of fork there is: the fork
+ * keeps the history up to that message, and gets its own conversation, sandbox, branch and draft pull request, while
+ * the item it came from keeps its conversation, branch and pull request untouched. Its branch carries that item's work
+ * on — the pushed commit it starts at and the work in progress read from its sandbox — when its worker sets it up. A
+ * fork of an issue's item is a chat-style item of its own, so one item per issue still holds. Without a direction
+ * nothing runs.
  */
 export async function forkWorkItemInTx(
   tx: Tx,
@@ -5521,7 +5524,6 @@ export async function forkWorkItemInTx(
   input: ForkInput,
   config?: Promotion,
 ): Promise<ForkResult> {
-  const kind = input.kind ?? "correct";
   const parent = Object.values(state.items).find(
     (candidate) => candidate.conversationId === input.parentConversationId,
   );
@@ -5529,29 +5531,12 @@ export async function forkWorkItemInTx(
   if (parent === undefined) {
     throw new Error("no work item owns that conversation");
   }
-  if (kind === "correct" && parent.stopped === true)
-    throw new Error(
-      "This work item was stopped by a person. Start separate work only if the person asks.",
-    );
   const atEntry = await tx.entry(input.entryId);
   if (atEntry === undefined) throw new Error("That message is not in this conversation.");
   // A result stands for no message of its own: a fork from it would end the history on a call nobody answered.
   if (atEntry.kind === "pi.tool-result")
     throw new Error("A tool result is not a message: fork the message it answers.");
   const request = atEntry.model === undefined ? personInput(atEntry) : undefined;
-  const stopping: TaskId[] = [];
-  for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
-    let cursor: Cursor | undefined;
-    do {
-      const page = await tx.scanTasks({ kind: TASK_KIND.workItemRun, status }, 100, cursor);
-      stopping.push(
-        ...page.items
-          .filter((task) => keyOf(task.input as RunInput) === itemKey(parent))
-          .map((task) => task.id),
-      );
-      cursor = page.next;
-    } while (cursor !== undefined);
-  }
   // The fork is owned by a task of its own, as a work item's worker is, so the session lists and opens it.
   const anchor = await tx.createTask(Anchor, null, {
     ...BACKGROUND,
@@ -5575,51 +5560,6 @@ export async function forkWorkItemInTx(
   }
   const direction = input.direction?.trim() ?? "";
   const login = input.login ?? state.logins?.[input.by.toLowerCase()];
-  if (kind === "correct") {
-    const replaced = parent.conversationId;
-    if (parent.status === "closed") await reopen(tx, parent);
-    parent.pending = [];
-    delete parent.active;
-    delete parent.interrupted;
-    delete parent.paused;
-    delete parent.question;
-    delete parent.owedAck;
-    delete parent.awaiting;
-    delete parent.prReady;
-    parent.status = "queued";
-    // The fork carries on the item's sandbox, branch and pull request: nothing new is opened on GitHub.
-    (await tx.doc(SandboxAssignment, replaced)).historical = true;
-    const assignment = await tx.doc(SandboxAssignment, fork.id);
-    delete assignment.historical;
-    assignment.id = parent.sandboxId;
-    assignment.kind = parent.sandbox ?? "nimbus";
-    assignment.github = true;
-    parent.conversationId = fork.id;
-    parent.correctedFrom = {
-      entry: input.entryId,
-      conversationId: replaced,
-      needsBrief: true,
-      stopping: kind === "correct" ? stopping : [],
-      ...(input.byTask === undefined ? {} : { byTask: input.byTask }),
-    };
-    if (direction !== "") {
-      await enqueue(tx, state, promote, config, parent, {
-        id: input.jobId ?? `correct-${fork.id}`,
-        request: direction,
-        author: input.by,
-        ...(login === undefined || login === "" ? {} : { login }),
-        ...(input.grant === undefined ? {} : { grant: input.grant }),
-      });
-    }
-    await promote(tx, state, config);
-    return {
-      conversationId: fork.id,
-      kind,
-      item: { key: itemKey(parent), title: parent.title },
-      replaced,
-      cleanup: parent.correctedFrom.cleanup,
-    };
-  }
   const number = (state.chatSequence ?? 0) + 1;
   state.chatSequence = number;
   const key = `c${number}`;
@@ -5674,60 +5614,7 @@ export async function forkWorkItemInTx(
       grant,
     });
   }
-  return { conversationId: fork.id, kind, item: { key, title: item.title } };
-}
-
-/** Join the replaced worker and all its lifecycle tasks before releasing the correction's shared sandbox. */
-async function finishCorrection(
-  api: Pick<ToolApi, "commit" | "conversation" | "waitForTask">,
-  promote: WorkItemExtension["promote"],
-  currentConfig: WorkItemExtension["currentConfig"],
-  result: ForkResult,
-  github: GitHubPort,
-  context: Context,
-): Promise<void> {
-  if (result.replaced === undefined || result.item === undefined) return;
-  const key = result.item.key;
-  const eligible = await api.commit(async (tx) => {
-    const item = (await tx.doc(WorkItems)).items[key];
-    return (
-      item?.conversationId === result.conversationId && item.correctedFrom?.stopping !== undefined
-    );
-  }, context);
-  if (!eligible) return;
-  const prior = await api.commit(async (tx) => {
-    const item = (await tx.doc(WorkItems)).items[key];
-    return item === undefined ? undefined : pullNumberOf(item);
-  }, context);
-  if (prior !== undefined) await github.disableAutoMerge(prior);
-  await (await api.conversation(result.replaced, context))?.abort(context);
-  const pending = await api.commit(
-    async (tx) => [...((await tx.doc(WorkItems)).items[key]?.correctedFrom?.stopping ?? [])],
-    context,
-  );
-  for (const id of pending) await api.waitForTask(id, context);
-  if (prior !== undefined) await github.markDraft(prior);
-  const config = await currentConfig();
-  await api.commit(async (tx) => {
-    const state = await tx.doc(WorkItems);
-    const item = state.items[key];
-    if (
-      item?.conversationId !== result.conversationId ||
-      item.correctedFrom?.stopping === undefined
-    )
-      return;
-    delete item.correctedFrom.stopping;
-    delete item.correctedFrom.cleanup;
-    if (item.status === "closed") return;
-    delete item.prReady;
-    delete item.active;
-    delete item.interrupted;
-    delete item.paused;
-    delete item.awaiting;
-    delete item.owedAck;
-    item.status = "queued";
-    await promote(tx, state, config);
-  }, context);
+  return { conversationId: fork.id, item: { key, title: item.title } };
 }
 
 /** `forkWorkItemInTx` in a commit of its own, for a caller that has no transaction open. */
@@ -5741,12 +5628,10 @@ export async function forkWorkItem(
   await harness.root(context);
   harness.resume();
   const config = await workItems.currentConfig();
-  const result = await harness.commit(async (tx) => {
+  return harness.commit(async (tx) => {
     const state = await tx.doc(WorkItems);
     return forkWorkItemInTx(tx, state, deps, workItems.promote, input, config);
   }, context);
-  if (result.cleanup !== undefined) await harness.waitForTask(result.cleanup, context);
-  return result;
 }
 
 /**
@@ -5809,7 +5694,7 @@ export async function forkFromApp(
             strength: "explicit",
             allowedBy: "access",
           };
-    return forkWorkItemInTx(
+    const item = await forkWorkItemInTx(
       tx,
       state,
       deps,
@@ -5817,7 +5702,6 @@ export async function forkFromApp(
       {
         parentConversationId: input.conversationId,
         entryId: input.entryId,
-        kind: "new",
         direction: said,
         by: input.by,
         grant,
@@ -5825,8 +5709,8 @@ export async function forkFromApp(
       },
       config,
     );
+    return { ...item, kind: "item" as const };
   }, context);
-  if (forked.cleanup !== undefined) await harness.waitForTask(forked.cleanup, context);
   if (forked.kind === "conversation") {
     // A conversation runs the person's direction as their message there, as one typed in the chat would.
     const fork = await harness.conversation(forked.conversationId, context);
@@ -6776,9 +6660,6 @@ const describeItem = (item: WorkItem, merge: "person" | "auto"): string =>
     ...(item.grant?.fork === undefined
       ? []
       : [`forked from ${item.grant.fork.item} at message ${item.grant.fork.entry}`]),
-    ...(item.correctedFrom === undefined
-      ? []
-      : [`corrected from message ${item.correctedFrom.entry}`]),
     // What still stands, so an ended item reports where it ended and nothing stale: a hold someone set for work that
     // has since merged holds nothing, whatever the record still carries.
     ...(item.error === undefined || !stillStands(item)
@@ -7526,12 +7407,11 @@ export function createRepositoryExtension(options: {
     description:
       "Fork any conversation of this session at one of its entries, with the direction the person gives. " +
       "conversation_entries lists the entries and their ids. before=true cuts there without that entry, so an " +
-      "entry the model refuses is left out of the fork. A fork of a work item's conversation keeps its two kinds: " +
-      "kind=correct (the default) continues the same item from that entry — the fork becomes its conversation, " +
-      "the tail after it stays as history, and the worker carries on the same sandbox, branch and pull request — " +
-      "and kind=new opens a work item of its own with its own branch and pull request. A fork of any other " +
-      "conversation is a conversation of its own. Without a direction nothing runs until the person writes in the " +
-      "new conversation. Returns at once; the outcome arrives later as a [work item …] message.",
+      "entry the model refuses is left out of the fork. There is one kind of fork: a work item's conversation forks " +
+      "into a work item of its own, with the history up to that entry, its own branch and pull request, carrying the " +
+      "work that item has already done, while the item it came from keeps its own; a fork of any other conversation " +
+      "is a conversation of its own. Without a direction nothing runs until the person writes in the new " +
+      "conversation. Returns at once; the outcome arrives later as a [work item …] message.",
     parameters: obj({
       conversation: int({
         description: "The conversation id: the chat number work_items shows as /chat/…",
@@ -7557,9 +7437,9 @@ export function createRepositoryExtension(options: {
         }),
       ),
       kind: opt(
-        oneOf(["correct", "new"], {
+        str({
           description:
-            "For a work item's conversation: correct (default) continues it on the same branch and pull request; new opens an item of its own",
+            "Not a choice: a fork has one kind, so a call that names a kind is refused and says so",
         }),
       ),
       requestedBy: str({ description: "Display name of the person who asked" }),
@@ -7572,9 +7452,14 @@ export function createRepositoryExtension(options: {
         entry?: number;
         before?: boolean;
         direction?: string;
-        kind?: ForkKind;
+        kind?: string;
         requestedBy: string;
       };
+      // One kind of fork: a caller that still names a kind hears so, rather than being quietly given that one.
+      if (kind !== undefined)
+        return text(
+          "There is one kind of fork: it starts a new item from that message, so a call names no kind.",
+        );
       const deps = need();
       const config = await options.currentConfig();
       const by = requestedBy.trim();
@@ -7586,25 +7471,17 @@ export function createRepositoryExtension(options: {
         const parent = Object.values(state.items).find(
           (candidate) => candidate.conversationId === conversationId,
         );
-        // A rerun of this call finds the item it made or corrected, as work_item_fork did before the tool could name
-        // any conversation.
+        // A rerun of this call finds the item it made, by the id of the task that called.
         const known = Object.values(state.items).find(
-          (candidate) =>
-            candidate.grant?.fork?.byTask === byTask || candidate.correctedFrom?.byTask === byTask,
+          (candidate) => candidate.grant?.fork?.byTask === byTask,
         );
         if (known !== undefined)
           return {
-            entry: (known.grant?.fork?.entry ?? known.correctedFrom!.entry) as EntryId,
+            entry: known.grant!.fork!.entry as EntryId,
             result: {
               conversationId: known.conversationId,
-              kind: known.correctedFrom?.byTask === byTask ? "correct" : "new",
+              kind: "item",
               item: { key: itemKey(known), title: known.title },
-              ...(known.correctedFrom?.byTask === byTask
-                ? {
-                    replaced: known.correctedFrom.conversationId,
-                    cleanup: known.correctedFrom.cleanup,
-                  }
-                : {}),
             },
           };
         const made = await tx.doc(ConversationForks, byTask, null);
@@ -7644,29 +7521,25 @@ export function createRepositoryExtension(options: {
           return { entry: forkEntry, result: { conversationId: fork, kind: "conversation" } };
         }
         const grant = await chatGrant(tx, api, "explicit");
-        return {
-          entry: forkEntry,
-          result: await forkWorkItemInTx(
-            tx,
-            state,
-            deps,
-            options.promote,
-            {
-              parentConversationId: parent.conversationId,
-              entryId: forkEntry,
-              ...(direction === undefined ? {} : { direction }),
-              ...(kind === undefined ? {} : { kind }),
-              by,
-              byTask,
-              ...(grant === undefined ? {} : { grant }),
-            },
-            config,
-          ),
-        };
+        const started = await forkWorkItemInTx(
+          tx,
+          state,
+          deps,
+          options.promote,
+          {
+            parentConversationId: parent.conversationId,
+            entryId: forkEntry,
+            ...(direction === undefined ? {} : { direction }),
+            by,
+            byTask,
+            ...(grant === undefined ? {} : { grant }),
+          },
+          config,
+        );
+        return { entry: forkEntry, result: { ...started, kind: "item" } };
       }, context);
       if (typeof forked === "string") return text(forked);
       const { result, entry: entryId } = forked;
-      if (result.cleanup !== undefined) await api.waitForTask(result.cleanup, context);
       if (result.kind === "conversation") {
         // A plain conversation runs the person's direction as their message there, as one typed in the chat would.
         const said = direction?.trim() ?? "";
@@ -7686,11 +7559,7 @@ export function createRepositoryExtension(options: {
           `Forked conversation ${conversation} at entry ${entryId}: chat /chat/${result.conversationId}.`,
         );
       }
-      return text(
-        result.kind === "new"
-          ? `Started ${result.item?.key} "${result.item?.title}" from entry ${entryId}.`
-          : `Corrected ${result.item?.key} from entry ${entryId}.`,
-      );
+      return text(`Started ${result.item.key} "${result.item.title}" from entry ${entryId}.`);
     },
   };
 
@@ -8214,8 +8083,9 @@ export function createRepositoryExtension(options: {
           "When the person follows up on a work item or its pull request, use work_items to find it and pass their " +
           "words on with work_item_message, even if it is closed: it resumes in its own conversation unless a " +
           "person stopped it. Do not start a separate item for the same follow-up. When they want a work item's work done differently, fork it " +
-          "from an entry with conversation_fork and their direction: kind=correct (the default) continues the same " +
-          "item on its branch and pull request, and kind=new opens an item of its own. When they want work stopped, " +
+          "from an entry with conversation_fork and their direction: the fork is an item of its own, with its own " +
+          "branch and pull request that carries the work so far, and the item it came from keeps its own. When they " +
+          "want work stopped, " +
           "use work_item_drop. Between messaging an item and dropping it, control it rather than wait it out: " +
           "work_item_pause puts it on hold, so nothing starts, nothing is delivered and its pull request is not " +
           "verified until work_item_unpause; work_item_cancel drops one queued request the worker has not picked " +
@@ -8232,9 +8102,9 @@ export function createRepositoryExtension(options: {
           "- A conversation whose model refuses a message — an image it cannot take, for one — is diagnosed and " +
           "recovered from here. conversation_entries reads any conversation of this session by its id and says what " +
           "each entry is, including what an image's bytes actually are against the media type it declares; " +
-          "conversation_fork forks at an entry id, with before=true to leave that entry out. Fork before the entry " +
-          "the model refuses and the work item keeps its context: never abandon it for a new work item when a fork " +
-          "does it.\n" +
+          "conversation_fork forks at an entry id, with before=true to leave that entry out: fork before the entry " +
+          "the model refuses and the work goes on from a fork that carries the history up to it, rather than being " +
+          "abandoned.\n" +
           "- Work that needs the repository's files or history is a work item, or a look of your own with " +
           "repository_file and work_item_changes. A subagent has no access to the repository, so never give it " +
           "such work.\n" +

@@ -112,16 +112,25 @@ describe("workItemDetail", () => {
       prUrl: "https://github.com/acme/web/pull/40",
       grant: "Asked by kim on GitHub, allowed by write access",
       hold: "",
-      corrected: "",
     });
   });
 
-  it("says where a corrected item was corrected from", () => {
-    const detail = workItemDetail(
-      item({ id: "7", issue: 7, correctedFrom: { entry: 12, conversationId: 2 } }),
+  it("says which item a fork came from, and nothing about a correction", () => {
+    const forked = workItemDetail(
+      item({
+        id: "c1",
+        grant: {
+          source: "chat",
+          by: "kim",
+          strength: "explicit",
+          allowedBy: "access",
+          fork: { item: "#7", conversationId: 2, entry: 12 },
+        },
+      }),
     );
-    expect(detail.corrected).toBe("Corrected from message 12");
-    expect(detail.hold).toBe("");
+    expect(forked.fork).toEqual({ label: "From #7", conversationId: 2 });
+    expect(forked.hold).toBe("");
+    expect(Object.keys(forked)).not.toContain("corrected");
   });
 
   it("says who asked to wait and what lifts it, for each person's hold", () => {
@@ -147,7 +156,6 @@ describe("workItemDetail", () => {
       prUrl: "",
       grant: "",
       hold: "",
-      corrected: "",
     });
   });
 
