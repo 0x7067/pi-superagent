@@ -209,6 +209,35 @@ describe("the session's supervisor", () => {
     }
   });
 
+  it("says once, to a person, when a conflicted branch has no worker that may update it", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ mergeable: false }));
+    const session = await open(github);
+    try {
+      // A person's hold keeps the worker from updating anything: the conflict is theirs to move.
+      await session.put(
+        seeded(
+          { items: {} },
+          {
+            holds: [{ by: "alice", until: "the design is settled", to: { kind: "chat" } }],
+          },
+        ),
+      );
+      const first = await session.supervise();
+      expect(first.woke).toEqual(["supervisor:conflict:7:head0000001"]);
+      expect((await session.read()).items["7"]!.pending).toEqual([]);
+      const report = await session.sent(ROOT_CONVERSATION_ID, "supervisor:conflict:7:head0000001");
+      expect(report?.status).not.toBe("unanswered");
+
+      // One wake per condition: the next look leaves the person's hold as quiet as they asked for.
+      expect((await session.supervise(NOW + MINUTE)).woke).toEqual([]);
+      expect((await session.superviseAgain(NOW + 40 * MINUTE)).woke).toEqual([]);
+      expect(session.turns()).toBe(1);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("hands a red check back to its worker once per head, and not again after a restart", async () => {
     const github = new FakeGitHub();
     github.pulls.set(

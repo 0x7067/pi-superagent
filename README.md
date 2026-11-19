@@ -325,23 +325,49 @@ does not apply, changes nothing when it is called twice, and is stored on the it
 The app shows them where it already shows state: a held item reads as held, its queued count falls as requests are
 cancelled, and a stopped turn stops reading as running. `work_items` carries the hold and the queue position.
 
-### The session watches its own work
+### The session supervises its own work
 
-Every five minutes, while anything is alive, the session looks at what it runs — queued and running work items with
-their pending requests, the run of each, subagents, a scheduled instruction waiting for its time — and acts quietly.
-An item whose run ended without finishing it gets the run the work item gives it anyway: a new run when a request
-still waits, and otherwise the state it rested in, with one sentence to the main conversation when it is left waiting
-for a person. A worker whose turn has shown nothing new for twenty minutes is asked where it stands, once per
-unchanged piece of work, and a person hears of it once when it has gone on for an hour. A subagent nothing runs any
-more is reported once, since it will never report itself. An item on hold is left alone.
+The session's supervision is harness code, not a prompt: one durable supervisor task per session
+([`src/supervisor.ts`](src/supervisor.ts)), asleep between the looks it takes and carried across an eviction by the
+one alarm the session arms. The session starts it when it has work to watch — as it opens, and from its alarm while
+work is alive — and a session with nothing to watch runs none, so an idle one costs no look, no GitHub read and no
+model turn. It looks every five minutes for as long as anything it watches is alive: no cap ends it, and only a merge,
+a close, a drop or a person's stop ends a watched item's part of it.
 
-Every judgement comes from state the session already stores — the work item, the live tasks, and the request and
-instant a run writes on the item as it takes it and passes each step — so a restart changes nothing and a repeated
-look costs nothing; each report and each nudge is delivered once under a request id built from that instant. A
-healthy session is never mentioned. The cadence is kept in storage and armed on the session's one alarm, so a
-reopened instance looks when the alarm it left says rather than an interval later, and a session with nothing alive
-keeps no look at all. It is a default, not a setting: a team that wants none removes the `#watchSession` and
-`#lookAround` calls from [`src/session.ts`](src/session.ts), which nothing else depends on.
+Each look, in code:
+
+- finishes a close a person asked for that an earlier instance did not, gives a work item whose run ended without
+  finishing it the run the work item gives it anyway, asks a worker that has shown nothing new for twenty minutes
+  where it stands (once per unchanged piece of work, and a person hears of it once after an hour), and reports a
+  subagent nothing runs any more. An item on hold is left alone;
+- reads each open pull request of the watched items, and what is deployed;
+- hands a branch that conflicts with its base back to its worker as its next step, once per head; when a person's hold
+  or a stop keeps the worker from updating it, a person hears why instead, once;
+- hands a check that stayed red on a resting item back to its worker, once per head, with the checks that failed;
+- arms head-matched auto-merge itself for a ready, proven pull request under `merge: auto` when the change is under 200
+  changed lines and touches neither `app/` nor `src/client/`, so GitHub merges it once its own required reviews pass.
+  Anything larger, or anything a person sees, gets the delivery turn the delivery policy names instead, once per head:
+  the conditions that are left — above all which approver a rule requires — are not facts this code can read, so the
+  harness does not merge those itself;
+- says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen, and
+  once per build and deployed version, since a deploy that did not land may have been rolled back;
+- corrects an ended item whose own record still reports a failure, a wait or a hold it no longer has;
+- cancels a recurring scheduled instruction that asks a turn to read `work_items` and the pull requests those items
+  opened, which is the work this task does in code, and the later of two instructions that would do the same thing.
+
+Everything it decides comes from state the session already stores and the pull requests it reads, and everything it
+did is recorded in session storage: a look that finds the same condition again, and an instance restarted in the
+middle, act nothing twice and wake nobody twice. It writes one quiet machine line when it acted, and nothing at all
+when nothing was wrong. `schedule` refuses a new recurring instruction of that supervisory kind in one sentence.
+
+The item and the supervisor divide the work and check nothing twice: a work item's own run watches the pull request it
+opened while it works — its checks, its verification and its delivery turn — and the supervisor looks one level up, at
+what no run owns: items that came to rest, merges that never deployed, branches that now conflict, stale records and
+the session's own instructions. It never re-runs a verification and never waits for a check a run is already waiting
+for.
+
+This is a default, not a setting: a team that wants none removes the `ensure` call from
+[`src/session.ts`](src/session.ts), which nothing else depends on.
 
 ## Starting work
 
@@ -837,7 +863,8 @@ records no person.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
-- [`src/monitor.ts`](src/monitor.ts): the session's regular look at its own work: what counts as stalled, what it does about it, and when it looks again.
+- [`src/monitor.ts`](src/monitor.ts): the look at the session's live work: a run that ended, a worker that shows nothing new, a subagent nothing runs.
+- [`src/supervisor.ts`](src/supervisor.ts): the session's one durable supervisor task: the looks it takes in code, the conditions it records, what it does without a model and what it wakes a model for.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
 - [`src/fetch.ts`](src/fetch.ts): the `fetch_url` tool: one public URL over HTTPS, read as data, never acted on.
 - [`src/guard.ts`](src/guard.ts): the command denylist.

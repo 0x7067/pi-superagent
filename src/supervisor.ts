@@ -458,8 +458,10 @@ export async function superviseSession(
     const pull = await readPull(github!, number);
     if (pull === undefined) continue;
     if (pull.state === "merged") {
-      if (item.merged !== true) acted.push(`recorded the merge of ${itemName(item)}`);
-      await noteMerged(harness, key, context);
+      if (item.merged !== true) {
+        await noteMerged(harness, key, context);
+        acted.push(`recorded the merge of ${itemName(item)}`);
+      }
       continue;
     }
     // A closed pull request waits for nothing of its own; its item's record says where it ended.
@@ -515,6 +517,8 @@ export async function superviseSession(
     const mergeId = `merge:${key}`;
     const ready =
       item.prReady === true &&
+      // Ready is a verdict on a commit: a head someone pushed after it is not the commit that verdict covers.
+      (item.pushedSha === undefined || item.pushedSha === pull.head) &&
       isGreen(pull) &&
       item.unproven === undefined &&
       mergeRule(item, config) === "auto" &&
