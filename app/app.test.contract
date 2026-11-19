@@ -829,3 +829,31 @@ test "grouped tool-turn search matches highlight immediately even when earlier h
   expect state targetEntry == 0
   expect state live.earlier == true
   expect state live.gaps == 1
+
+test "the composer and the transcript's end keep clear of a keyboard the page itself makes room for"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-history"}
+  reload
+  clock settle
+  clock until state live.earlier == true within 15000
+  // The web's browser shrinks the page itself for the keys (`resizes-content`) and reports no keyboard height, so
+  // the app clears none of its own and every number is the one the floating column measured.
+  expect state keysUp == 0
+  expect state stackFoot == 12
+  // The window shrinks under the layout, as a rotation or the keys do: the reader was at the end, so the end stays in
+  // view and no ↓ Latest pill appears to say otherwise.
+  resize 390x600
+  clock +30
+  expect tree missing "jump-latest"
+  // A reader scrolled up keeps their place when the window changes: the keyboard never teleports them to the end.
+  tap "text-3-0" wheel 0 -600
+  clock +30
+  expect tree has "jump-latest"
+  resize 390x700
+  clock +30
+  expect tree has "jump-latest"
+  // The end they left is still one tap away, and the pill goes when they take it.
+  tap "jump-latest"
+  clock +300
+  expect tree missing "jump-latest"
