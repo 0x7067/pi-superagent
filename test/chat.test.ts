@@ -610,7 +610,7 @@ describe("chat application", () => {
     ).toHaveLength(1);
     reopenedSocket.close(1000, "test complete");
   });
-  it("lists, opens and prompts no conversation but the main one and those a task owns", async () => {
+  it("lists, opens and prompts no conversation but the main one, a chat a person starts, or one a task owns", async () => {
     const sessionId = uniqueName("ownerless-conversation");
     // A chat an older version let a person start: ownerless, beside the main conversation.
     const leftover = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
@@ -669,12 +669,82 @@ describe("chat application", () => {
     ).toMatchObject({ ok: false });
     expect(await listed()).toEqual(before);
 
-    // Nothing makes another one: the commands that did are not part of the protocol.
+    // A person starts a chat of their own: the session lists it before it answers, opens it and takes its prompt.
     socket.send(JSON.stringify({ type: "conversation.create", requestId: "create" }));
-    const invalid = await messages.nextMatching<{ type: string; error?: { code: string } }>(
-      ({ type }) => type === "error",
+    const listedNow = await messages.nextMatching<{
+      type: string;
+      session: { conversations: Array<{ id: number; owner?: { conversationId: number } }> };
+    }>(({ type }) => type === "session.snapshot");
+    const made = await messages.nextMatching<{
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      conversationId?: number;
+    }>(({ type, requestId }) => type === "command.result" && requestId === "create");
+    expect(made.ok).toBe(true);
+    expect(made.conversationId).toEqual(expect.any(Number));
+    const chat = made.conversationId ?? 0;
+    expect(chat).not.toBe(0);
+    // The chat is listed with no owner; the leftover of the older version stays out of it.
+    expect(listedNow.session.conversations).toEqual([{ id: 1 }, { id: chat }]);
+    expect(
+      await refused({ type: "conversation.open", requestId: "open-chat", conversationId: chat }),
+    ).toMatchObject({ ok: true });
+    const prompted = await refused({
+      type: "prompt.submit",
+      requestId: "prompt-chat",
+      conversationId: chat,
+      content: "Retry the deploy",
+    });
+    expect(prompted).toMatchObject({ ok: true });
+    // Its transcript is its own: the main conversation's entries are not carried into it.
+    socket.send(
+      JSON.stringify({
+        type: "conversation.entries",
+        requestId: "entries-chat",
+        conversationId: chat,
+        order: "ascending",
+        limit: 50,
+      }),
     );
-    expect(invalid.error?.code).toBe("invalid_command");
+    const page = await messages.nextMatching<{
+      type: string;
+      requestId?: string;
+      page?: { items: Array<{ conversationId: number }> };
+    }>(({ type, requestId }) => type === "command.result" && requestId === "entries-chat");
+    // Its transcript is its own: the prompt a person wrote there, and nothing carried from the main conversation.
+    const items = page.page?.items ?? [];
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.every(({ conversationId }) => conversationId === chat)).toBe(true);
+    expect(JSON.stringify(items)).not.toContain("Hello agent");
+
+    // The sweep that removes the chats an older version left keeps this one when the session starts again: it carries
+    // the chat document, and the leftover does not.
+    socket.close(1000, "sweep test");
+    await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
+    const reopened = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "sweep-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const reopenedSocket = reopened.webSocket!;
+    const reopenedMessages = jsonMessages(reopenedSocket);
+    reopenedSocket.accept();
+    const swept = await reopenedMessages.nextMatching<{
+      type: string;
+      session: { conversations: Array<{ id: number }> };
+    }>(({ type }) => type === "session.snapshot");
+    expect(swept.session.conversations).toEqual([{ id: 1 }, { id: chat }]);
+    const stored = await runInDurableObject(
+      env.SESSIONS.getByName(sessionName(sessionId)),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ id: number }>("SELECT id FROM conversations ORDER BY id")
+          .toArray()
+          .map(({ id }) => id),
+    );
+    expect(stored).toEqual([1, chat]);
+    reopenedSocket.close(1000, "test complete");
   });
 
   it("lists the repository's session, moved up by use", async () => {
