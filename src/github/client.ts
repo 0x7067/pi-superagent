@@ -527,7 +527,10 @@ export function githubClient(options: {
       }
       const latest = new Map<string, string>();
       for (const review of reviews)
-        if (review.login !== undefined && review.state !== undefined)
+        if (
+          review.login !== undefined &&
+          (review.state === "APPROVED" || review.state === "CHANGES_REQUESTED")
+        )
           latest.set(review.login, review.state);
       const files: string[] = [];
       for (let page = 1; ; page++) {
