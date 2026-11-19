@@ -16,6 +16,7 @@ import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudfl
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   Harness,
+  type HarnessSettings,
   MemoryStorage,
   defineDoc,
   ROOT_CONVERSATION_ID,
@@ -99,6 +100,7 @@ import { lookAtSession, MONITOR_REPORT_MS, MONITOR_STALL_MS } from "../src/monit
 import { Subagents } from "../src/subagents.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
+import { crashable, runningPhase } from "./crash.ts";
 import { uniqueName } from "./names.ts";
 import { TemporaryTransportError } from "../src/sandbox/transport-failure.ts";
 import { createSpendWatch, type SpendPort } from "../src/model-spend.ts";
@@ -329,11 +331,13 @@ class FakeGitHub implements GitHubPort {
   pullRequestDiff = async () => "--- a/README.md\n+++ b/README.md\n-colour\n+color\n";
   /** Descriptions written after a pull request opened, in order. */
   readonly bodyUpdates: string[] = [];
-  editPullRequestBody = async (number: number, edit: (body: string) => string) => {
+  editPullRequestBody: GitHubPort["editPullRequestBody"] = async (number, edit) => {
     const found = [...this.pulls.values()].find((pull) => pull.url.endsWith(`/pull/${number}`));
-    if (found === undefined || edit(found.body) === found.body) return;
-    found.body = edit(found.body);
-    this.bodyUpdates.push(found.body);
+    if (found === undefined) return;
+    const body = edit(found.body, this.headOf(number));
+    if (body === found.body) return;
+    found.body = body;
+    this.bodyUpdates.push(body);
   };
   /** Review threads by the id of a review comment they hold. */
   readonly threads = new Map<
@@ -686,6 +690,7 @@ async function open(
   world: World,
   storage: Storage = new MemoryStorage(),
   now?: () => number,
+  settings?: HarnessSettings,
   spend?: SpendHarness,
 ) {
   const faux = fauxProvider();
@@ -717,8 +722,19 @@ async function open(
     storage,
     {
       ...agent.options,
+      // A suite that drives the watch runs on the models the gate wrapped; every other suite keeps the plain provider.
       ...(watched ? {} : { models }),
       ...(now === undefined ? {} : { now }),
+      // A test that sets one policy keeps the harness's own prompt sections, and the watch keeps its own answer about
+      // spending: the base settings stay the prototype, so a getter is read rather than frozen into a value here.
+      ...(settings === undefined
+        ? {}
+        : {
+            settings:
+              typeof agent.options.settings === "function"
+                ? settings
+                : Object.assign(Object.create(agent.options.settings as object), settings),
+          }),
     },
     context,
   );
@@ -871,6 +887,21 @@ const world = (extra = ""): World => {
   // The repository's file, which every decision reads: a test that changes it changes the next decision.
   github.files.set(`main:${CONFIG_PATH}`, `${CONFIG_TEXT}${extra}`);
   return { sandboxes, github, git, slack: new FakeSlack() };
+};
+
+/** The Linux transport pushes to the same remote GitHub reads. */
+const linuxWorld = (extra = ""): World => {
+  const w = world(extra);
+  w.sandboxes.onGit = (operation, id) => {
+    if (operation === "clone") {
+      w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+      return;
+    }
+    const repo = w.git.repos.get(id)!;
+    w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
+    w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
+  };
+  return w;
 };
 
 const item = async (harness: Harness, key: number | string = 7) =>
@@ -2308,25 +2339,6 @@ describe("GitHub work items", () => {
     }
   });
 
-  /**
-   * A world whose Linux sandboxes clone the repository, as a worker's container does. `extra` is added to the file on
-   * the base branch, which is where the merge rule is read at each decision.
-   */
-  const linuxWorld = (extra = ""): World => {
-    const w = world(extra);
-    w.sandboxes.onGit = (operation, id) => {
-      if (operation === "clone")
-        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
-      const repo = w.git.repos.get(id)!;
-      if (operation === "push") {
-        w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
-        // The bare remote GitHub reads: a pull request reports the tip of its branch as its head.
-        w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
-      }
-    };
-    return w;
-  };
-
   /** A worker that commits, leaves the push to the harness, and reports its change proven. */
   const proven: Route = ({ role, text }) => {
     if (role === "user" && isReport(text)) return say("Noted.");
@@ -2336,6 +2348,41 @@ describe("GitHub work items", () => {
       return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
     return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
   };
+
+  it.each(["never", "before edit", "during edit"])(
+    "delivers newly recorded evidence only on the matching head (head moved: %s)",
+    async (when) => {
+      const w = linuxWorld();
+      const moveHead = () => w.git.tips.set("superagent/7", { head: "human111", commits: 2 });
+      if (when === "during edit") {
+        const edit = w.github.editPullRequestBody;
+        w.github.editPullRequestBody = async (number, update) => {
+          await edit(number, update);
+          moveHead();
+        };
+      }
+      const { harness, dispatch } = await open((last) => {
+        if (last.role === "user" && last.text.startsWith("Your commits are pushed")) {
+          if (when === "before edit") moveHead();
+          return say('```json\n{"exitCode":0,"checked":23}\n```\nVERIFIED');
+        }
+        return proven(last);
+      }, w);
+      try {
+        await dispatch(trigger(), config("sandbox: linux"));
+        await settle(harness);
+        const pull = w.github.pulls.get("superagent/7");
+        const evidence = pull?.body.match(/```json\n(.*?)\n```/g) ?? [];
+        expect(evidence.map((block) => JSON.parse(block.split("\n")[1]!))).toEqual(
+          when === "never" ? [{ exitCode: 0, checked: 23 }] : [],
+        );
+        expect(w.github.drafts.size).toBe(Number(when !== "never"));
+        expect(w.github.visible(7)).toHaveLength(1);
+      } finally {
+        await harness.close(context);
+      }
+    },
+  );
 
   /** The result the person reads on the pull request, as each merge found it. */
   const watchingMerge = (w: World) => {
@@ -5969,6 +6016,162 @@ describe("GitHub work items", () => {
       },
     );
   });
+
+  /**
+   * Drains the session, moving the clock past every poll it sleeps on, until the storage fails under it: the death the
+   * test set a boundary for. A host that never dies fails the test here.
+   */
+  async function drainToCrash(harness: Harness, step: () => void): Promise<void> {
+    for (let round = 0; round < 20; round++) {
+      step();
+      harness.resume();
+      try {
+        await drain(harness);
+      } catch {
+        // The storage failed under the harness: its pending waits reject with SessionFailed and the host is gone, which
+        // is what the boundary asked for. Whether the work survived is what the assertions after the restart decide.
+        return;
+      }
+    }
+    throw new Error("the host did not die at the boundary the test set");
+  }
+
+  /** A retry the crash needs costs no wall clock: the backoff sleeps on the harness clock, which a test must move. */
+  const NO_BACKOFF: HarnessSettings = { retry: { baseDelayMs: 0 } };
+
+  it("opens one pull request when the host dies between the push and the record of it", async () => {
+    const w = world();
+    const storage = new MemoryStorage();
+    // The boundary is the publish phase's own commit: the push and the pull request went through GitHub, and the commit
+    // that would have recorded them is the one the host dies at.
+    const crash = crashable(storage, [
+      (writes) => runningPhase(writes, TASK_KIND.workItemRun) === "checks",
+    ]);
+    const first = await open(fixer, w, crash.storage, undefined, NO_BACKOFF);
+    expect(await first.dispatch(trigger())).toBe("opened");
+    await crash.died();
+    await first.harness.closed;
+    // GitHub holds the branch and its pull request; nothing durable says so.
+    expect(w.git.pushed).toHaveLength(1);
+    expect(w.github.pulls.size).toBe(1);
+
+    crash.revive();
+    const second = await open(fixer, w, crash.storage, undefined, NO_BACKOFF);
+    second.harness.resume();
+    await settle(second.harness);
+
+    // The restarted host reads the branch and finds the pull request: it pushes nothing and opens nothing again.
+    expect(w.git.pushed).toHaveLength(1);
+    expect(w.github.pulls.size).toBe(1);
+    expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+    expect(await item(second.harness)).toMatchObject({
+      status: "done",
+      prUrl: "https://github.com/acme/widgets/pull/1",
+      pushedSha: "commit1",
+    });
+    await second.harness.close(context);
+  });
+
+  it("clones the repository once when the host dies before the preparation is recorded", async () => {
+    const w = world();
+    const storage = new MemoryStorage();
+    // The boundary is the commit that would have recorded the prepared clone, moving the run on to its turn.
+    const crash = crashable(storage, [
+      (writes) => runningPhase(writes, TASK_KIND.workItemRun) === "run",
+    ]);
+    const first = await open(fixer, w, crash.storage, undefined, NO_BACKOFF);
+    expect(await first.dispatch(trigger())).toBe("opened");
+    await crash.died();
+    await first.harness.closed;
+    const clones = (session: World) =>
+      session.sandboxes.calls.filter((entry) => entry.command.startsWith("git clone"));
+    // Removing the repository is how a preparation starts over; one is the first host's own.
+    const restarts = (session: World) =>
+      session.sandboxes.calls.filter((entry) => entry.command.startsWith("rm -rf repo"));
+
+    expect(clones(w)).toHaveLength(1);
+    expect(restarts(w)).toHaveLength(1);
+
+    crash.revive();
+    const second = await open(fixer, w, crash.storage, undefined, NO_BACKOFF);
+    second.harness.resume();
+    await settle(second.harness);
+
+    // The mark the preparation writes last is there, so the same sandbox carries on: one clone, one pull request.
+    expect(clones(w)).toHaveLength(1);
+    expect(restarts(w)).toHaveLength(1);
+    expect(w.github.pulls.size).toBe(1);
+    expect(w.github.visible(7)).toEqual(["✅ [PR #1](https://github.com/acme/widgets/pull/1)"]);
+    expect(await item(second.harness)).toMatchObject({ status: "done", pushedSha: "commit1" });
+    await second.harness.close(context);
+  });
+
+  it("asks the worker once when the host dies after its turn", async () => {
+    const w = world();
+    const storage = new MemoryStorage();
+    let prompts = 0;
+    const route: Route = (last) => {
+      if (last.role === "user" && !isReport(last.text)) prompts++;
+      return fixer(last);
+    };
+    // The boundary is the commit that would have recorded the worker's turn, moving the run on to publishing.
+    const crash = crashable(storage, [
+      (writes) => runningPhase(writes, TASK_KIND.workItemRun) === "publish",
+    ]);
+    const first = await open(route, w, crash.storage, undefined, NO_BACKOFF);
+    expect(await first.dispatch(trigger())).toBe("opened");
+    await crash.died();
+    await first.harness.closed;
+    expect(prompts).toBe(1);
+
+    crash.revive();
+    const second = await open(route, w, crash.storage, undefined, NO_BACKOFF);
+    second.harness.resume();
+    await settle(second.harness);
+
+    // The turn is in the transcript: the run resumes from it with the request id of its comment, and asks nothing twice.
+    expect(prompts).toBe(1);
+    expect(w.github.pulls.size).toBe(1);
+    expect(await item(second.harness)).toMatchObject({ status: "done", pushedSha: "commit1" });
+    await second.harness.close(context);
+  });
+
+  it("merges once when the host dies between the merge decision and the record of it", async () => {
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const storage = new MemoryStorage();
+    // The boundary is the commit that would have recorded the merge, ending the item: GitHub has merged the head.
+    const crash = crashable(storage, [
+      (writes) => runningPhase(writes, TASK_KIND.workItemRun) === "release",
+    ]);
+    const first = await open(proven, w, crash.storage, () => now, NO_BACKOFF);
+    await first.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+    await drainToCrash(first.harness, () => {
+      now += CHECKS_POLL_MS;
+    });
+    await first.harness.closed;
+    // One merge was asked for, and GitHub made it.
+    expect(w.github.mergeCalls).toHaveLength(1);
+    expect(w.github.merged.size).toBe(1);
+
+    crash.revive();
+    const second = await open(proven, w, crash.storage, () => now, NO_BACKOFF);
+    second.harness.resume();
+    await settle(second.harness);
+
+    // The merge GitHub already made is read back and recorded: the item is not merged a second time. The merge commit
+    // comes from the read-back (this fake reports none), not from a second merge.
+    expect(w.github.mergeCalls).toHaveLength(1);
+    expect(await item(second.harness)).toMatchObject({
+      status: "closed",
+      merged: true,
+      mergeAttempt: { number: 1, head: "commit1" },
+    });
+    expect(w.github.visible(7)).toEqual([
+      "✅ [PR #1](https://github.com/acme/widgets/pull/1): The typo is fixed.",
+    ]);
+    await second.harness.close(context);
+  });
 });
 
 describe("a worker's acknowledgement of a person's message", () => {
@@ -6701,14 +6904,7 @@ describe("a worker's question while it keeps working", () => {
   });
 
   it("clears an open question when the work is ready, as a ready report does", async () => {
-    const w = world();
-    w.sandboxes.onGit = (operation, sandboxId) => {
-      if (operation === "clone")
-        w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
-      const repo = w.git.repos.get(sandboxId)!;
-      if (operation === "push")
-        w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
-    };
+    const w = linuxWorld();
     // The worker asks while it attaches its evidence, after its turn of work ended without a question.
     const { harness, dispatch } = await open((last) => {
       if (last.role === "user" && isReport(last.text)) return say("Noted.");
@@ -10798,12 +10994,8 @@ describe("credit for people who review a work item's pull request", () => {
 
   /** A Linux work item, whose worker attaches evidence for every head it pushes, proven and ready on GitHub. */
   async function provenLinuxItem(prompts: string[]) {
-    const w = world();
+    const w = linuxWorld();
     w.github.users.set("alice", { id: 11, name: "Alice Liddell" });
-    w.sandboxes.onGit = (operation, sandboxId) => {
-      if (operation === "clone")
-        w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
-    };
     const opened = await open(worker(prompts), w);
     await opened.dispatch(trigger(), config("sandbox: linux"));
     await settle(opened.harness);
@@ -12931,7 +13123,7 @@ describe("the session's model spend", () => {
   type Spend = ReturnType<typeof spend>;
 
   const opened = (route: Route, w: World, s: Spend, storage: Storage = new MemoryStorage()) =>
-    open(route, w, storage, undefined, {
+    open(route, w, storage, undefined, undefined, {
       clock: s.clock,
       port: s.port,
       ...(s.meter === undefined ? {} : { meter: s.meter }),

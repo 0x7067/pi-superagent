@@ -63,7 +63,10 @@ export interface GitHubPort {
   /** Whether `login` has write access: admin or write permission, which GitHub also reports for maintainers. */
   canWrite(login: string): Promise<boolean>;
   /** Rewrites a pull request's description with `edit`; a description `edit` leaves unchanged is not written. */
-  editPullRequestBody(number: number, edit: (body: string) => string): Promise<void>;
+  editPullRequestBody(
+    number: number,
+    edit: (body: string, head: string | undefined) => string,
+  ): Promise<void>;
   /** The review thread that holds a review comment; `null` when no thread of the pull request holds it. */
   reviewThread(pull: number, commentId: number): Promise<ReviewThread | null>;
   /** Replies in a review thread through its root comment; GitHub refuses a reply to a reply. */
@@ -640,8 +643,9 @@ export function githubClient(options: {
     },
     editPullRequestBody: async (number, edit) => {
       const found = await ok(await call(`/pulls/${number}`), `read pull request #${number}`);
-      const current = ((await found.json()) as { body: string | null }).body ?? "";
-      const body = edit(current);
+      const pull = (await found.json()) as { body: string | null; head?: { sha?: string } };
+      const current = pull.body ?? "";
+      const body = edit(current, pull.head?.sha);
       if (body === current) return;
       await ok(
         await call(`/pulls/${number}`, { method: "PATCH", body: JSON.stringify({ body }) }),

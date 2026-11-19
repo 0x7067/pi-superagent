@@ -1463,11 +1463,9 @@ export const evidencePrompt = (item: WorkItem, number: number): string =>
   [
     `Your commits are pushed and pull request #${number} is open as a draft: ${item.prUrl}`,
     "Put the proof of your change on it now. Change no code in this turn.",
-    `- Gather the proof in ${EVIDENCE_DIR}. Run and record any missing required check that CI does not cover. ${CI_HANDOFF_RULE}`,
+    `- Use the proof already collected for this head in ${EVIDENCE_DIR}. Run and record only missing required checks that CI does not cover. ${CI_HANDOFF_RULE}`,
     "- For a change to what a user sees, you need its passing interface test and a Before and After pair of real captures of the same scenario, viewport and theme, labelled Before and After, each naming its revision (the base commit and your head commit); a short video of each for a flow. After-only evidence is incomplete.",
-    `- Attach the files to the pull request's description with gh, which is signed in as the agent: \`gh pr edit ${number} --attach <file> --attach <file>\`. Images and video go in --attach. A description is the only place GitHub lets gh upload a file without posting a new comment, and the pull request carries exactly one state comment that the work item keeps current; add no comment of your own.`,
-    "- Say in your summary, in a sentence, what each file shows, and keep short log excerpts there in code blocks: that summary is the evidence the state comment shows.",
-    "- For a change with nothing to run, attach nothing: your written check is the proof.",
+    `- Attach only required screenshots or recordings to the pull request description with \`gh pr edit ${number} --attach <file>\`, and say what each shows. Keep command output as short text excerpts in your summary; never attach log files or turn them into images. The harness publishes the summary in the pull request description; add no comment of your own.`,
     `End with your verdict line: \`${VERIFIED}\`, or \`${UNVERIFIED}: <what is missing>\`. A user-visible change without a real Before capture is \`${UNVERIFIED}\`: say which capture is missing.`,
   ].join("\n");
 
@@ -2337,6 +2335,7 @@ type RunState =
       summary: string;
       updated: boolean;
       head: string;
+      recovery?: Recovery;
     }
   | {
       phase: "checks";
@@ -2457,7 +2456,7 @@ type Recovery = { started: number; retries: number; step: string; reason: string
 
 type RecoverablePhase = Extract<
   RunState,
-  { phase: "prepare" | "publish" | "checks" | "deliver" | "reply" | "watch" }
+  { phase: "prepare" | "publish" | "evidence" | "checks" | "deliver" | "reply" | "watch" }
 >;
 
 /** Sleep at the original checkpoint. A restart continues that phase, not the request or the model turn. */
@@ -4399,16 +4398,52 @@ export function createWorkItemExtension(
           );
           if (settled === undefined) return;
         }
-        await runtime.commit(async (tx) => {
-          let missing: string | undefined;
-          if (settled === undefined) {
-            missing = unverified(summary);
-          } else if (settled.status !== "done" || settled.type !== "input") {
-            missing = `the worker did not attach evidence (${settled.status})`;
-          } else {
-            const said = await tx.entry(AssistantEntry, settled.answer);
-            missing = unverified(textOf(said?.model?.[0] as AssistantMessage | undefined));
+        let missing: string | undefined;
+        if (settled === undefined) {
+          missing = unverified(summary);
+        } else if (settled.status !== "done" || settled.type !== "input") {
+          missing = `the worker did not deliver evidence (${settled.status})`;
+        } else {
+          const answerId = settled.answer;
+          let answer = "";
+          await runtime.commit(async (tx) => {
+            const said = await tx.entry(AssistantEntry, answerId);
+            answer = textOf(said?.model?.[0] as AssistantMessage | undefined);
+          }, context);
+          missing = unverified(answer);
+          const original = technicalOf(summary);
+          const evidence = technicalOf(answer);
+          if (number !== undefined && evidence !== "" && evidence !== original) {
+            const account = [original, `### Verification for \`${head.slice(0, 12)}\``, evidence]
+              .filter(Boolean)
+              .join("\n\n");
+            try {
+              let matches = false;
+              const { github } = need();
+              const removeEvidence = (body: string) =>
+                body.replace(accountSection(account), () => accountSection(original));
+              await github.editPullRequestBody(number, (body, currentHead) => {
+                matches = currentHead === head;
+                return matches ? withAccount(body, account) : removeEvidence(body);
+              });
+              if (matches && (await github.branchHead(item.branch)) !== head) {
+                matches = false;
+                // GitHub cannot condition a description update on its head. Remove just the account
+                // written by this turn, leaving an account someone already changed alone.
+                await github.editPullRequestBody(number, removeEvidence);
+              }
+              if (!matches) missing ??= "the pull request head moved before evidence was published";
+            } catch (error) {
+              const step = "I could not publish the worker's evidence";
+              const next = recover(task.state.checkpoint, step, error, runtime.now());
+              if (next.kind === "retry")
+                return runtime.sleepUntil(next.until, next.checkpoint, context);
+              runtime.report(error instanceof Error ? error : new Error(String(error)));
+              missing ??= step;
+            }
           }
+        }
+        await runtime.commit(async (tx) => {
           const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
           if (current !== undefined) recordProof(current, head, missing);
           return {
@@ -5652,6 +5687,7 @@ export function createWorkItemExtension(
       if (
         phase.phase === "prepare" ||
         phase.phase === "publish" ||
+        phase.phase === "evidence" ||
         phase.phase === "checks" ||
         phase.phase === "deliver"
       ) {
