@@ -5743,10 +5743,10 @@ export async function forkWorkItem(
 }
 
 /**
- * Forks a message a person picked in the app. A work item's message takes the two kinds the tool takes; a message of a
- * conversation no work item owns, the main chat's included, becomes a conversation of its own, with the history up to
- * the message, and the direction is the person's first message there. A direction is required: nothing is forked
- * without one.
+ * Forks a message a person picked in the app, which has one kind: a work item's message opens a work item of its own,
+ * and a message of a conversation no work item owns, the main chat's included, becomes a conversation of its own, both
+ * with the history up to the message, and the direction is the person's first request there. A direction is required:
+ * nothing is forked without one.
  */
 export async function forkFromApp(
   harness: Harness,
