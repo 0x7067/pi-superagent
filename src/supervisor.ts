@@ -27,6 +27,7 @@ import { Subagents } from "./subagents.ts";
 import {
   checkFailed,
   checkPending,
+  closeWorkItem,
   finishInterruptedCloses,
   itemKey,
   itemName,
@@ -49,15 +50,6 @@ export const SUPERVISOR_DEPLOY_GRACE_MS = 15 * 60_000;
 
 /** How long a check may stand red on a resting item before its worker hears of it once. */
 export const SUPERVISOR_CHECK_GRACE_MS = 10 * 60_000;
-
-/**
- * The most changed lines the supervisor arms auto-merge for by itself. Past it the delivery policy's own turn decides,
- * because its conditions — above all who must approve — are not facts this code can read.
- */
-export const SUPERVISOR_MERGE_LINES = 200;
-
-/** The files whose change a person sees: those need an approval the delivery policy names, so their merge is judged. */
-const APP_PATHS = /^diff --git a\/(?:app|src\/client)\//m;
 
 /**
  * What the supervisor did about one condition, and the state it did it about: a look that finds the same state again
@@ -241,9 +233,20 @@ const endedSummary = (item: WorkItem): string => {
 export const supervisesByTurn = (instruction: string): boolean =>
   /work_items/i.test(instruction) && /\b(pr|prs|pull request|pull requests)\b/i.test(instruction);
 
-/** The same job, as two instructions describe it: the same words, in the same conversation, on the same cadence. */
-const jobOf = (instruction: ScheduledInstruction): string =>
-  `${instruction.conversationId}:${instruction.instruction.trim().replace(/\s+/g, " ").toLowerCase()}:${cadenceWords(instruction.recurrence)}`;
+/**
+ * The same job, as two instructions describe it: the same words, in the same conversation, and the same time. A
+ * recurring instruction's time is its cadence in its timezone; a one-off's is its own deadline, so two reminders
+ * with the same words at different hours are two jobs, and both wait.
+ */
+const jobOf = (instruction: ScheduledInstruction): string => {
+  const words = instruction.instruction.trim().replace(/\s+/g, " ").toLowerCase();
+  const { recurrence } = instruction;
+  const when =
+    recurrence === undefined
+      ? `once at ${instruction.runAt}`
+      : `${cadenceWords(recurrence)} ${recurrence.timezone}`;
+  return `${instruction.conversationId}:${words}:${when}`;
+};
 
 /**
  * What each condition is known by: its state, when that state was first seen, and what was done about it. One look
@@ -315,16 +318,6 @@ function recorded(look: MonitorOutcome, items: readonly WorkItem[]) {
 /** The statuses a supervisor task has before it ends. */
 const SUPERVISOR_STATUSES = ["pending", "running", "sleeping", "waiting", "completing"] as const;
 
-/** Whether the pull request's change reaches what a person sees: its merge then waits for the policy's own turn. */
-async function touchesApp(github: GitHubPort, number: number): Promise<boolean> {
-  try {
-    return APP_PATHS.test(await github.pullRequestDiff(number));
-  } catch {
-    // A diff it cannot read is judged by the delivery turn, which reads it itself.
-    return true;
-  }
-}
-
 /** The request that hands a conflicted branch back to its worker, known by the head it was found on. */
 const conflictJob = (item: WorkItem, pull: PullRequest): Job => ({
   id: `supervisor-conflict-${head(pull.head)}`,
@@ -332,14 +325,6 @@ const conflictJob = (item: WorkItem, pull: PullRequest): Job => ({
   auto: true,
   request: conflictRequest(item),
 });
-
-/** Marks an item whose pull request GitHub reports merged, as the repository's own reconcile does. */
-async function noteMerged(harness: Harness, key: string, context: Context): Promise<void> {
-  await harness.commit(async (tx) => {
-    const item = (await tx.doc(WorkItems)).items[key];
-    if (item !== undefined && item.merged !== true) item.merged = true;
-  }, context);
-}
 
 /**
  * One look at the session's work, done in code and without a model turn: the look the monitor already made at its live
@@ -458,14 +443,31 @@ export async function superviseSession(
     const pull = await readPull(github!, number);
     if (pull === undefined) continue;
     if (pull.state === "merged") {
-      if (item.merged !== true) {
-        await noteMerged(harness, key, context);
-        acted.push(`recorded the merge of ${itemName(item)}`);
-      }
+      // One already closed by its webhook, its reconcile or an earlier look needs nothing here; what is left of it is
+      // the watch of its deploy, which the merged commits' own loop below keeps.
+      if (item.merged === true || item.status === "closed") continue;
+      // The repository's own close, as its webhook and its reconcile use: an item marked merged here without closing
+      // would keep its sandbox, and the webhook arriving later would see the merge as already recorded and stop.
+      await closeWorkItem(
+        harness,
+        deps.sandboxes,
+        {
+          branch: pull.branch,
+          pull: number,
+          merged: {
+            ...(pull.mergedSha === undefined ? {} : { sha: pull.mergedSha }),
+            ...(pull.mergedBy === undefined ? {} : { by: pull.mergedBy }),
+          },
+          delivery: `supervisor-merge:${number}:${pull.mergedSha ?? "merged"}`,
+        },
+        context,
+        deps.workItems,
+      );
+      acted.push(`closed ${itemName(item)}, whose pull request merged`);
       continue;
     }
     // A closed pull request waits for nothing of its own; its item's record says where it ended.
-    if (pull.state !== "open") continue;
+    if (pull.state !== "open" && pull.state !== "draft") continue;
 
     const conflictId = `conflict:${key}`;
     if (pull.mergeable === false) {
@@ -515,35 +517,30 @@ export async function superviseSession(
     }
 
     const mergeId = `merge:${key}`;
+    // Ready, proven and green under a rule that lets the agent merge — and resting, so no run of its own owns it.
+    // What the harness does about it is the delivery turn the policy names, once per head: arming auto-merge in code
+    // would decide, on facts this code cannot read, whether a repository instruction requires an approver first.
     const ready =
+      item.status === "done" &&
       item.prReady === true &&
+      item.sandbox === "linux" &&
+      item.mergeAccount === undefined &&
       // Ready is a verdict on a commit: a head someone pushed after it is not the commit that verdict covers.
       (item.pushedSha === undefined || item.pushedSha === pull.head) &&
       isGreen(pull) &&
       item.unproven === undefined &&
       mergeRule(item, config) === "auto" &&
       !isHolding(item) &&
-      !isEnded(item) &&
       item.pending.length === 0 &&
       item.question === undefined;
     if (ready) {
       const at = notes.seen(mergeId, pull.head, now);
-      if (!notes.handled(mergeId, pull.head) && pull.autoMerge !== true) {
-        if (
-          pull.additions + pull.deletions < SUPERVISOR_MERGE_LINES &&
-          !(await touchesApp(github!, number))
-        ) {
-          await github!.enableAutoMerge(number, pull.head);
-          notes.acted(mergeId, pull.head, at, "armed");
-          acted.push(`armed auto-merge for ${item.prUrl ?? `pull request #${number}`}`);
-        } else {
-          // The change is one a person must approve: the delivery turn the policy names decides it, once per head.
-          await harness.commit(async (tx) => {
-            await deps.workItems.deliverReady(tx, await tx.doc(WorkItems), config);
-          }, context);
-          notes.acted(mergeId, pull.head, at, "delivery");
-          acted.push(`gave ${itemName(item)} its delivery turn`);
-        }
+      if (!notes.handled(mergeId, pull.head)) {
+        await harness.commit(async (tx) => {
+          await deps.workItems.deliverReady(tx, await tx.doc(WorkItems), config);
+        }, context);
+        notes.acted(mergeId, pull.head, at, "delivery");
+        acted.push(`gave ${itemName(item)} its delivery turn`);
       }
     }
   }
@@ -592,10 +589,12 @@ export async function superviseSession(
     if (notes.handled(id, signature)) continue;
     await harness.commit(async (tx) => {
       const current = (await tx.doc(WorkItems)).items[key];
-      if (current === undefined || current.summary === endedSummary(current)) return;
+      if (current === undefined) return;
+      // The failure and the hold the record still reports are cleared whatever its summary says: an item that ended
+      // is not failed and waits for nothing, and a summary that already reads as the end does not prove otherwise.
       delete current.error;
       delete current.held;
-      current.summary = endedSummary(current);
+      if (current.summary !== endedSummary(current)) current.summary = endedSummary(current);
     }, context);
     notes.acted(id, signature, at, "corrected");
     acted.push(`corrected the record of ${itemName(item)}`);

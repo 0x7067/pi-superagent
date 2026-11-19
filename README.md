@@ -342,20 +342,23 @@ Each look, in code:
   finishing it the run the work item gives it anyway, asks a worker that has shown nothing new for twenty minutes
   where it stands (once per unchanged piece of work, and a person hears of it once after an hour), and reports a
   subagent nothing runs any more. An item on hold is left alone;
-- reads each open pull request of the watched items, and what is deployed;
+- reads each open or draft pull request of the watched items, and what is deployed;
 - hands a branch that conflicts with its base back to its worker as its next step, once per head; when a person's hold
   or a stop keeps the worker from updating it, a person hears why instead, once;
 - hands a check that stayed red on a resting item back to its worker, once per head, with the checks that failed;
-- arms head-matched auto-merge itself for a ready, proven pull request under `merge: auto` when the change is under 200
-  changed lines and touches neither `app/` nor `src/client/`, so GitHub merges it once its own required reviews pass.
-  Anything larger, or anything a person sees, gets the delivery turn the delivery policy names instead, once per head:
-  the conditions that are left — above all which approver a rule requires — are not facts this code can read, so the
-  harness does not merge those itself;
+- gives a ready, proven, green pull request under `merge: auto` the delivery turn the delivery policy names, once per
+  head. It arms no auto-merge itself: whether a repository instruction requires an approver is not a fact this code can
+  read, so the policy's own turn — which reads the head, the checks, the size, the required reviews and those
+  instructions — applies it, and GitHub merges once its own required reviews pass;
+- closes an item whose pull request merged while it rested, the repository's own way, releasing its sandbox;
 - says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen, and
   once per build and deployed version, since a deploy that did not land may have been rolled back;
-- corrects an ended item whose own record still reports a failure, a wait or a hold it no longer has;
+- corrects an ended item whose own record still reports a failure, a wait or a hold it no longer has, clearing the
+  flags and the summary with it;
 - cancels a recurring scheduled instruction that asks a turn to read `work_items` and the pull requests those items
-  opened, which is the work this task does in code, and the later of two instructions that would do the same thing.
+  opened, which is the work this task does in code, and the later of two instructions that would do the same thing:
+  the same words, in the same conversation, on the same cadence in the same timezone, or due at the same instant when
+  one-off reminders. Two reminders with the same words at different hours are two jobs, and both wait.
 
 Everything it decides comes from state the session already stores and the pull requests it reads, and everything it
 did is recorded in session storage: a look that finds the same condition again, and an instance restarted in the

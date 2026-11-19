@@ -214,11 +214,6 @@ class FakeGitHub implements GitHubPort {
   markReady = async (number: number) => {
     this.drafts.delete(number);
   };
-  /** Auto-merges the supervisor armed, by pull request and the head it was armed for. */
-  readonly armed = new Map<number, string>();
-  enableAutoMerge = async (number: number, head: string) => {
-    if (!this.merged.has(number) && !this.closedPulls.has(number)) this.armed.set(number, head);
-  };
   markDraft = async (number: number) => {
     if (!this.merged.has(number) && !this.closedPulls.has(number)) this.drafts.add(number);
   };
