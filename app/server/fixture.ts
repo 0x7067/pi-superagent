@@ -57,6 +57,7 @@
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/prompt-images/<n>                       200 only when the last prompt.submit carried n images.
 // Sessions with an image: s-images holds a person's message that carries a chart, and a queued message with one.
+// s-quote holds an agent's long answer, a teammate's message, and a request that already carries the quote it answers.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 // Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
 // conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
@@ -68,6 +69,7 @@
 // puts a working row to sleep, 5 starts a second background subagent).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
+// s-deaf keeps its socket open and reads nothing a client sends, as a half-open connection does.
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
@@ -141,6 +143,9 @@ function selectScenario(scenario: string) {
   // s-undelivered is a phone whose network stopped delivering: the connection opens and never says anything, which no
   // test can reach from a scenario alone, and the shot names it (scripts/app-shot.mjs takes a scenario, not a mode).
   if (scenario === "s-undelivered") mode.socket = "silent";
+  // A scenario whose socket reads nothing a client sends: the other half of the same silence, which is what a
+  // half-open connection gives a person who presses Send.
+  mode.deaf = scenario === "s-deaf";
   mode.scenario = personReplyCommitted ? "s-waiting-many" : scenario;
   // s-config opens with a repair in force, as a person leaves one while the file is fixed: the line says so.
   configOverride =
@@ -575,6 +580,24 @@ const view = (socket: Socket, conversationId: number): unknown => {
       at(user(2, 1, "Before the change"), 1_699_128_000_000),
       at(assistant(3, 1, "After the change"), 1_700_000_100_000),
       at(user(4, 1, "Past midnight"), 1_700_007_000_000),
+    ];
+  }
+  if (socket.data.id === "s-quote" && conversationId === 1) {
+    // A person answers the agent's long reply by quoting it and quotes a teammate's message too; one request already
+    // carries the marked excerpt a reply stores, as the Worker keeps it.
+    entries = [
+      user(2, 1, "[kim]\nWhy did the deploy job run out of room?"),
+      assistant(
+        3,
+        1,
+        "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code 137.\nThe fix is a cleanup step before the export.",
+      ),
+      user(4, 1, "[lena]\nI can take the review after lunch."),
+      user(
+        5,
+        1,
+        "[kim]\n> Quoted from Agent: The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…\n\nI'll add the cleanup step before the export.",
+      ),
     ];
   }
   if (socket.data.id === "s-images" && conversationId === 1) {

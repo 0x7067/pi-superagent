@@ -370,7 +370,9 @@ export class Session extends DurableObject<SessionEnv> {
           ).find((candidate) => candidate.conversationId === conversationId);
           const pull = Number(/\/pull\/(\d+)$/.exec(item?.prUrl ?? "")?.[1]);
           if (github !== undefined && Number.isSafeInteger(pull) && item !== undefined) {
-            if (item.merge === "auto") await github.disableAutoMerge(pull);
+            // Whether the item ever prepared under an automatic rule: a request armed then is withdrawn now, whatever
+            // the file says, because the stop must leave nothing merging this item on its own.
+            if (item.mergeAccount !== undefined) await github.disableAutoMerge(pull);
             const remote = await github.pullRequest(pull);
             if (remote?.state === "merged")
               await this.#harness.commit(async (tx) => {
