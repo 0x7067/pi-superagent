@@ -302,6 +302,32 @@ describe("the session's supervisor", () => {
     }
   });
 
+  it("retries an exhaustion report after the item state was saved and the supervisor stopped", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ checks: [{ name: "test", result: "failure" }] }));
+    const session = await open(github);
+    try {
+      await session.put(
+        seeded(
+          { items: {} },
+          {
+            status: "needs-human",
+            prReady: false,
+            wait: `Checks still fail after ${MAX_AUTO_ROUNDS} automatic repair rounds.`,
+            autoRounds: MAX_AUTO_ROUNDS,
+          },
+        ),
+      );
+      await session.supervise();
+      expect((await session.superviseAgain(NOW + 11 * MINUTE)).woke).toEqual([
+        "supervisor:checks-exhausted:7:head0000001",
+      ]);
+      expect((await session.superviseAgain(NOW + 30 * MINUTE)).woke).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("leaves a failed draft waiting for a person after its repair rounds are exhausted", async () => {
     const github = new FakeGitHub();
     github.pulls.set(1, pull({ state: "draft", checks: [{ name: "test", result: "failure" }] }));

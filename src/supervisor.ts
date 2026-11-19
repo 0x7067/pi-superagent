@@ -508,23 +508,31 @@ export async function superviseSession(
         now - at >= SUPERVISOR_CHECK_GRACE_MS
       ) {
         const id = `supervisor-checks:${signature}`;
+        const exhaustion = `Checks still fail after ${MAX_AUTO_ROUNDS} automatic repair rounds.`;
         const action = await harness.commit(async (tx) => {
           const doc = await tx.doc(WorkItems);
           const current = doc.items[key];
           if (
-            current?.status !== "done" ||
-            current.prReady !== true ||
+            current === undefined ||
             current.pending.length !== 0 ||
             isHolding(current) ||
             pullNumberOf(current) !== number ||
-            (current.pushedSha !== undefined && current.pushedSha !== pull.head) ||
+            (current.pushedSha !== undefined && current.pushedSha !== pull.head)
+          )
+            return undefined;
+          // A reset can land after the state change but before the durable request. Retry the same request ID.
+          if (current.status === "needs-human" && current.wait === exhaustion)
+            return "exhausted" as const;
+          if (
+            current.status !== "done" ||
+            current.prReady !== true ||
             current.handledIds?.includes(id)
           )
             return undefined;
           const rounds = current.autoRounds ?? 0;
           if (rounds >= MAX_AUTO_ROUNDS) {
             current.status = "needs-human";
-            current.wait = `Checks still fail after ${MAX_AUTO_ROUNDS} automatic repair rounds.`;
+            current.wait = exhaustion;
             delete current.prReady;
             return "exhausted" as const;
           }
