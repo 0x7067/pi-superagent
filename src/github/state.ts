@@ -365,9 +365,7 @@ export const createDeployStateTool = (deps: RepositoryStateDeps) =>
       const where = branch === "" ? "the commit you named" : `the base branch ${branch}'s head`;
       let standing: DeployStanding = { standing: "unknown", commits: 0 };
       if (target !== "") {
-        standing = sameCommit(tag, target)
-          ? { standing: "landed", commits: 0 }
-          : await deployStanding(github, tag, target);
+        standing = await deployStanding(github, tag, target);
         if (standing.standing === "landed") {
           lines.push(
             `The deployed build ${short(tag)} contains ${where} (${short(target)}): the deploy landed, and the build is that commit or a newer one.`,
