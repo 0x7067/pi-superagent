@@ -127,6 +127,20 @@ shape Message
   diagnostics: Diagnostic[]
   gapBefore: number
   forkable: bool
+  turnStart: bool
+  turnId: number
+  turnNumber: number
+  turnEnd: bool
+  turnRunning: bool
+  turnDuration: string
+  turnCost: string
+  turnTokens: string
+  turnLabel: string
+  turnWorkShown: bool
+  turnFailed: bool
+  turnFailure: string
+  turnFailureRaw: string
+  workOnly: bool
 
 shape Forked
   ok: bool
@@ -483,6 +497,9 @@ component App
   derive searchLower = searchTerm.toLowerCase()
   derive filtering = searchLower != ""
   derive filteredNeeds = filtering ? live.needs.filter(n => n.searchText.includes(searchLower)) : live.needs
+  // A turn folds its own work into the footer once it is done. What stays: the person's words, every reply and
+  // note, and anything the reader is being shown to (a search hit, a gap they can load).
+  derive visibleEntries = live.entries.filter(m => not (m.workOnly and not m.turnRunning and not foldsOpen.includes(`|t${m.turnId}|`)) or m.id == highlighted or m.gapBefore != 0)
   derive filteredRows = filtering ? live.rows.filter(r => r.searchText.includes(searchLower)) : live.rows
   derive filteredDone = filtering ? live.doneRows.filter(r => r.searchText.includes(searchLower)) : live.doneRows
   derive filteredForks = filtering ? live.forks.filter(r => r.searchText.includes(searchLower)) : live.forks
@@ -679,6 +696,12 @@ component App
     showModal("lightbox")
   action closeLightbox
     lightboxSrc = ""
+  // A turn's fold is its own: the work of one turn never opens another, and the two never share a key.
+  action toggleTurn(id: number)
+    if foldsOpen.includes(`|t${id}|`)
+      foldsOpen = foldsOpen.replaceAll(`|t${id}|`, "|")
+    else
+      foldsOpen = `${foldsOpen}t${id}|`
   action toggleFold(id: number)
     if foldsOpen.includes(`|${id}|`)
       foldsOpen = foldsOpen.replaceAll(`|${id}|`, "|")
@@ -1405,7 +1428,7 @@ component App
                       column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
                         text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
                         text "Ask for changes, investigate an issue, or review running work." font-size=14 color="text.secondary" text-align="center" testId="empty"
-                    for m in live.entries key=m.id
+                    for m in visibleEntries key=m.id
                       column id=`message-${m.id}` gap=10 border-radius="radius.sheet" background-color=(highlighted == m.id ? "surface.highlight" : "transparent") padding=(highlighted == m.id ? "6px 8px" : "0") transition="background-color 175ms ease" testId=`message-${m.id}`
                         if m.gapBefore != 0
                           button press=fillGap(m.gapBefore) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${m.gapBefore}`
@@ -1518,6 +1541,36 @@ component App
                                   background-color="surface.hover"
                                   color="text.primary"
                                 text "Fork from here"
+                        // A turn's end, in one quiet line: what it added up to and how long it took. Its work has
+                        // folded into it above; every reply stayed readable. A failure says so here in crimson and
+                        // keeps the model's own words one tap inside, while the product's voice stays neutral.
+                        if m.turnEnd and not m.turnRunning
+                          column gap=3 testId=`turn-${m.id}`
+                            if foldsOpen.includes(`|t${m.turnId}|`) and (m.turnCost != "" or m.turnFailureRaw != "")
+                              row gap=12 align-items="center" flex-wrap="wrap" padding="2px 14px 0" animation="fadein 175ms ease both" testId=`turn-detail-${m.id}`
+                                if m.turnFailureRaw != ""
+                                  text m.turnFailureRaw color="signal.fail" font-size=12 line-height="18px" testId=`turn-failure-raw-${m.id}`
+                                if m.turnCost != ""
+                                  text m.turnCost font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-cost-${m.id}`
+                                if m.turnTokens != ""
+                                  text m.turnTokens font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-tokens-${m.id}`
+                            row gap=10 align-items="center" flex-wrap="wrap" padding="2px 14px 0" testId=`turn-footer-${m.id}`
+                              if m.turnFailed
+                                row gap=6 align-items="center" color="signal.fail" testId=`turn-failure-${m.id}`
+                                  Icon(kind="x", size=12)
+                                  text (m.turnFailure != "" ? m.turnFailure : "This turn failed") font-size=12 font-weight=500
+                              else if m.turnDuration != ""
+                                text `Completed in ${m.turnDuration}` font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-time-${m.id}`
+                              // The label speaks for a turn whose work nothing else draws; a reply's own capsule
+                              // already says what it did, so the line would say it twice.
+                              if m.turnLabel != "" and not m.turnWorkShown and not foldsOpen.includes(`|t${m.turnId}|`)
+                                text m.turnLabel font-size=12 color="text.secondary" line-clamp=1 min-width=0 testId=`turn-label-${m.id}`
+                              if (m.turnLabel != "" or m.turnFailureRaw != "") and not m.turnRunning
+                                button press=toggleTurn(m.turnId) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-height=(phone ? 44 : 24) min-width=(phone ? 34 : 24) padding="0 6px" border-radius="radius.row" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(foldsOpen.includes(`|t${m.turnId}|`)) aria-label=(foldsOpen.includes(`|t${m.turnId}|`) ? "Hide the turn's work" : "Show the turn's work") testId=`turn-toggle-${m.id}`
+                                  :hover
+                                    background-color="surface.well"
+                                    color="text.primary"
+                                  Icon(kind=(foldsOpen.includes(`|t${m.turnId}|`) ? "chevron-down" : "chevron-right"), size=12)
 
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`

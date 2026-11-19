@@ -76,12 +76,41 @@ export interface TranscriptRow {
   /** The entry's instant in epoch milliseconds, 0 for an entry made without a message. */
   readonly at: number;
   readonly text: string;
+  /** What the assistant entry reported about itself, summed over the entries a merged row stands for. */
+  readonly usage?: Readonly<{ tokens: number; cost: number }>;
+  /** Milliseconds the merged row of entries spanned, when every assistant entry measured itself. */
+  readonly durationMs?: number;
   /** The text split on blank lines; empty for a tool request or a lone result. */
   readonly paragraphs: readonly string[];
   /** The images the message carries, drawn after its words; empty for an entry without any. */
   readonly images: readonly TranscriptImage[];
   readonly diagnostics: readonly DiagnosticRow[];
   readonly executions: readonly ExecutionRow[];
+  /** True for the row that opens the turn: a person's input, or the first row when the history begins inside one. */
+  readonly turnStart?: boolean;
+  /** The turn's tally, drawn as its footer, on the row that ends it. */
+  readonly turn?: TurnSummary;
+  /** True on every row of a turn a live run is still answering: such a turn stays open as it arrives. */
+  readonly turnRunning?: boolean;
+}
+
+/**
+ * What a turn adds up to. A turn is a person's input together with every entry that follows it, up to the next
+ * person's input: the unit a reader thinks in, and the unit the transcript folds.
+ */
+export interface TurnSummary {
+  /** The turn's place in the transcript as loaded, counted from one. */
+  readonly number: number;
+  /** Milliseconds from the turn's first entry to its last, when both ends are loaded and no gap lies between them. */
+  readonly durationMs?: number;
+  /** The tokens the turn's assistant entries reported, summed. */
+  readonly tokens: number;
+  /** The cost the turn's assistant entries reported, summed. */
+  readonly cost: number;
+  /** True when the turn holds a failure: the run stopped without answering it. */
+  readonly failed: boolean;
+  /** True while a live run still answers the turn: it has no end yet, so it shows no time and does not fold. */
+  readonly running: boolean;
 }
 
 /** Text as paragraphs: a blank line (two newlines or more) starts a new one. */
@@ -285,6 +314,8 @@ export function transcriptRows(
         text: entry.text,
         paragraphs: request ? [] : splitParagraphs(entry.text),
         images: entry.images ?? [],
+        ...(entry.usage === undefined ? {} : { usage: entry.usage }),
+        ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
         diagnostics: request ? [] : diagnosticRows(entry.diagnostics),
         executions: entry.toolCalls.map((call) =>
           executionRow(
@@ -334,13 +365,20 @@ export function transcriptRows(
       label: roleLabel(entry.role),
       detail: "",
       text: entry.text,
+      ...(entry.usage === undefined ? {} : { usage: entry.usage }),
+      ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
       paragraphs: splitParagraphs(entry.text),
       images: entry.images ?? [],
       diagnostics: diagnosticRows(entry.diagnostics),
       executions: [],
     });
   }
-  return groupedToolRows(rows, requests, options.gaps ?? []);
+  const grouped = groupedToolRows(rows, requests, options.gaps ?? []);
+  const timestamps = new Map<number, number>();
+  for (const entry of entries) {
+    if (entry.timestamp !== undefined) timestamps.set(entry.id, entry.timestamp);
+  }
+  return withTurns(grouped, timestamps, options.gaps ?? [], runActive);
 }
 
 /** True when an entry the client has not loaded lies between the two ids, so a group must not span them. */
@@ -350,10 +388,106 @@ const gapBetween = (
   gaps: readonly { readonly after: number; readonly upTo: number }[],
 ): boolean => gaps.some((gap) => gap.after >= before && gap.upTo <= after);
 
+/**
+ * True for a row a reader keeps when its turn folds: the person's own input, a note the product writes, or an
+ * answer with words or images in it. A row that is nothing but work folds with the work.
+ */
+export const carriesWords = (row: TranscriptRow): boolean =>
+  row.role === "user" || row.role === "failure" || row.text !== "" || row.images.length > 0;
+
+/**
+ * The rows with their turns marked: the row that opens each turn, and the tally on the row that ends it. Every
+ * person's input opens a turn; rows before the first input belong to the turn a page of history begins inside.
+ * A turn's time is wall clock from its first entry to its last, kept only when both ends are loaded and no gap
+ * falls between them, so a half-loaded turn never claims a duration it cannot know.
+ */
+function withTurns(
+  rows: readonly TranscriptRow[],
+  timestamps: ReadonlyMap<number, number>,
+  gaps: readonly { readonly after: number; readonly upTo: number }[],
+  runActive: boolean,
+): TranscriptRow[] {
+  const marked = rows.map((row) => ({ ...row }));
+  const opens = (index: number): boolean => index === 0 || marked[index]?.role === "user";
+  let number = 0;
+  let from = 0;
+  for (let index = 1; index <= marked.length; index += 1) {
+    if (index < marked.length && !opens(index)) continue;
+    const first = marked[from];
+    const last = marked[index - 1];
+    if (first === undefined || last === undefined) break;
+    number += 1;
+    first.turnStart = true;
+    // The tally sits on the last row that stays readable when the turn folds: a row that is nothing but work
+    // would take its footer into the fold with it.
+    const anchor = (() => {
+      for (let each = index - 1; each >= from; each -= 1) {
+        const row = marked[each];
+        if (row !== undefined && carriesWords(row)) return each;
+      }
+      return index - 1;
+    })();
+    // A live run answers the last turn until it stops: that turn has no end to time or fold, and every one of
+    // its rows stays open as it arrives.
+    const running = runActive && index === marked.length;
+    if (running) {
+      for (let each = from; each < index; each += 1) {
+        const row = marked[each];
+        if (row !== undefined) row.turnRunning = true;
+      }
+    }
+    let startedAt: number | undefined;
+    let endedAt: number | undefined;
+    let tokens = 0;
+    let cost = 0;
+    let failed = false;
+    for (let each = from; each < index; each += 1) {
+      const row = marked[each];
+      if (row === undefined) continue;
+      if (row.role === "failure") failed = true;
+      tokens += row.usage?.tokens ?? 0;
+      cost += row.usage?.cost ?? 0;
+      for (const id of row.entryIds) {
+        const at = timestamps.get(id);
+        if (at === undefined) continue;
+        startedAt = startedAt === undefined ? at : Math.min(startedAt, at);
+        endedAt = endedAt === undefined ? at : Math.max(endedAt, at);
+      }
+    }
+    const durationMs =
+      startedAt === undefined ||
+      endedAt === undefined ||
+      running ||
+      gapBetween(first.id, last.id, gaps)
+        ? undefined
+        : Math.max(0, endedAt - startedAt);
+    const ends = marked[anchor] ?? last;
+    ends.turn = {
+      number,
+      ...(durationMs === undefined ? {} : { durationMs }),
+      tokens,
+      cost,
+      failed,
+      running,
+    };
+    from = index;
+  }
+  return marked;
+}
+
 /** Two rows as one group: the first one's id, title and fork, with every call and every word of both. */
 const joined = (group: TranscriptRow, row: TranscriptRow): TranscriptRow => {
   const text =
     group.text === "" ? row.text : row.text === "" ? group.text : `${group.text}\n\n${row.text}`;
+  const usage =
+    group.usage === undefined
+      ? row.usage
+      : row.usage === undefined
+        ? group.usage
+        : {
+            tokens: group.usage.tokens + row.usage.tokens,
+            cost: group.usage.cost + row.usage.cost,
+          };
   return {
     ...group,
     entryIds: [...group.entryIds, ...row.entryIds],
@@ -361,6 +495,11 @@ const joined = (group: TranscriptRow, row: TranscriptRow): TranscriptRow => {
     ...(group.at === 0 ? { time: row.time, timeIso: row.timeIso, at: row.at } : {}),
     detail: text === "" ? "Tool request" : "",
     text,
+    ...(usage === undefined ? {} : { usage }),
+    // The group spans its entries: it lasts as long as the last of them that measured itself.
+    ...(row.durationMs === undefined
+      ? {}
+      : { durationMs: (group.durationMs ?? 0) + row.durationMs }),
     paragraphs: [...group.paragraphs, ...row.paragraphs],
     images: [...group.images, ...row.images],
     diagnostics: [...group.diagnostics, ...row.diagnostics],

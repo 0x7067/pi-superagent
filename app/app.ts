@@ -13,13 +13,18 @@ import {
   type SessionAction,
   type SessionState,
 } from "./shared/client/session-state.ts";
-import { splitParagraphs, transcriptRows } from "./shared/client/transcript-rows.ts";
+import { carriesWords, splitParagraphs, transcriptRows } from "./shared/client/transcript-rows.ts";
 import {
   TranscriptWindow,
   type EntryRequest,
   type TranscriptGap,
 } from "./shared/client/transcript-window.ts";
-import { stepVerb, summarizeWorkCapsule, toolTarget } from "./shared/client/work-capsules.ts";
+import {
+  type CapsuleToolInput,
+  stepVerb,
+  summarizeWorkCapsule,
+  toolTarget,
+} from "./shared/client/work-capsules.ts";
 import {
   conversationLabel,
   holdersOf,
@@ -974,10 +979,29 @@ const queuedOf = (
   }),
 ];
 
+/** A span as plain time: "42s", "13m 0s", "1h 6m". A turn reads in this, never in raw milliseconds. */
+const durationLabel = (ms: number): string => {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+};
+
+/**
+ * The neutral sentence a turn's failure takes: the category the run reported, in the product's own voice. The raw
+ * provider text stays one tap inside the turn's disclosure, so the footer never shouts a model's error at a reader.
+ */
+const failureHeadline = (message: string): string => {
+  const head = (message.split(": ")[0] ?? message).trim();
+  return `This turn failed — ${head.charAt(0).toLowerCase()}${head.slice(1)}`;
+};
+
 const messagesOf = (
   active: ConversationSnapshot | undefined,
   who: string,
   workItems: readonly WorkItemSummary[],
+  failure: { readonly taskId: number; readonly kind: string; readonly message: string } | undefined,
 ): { messages: Result<"follow">["entries"]; gapEnd: number } => {
   const gaps = active?.gaps ?? [];
   const rows = transcriptRows(active?.entries ?? [], active?.tools ?? [], active?.live != null, {
@@ -988,6 +1012,12 @@ const messagesOf = (
   const messages: Result<"follow">["entries"] = [];
   let next = 0;
   let before = 0;
+  // The turn the person's last input opened, and what its entries did: the footer's label is built from these.
+  let turnId = 0;
+  const turnWork = new Map<number, CapsuleToolInput[]>();
+  const turnDrawn = new Set<number>();
+  // A failure the run reported belongs to the turn it stopped: the last one, whose footer carries it.
+  const failingTurn = failure === undefined ? 0 : (rows.at(-1)?.turn?.number ?? 0);
   for (const row of rows) {
     if (
       row.role === "system" &&
@@ -1040,6 +1070,8 @@ const messagesOf = (
       status: (typeof row.executions)[number]["status"];
       args: Record<string, unknown>;
     }> = [];
+    // A person's input opens a turn: everything drawn after it belongs to the same footer.
+    if (row.turnStart === true) turnId = row.id;
     const tools: Result<"follow">["entries"][number]["tools"] = [];
     for (const execution of row.executions) {
       const { time: _time, paragraphs: outParagraphs, diagnostics: execDiags, ...rest } = execution;
@@ -1066,6 +1098,11 @@ const messagesOf = (
         reason: execution.status === "failed" ? reason : "",
       });
     }
+    turnWork.set(turnId, [...(turnWork.get(turnId) ?? []), ...capsuleInputs]);
+    // A row that stays readable and draws a capsule already tells the turn's work: the footer would repeat it.
+    if (capsuleInputs.length > 0 && carriesWords(row)) turnDrawn.add(turnId);
+    const turn = row.turn;
+    const turnFailure = turn !== undefined && turn.number === failingTurn ? failure : undefined;
     const toolsRunning = tools.some(({ status }) => status === "running" || status === "waiting");
     const toolsFailed = tools.some(({ status }) => status === "failed");
     const prevAt = before;
@@ -1096,6 +1133,28 @@ const messagesOf = (
       toolsFailed,
       relays: linesOf(`r-${row.id}`, relayStrings),
       toolsLabel: summarizeWorkCapsule(capsuleInputs),
+      turnStart: row.turnStart === true,
+      turnId,
+      turnNumber: turn?.number ?? 0,
+      turnEnd: turn !== undefined,
+      turnRunning: row.turnRunning === true,
+      turnDuration: turn?.durationMs === undefined ? "" : durationLabel(turn.durationMs),
+      turnCost:
+        turn === undefined || (turn.cost === 0 && turn.tokens === 0)
+          ? ""
+          : costFormatter.format(turn.cost),
+      turnTokens:
+        turn === undefined || turn.tokens === 0
+          ? ""
+          : `${tokensFormatter.format(turn.tokens)} tokens`,
+      // Every reply stays readable when the turn folds; only a row that is nothing but work goes with it.
+      workOnly: !carriesWords(row),
+      turnLabel: "",
+      turnWorkShown: turnDrawn.has(turnId),
+      turnFailed: (turn?.failed ?? false) || turnFailure !== undefined,
+      turnFailure: turnFailure === undefined ? "" : failureHeadline(turnFailure.message),
+      turnFailureRaw:
+        turnFailure === undefined ? "" : `${turnFailure.kind} failed: ${turnFailure.message}`,
       at: row.at,
       prevAt,
       url,
@@ -1104,6 +1163,13 @@ const messagesOf = (
       gapBefore,
       forkable,
     });
+  }
+  // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
+  // once every row has been read.
+  for (const message of messages) {
+    if (!message.turnEnd) continue;
+    const inputs = turnWork.get(message.turnId);
+    message.turnLabel = inputs === undefined ? "" : summarizeWorkCapsule(inputs);
   }
   return { messages, gapEnd: gaps[next]?.after ?? 0 };
 };
@@ -1114,6 +1180,8 @@ const costFormatter = new Intl.NumberFormat(undefined, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 6,
 });
+
+const tokensFormatter = new Intl.NumberFormat();
 
 const workOf = (
   unit: ActivityUnit,
@@ -1438,7 +1506,12 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const wanted = runtime.wanted;
   const activeId = state.activeConversationId ?? 0;
   const active = state.activeConversationId === undefined ? undefined : state.snapshots[activeId];
-  const { messages, gapEnd } = messagesOf(active, runtime.username, state.workItems);
+  const { messages, gapEnd } = messagesOf(
+    active,
+    runtime.username,
+    state.workItems,
+    active?.failure,
+  );
   const items = itemsByConversation(state.workItems);
   const activeItem = items.get(activeId);
   const newestIsFailure = active?.entries.at(-1)?.role === "failure";
@@ -1481,9 +1554,11 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
     retrying: active?.live?.retry?.error ?? "",
     compacting: compactionLabel(active?.compactions ?? []),
+    // A failure that stopped a turn is told by that turn's footer; the banner is left for one with no turn to own
+    // it, so the same failure is never said twice.
     failure: newestIsFailure
       ? ""
-      : active?.failure !== undefined
+      : active?.failure !== undefined && !messages.some((m) => m.turnFailure !== "")
         ? `${active.failure.kind} failed: ${active.failure.message}`
         : active !== undefined && activeItem?.status === "failed" && activeItem.error
           ? `Work stopped: ${activeItem.error}`

@@ -144,6 +144,15 @@ const usage = {
   totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
+/** What a reply that cost something reports: the footer folds it away, and the fixed sums keep the words fixed. */
+const spent = {
+  input: 1200,
+  output: 340,
+  cacheRead: 8400,
+  cacheWrite: 0,
+  totalTokens: 9940,
+  cost: { input: 0.0012, output: 0.0034, cacheRead: 0.0008, cacheWrite: 0, total: 0.0054 },
+};
 // Entries are stamped a minute apart from a fixed instant (2023-11-14 22:13:20 UTC), long before any test runs, so the
 // transcript's times are fixed: an entry's id says its time.
 const stamp = (id: number): number => 1_700_000_000_000 + id * 60_000;
@@ -196,31 +205,36 @@ const user = (id: number, conversationId: number, content: string) => ({
   kind: "pi.user",
   model: [{ role: "user", content, timestamp: stamp(id) }],
 });
-const message = (text: string, at = 2) => ({
+const message = (text: string, at = 2, used: typeof usage = usage) => ({
   role: "assistant",
   content: [{ type: "text", text }],
   api: "faux",
   provider: "faux",
   model: "faux",
-  usage,
+  usage: used,
   stopReason: "stop",
   timestamp: stamp(at),
 });
-const assistant = (id: number, conversationId: number, text: string) => ({
+const assistant = (
+  id: number,
+  conversationId: number,
+  text: string,
+  used: typeof usage = usage,
+) => ({
   id,
   conversationId,
   kind: "pi.assistant",
-  model: [message(text, id)],
+  model: [message(text, id, used)],
 });
 type Call = { id: string; name: string; arguments: Record<string, unknown> };
 /** An assistant entry that calls tools: its text (maybe none), then the calls. */
-const requesting = (id: number, text: string, calls: Call[]) => ({
+const requesting = (id: number, text: string, calls: Call[], used: typeof usage = usage) => ({
   id,
   conversationId: 1,
   kind: "pi.assistant",
   model: [
     {
-      ...message(text, id),
+      ...message(text, id, used),
       stopReason: "toolUse",
       content: [
         ...(text === "" ? [] : [{ type: "text", text }]),
@@ -589,6 +603,21 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(5, 1, "The first file is fine."),
       requesting(6, "", [{ id: "two", name: "read", arguments: { path: "two.txt" } }]),
       resulting(7, { id: "two", name: "read" }, "two is fine"),
+    ];
+  }
+  if (socket.data.id === "s-turn" && conversationId === 1) {
+    // One turn, two replies, and a reply that cost something: the price belongs to the whole turn and waits folded
+    // behind its footer, while the line above says only how long the turn took.
+    entries = [
+      user(2, 1, "Ship the release notes"),
+      requesting(
+        3,
+        "Drafting them now.",
+        [{ id: "log", name: "read", arguments: { path: "CHANGELOG.md" } }],
+        spent,
+      ),
+      resulting(4, { id: "log", name: "read" }, "127 lines of changes."),
+      assistant(5, 1, "The draft is ready for a read.", spent),
     ];
   }
   if (socket.data.id === "s-zone" && conversationId === 1) {

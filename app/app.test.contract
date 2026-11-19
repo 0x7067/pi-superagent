@@ -95,13 +95,36 @@ test "streamed partial text shows first, then the committed message replaces it"
   expect text "text-4-0" == "Work finished."
   expect tree missing "live-message"
 
-test "a failed run shows the reason in a crimson alert"
+test "a failed run says so in its turn's footer, in crimson, and keeps the model's words one tap inside"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-failed"}
   reload
   clock settle
-  clock until state live.failure == "Run failed: The model request failed: quota exceeded" within 15000
-  expect text "failure" == "Run failed: The model request failed: quota exceeded"
+  clock until state live.entries.1.turnFailed == true within 15000
+  // The failure belongs to the turn it stopped: the banner is left for a failure with no turn to own it.
+  expect tree missing "failure"
+  expect text "turn-failure-3" == "This turn failed — the model request failed"
+  expect tree missing "turn-failure-raw-3"
+  tap "turn-toggle-3"
+  expect text "turn-failure-raw-3" == "Run failed: The model request failed: quota exceeded"
+
+test "a completed turn ends in one quiet line: how long it took, its cost one tap inside"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-turn"}
+  reload
+  clock settle
+  clock until state live.entries.2.id == 5 within 15000
+  expect text "text-3-0" == "Drafting them now."
+  expect text "text-5-0" == "The draft is ready for a read."
+  // The line says how long the turn took and never how much it cost: the price waits one tap inside, with the
+  // tokens it bought. A reply's own capsule already says what the turn did, so the label stays out of it.
+  expect text "turn-time-5" == "Completed in 3m 0s"
+  expect tree missing "turn-label-5"
+  expect tree missing "turn-cost-5"
+  expect tree missing "turn-tokens-5"
+  tap "turn-toggle-5"
+  expect text "turn-cost-5" == "$0.0108"
+  expect text "turn-tokens-5" == "19,880 tokens"
 
 test "a submitted prompt is sent, shown in the viewer's speaker card, and clears the pill composer"
   at "/chat/1"
@@ -1059,6 +1082,10 @@ test "a scheduled check that held its silence leaves its run and no message; the
   clock until state live.status == "live" within 15000
   expect text "text-2-0" == "Check whether item c1 finished or failed"
   expect tree has "role-2"
+  // The turn is done, so its work folds: the quiet check leaves the user's question and one summary line.
+  expect text "turn-label-2" == "Checked work items, completed quiet check"
+  expect tree missing "fold-3"
+  tap "turn-toggle-2"
   expect tree has "fold-3"
   tap "fold-3"
   expect text "tool-name-3-0" == "work_items"
@@ -1073,9 +1100,11 @@ test "a scheduled check that held its silence leaves its run and no message; the
   clock settle
   clock until state live.status == "live" within 15000
   expect text "text-2-0" == "Check whether item c1 finished or failed"
-  expect tree has "fold-3"
+  // A reload settles the transcript back to its reading state: turns folded, the same words underneath.
+  expect text "turn-label-2" == "Checked work items, completed quiet check"
   expect tree missing "text-5-0"
   expect text "text-8-0" == "Nothing to report."
+  tap "turn-toggle-2"
   tap "fold-3"
   expect text "tool-name-3-1" == "nothing_to_report"
 
