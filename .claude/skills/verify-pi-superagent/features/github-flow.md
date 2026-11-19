@@ -66,12 +66,13 @@ Pass:
    answers `{"result":"assessing"}`. The main agent records the three quoted facts and every enabled rule's
    assessment, then the host posts one acknowledgement and opens a work item from `superagent/<English-name>-<issue>`.
    Its worker rechecks scope independently and eventually posts the ready result.
-2. Once the change is verified and checks pass, the issue receives its ready result. The Linux worker then enables
-   merge-commit auto-merge with `--match-head-commit` only for a PR under 200 changed lines whose required approvals
-   cover the head (including the named visual approver for user-visible work). Verify it stays open without a required
-   approval; approve the head, then verify the merge uses the existing agent account and posts no extra completion
-   reply. Before another push, verify auto-merge is withdrawn. The item detail's grant line reads `Opened by <author> on GitHub, started by triage under the
-   team's rule`.
+2. Once the change is verified and checks pass, the issue receives its ready result. The item then merges its head
+   itself, with the agent's account, when the rule and the delivery conditions hold: proven, every check on the head
+   passed, and a merge GitHub allows — the size of the change decides nothing, and a large proven change merges itself
+   as a small one does. Verify the worker's own `gh pr merge` is refused, that a merge which happens posts no extra
+   completion reply, and that one GitHub refuses, or an unproven change, or one whose checks did not run, leaves the item
+   waiting for a person with one sentence saying why. Before another push, verify auto-merge is withdrawn. The item
+   detail's grant line reads `Opened by <author> on GitHub, started by triage under the team's rule`.
 3. An author who may not ask starts no work. `triage: ask` or `record: true` records judgments only, with no
    acknowledgement, worker or sandbox. The main conversation's `work_item_eval` lists the judgments.
 4. Make the push workflow fail on the merge commit (for example a step that fails when a file the change adds

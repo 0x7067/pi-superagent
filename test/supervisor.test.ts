@@ -74,6 +74,17 @@ class FakeGitHub implements GitHubPort {
   resolveReviewThread = unused;
   compareCommits = unused;
   user = unused;
+  /** The merge the item asks GitHub for itself, which this suite's supervisor never reaches. */
+  mergePullRequest = unused;
+  /** The review state a merge decision reads: nothing is outstanding unless a test says so. */
+  pullReview: GitHubPort["pullReview"] = async (number) => {
+    this.reads++;
+    return {
+      reviewRequired: false,
+      changesRequested: false,
+      paths: [...(this.pulls.get(number) === undefined ? [] : ["src/workitems.ts"])],
+    };
+  };
 }
 
 /** A work item as the session stores it, with what each test says about it. */
@@ -350,7 +361,7 @@ describe("the session's supervisor", () => {
     }
   });
 
-  it("gives a ready, proven pull request under merge: auto the delivery turn the policy names, once per head", async () => {
+  it("gives a ready, proven pull request under merge: auto the delivery its item takes, once per head", async () => {
     const github = new FakeGitHub();
     github.pulls.set(1, pull());
     // The file lets the agent merge, and only records work, so the delivery turn is what this test reads.
@@ -362,11 +373,13 @@ describe("the session's supervisor", () => {
       await session.put(seeded({ items: {} }, { sandbox: "linux" }));
       const first = await session.supervise();
       expect(first.acted).toEqual(["gave #7 its delivery turn"]);
+      // The delivery is the item's own step, and its request names the head it is for (`head` when the item has not
+      // recorded one yet), so a later head gets a delivery of its own.
       expect((await session.read()).items["7"]!.pending).toMatchObject([
-        { id: "delivery-open-7", delivery: true },
+        { id: "delivery-ready-head", delivery: true },
       ]);
-      // The size of the change and the files it touches are the delivery policy's own reading at that turn. What this
-      // code reads is the pull request and the checks of its head, never the diff.
+      // The size of the change and the files it touches are the merge decision's own reading. What this code reads is
+      // the pull request and the checks of its head, never the diff.
       expect(github.diffs).toBe(0);
 
       // One turn per head: the next look, and a restarted one, schedule nothing again.

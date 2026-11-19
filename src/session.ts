@@ -366,7 +366,7 @@ export class Session extends DurableObject<SessionEnv> {
             true,
           );
           if (closed === undefined) return false;
-          // A delivery turn cannot enable auto-merge again once the stop has joined it.
+          // An item a person stopped merges nothing, even if a delivery was already on its way.
           const item = Object.values(
             (await this.#harness.snapshot(WorkItems, context))?.items ?? {},
           ).find((candidate) => candidate.conversationId === conversationId);

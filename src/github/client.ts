@@ -47,8 +47,19 @@ export interface GitHubPort {
   reopenPullRequest(number: number): Promise<boolean>;
   /** A pull request as it stands now, with the checks of its head commit; `null` when it does not exist. */
   pullRequest(number: number): Promise<PullRequest | null>;
+  /**
+   * What the pull request's review says, and which paths its change touches: the approval state a merge must not pass,
+   * and whether the change is one a person sees. Read only where a merge is decided, never on a poll.
+   */
+  pullReview(number: number): Promise<PullReview>;
   /** The pull request's changes as a unified diff. */
   pullRequestDiff(number: number): Promise<string>;
+  /**
+   * Merges the pull request's head commit into its base, as the agent's own account, and answers what GitHub did with
+   * it: the merge commit, or why it refused and changed nothing. Being told the head is what makes the merge a merge
+   * of the commit the item verified: a head that moved on is refused rather than merged.
+   */
+  mergePullRequest(number: number, head: string): Promise<MergeResult>;
   /** Whether `login` has write access: admin or write permission, which GitHub also reports for maintainers. */
   canWrite(login: string): Promise<boolean>;
   /** Rewrites a pull request's description with `edit`; a description `edit` leaves unchanged is not written. */
@@ -100,6 +111,22 @@ export type IssueInfo = {
   /** The number is a pull request, which is not an issue to work on. */
   readonly pullRequest: boolean;
   readonly closed: boolean;
+};
+
+/** What GitHub answered a merge request: the commit it made, or why it refused and changed nothing. */
+export type MergeResult =
+  | { readonly merged: true; readonly sha?: string }
+  | { readonly merged: false; readonly reason: string };
+
+/**
+ * A pull request's review as GitHub holds it, and the paths it changes. `reviewRequired` is a review that was asked for
+ * and not given; `changesRequested` is the latest review of someone who asked for changes; `paths` are the files the
+ * change touches, which say whether it is one a person sees.
+ */
+export type PullReview = {
+  readonly reviewRequired: boolean;
+  readonly changesRequested: boolean;
+  readonly paths: readonly string[];
 };
 
 export type PullRequest = {
@@ -439,19 +466,28 @@ export function githubClient(options: {
         changed_files: number;
         head: { ref: string; sha: string };
       };
-      const runs = (await (
-        await ok(
-          await call(`/commits/${pull.head.sha}/check-runs?per_page=100`),
-          `read checks of pull request #${number}`,
-        )
-      ).json()) as {
-        check_runs: Array<{
-          name: string;
-          status: string;
-          conclusion: string | null;
-          output?: { title?: string | null; summary?: string | null };
-        }>;
-      };
+      // Every check run of the head, page by page: the first hundred are not the whole evidence, and a failure past
+      // them must still block a merge.
+      const runs: Array<{
+        name: string;
+        status: string;
+        conclusion: string | null;
+        output?: { title?: string | null; summary?: string | null };
+      }> = [];
+      for (let page = 1; ; page++) {
+        const listed = (await (
+          await ok(
+            await call(`/commits/${pull.head.sha}/check-runs?per_page=100&page=${page}`),
+            `read checks of pull request #${number}`,
+          )
+        ).json()) as {
+          total_count?: number;
+          check_runs: typeof runs;
+        };
+        runs.push(...listed.check_runs);
+        // A page that is not full, or a count that is met, ends it: GitHub caps the page at a hundred.
+        if (listed.check_runs.length < 100 || runs.length >= (listed.total_count ?? 0)) break;
+      }
       return {
         title: pull.title,
         body: pull.body ?? "",
@@ -476,7 +512,7 @@ export function githubClient(options: {
         ...(pull.mergeable === false || pull.mergeable_state === "dirty"
           ? { conflicts: true }
           : {}),
-        checks: runs.check_runs.map((run) => {
+        checks: runs.map((run) => {
           const detail = [run.output?.title, run.output?.summary]
             .filter((part): part is string => typeof part === "string" && part !== "")
             .join(": ");
@@ -486,6 +522,58 @@ export function githubClient(options: {
             ...(detail === "" ? {} : { detail }),
           };
         }),
+      };
+    },
+    pullReview: async (number) => {
+      const found = await ok(
+        await call(`/pulls/${number}`),
+        `read the review state of pull request #${number}`,
+      );
+      const pull = (await found.json()) as {
+        requested_reviewers?: unknown[] | null;
+        requested_teams?: unknown[] | null;
+      };
+      // Every page of the reviews. GitHub counts the latest review of each person that gave an opinion: a plain
+      // comment, and a dismissal, neither approve nor withdraw a change request.
+      const reviews: Array<{ login?: string; state?: string }> = [];
+      for (let page = 1; ; page++) {
+        const listed = (await (
+          await ok(
+            await call(`/pulls/${number}/reviews?per_page=100&page=${page}`),
+            `read the reviews of pull request #${number}`,
+          )
+        ).json()) as Array<{ user?: { login?: string } | null; state?: string }>;
+        reviews.push(
+          ...listed.map((review) => ({ login: review.user?.login, state: review.state })),
+        );
+        if (listed.length < 100) break;
+      }
+      const latest = new Map<string, string>();
+      for (const review of reviews) {
+        if (review.login === undefined) continue;
+        if (review.state === "APPROVED" || review.state === "CHANGES_REQUESTED")
+          latest.set(review.login, review.state);
+        // A dismissed review is the team taking its own request back; a comment leaves it standing.
+        else if (review.state === "DISMISSED") latest.delete(review.login);
+      }
+      const files: string[] = [];
+      for (let page = 1; ; page++) {
+        const listed = (await (
+          await ok(
+            await call(`/pulls/${number}/files?per_page=100&page=${page}`),
+            `read the files of pull request #${number}`,
+          )
+        ).json()) as Array<{ filename?: string }>;
+        files.push(
+          ...listed.flatMap((file) => (file.filename === undefined ? [] : [file.filename])),
+        );
+        if (listed.length < 100) break;
+      }
+      return {
+        reviewRequired:
+          (pull.requested_reviewers?.length ?? 0) > 0 || (pull.requested_teams?.length ?? 0) > 0,
+        changesRequested: [...latest.values()].includes("CHANGES_REQUESTED"),
+        paths: files,
       };
     },
     compareCommits: async (base, head) => {
@@ -622,5 +710,35 @@ export function githubClient(options: {
           `read the diff of pull request #${number}`,
         )
       ).text(),
+    mergePullRequest: async (number, head) => {
+      const response = await call(`/pulls/${number}/merge`, {
+        method: "PUT",
+        body: JSON.stringify({ sha: head, merge_method: "merge" }),
+      });
+      // Read through a copy: `ok` reads the body again to classify a temporary failure and keep GitHub's words.
+      const answer = (await response
+        .clone()
+        .json()
+        .catch(() => ({}))) as {
+        merged?: boolean;
+        sha?: string;
+        message?: string;
+      };
+      if (response.ok) {
+        // GitHub answers 200 for a merge it made, and for one it finds already made.
+        if (answer.merged !== true)
+          return { merged: false, reason: "GitHub did not merge the pull request" };
+        return answer.sha === undefined ? { merged: true } : { merged: true, sha: answer.sha };
+      }
+      // A refusal is GitHub's answer, not a failure of the call: the head moved, a rule of the branch is unmet, the
+      // branch is protected or the pull request is not mergeable. Anything else is retried by the phase that asked.
+      if ([404, 405, 409, 422].includes(response.status))
+        return {
+          merged: false,
+          reason: answer.message ?? `GitHub refused the merge (HTTP ${response.status})`,
+        };
+      await ok(response, `merge pull request #${number}`);
+      return { merged: false, reason: "GitHub did not merge the pull request" };
+    },
   };
 }
