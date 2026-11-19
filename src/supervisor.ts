@@ -45,7 +45,8 @@ export const SUPERVISOR_INTERVAL_MS = MONITOR_INTERVAL_MS;
 /**
  * How long a merge may go undeployed before the supervisor speaks of it. The look runs every
  * `SUPERVISOR_INTERVAL_MS`, so a merged build that never reaches production is named between 15 and 20 minutes after
- * the merge was first seen, and once per build and deployed version.
+ * the merge was first seen, and once per build and deployed version. Production's own commit has to answer, and to be
+ * older than the merge, before a person is told anything: a build on top of the merge is the deploy that landed.
  */
 export const SUPERVISOR_DEPLOY_GRACE_MS = 15 * 60_000;
 
@@ -72,7 +73,10 @@ export type SupervisorCondition = {
  */
 export const Supervision = defineDoc<{
   conditions: Record<string, SupervisorCondition>;
-  /** Commits observed serving in production, newest last, so a merged item's watch ends once its merge deployed. */
+  /**
+   * Commits observed serving in production — a merge's own commit, or one production's build contains — newest last,
+   * so a merged item's watch ends once its merge deployed.
+   */
   deployed: string[];
 }>({
   kind: "app.supervision",
@@ -139,6 +143,45 @@ export const sameCommit = (left: string, right: string): boolean => {
 };
 
 /**
+ * How the build production serves stands to a merge, on the base branch the two commits share.
+ *
+ * `sameCommit` alone cannot tell newer from older: the merge onto the base branch that comes after this one replaces
+ * the deployed build minutes later, and the merge's own commit stops being the one production serves while remaining in
+ * it. That state is a deploy that landed, and reading it as a rollback costs a person their attention for a deploy
+ * that is fine.
+ */
+type DeployStanding =
+  /** Production serves the merge, or a build on top of it: its deploy landed. */
+  | "landed"
+  /** Production serves a commit the merge contains, so it is older than the merge. */
+  | "older"
+  /** The two are on lines that contain neither, or GitHub cannot read one of them: no evidence either way. */
+  | "unknown";
+
+/**
+ * How production's build stands to a merge, asked of GitHub rather than remembered. A comparison answers with the
+ * commits one side has that the other lacks, so an empty answer in the direction of the merge is ancestry: production
+ * serving a commit the merge contains is the one state that is evidence of a deploy that did not land or was rolled
+ * back, and everything else — an unreadable tag or commit among them — is no evidence, and so nothing a person hears.
+ */
+async function deployStanding(
+  github: GitHubPort,
+  deployed: string,
+  merge: string,
+): Promise<DeployStanding> {
+  try {
+    // The commits the build serving now has that the merge lacks: none means it contains the merge.
+    if ((await github.compareCommits(deployed, merge)).length === 0) return "landed";
+    // The commits the merge has that the build serving now lacks: none means that build is older than the merge.
+    return (await github.compareCommits(merge, deployed)).length === 0 ? "older" : "unknown";
+  } catch {
+    // A version tag that names no commit of this repository, or a comparison GitHub refuses: nothing is known, so
+    // nothing is claimed. The next look asks again.
+    return "unknown";
+  }
+}
+
+/**
  * Whether the supervisor watches this item: it is running or queued, its pull request waits for a merge or a decision,
  * or its merge is not the deployed build yet. A merge, a close, a drop or a person's stop ends its part of the watch.
  */
@@ -190,9 +233,20 @@ const checksHandback = (item: WorkItem, pull: PullRequest): string =>
     "Read the failing check, fix the cause and push again, so it runs on the new head.",
   ].join("\n");
 
-/** What a person hears when a merge never reached production. */
+/**
+ * What a person hears when production serves an older commit than a merge: the deploy did not land, or it was rolled
+ * back. It names the item, both commits, and which of the two is older, so a person can tell at a glance whether the
+ * deploy to check is theirs.
+ */
 const deployReport = (item: WorkItem, sha: string, deployed: string, waited: number): string =>
-  `[work item ${itemName(item)} "${item.title}"] merged as ${head(sha)}, but ${minutes(waited)} minutes later the deployed build is ${deployed === "" ? "unversioned" : head(deployed)}: the deploy did not land, or it was rolled back. ${item.prUrl ?? ""}`.trim();
+  `[work item ${itemName(item)} "${item.title}"] merged as ${head(sha)}, but ${minutes(waited)} minutes later the deployed build is ${head(deployed)}, which is older than the merge and does not contain it: the deploy did not land, or it was rolled back. ${item.prUrl ?? ""}`.trim();
+
+/**
+ * What a person hears when a merge the session reported as undeployed is in the build serving now: the report they read
+ * is out of date, and the deploy they were sent to check is fine.
+ */
+const deployCorrection = (item: WorkItem, sha: string, deployed: string): string =>
+  `[work item ${itemName(item)} "${item.title}"] the deployed build ${head(deployed)} contains its merge ${head(sha)}: that deploy has landed, so the earlier report that it did not land no longer stands. ${item.prUrl ?? ""}`.trim();
 
 /** What a person hears when a conflicted pull request has no worker that may update it. */
 const conflictReport = (item: WorkItem): string =>
@@ -337,8 +391,9 @@ const conflictJob = (item: WorkItem, pull: PullRequest): Job => ({
  *   person once;
  * - a check that stayed red on a resting item hands back to its worker once per head;
  * - a ready, proven pull request under `merge: auto` gets the delivery its item takes, once per head;
- * - a merge that is not the deployed build after `SUPERVISOR_DEPLOY_GRACE_MS` wakes a person once per build and
- *   version;
+ * - a merge production has not taken — the build serving now is readable and older than the merge, after
+ *   `SUPERVISOR_DEPLOY_GRACE_MS` — wakes a person once per build and deployed version, and a merge that build
+ *   contains retracts an earlier report of it in one line;
  * - an ended item whose own record still reports a failure, a wait or a hold it no longer has is corrected.
  *
  * Everything it did is recorded in `Supervision`, so a look that repeats — or an instance that restarts — acts
@@ -611,7 +666,9 @@ export async function superviseSession(
     }
   }
 
-  // A merge that never reached production: one report per build and deployed version, after the grace period.
+  // A merge production has not taken: one report per build and deployed version, after the grace period, and only
+  // where the build serving now can be read and is older than the merge. A build on top of the merge is the deploy
+  // that landed — the merge after it on the base branch replaces it — and never a rollback.
   const deployedVersion = deps.deployedVersion();
   const deployed = [...record.deployed];
   if (deployedVersion !== "") {
@@ -619,12 +676,35 @@ export async function superviseSession(
       const sha = item.mergedSha;
       if (sha === undefined || item.merged !== true) continue;
       if (deployed.some((each) => sameCommit(each, sha))) continue;
-      if (sameCommit(deployedVersion, sha)) {
+      const standing = sameCommit(deployedVersion, sha)
+        ? "landed"
+        : github === undefined
+          ? "unknown"
+          : await deployStanding(github, deployedVersion, sha);
+      if (standing === "landed") {
         deployed.push(sha);
+        // A person already heard of this merge: what the record holds as done is a report that its deploy did not
+        // land, and the build serving now says otherwise. One line retracts it, once per merge.
+        const requestId = `${HOST_REQUEST_PREFIX.supervisor}deploy-corrected:${sha}`;
+        const reported = record.conditions[`deploy:${sha.toLowerCase()}`]?.did !== undefined;
+        if (
+          reported &&
+          (await sayOnce(
+            harness,
+            main,
+            deployCorrection(item, sha, deployedVersion),
+            requestId,
+            context,
+          ))
+        )
+          woke.push(requestId);
         continue;
       }
-      const signature = `${sha}:${deployedVersion}`;
+      // Nothing is known about the build serving now — a tag GitHub cannot read among the reasons — or the two lines
+      // contain neither: no evidence of a rollback, and so nothing a person hears.
+      if (standing !== "older") continue;
       const id = `deploy:${sha.toLowerCase()}`;
+      const signature = `${sha}:${deployedVersion}`;
       const at = notes.seen(id, signature, now);
       if (notes.handled(id, signature)) continue;
       const waited = now - at;
