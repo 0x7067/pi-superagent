@@ -1,6 +1,6 @@
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
-import { expect, it } from "vitest";
-import { appManifest } from "../src/github/app.ts";
+import { expect, it, vi } from "vitest";
+import { appManifest, registerApp } from "../src/github/app.ts";
 import { instanceModels, ProviderSetup, providerChoices } from "../src/instance-inference.ts";
 
 it("registers the private GitHub App under the repository owner with instance-specific endpoints", () => {
@@ -88,5 +88,17 @@ it("exposes Pi's browser authorization and manual return prompt under Workerd", 
     });
   } finally {
     await reader.cancel();
+  }
+});
+
+it("reports an unreadable GitHub registration response as a registration error", async () => {
+  vi.stubGlobal("fetch", async () => new Response("", { status: 201 }));
+  try {
+    await expect(registerApp("example-registration-code")).rejects.toMatchObject({
+      status: 502,
+      message: "GitHub did not return readable App credentials.",
+    });
+  } finally {
+    vi.unstubAllGlobals();
   }
 });

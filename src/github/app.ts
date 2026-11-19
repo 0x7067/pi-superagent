@@ -28,8 +28,8 @@ export type GitHubConnection = {
 export class GitHubSetupError extends Error {
   readonly status: number;
 
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.status = status;
   }
 }
@@ -141,10 +141,23 @@ export function appManifest({
 }
 
 export async function registerApp(code: string): Promise<GitHubApp> {
+  let response: Response;
+  try {
+    response = await api(`/app-manifests/${encodeURIComponent(code)}/conversions`, {
+      method: "POST",
+    });
+  } catch (error) {
+    if (error instanceof GitHubSetupError) throw error;
+    throw new GitHubSetupError(502, "Could not exchange the registration code with GitHub.", {
+      cause: error,
+    });
+  }
   const result = obj(
-    await (
-      await api(`/app-manifests/${encodeURIComponent(code)}/conversions`, { method: "POST" })
-    ).json(),
+    await response.json().catch((error: unknown) => {
+      throw new GitHubSetupError(502, "GitHub did not return readable App credentials.", {
+        cause: error,
+      });
+    }),
   );
   const app = {
     id: githubId(result.id),
@@ -154,7 +167,15 @@ export async function registerApp(code: string): Promise<GitHubApp> {
     clientId: field(result.client_id),
     clientSecret: field(result.client_secret),
   };
-  createPrivateKey(app.pem);
+  try {
+    createPrivateKey(app.pem);
+  } catch (error) {
+    throw new GitHubSetupError(
+      502,
+      "The GitHub App returned a private key the Worker could not read.",
+      { cause: error },
+    );
+  }
   return app;
 }
 

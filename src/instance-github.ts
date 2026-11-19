@@ -107,6 +107,7 @@ export async function configureGitHub(
   const apiPath = `/api/instances/${id}`;
   const page = `/setup/${id}`;
   const callback = `${url.origin}${apiPath}/github/authorized`;
+  let phase = operation;
   try {
     if (operation === "start" && request.method === "POST") {
       if (setup !== undefined && setup.kind !== "registering")
@@ -121,8 +122,12 @@ export async function configureGitHub(
     }
     if (operation === "registered" && request.method === "GET") {
       if (setup?.kind !== "registering") return redirect(page);
+      phase = "validate registration callback";
       const code = await verifyCallback(url, setup);
-      await replace(store, setup, { kind: "registered", app: await registerApp(code) });
+      phase = "exchange manifest code";
+      const app = await registerApp(code);
+      phase = "save registered app";
+      await replace(store, setup, { kind: "registered", app });
       return redirect(page);
     }
     if (operation === "installed" && request.method === "GET") {
@@ -191,6 +196,20 @@ export async function configureGitHub(
     }
     return json({ error: "Not found" }, 404);
   } catch (error) {
+    const cause = error instanceof Error ? error.cause : undefined;
+    console.error(
+      JSON.stringify({
+        message: "GitHub setup request failed",
+        operation,
+        phase,
+        instance: id,
+        errorType: error instanceof Error ? error.name : "unknown",
+        ...(error instanceof GitHubSetupError
+          ? { status: error.status, reason: error.message }
+          : {}),
+        ...(cause instanceof Error ? { causeType: cause.name } : {}),
+      }),
+    );
     if (request.method === "GET" && ["registered", "installed", "authorized"].includes(operation)) {
       const message =
         error instanceof GitHubSetupError
@@ -199,9 +218,6 @@ export async function configureGitHub(
       return redirect(`${page}?githubError=${encodeURIComponent(message)}`);
     }
     if (!(error instanceof GitHubSetupError)) {
-      console.error(
-        JSON.stringify({ message: "GitHub setup request failed", operation, instance: id }),
-      );
       return json({ error: "Couldn't connect to GitHub. Try again." }, 502);
     }
     return json(
