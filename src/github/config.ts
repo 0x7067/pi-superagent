@@ -50,6 +50,45 @@ export type SuperagentConfig = {
 
 export class ConfigError extends Error {}
 
+/** Every key a `superagent.yml` document may hold: an override names only these. */
+export const CONFIG_KEYS = [
+  "repo",
+  "mention",
+  "allow",
+  "allowWriters",
+  "baseBranch",
+  "maxConcurrent",
+  "rules",
+  "record",
+  "sandbox",
+  "triage",
+  "merge",
+  "slack",
+] as const;
+
+/**
+ * A repair kept in the session rather than in the repository: the same keys `.pi/superagent.yml` holds, written
+ * through the authenticated API and merged over the file at every decision. It exists for the file that cannot be
+ * read or parsed, so it never replaces the file: the file still decides every key the override does not name.
+ */
+export type ConfigOverride = {
+  /** The document the person wrote: a YAML mapping of some of the file's keys. */
+  readonly text: string;
+  /** Who set it. */
+  readonly by: string;
+  /** When it was set, in Unix milliseconds. */
+  readonly at: number;
+};
+
+/** What one decision reads: the file's keys, with the session's override over them. */
+export type EffectiveConfig = {
+  readonly config: SuperagentConfig;
+  /** The keys the override sets, sorted; empty while no override is in force. */
+  readonly overridden: readonly string[];
+  /** Why the file gave no keys, when it gave none: the override still applied over that. */
+  readonly fileProblem?: string;
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -167,15 +206,112 @@ export function slackLogin(config: SuperagentConfig, slackUser: string): string 
   return users !== undefined && Object.hasOwn(users, slackUser) ? users[slackUser] : undefined;
 }
 
-export function parseConfig(text: string): SuperagentConfig {
-  let raw: unknown;
+/** The document a text holds, or the error a broken file gets. */
+function document(text: string): unknown {
   try {
     // Every scalar stays text: YAML's own types would read the login `0x7067` as a number and `true` as a boolean.
-    raw = parse(text, { schema: "failsafe" });
+    return parse(text, { schema: "failsafe" });
   } catch (error) {
     throw new ConfigError(
       `superagent.yml: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  return normalizeConfig(raw);
+}
+
+export function parseConfig(text: string): SuperagentConfig {
+  return normalizeConfig(document(text));
+}
+
+/** The top-level keys a document names; an empty list when it holds none, so a broken one names none. */
+export function configKeysOfDocument(text: string): readonly string[] {
+  try {
+    const raw = document(text);
+    return isRecord(raw) ? Object.keys(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The keys the file defines, and why it defines none: what the app shows beside the override. */
+export function configFileKeys(file: string | null): {
+  readonly keys: readonly string[];
+  readonly problem?: string;
+} {
+  if (file === null) return { keys: [], problem: `no ${CONFIG_PATH}` };
+  try {
+    const raw = document(file);
+    return { keys: isRecord(raw) ? Object.keys(raw) : [] };
+  } catch (error) {
+    return { keys: [], problem: error instanceof ConfigError ? error.message : String(error) };
+  }
+}
+
+/**
+ * The mapping an override holds, refused when it names a key the file does not define: an override may change a rule
+ * the repository states, never add one. `defined` is the file's own key set, or `CONFIG_KEYS` while the file cannot
+ * be parsed and its keys are unknown.
+ */
+function overrideKeys(text: string, defined: readonly string[]): Record<string, unknown> {
+  let raw: unknown;
+  try {
+    raw = document(text);
+  } catch (error) {
+    // The same message a broken file gets, said of the override: it is never a second silent failure.
+    const reason = error instanceof ConfigError ? error.message : String(error);
+    throw new ConfigError(`${reason} (in the override)`);
+  }
+  if (!isRecord(raw) || Object.keys(raw).length === 0) {
+    throw new ConfigError(
+      "superagent.yml: an override is a mapping with at least one of the file's keys",
+    );
+  }
+  for (const key of Object.keys(raw)) {
+    if (!defined.includes(key)) {
+      throw new ConfigError(
+        `superagent.yml: an override may not name \`${key}\`, which this file does not define`,
+      );
+    }
+  }
+  return raw;
+}
+
+/**
+ * What a decision reads: the file's keys, with the session's override merged over them. The file stays the source of
+ * truth for every key the override does not name; a file that cannot be read or parsed still has the override applied,
+ * which is the whole point of one.
+ */
+export function effectiveConfig(file: string | null, override?: ConfigOverride): EffectiveConfig {
+  let raw: Record<string, unknown> = {};
+  let fileProblem: string | undefined;
+  if (file === null) {
+    fileProblem = `no ${CONFIG_PATH}`;
+  } else {
+    try {
+      const parsed = document(file);
+      raw = isRecord(parsed) ? parsed : {};
+    } catch (error) {
+      fileProblem = error instanceof ConfigError ? error.message : String(error);
+    }
+  }
+  if (override === undefined) {
+    // Without an override the file is the only source, and a file that gave no keys decides nothing.
+    if (fileProblem !== undefined) throw new ConfigError(fileProblem);
+    return { config: normalizeConfig(raw), overridden: [] };
+  }
+  if (file === null) {
+    throw new ConfigError(
+      `superagent.yml: an override only replaces keys of a file this repository has, and it has none`,
+    );
+  }
+  // The file's own keys bound the override; while it cannot be parsed they are unknown, so the document's own keys do.
+  const keys = overrideKeys(
+    override.text,
+    fileProblem === undefined ? Object.keys(raw) : CONFIG_KEYS,
+  );
+  const overridden = Object.keys(keys).sort();
+  return {
+    config: normalizeConfig({ ...raw, ...keys }),
+    overridden,
+    ...(fileProblem === undefined ? {} : { fileProblem }),
+  };
 }

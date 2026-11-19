@@ -121,6 +121,83 @@ test "a submitted prompt is sent, shown in the viewer's speaker card, and clears
   expect text "composer" == ""
   expect disabled "send"
 
+test "a quoted reply carries the marked, shortened quote to the agent and shows it above the answer"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-quote"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "quote-reply-3"
+  expect text "quote-draft-author" == "Quoted from Agent"
+  expect text "quote-draft-text" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
+  // A quote with no words of its own has nothing to send.
+  expect disabled "send"
+  type "composer" "I'll add the cleanup step."
+  expect enabled "send"
+  tap "send"
+  clock until state live.entries.length == 5 within 15000
+  expect text "quote-author-101" == "Quoted from Agent"
+  expect text "quote-text-101" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
+  expect text "text-101-0" == "I'll add the cleanup step."
+  expect tree missing "quote-draft"
+  expect text "composer" == ""
+  // The agent answers one message: the quote is marked, shortened, and carries the visible cut.
+  request GET "/test/prompt/1/%3E%20Quoted%20from%20Agent%3A%20The%20image%20export%20needs%20about%209%20GB%2C%20and%20the%20runner%20starts%20with%2014%20GB%20free%2C%20but%20two%20earlier%20layers%20were%20still%20cached%2C%20so%20the%20export%20step%20in%20deploy.yml%20ran%20out%20of%20room%20and%20the%20job%20failed%20with%20exit%20code%E2%80%A6%0A%0AI'll%20add%20the%20cleanup%20step."
+
+test "a quoted reply survives a reload, quotes a teammate by name, and keeps the draft when dismissed"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-quote"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "quote-author-5" == "Quoted from Agent"
+  expect text "quote-text-5" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
+  expect text "text-5-0" == "I'll add the cleanup step before the export."
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "quote-author-5" == "Quoted from Agent"
+  expect text "quote-text-5" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
+  tap "quote-reply-4"
+  expect text "quote-draft-author" == "Quoted from lena"
+  expect text "quote-draft-text" == "I can take the review after lunch."
+  expect disabled "send"
+  type "composer" "Thanks, I'll wait for your notes."
+  expect enabled "send"
+  tap "quote-dismiss"
+  clock +1
+  expect tree missing "quote-draft"
+  expect text "composer" == "Thanks, I'll wait for your notes."
+  tap "quote-reply-4"
+  expect text "quote-draft-author" == "Quoted from lena"
+  tap "send"
+  clock until state live.entries.length == 5 within 15000
+  expect text "quote-author-101" == "Quoted from lena"
+  request GET "/test/prompt/1/%3E%20Quoted%20from%20lena%3A%20I%20can%20take%20the%20review%20after%20lunch.%0A%0AThanks%2C%20I'll%20wait%20for%20your%20notes."
+  // The person's own message quotes under their name, so the quote reads right for everyone in the session.
+  tap "quote-reply-2"
+  expect text "quote-draft-author" == "Quoted from kim"
+  expect text "quote-draft-text" == "Why did the deploy job run out of room?"
+
+test "an image attached to a quoted reply is sent with the quote"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-quote"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "quote-reply-3"
+  tap "attach"
+  pick "attach" "fixtures/photo.png"
+  clock until state shots.length == 1 within 15000
+  // An attachment alone can be sent, as before; the quote travels with it.
+  expect enabled "send"
+  tap "send"
+  clock until state live.entries.length == 5 within 15000
+  expect text "quote-author-101" == "Quoted from Agent"
+  expect tree has "photo-101-0"
+  request GET "/test/prompt/1/%3E%20Quoted%20from%20Agent%3A%20The%20image%20export%20needs%20about%209%20GB%2C%20and%20the%20runner%20starts%20with%2014%20GB%20free%2C%20but%20two%20earlier%20layers%20were%20still%20cached%2C%20so%20the%20export%20step%20in%20deploy.yml%20ran%20out%20of%20room%20and%20the%20job%20failed%20with%20exit%20code%E2%80%A6"
+  request GET "/test/prompt-images/1"
+
 test "an image picked in the composer is previewed, sent, drawn uncropped, and opens in the glass lightbox on tap"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
@@ -275,6 +352,59 @@ test "a server that stays down backs off exponentially up to 10s, and resets aft
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
   expect state live.retryMs == 1300
+
+test "a send the session never answers gives the composer back instead of staying read-only"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // The socket stays open and drops every command, as a half-open connection does: nothing closes, nothing answers.
+  request POST "/test/mode" {"deaf": true}
+  type "composer" "Are you there?"
+  tap "send"
+  clock until state sendable == false within 15000
+  expect disabled "send"
+  expect text "composer" == "Are you there?"
+  // Ten seconds without the answer is a dead socket, not a busy one: the app says so at once and reconnects.
+  clock +10000
+  clock +1
+  expect text "connection-chat" == "Reconnecting…"
+  expect tree has "connection-retry-chat"
+  request POST "/test/mode" {"deaf": false}
+  clock +2000
+  clock until state message == "" within 15000
+  expect tree missing "connection-row-chat"
+  expect enabled "composer"
+  expect text "composer" == ""
+  // The message the person pressed Send on went once, and the field takes the next one.
+  request GET "/test/received/prompt.submit/1"
+  type "composer" "Second try"
+  expect text "composer" == "Second try"
+  expect enabled "send"
+
+test "a socket that stays open and goes quiet while idle shows the offline row and recovers"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // Nothing is in flight: the app's own probe asks for one read every 10 s, and two go unanswered.
+  request POST "/test/mode" {"deaf": true}
+  clock +20000
+  clock +1
+  expect text "connection-chat" == "Reconnecting…"
+  expect disabled "composer"
+  request POST "/test/mode" {"deaf": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect tree missing "connection-row-chat"
+  expect enabled "composer"
+  type "composer" "Still here"
+  expect text "composer" == "Still here"
 
 test "an unacknowledged prompt is replayed once after reconnecting"
   at "/chat/1"
@@ -681,6 +811,30 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   expect tree missing "activity-screen"
   expect state routed == "5"
 
+
+test "a scheduled row's long press offers the platform's own Cancel, and cancelling takes the row away at once"
+  time-zone "UTC"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.scheduled.length == 2 within 15000
+  tap "background-pulse"
+  clock settle
+  expect tree has "scheduled-sch1"
+  // The row itself keeps its words; its menu is the platform's own, opened by a long press (a right click here).
+  expect text "scheduled-title-sch1" == "Dependency check"
+  tap "scheduled-sch1" contextmenu
+  clock settle
+  expect text "scheduled-menu-cancel" == "Cancel instruction"
+  tap "scheduled-menu-cancel"
+  clock settle
+  expect tree missing "scheduled-sch1"
+  expect tree has "scheduled-sch2"
+  request GET "/test/cancelled/sch1"
+
 test "a busy session's Activity sheet keeps every row's place and height while the session updates"
   at "/"
   size 390x844
@@ -998,3 +1152,74 @@ test "the composer rides the view the keys leave and the transcript's end stays 
   clock settle
   expect state nearEnd == true
   expect tree missing "jump-latest"
+
+test "a config override says so in the status strip with who and when, and the config sheet saves, refuses and clears one"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-config"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // The one line a person reads: which keys, by whom, since when, and the action that clears the override.
+  expect text "config-override-label" == "Config override:"
+  expect text "config-override-keys" == "record"
+  expect text "config-override-by" == "by kim"
+  expect text "config-override-clear" == "Clear"
+  // The sheet it edits in, opened from the menu.
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect text "config-caption" == "The repository's .pi/superagent.yml decides every key this override does not name. It is kept in this session, so it works while the file cannot be read."
+  expect text "config-file-keys" == "The file defines: repo, mention, allow, record"
+  expect text "config-in-force-text" == "record: true"
+  // A key the file does not define is refused, with the message, and the sheet keeps what was typed.
+  type "config-input" "merge: auto"
+  tap "config-save"
+  clock data
+  expect text "config-error" == "superagent.yml: an override may not name `merge`, which this file does not define"
+  // A readable one is kept, and says so.
+  type "config-input" "record: false"
+  tap "config-save"
+  clock data
+  expect text "config-saved" == "Override saved."
+  expect text "config-in-force-text" == "record: false"
+  tap "config-cancel"
+  clock settle
+  clock data
+  expect text "config-override-keys" == "record"
+  // Clearing it there restores the file, and the line goes.
+  tap "config-override-open"
+  clock settle
+  clock data
+  tap "config-clear"
+  clock data
+  expect text "config-saved" == "Override cleared."
+  tap "config-cancel"
+  clock settle
+  clock data
+  expect tree missing "config-override-line"
+
+test "a config sheet lists the keys the file defines and refuses an override it cannot parse"
+  time-zone "UTC"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect text "config-file-keys" == "The file defines: repo, mention, allow, record"
+  type "config-input" "record: ["
+  tap "config-save"
+  clock data
+  expect text "config-error" == "superagent.yml: Flow sequence in block collection must be inside brackets (in the override)"
+  expect tree missing "config-in-force"

@@ -223,6 +223,27 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
     const result = await store.finishInstance({ provider, modelId }, id);
     return result.ok ? reply(result.result, 200) : reply({ error: result.message }, 409);
   }
+  // The instance's config override: the same escape hatch the single-repository Worker serves, per instance.
+  if (
+    operation === "config" &&
+    (request.method === "GET" || request.method === "PUT" || request.method === "DELETE")
+  ) {
+    const github = await store.instanceGitHub();
+    if (github === undefined) return reply({ error: "Finish setup to open chat" }, 404);
+    const session = env.SESSIONS.getByName(sessionName(id));
+    // Who the line names: the person signed in, or the instance's own account when a token wrote it.
+    const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
+    if (request.method === "GET") return reply(await session.configView(), 200);
+    if (request.method === "DELETE") return reply(await session.clearConfigOverride(by), 200);
+    const input: unknown = await request.json().catch(() => null);
+    if (typeof input !== "object" || input === null || !("text" in input)) {
+      return reply({ error: "the override needs a text document" }, 400);
+    }
+    if (typeof input.text !== "string")
+      return reply({ error: "the override needs a text document" }, 400);
+    const result = await session.setConfigOverride({ text: input.text, by });
+    return reply(result, result.ok ? 200 : 400);
+  }
   if (
     request.method === "GET" &&
     (operation === "sessions" || operation === "sessions/repo" || operation === "identity")

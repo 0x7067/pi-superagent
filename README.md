@@ -151,8 +151,21 @@ not say. A change with nothing to run is proven by a written check. A change to 
 interface test and a Before and After pair of real screenshots of the changed screen, Before from the base revision
 and After from the change: CI cannot look at a screen, so the worker runs that test and takes that pair itself. In a
 Linux sandbox it has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull
-request exists it attaches screenshots, video and logs to it itself. An unproven change stays a draft and waits for a
-person.
+request exists it attaches screenshots and video to the description itself, the one place `gh` uploads a file without
+posting a comment; what each file shows goes into the summary, which the pull request's state comment carries. An
+unproven change stays a draft and waits for a person.
+
+### One state comment per work item
+
+A work item with a pull request keeps one comment on it, which always says where the item stands now: what the work is
+for, whether it is queued, running, waiting on a person, ready for review or stopped and why, what the last round came
+to, and what proves its head. Every change rewrites that comment in place, so a pull request that takes several rounds
+reads as its current state rather than a log. Its wording is a statement of the present: it never counts rounds, never
+says when it was written, and carries no mark of a rewrite. GitHub's own "edited" badge on a comment is GitHub's, and
+nothing can remove it. What a person wrote is still answered where they wrote it — a comment, a review or a line
+comment gets its reply in that thread, and a review thread is resolved as before — and the comment's id is kept on the
+item, so a redelivery, an eviction or a replayed round rewrites that comment instead of posting another. A deleted
+comment is posted again under a new id, and an item that ended leaves its last state as it was.
 
 ### Feedback and merging
 
@@ -619,12 +632,32 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
    start, since work already running is never stopped. A file that cannot be read or parsed starts nothing new and
    stops nothing already running, and no decision is taken on a default in its place.
 
+   **When the file cannot be read: the session's override.** A bad edit to this file stops every decision that
+   depends on it, and a fix reaches the agent only once it is committed and merged. The session therefore keeps one
+   config override: a document of the file's own keys, written through the chat API (`GET`, `PUT` and `DELETE` on
+   `/api/config`, with the admin token or a device token of an admitted person) and edited in the app's **Session
+   config** sheet. It is merged over the file at every decision, and the file stays the source of truth for every key
+   the override does not name.
+
+   It works when the file does not: an override is still read and still applied over a file that cannot be read or
+   parsed, so a person can put back `repo`, `mention` and `allow` — or turn `record` off — without waiting for a
+   commit. It may name only keys the file already defines, and it may not add one; while the file cannot be parsed its
+   keys are unknown, so the keys this document can hold bound the override instead, and what it says must be enough
+   for a decision to read. An override the Worker cannot read is refused when it is written, with the message a broken
+   file gets, so it never becomes a second silent failure. Clearing it gives the file back exactly, and it is not a
+   setting: it replaces values of keys the repository states, and the app shows it, with who set it and since when,
+   until it is cleared.
+
+   A file that cannot be parsed is no longer silent either: one line in the session's conversation names the file and
+   its parse error, once however many decisions meet it, and `pnpm check`, which CI runs, refuses a broken file, so
+   one cannot reach the base branch in the first place.
+
    An item keeps three values as its own, written once as it opens, because an edit never changes running work: the
-   repository it belongs to, its `baseBranch` and its `sandbox`. `work_items` names each item's branch and base branch,
-   its sandbox kind and the merge rule in force, so a person can read what an item runs with. Everything else —
-   `allow`, `allowWriters`, `mention`, `rules`, `record`, `triage`, `maxConcurrent`, `merge` and the `slack` mapping —
-   is read at the decision it decides and kept nowhere: no stored work item carries a copy of it. An item does record
-   the `merge` rule it opened under, which stands only while the file cannot be read.
+   repository it belongs to, its `baseBranch` and its `sandbox`. `work_items` names each item's branch and base
+   branch, its sandbox kind and the merge rule in force, so a person can read what an item runs with. Everything
+   else — `allow`, `allowWriters`, `mention`, `rules`, `record`, `triage`, `maxConcurrent`, `merge` and the `slack`
+   mapping — is read at the decision it decides and kept nowhere: no stored work item carries a copy of it. An item
+   does record the `merge` rule it opened under, which stands only while neither the file nor the override gives one.
 
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
    webhook secret, and the events Issue comments, Issues, Pull requests, Pull request reviews and Pull request

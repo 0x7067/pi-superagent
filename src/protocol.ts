@@ -426,6 +426,9 @@ export interface ScheduledSummary {
 /** The longest term `session.search` takes. */
 export const MAX_SEARCH_TERM_CHARACTERS = 200;
 
+/** The longest schedule id `schedule.cancel` takes. */
+export const MAX_SCHEDULE_ID_CHARACTERS = 200;
+
 /** One message that contains the searched term, with the text around it. */
 export interface SearchMatch {
   readonly conversationId: number;
@@ -492,6 +495,12 @@ export type ClientCommand =
       readonly type: "session.search";
       readonly requestId: string;
       readonly term: string;
+    }
+  | {
+      /** Cancel one scheduled instruction of the session, by the id the Activity list shows. */
+      readonly type: "schedule.cancel";
+      readonly requestId: string;
+      readonly scheduleId: string;
     };
 export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing" | "client.report">;
 
@@ -546,6 +555,15 @@ export type ServerEvent =
          * for a build without a tag.
          */
         readonly version?: string;
+        /** The config override in force over `.pi/superagent.yml`; absent while there is none. */
+        readonly config?: {
+          /** The keys it sets. */
+          readonly keys: readonly string[];
+          /** Who set it. */
+          readonly by: string;
+          /** When, in Unix milliseconds. */
+          readonly at: number;
+        };
       };
     }
   | {
@@ -713,6 +731,7 @@ const commandTypes = new Set<ClientCommandType>([
   "conversation.entries",
   "prompt.submit",
   "session.search",
+  "schedule.cancel",
 ]);
 
 const requireCommandType = (value: unknown): ClientCommandType => {
@@ -1095,6 +1114,17 @@ export function parseClientCommand(message: string): ClientCommand {
       }
       return { type: value.type, requestId, term: value.term };
     }
+    case "schedule.cancel": {
+      if (typeof value.scheduleId !== "string" || value.scheduleId.trim().length === 0) {
+        throw new InvalidClientCommand("scheduleId must name a scheduled instruction");
+      }
+      if (value.scheduleId.length > MAX_SCHEDULE_ID_CHARACTERS) {
+        throw new InvalidClientCommand(
+          `scheduleId cannot exceed ${MAX_SCHEDULE_ID_CHARACTERS} characters`,
+        );
+      }
+      return { type: value.type, requestId, scheduleId: value.scheduleId };
+    }
     default:
       throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   }
@@ -1114,6 +1144,20 @@ const isSearchMatches = (value: unknown): value is SearchMatch[] =>
   );
 
 /** Validate the application envelope. View payloads remain owned by pi-durable's typed protocol. */
+/** The config override a snapshot states, or `undefined` when it states none. */
+function parseConfigOverride(
+  value: unknown,
+): { keys: readonly string[]; by: string; at: number } | undefined {
+  if (!isRecord(value) || !Array.isArray(value.keys) || typeof value.by !== "string") {
+    return undefined;
+  }
+  return {
+    keys: value.keys.filter((key): key is string => typeof key === "string"),
+    by: value.by,
+    at: typeof value.at === "number" ? value.at : 0,
+  };
+}
+
 export function parseServerEventEnvelope(message: string): ServerEvent {
   const value: unknown = JSON.parse(message);
   if (!isRecord(value) || typeof value.type !== "string") {
@@ -1126,6 +1170,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         throw new Error("Session snapshot payload is invalid");
       }
       const conversations = value.session.conversations.map(parseConversationSummary);
+      const config = parseConfigOverride(value.session.config);
       return {
         type: value.type,
         session: {
@@ -1143,6 +1188,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
+          ...(config === undefined ? {} : { config }),
         },
       };
     }
