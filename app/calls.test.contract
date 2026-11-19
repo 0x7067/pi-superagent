@@ -30,7 +30,7 @@ test "consecutive requests draw as one Work Capsule for every call, which opens 
   expect text "text-3-0" == "Let me look."
   expect tree missing "role-3"
   expect tree missing "detail-3"
-  expect state live.entries.1.toolsLabel == "Read 1 file, ran checks, ran deploy · 1 failed"
+  expect state live.entries.1.toolsLabel == "Read 1 file, ran checks, ran deploy (1 failed)"
   expect tree has "fold-3"
   expect tree missing "fold-5"
   expect tree missing "fold-7"
@@ -193,7 +193,7 @@ test "live tool progress morphs the Work Capsule and shows running, waiting and 
   clock settle
   clock until state live.responding == true within 15000
   expect state live.entries.1.toolsRunning == true
-  expect state live.entries.1.toolsLabel == "Running shell make test… · step 1 of 3"
+  expect state live.entries.1.toolsLabel == "Running shell make test… (step 1 of 3)"
   tap "fold-3"
   expect text "tool-status-3-0" == "Running"
   expect text "tool-out-3-0-0" == "compiling"
@@ -235,10 +235,10 @@ test "a message handed to a worker is one quiet line, and a refused relay shows 
   reload
   clock settle
   clock until state live.entries.length == 3 within 15000
-  expect state live.entries.2.relays.0.text == "worker · Bump deps"
+  expect state live.entries.2.relays.0.text == "worker: Bump deps"
   expect tree has "relay-4-0"
   expect state live.entries.2.tools.length == 1
-  expect state live.entries.2.toolsLabel == "Messaged subagent · 1 failed"
+  expect state live.entries.2.toolsLabel == "Messaged subagent (1 failed)"
   expect tree missing "relay-6-0"
   // Closed capsule shows the humanized verb without raw snake_case; opening reveals the tool identifier.
   expect text "tool-verb-4-0" == "Messaged subagent"
@@ -296,12 +296,12 @@ test "a report from the agent's own work is a quiet callout line, and the model'
   clock settle
   clock until state live.entries.length == 5 within 15000
   expect tree missing "message-3"
-  expect text "note-source-5" == "Free the runner's disk · #12"
+  expect text "note-source-5" == "Free the runner's disk (#12)"
   expect state live.entries.2.detail == "ready"
   expect state live.entries.2.lines.0.text == "Ready for review"
   expect state live.entries.2.url == "https://github.com/acme/web/pull/35"
   expect text "text-5-0" == "Ready for review"
-  expect text "note-source-7" == "README lacks a usage line · #5"
+  expect text "note-source-7" == "README lacks a usage line (#5)"
   expect text "text-7-0" == "git push failed: Push rejected because it was not a simple fast-forward."
   expect state live.entries.2.mine == false
   expect tree missing "author-5"

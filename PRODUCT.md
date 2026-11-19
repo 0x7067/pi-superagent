@@ -16,7 +16,7 @@ read the conversation and send messages to it.
 
 The app is the console of pi-superagent: the repository's workspace (what waits for a person, the main chat and work
 items, an editorial conversation thread with work capsules, full-session search, background activity and schedules),
-and the device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
+and the instance directory, guided setup, and device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
 
 ## Positioning
 
@@ -48,14 +48,13 @@ austerity.
 ## Brand Commitments
 
 - Name: pi-superagent.
-- Liquid Glass is the foundational floating material of the interface, paired with airy layered surfaces inspired by
-  Things 3 and Apple Messages.
-- The design direction is Clearwater (decided 2026-11-17, below).
+- Native controls keep their platform material. The web workspace uses flat layers and clear dividers.
+- The shared visual roles are recorded in [DESIGN.md](DESIGN.md).
 - Voice: short, plain statements; a failure is reported as a failure.
 
-## Design Direction: Clearwater
+## Design Direction
 
-One workspace per repository, calm layered glass, and an editorial reading flow. What waits for a person leads;
+One workspace per repository, a compact technical console, and an editorial reading flow. What waits for a person leads;
 everything else stays quiet and legible without competing for attention.
 
 ### Workspace and Sidebar
@@ -63,8 +62,12 @@ everything else stays quiet and legible without competing for attention.
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
   person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
-  conversation and one per work item, and the app offers no way to start or fork another. A fork or correction of a
-  work item's message is work asked for in the main conversation and carried out by the worker.
+  conversation and one per work item. A message carries its own fork instead, wherever it is read: one `Fork from
+  here` action continues that work somewhere else — a work item of its own from a work item's message, and a
+  conversation of its own from the main chat — carrying the history up to that message and the work the conversation
+  had done, so a direction can be tried without disturbing the chat it came from, and the first thing the person sends
+  there is what it is to do differently. The fork asks for that direction before anything runs, and reads as carrying
+  the work on, never as starting it over. A work item's work is still its worker's work, not a new chat.
 - A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
   Copy link control places on the clipboard with a 2-second `Copied` confirmation. An address no work item answers
   opens the main chat, as does an unknown `/chat/<id>`.
@@ -86,7 +89,7 @@ everything else stays quiet and legible without competing for attention.
   (`Reconnecting…` with `Retry`) appears in the workspace header after a `1.5s` grace period so momentary network
   blips never flash; a terminal failure shows immediately. It appears once per window, never duplicated across panes.
 - **Stuck and Needs you**: Tasks that cannot continue (`Stuck`) surface first in crimson. `Needs you` follows when
-  non-empty (headed by a warm amber dot) and takes zero space when clear. Each compact card leads with the worker's
+  non-empty and takes zero space when clear. Each compact card leads with the worker's
   question or the proposal's plan in plain unquoted prose (or `Review pull request #N`), with the item's context and
   primary action inline on the second line:
   - Proposal cards place a 1-click `Start` pill inline beside the subtitle alongside tapping the card to inspect in `Main chat`.
@@ -95,7 +98,8 @@ everything else stays quiet and legible without competing for attention.
   - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
     multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
 - **Stable conversations list**: `Main chat` leads, followed by active `Work items` ordered by waiting on a person,
-  failed, then running or queued, with completed and closed items folded under `Done · N`. Work items keep their row
+  failed, then running or queued, then `Forks` — the conversations a person forked from a message, each named from
+  its first request — with completed and closed items folded under `Done (N)`. Work items keep their row
   in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
   `Done` keeps the room its rows take while it is folded, so opening or closing it changes only what is inside it:
   the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
@@ -135,6 +139,10 @@ everything else stays quiet and legible without competing for attention.
     timestamp.
   - Reports from the agent's own background work render as one-line milestone callouts (linking a ready pull request,
     or showing a failure in crimson), and model-only time notes stay hidden.
+  - Every message carries a quiet `⋯` that reveals the row belonging to it: its exact time, and `Fork from here`,
+    which continues the work from that message rather than starting it over. A message that cannot be forked (a tool
+    result shown alone, a tool call with no words of its own, a line the host wrote) reveals its time and offers no
+    fork.
 - **Inline Work Capsules**: Consecutive tool calls fold into one tactile neutral capsule on the reading spine:
   - While running, the capsule morphs live with a spinner and the active step (`Running pnpm test… · step 4`).
   - Once settled, it summarizes what happened in plain human words (`Read 3 files, edited 2, ran tests`, or
@@ -149,18 +157,18 @@ everything else stays quiet and legible without competing for attention.
 
 ### Floating Decision Card and Pill Composer
 
-- Floating at the foot of the conversation inside a shared `glassGroup` over a soft bottom fade scrim:
+- Floating at the foot of the conversation above a bottom fade. Native views retain the shared `glassGroup`:
   - **Decision Card**: Appears above the composer when the conversation holds an active decision. In `Main chat`,
     when multiple proposals wait, a compact `1 of N` with `‹` `›` steppers lets the person browse them alongside
-    `Start` (filled cobalt) and `Not now`. For pull requests ready for review, `Open pull request` links out beside
+    `Start` (filled accent) and `Not now`. For pull requests ready for review, `Open pull request` links out beside
     `Not now`. For a worker's question, the card places `Not now` inline in its top header row and shows the
     question in plain unquoted prose (up to three lines) — with no redundant item subtitle and no second text box:
     typing in the main composer right below answers the worker directly (and supports image attachments). Pressing
     `Not now` condenses the card into a `3s` Undo pill before advancing or hiding while keeping the item under
     `Needs you`.
-  - **Single-row Pill Composer**: One rounded Liquid Glass capsule holding `+` (image attach), an auto-growing
+  - **Single-row composer**: One compact surface holding `+` (image attach), an auto-growing
     textarea, and `↑` Send, with removable thumbnail previews above the input row when images are attached. Taking
-    `Quote reply` on a message puts its author and first lines above the input row, in the same glass surface, with a
+    `Quote reply` on a message puts its author and first lines above the input row, in the same surface, with a
     dismiss control that leaves the draft intact; the quote travels with the reply as a marked excerpt above the
     person's words, and a quote with no words of its own cannot be sent. Images can be picked, pasted from the
     clipboard, or dragged and dropped. On desktop pointers `Enter` sends and `Shift+Enter` inserts a newline
@@ -172,14 +180,17 @@ everything else stays quiet and legible without competing for attention.
     column's measured height plus that height, so when the keys go every distance returns to the one it had and the
     reader's place does not move. A window that changes without the keys — a rotation — keeps a reader who was at the
     end there, and never moves one who had scrolled up.
+  - **Fork Field**: While a fork waits for its direction, the field takes the composer's place in the same stack: the
+    message it forks in plain words, what should be different, `Cancel`, and one primary `Fork from here`, which
+    confirms that the work carries on from that message. The primary action stays disabled until the direction has
+    words, so a fork with none starts nothing.
 
 ### Colour, Type and Material
 
-- **Surfaces**: Layered airy off-white (`#f5f6f8` sidebar, `#ffffff` stage) in light mode and calm slate (`#101216`
-  sidebar, `#16181d` stage) in dark mode — never stark `#000000`.
-- **Accents**: Cobalt (`#007aff` / `#2b84ff`) for primary actions and active affordances; warm amber (`#e86a10` /
-  `#ff8533`) exclusively for `Needs you`; crimson (`#d92d20` / `#ff6b63`) exclusively for failures and stuck work.
-  Every text token meets at least `4.5:1` contrast against its paired ground.
+- **Surfaces**: graphite chrome and a lighter transcript in dark mode. Cool paper carries the same hierarchy
+  in light mode. Hairlines separate work regions without stacks of inset cards.
+- **Accents**: lime for active controls in dark mode and deep olive for its light equivalent. Amber marks
+  work that needs a person, and crimson marks failures. Every text token meets at least 4.5:1 against its ground.
 - **Typography**: `Geist` (400, 500, 600) for all interface chrome and prose; `Ioskeley Mono` (400, 500, 600) strictly
   for code, paths, commands, tool outputs and tokens.
 
