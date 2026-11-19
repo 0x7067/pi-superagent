@@ -953,7 +953,7 @@ describe("chat application", () => {
         entries: [],
         docs: {
           "pi.agent": {
-            model: { provider: "deepseek", modelId: "deepseek-flash" },
+            model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash" },
             thinkingLevel: "high",
             tools: [
               "schedule",
@@ -994,7 +994,7 @@ describe("chat application", () => {
       await harness.commit(async (tx) => {
         await agent.configureMain(tx);
         await configure(tx, ROOT_CONVERSATION_ID, {
-          model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" },
+          model: { provider: "deepseek", modelId: "deepseek-flash" },
         });
       }, BACKGROUND_CONTEXT);
     });
@@ -1012,7 +1012,9 @@ describe("chat application", () => {
     ).resolves.toMatchObject({
       view: {
         docs: {
-          "pi.agent": { model: { provider: "deepseek", modelId: "deepseek-flash" } },
+          "pi.agent": {
+            model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash" },
+          },
         },
       },
     });
@@ -1029,7 +1031,7 @@ describe("chat application", () => {
         // A provider an earlier deployment configured.
         { provider: "opendesign", modelId: "deepseek-v4.1-flash" },
         // The worker's provider, with a model its spawner chose.
-        { provider: "deepseek", modelId: "deepseek-v4-pro" },
+        { provider: "openrouter", modelId: "deepseek/deepseek-v4-pro" },
       ]) {
         // Owned by a waiting task of the main conversation, as a worker is, so the session keeps it.
         created.push(
@@ -1076,8 +1078,8 @@ describe("chat application", () => {
       }, BACKGROUND_CONTEXT),
     );
     expect(models).toEqual([
-      { provider: "deepseek", modelId: "deepseek-flash" },
-      { provider: "deepseek", modelId: "deepseek-v4-pro" },
+      { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash" },
+      { provider: "openrouter", modelId: "deepseek/deepseek-v4-pro" },
     ]);
   });
 
@@ -1090,7 +1092,10 @@ describe("chat application", () => {
       provider: "openrouter",
       modelId: "z-ai/glm-5.3-flash",
     });
-    expect(modelRef("")).toEqual({ provider: "deepseek", modelId: "deepseek-flash" });
+    expect(modelRef("")).toEqual({
+      provider: "openrouter",
+      modelId: "deepseek/deepseek-v4.1-flash",
+    });
     expect(() => modelRef("deepseek-v4.1-flash")).toThrow("must be <provider>/<model id>");
   });
 
