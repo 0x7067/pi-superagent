@@ -2952,22 +2952,18 @@ describe("GitHub work items", () => {
     }
   });
 
-  it("asks its worker about a head the pull request shows that this item never verified, once", async () => {
+  it("names a head the pull request shows that this item never verified, and merges nothing on it", async () => {
     // A person can push to the item's branch. The merge rule's precondition is that the head it merges is the commit
-    // its checks ran on, so with that head in place nothing could merge and nothing was said: the item rested ready
-    // for ever. The look now hands it to the worker, once per head, with both commits named.
+    // its checks ran on, so with such a head in place nothing could merge — and nothing was said either: the item
+    // rested ready for ever. The look now names that head on the item, where a person reads it, and owes no merge on
+    // it. It wakes nobody of its own: a person's commit on top of this item's head is the credit flow's to take up.
     const w = linuxWorld("sandbox: linux\n");
     let now = 1_800_000_000_000;
-    const asked: string[] = [];
     const { harness, dispatch } = await open(
       ({ role, text }) => {
         if (role === "user" && isReport(text)) return say("Noted.");
         if (role === "user" && text.startsWith("Your commits are pushed"))
           return say("The test passes.\nVERIFIED");
-        if (role === "user" && text.includes("now shows head")) {
-          asked.push(text);
-          return say("It is a person's commit on top; nothing to change.\nVERIFIED");
-        }
         if (role === "user")
           return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
         return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
@@ -2984,25 +2980,29 @@ describe("GitHub work items", () => {
       expect(w.github.mergeCalls).toEqual([]);
 
       // A person pushes to the branch: the pull request shows a head this item never verified.
+      const pushes = w.sandboxes.gitCalls.length;
       w.git.tips.set("superagent/7", { head: "person99", commits: 3 });
       now += WATCH_POLL_MAX_MS;
       harness.resume();
       await drain(harness);
-      expect(asked).toHaveLength(1);
-      expect(asked[0]).toContain("person99");
-      expect(asked[0]).toContain("commit1");
+
       // The item says which head it has not verified, where a person reads it, and merges nothing on it.
       expect((await item(harness))!.moved).toBe("person99");
+      expect(w.github.state(1)).toContain(
+        "Its head moved on: the pull request shows person9, which this item never verified.",
+      );
       expect(stateBody((await item(harness))!)).toContain(
         "Its head moved on: the pull request shows person9,",
       );
       expect(w.github.mergeCalls).toEqual([]);
+      // Nobody was woken for it: no push, no turn, and no second word about the same head.
+      expect(w.sandboxes.gitCalls).toHaveLength(pushes);
 
-      // Once per head: another look at the same pull request asks nothing again.
       now += WATCH_POLL_MAX_MS;
       harness.resume();
       await drain(harness);
-      expect(asked).toHaveLength(1);
+      expect((await item(harness))!.moved).toBe("person99");
+      expect(w.sandboxes.gitCalls).toHaveLength(pushes);
     } finally {
       await harness.close(context);
     }
