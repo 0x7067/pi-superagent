@@ -1,9 +1,11 @@
 # This repository is the one production serves (GITHUB_REPO in wrangler.jsonc).
-repo: 0x7067/pi-superagent
-mention: "@0x7067-superagent"
-# Who may ask for work: only the GitHub logins listed.
+repo: ***
+mention: "@***"
+# Who may ask for work: the GitHub logins listed, and anyone with write access when `allowWriters` is true.
 allow:
   - 0x7067
+# Anyone with write access to the repository may ask for work too, besides the logins listed.
+allowWriters: true
 baseBranch: main
 # Five work items may run at once.
 maxConcurrent: 5
@@ -13,6 +15,7 @@ record: false
 sandbox: linux
 # What a new issue does: ask offers it to a person first, start starts it, and off ignores it.
 # `propose` is the older word for `ask`.
-triage: ask
-# The agent never merges its own work; a failed deploy rolls back (.github/workflows/deploy.yml).
-merge: person
+triage: start
+# The agent merges its own work once its checks pass and its worker proved the change; a merge GitHub refuses waits
+# for a person, and a failed deploy rolls back (.github/workflows/deploy.yml).
+merge: auto

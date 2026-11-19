@@ -2651,7 +2651,7 @@ describe("GitHub work items", () => {
           url: "https://github.com/acme/widgets/actions/runs/1",
         }),
       ).toBe("no work item");
-      wroteConfig(w, "dryRun: true\n");
+      wroteConfig(w, "record: true\n");
       expect(
         await chatPrompt(before.conversationId, "New change after the merge", "after-merge"),
       ).toBe("enqueued");
@@ -3114,7 +3114,7 @@ describe("GitHub work items", () => {
         await close(closed);
         expect(await item(harness, "c1")).toMatchObject({ status: "closed" });
 
-        wroteConfig(w, "dryRun: true\n");
+        wroteConfig(w, "record: true\n");
         const accepted =
           source === "main chat"
             ? (await tell(follow)).status
@@ -3125,7 +3125,7 @@ describe("GitHub work items", () => {
           status: "queued",
           pending: [expect.objectContaining({ request: follow })],
         });
-        wroteConfig(w, "dryRun: false\n");
+        wroteConfig(w, "record: false\n");
         await promoteWaiting();
         await settle(harness, "c1");
         if (source === "work-item chat") {
@@ -3598,7 +3598,7 @@ describe("GitHub work items", () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);
     try {
-      expect(await dispatch(trigger(), config("dryRun: true"))).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"))).toBe("dry-run");
       await harness.waitForIdle(context);
 
       expect(await item(harness)).toMatchObject({
@@ -4114,7 +4114,7 @@ describe("GitHub work items", () => {
         expect(await stored(harness)).toMatchObject({ items: {} });
 
         // The base branch admits dana now: the next delivery is judged by the file as it is.
-        wrote(w, file("[alice, dana]", "dryRun: true\n"));
+        wrote(w, file("[alice, dana]", "record: true\n"));
         expect(
           await deliver(comment(101, { author: "dana", body: "@widget-bot fix the typo" })),
         ).toBe("dry-run: mentioned by allowed user");
@@ -4128,17 +4128,17 @@ describe("GitHub work items", () => {
       const { harness, deliver } = await open(fixer, w);
       const words = { body: "the footer has the same typo", labels: ["agent-ok"] };
       try {
-        wrote(w, `${CONFIG_TEXT}dryRun: true\n`);
+        wrote(w, `${CONFIG_TEXT}record: true\n`);
         expect(await deliver(comment(100, words))).toBe("skipped: no mention");
 
         wrote(
           w,
-          `${CONFIG_TEXT}dryRun: true\ntriage: propose\nrules:\n  - { label: agent-ok, action: work }\n`,
+          `${CONFIG_TEXT}record: true\ntriage: ask\nrules:\n  - { label: agent-ok, action: work }\n`,
         );
         expect(await deliver(comment(101, words))).toBe("assessing");
 
         // A rule added after that one ignores the label again, and the next delivery follows it.
-        wrote(w, `${CONFIG_TEXT}dryRun: true\nrules:\n  - { label: agent-ok, action: ignore }\n`);
+        wrote(w, `${CONFIG_TEXT}record: true\nrules:\n  - { label: agent-ok, action: ignore }\n`);
         expect(await deliver(comment(102, words))).toBe("skipped: ignored by rule");
       } finally {
         await harness.close(context);
@@ -4149,14 +4149,14 @@ describe("GitHub work items", () => {
       const w = world();
       const { harness, deliver } = await open(fixer, w);
       try {
-        wrote(w, `${CONFIG_TEXT}dryRun: true\n`);
+        wrote(w, `${CONFIG_TEXT}record: true\n`);
         expect(await deliver(comment(100))).toBe("dry-run: mentioned by allowed user");
         await drain(harness);
         expect(await item(harness, 7)).toMatchObject({ status: "queued" });
         expect(w.sandboxes.calls).toEqual([]);
 
-        // The file acts now: the item recorded under dryRun starts at the next promotion, and the new one runs.
-        wrote(w, `${CONFIG_TEXT}dryRun: false\n`);
+        // The file acts now: the item recorded under record starts at the next promotion, and the new one runs.
+        wrote(w, `${CONFIG_TEXT}record: false\n`);
         expect(await deliver(comment(200, { issue: 8 }))).toBe("opened: mentioned by allowed user");
         await settle(harness, 7);
         await settle(harness, 8);
@@ -4177,12 +4177,12 @@ describe("GitHub work items", () => {
         w,
       );
       try {
-        wrote(w, `${CONFIG_TEXT}dryRun: true\n`);
+        wrote(w, `${CONFIG_TEXT}record: true\n`);
         expect(await deliver(opened(7))).toBe("ignored: triage is off");
 
         wrote(
           w,
-          `${CONFIG_TEXT}dryRun: true\ntriage: propose\nrules:\n  - id: copy\n    instruction: Fix settled internal copy.\n`,
+          `${CONFIG_TEXT}record: true\ntriage: ask\nrules:\n  - id: copy\n    instruction: Fix settled internal copy.\n`,
         );
         expect(await deliver(opened(8))).toBe("assessing");
         await drain(harness);
@@ -4227,11 +4227,11 @@ describe("GitHub work items", () => {
         wrote(w, `${CONFIG_TEXT}allowWriters: false\n`);
         expect(await deliver(fromDana(100))).toBe("skipped: author dana not in allow list");
 
-        wrote(w, `${CONFIG_TEXT}allowWriters: true\ndryRun: true\n`);
+        wrote(w, `${CONFIG_TEXT}allowWriters: true\nrecord: true\n`);
         expect(await deliver(fromDana(101))).toBe("dry-run: mentioned by allowed user");
 
         // The mention is the file's too: the name it no longer lists asks for nothing.
-        const renamed = 'repo: acme/widgets\nmention: "@other-bot"\nallow: [alice]\ndryRun: true\n';
+        const renamed = 'repo: acme/widgets\nmention: "@other-bot"\nallow: [alice]\nrecord: true\n';
         wrote(w, renamed);
         expect(await deliver(comment(102, { issue: 12 }))).toBe("skipped: no mention");
         expect(await deliver(comment(103, { issue: 13, body: "@other-bot fix the typo" }))).toBe(
@@ -4293,7 +4293,7 @@ describe("GitHub work items", () => {
         "allow",
         "allowWriters",
         "rules",
-        "dryRun",
+        "record",
         "triage",
         "mention",
         "slack",
@@ -4303,7 +4303,7 @@ describe("GitHub work items", () => {
           w,
           file(
             "[alice]",
-            "allowWriters: true\nmaxConcurrent: 2\ntriage: propose\n" +
+            "allowWriters: true\nmaxConcurrent: 2\ntriage: ask\n" +
               "rules:\n  - { label: agent-ok, action: work }\nslack:\n  users:\n    U1: alice\n" +
               "baseBranch: trunk\nsandbox: linux\nmerge: auto\n",
           ),
@@ -4581,8 +4581,8 @@ describe("GitHub work items", () => {
       const w = world();
       const { harness, dispatch, promoteWaiting } = await open(fixer, w);
       try {
-        wroteConfig(w, "dryRun: true\n");
-        expect(await dispatch(request(7, 100, "alpha"), config("dryRun: true\n"))).toBe("dry-run");
+        wroteConfig(w, "record: true\n");
+        expect(await dispatch(request(7, 100, "alpha"), config("record: true\n"))).toBe("dry-run");
         await promoteWaiting();
         await harness.waitForIdle(context);
         expect((await item(harness, 7))?.status).toBe("queued");
@@ -4717,7 +4717,7 @@ describe("GitHub work items", () => {
       await expect(closeWorkItem(harness, temporarilyUnavailable, closed, context)).rejects.toThrow(
         "sandbox temporarily unavailable",
       );
-      wroteConfig(w, "dryRun: true\n");
+      wroteConfig(w, "record: true\n");
       expect(await chatPrompt(original.conversationId, "Check the footer", "after-close")).toBe(
         "enqueued",
       );
@@ -4730,7 +4730,7 @@ describe("GitHub work items", () => {
         conversationId: original.conversationId,
         pending: [expect.objectContaining({ request: "Check the footer" })],
       });
-      wroteConfig(w, "dryRun: false\n");
+      wroteConfig(w, "record: false\n");
       await promoteWaiting();
       await settle(harness);
       const resumed = (await item(harness))!;
@@ -4753,8 +4753,8 @@ describe("GitHub work items", () => {
     try {
       const closed = { issue: 7, delivery: "closed-before-work" };
       expect(await close(closed)).toBeUndefined();
-      wroteConfig(w, "dryRun: true\n");
-      expect(await dispatch(trigger(), config("dryRun: true"))).toBe("dry-run");
+      wroteConfig(w, "record: true\n");
+      expect(await dispatch(trigger(), config("record: true"))).toBe("dry-run");
       expect(await close(closed)).toBe("duplicate");
       expect(await item(harness)).toMatchObject({
         status: "queued",
@@ -5797,7 +5797,7 @@ describe("the grant a job carries", () => {
     const w = world();
     const { harness, dispatch } = await open(fixer, w);
     try {
-      expect(await dispatch(trigger(), config("dryRun: true"), writer)).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"), writer)).toBe("dry-run");
       await harness.waitForIdle(context);
       expect(await item(harness)).toMatchObject({ pending: [{ commentId: 100, grant: writer }] });
     } finally {
@@ -5897,7 +5897,7 @@ describe("the grant an item keeps", () => {
     const w = world();
     w.github.files.set(
       "main:.pi/superagent.yml",
-      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\ndryRun: true\n',
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\nrecord: true\n',
     );
     w.github.issues.set(7, "Typo in README");
     const opened = await open(
@@ -6188,7 +6188,7 @@ describe("Slack as a source of requests", () => {
     };
     // U2 says who they are on GitHub, as the file maps it now.
     const mapped = (login: string) =>
-      `repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\ndryRun: true\n` +
+      `repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\nrecord: true\n` +
       `slack:\n  users:\n    U2: ${login}\n`;
     try {
       wrote(w, mapped("alice"));
@@ -6270,7 +6270,7 @@ describe("Slack as a source of requests", () => {
     const w = world();
     const { harness, slackEvent } = await open(fixer, w);
     try {
-      expect(await slackEvent(mention(), slackConfig("dryRun: true\n"))).toBe("dry-run");
+      expect(await slackEvent(mention(), slackConfig("record: true\n"))).toBe("dry-run");
       // The first request's reply went out before the step was replayed.
       await harness.commit(async (tx) => {
         (await tx.doc(WorkItems)).items.c1!.slackReplied = ["slack-C1-100.1"];
@@ -6376,7 +6376,7 @@ describe("Slack as a source of requests", () => {
   it("takes a plain message in the item's thread as a follow-up, keeps one from someone who may not ask as context, and ignores the rest", async () => {
     const w = world();
     const { harness, slackEvent } = await open(fixer, w);
-    const rules = slackConfig("dryRun: true\n");
+    const rules = slackConfig("record: true\n");
     try {
       expect(await slackEvent(mention(), rules)).toBe("dry-run");
       const reply = (overrides: Partial<SlackMessage>) =>
@@ -6420,7 +6420,7 @@ describe("Slack as a source of requests", () => {
     const w = world();
     const { harness, slackEvent } = await open(fixer, w);
     try {
-      expect(await slackEvent(mention(), slackConfig("dryRun: true\n"))).toBe("dry-run");
+      expect(await slackEvent(mention(), slackConfig("record: true\n"))).toBe("dry-run");
       await harness.waitForIdle(context);
       expect(await item(harness, "c1")).toMatchObject({
         status: "queued",
@@ -6436,7 +6436,7 @@ describe("Slack as a source of requests", () => {
 
 describe("written-rule admission in the main conversation", () => {
   const raw = (mode: string) =>
-    `repo: acme/widgets\nmention: '@widget-bot'\nallow: [alice]\nsandbox: linux\ntriage: start\ndryRun: ${mode}\nrules:\n  - id: copy\n    instruction: Fix settled small internal copy defects in this project.\n  - id: disabled\n    enabled: false\n    instruction: Ignore everything.\n`;
+    `repo: acme/widgets\nmention: '@widget-bot'\nallow: [alice]\nsandbox: linux\ntriage: start\nrecord: ${mode}\nrules:\n  - id: copy\n    instruction: Fix settled small internal copy defects in this project.\n  - id: disabled\n    enabled: false\n    instruction: Ignore everything.\n`;
   const source = {
     issue: 7,
     title: "README typo",
@@ -8558,14 +8558,14 @@ describe("a message a worker hands back, and a thread it detaches", () => {
       // Recorded only, so no worker runs while 22 Slack threads join #12.
       await dispatch(
         trigger({ issue: 12, commentId: 200, title: "Crash on start", body: "@widget-bot fix it" }),
-        config("dryRun: true\n"),
+        config("record: true\n"),
       );
       for (let thread = 1; thread <= 22; thread++) {
         const ts = `${thread}.0`;
         expect(
           await slackEvent(
             mention({ eventId: `Ev${thread}`, ts, threadTs: ts, text: "<@UBOT> is #12 related?" }),
-            slackConfig("dryRun: true\n"),
+            slackConfig("record: true\n"),
           ),
         ).toBe("dry-run");
       }
@@ -9853,7 +9853,7 @@ describe("the session's look at its own work", () => {
     const w = world();
     const { harness, dispatch, workItems } = await open(fixer, w, new MemoryStorage(), () => NOW);
     try {
-      await dispatch(trigger(), config("dryRun: true"));
+      await dispatch(trigger(), config("record: true"));
       const read = w.github.readFile;
       w.github.readFile = async () => null;
       await look(harness, workItems, NOW);
@@ -9878,8 +9878,8 @@ describe("the session's look at its own work", () => {
     );
     try {
       // Two requests nobody picked up: the first is the one the run held, the second still waits behind it.
-      expect(await dispatch(trigger(), config("dryRun: true"))).toBe("dry-run");
-      expect(await dispatch(trigger({ commentId: 101 }), config("dryRun: true"))).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"))).toBe("dry-run");
+      expect(await dispatch(trigger({ commentId: 101 }), config("record: true"))).toBe("dry-run");
       await endedRun(harness, 0);
       expect((await item(harness))!.pending).toHaveLength(1);
 
@@ -9910,7 +9910,7 @@ describe("the session's look at its own work", () => {
       () => NOW,
     );
     try {
-      expect(await dispatch(trigger(), config("dryRun: true"))).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"))).toBe("dry-run");
       await endedRun(harness, 0);
       expect((await item(harness))!.pending).toEqual([]);
 
@@ -9953,7 +9953,7 @@ describe("the session's look at its own work", () => {
       () => NOW,
     );
     try {
-      expect(await dispatch(trigger(), config("dryRun: true"))).toBe("dry-run");
+      expect(await dispatch(trigger(), config("record: true"))).toBe("dry-run");
       await endedRun(harness, 0);
       // The session repairs the run itself when it opens, and when the harness faults a run, before any look.
       await restartStalledRuns();

@@ -161,7 +161,7 @@ describe("the grant a GitHub delivery records", () => {
       const url = String(input);
       if (url.includes("/contents/.pi/superagent.yml")) {
         return new Response(
-          `repo: ${repo}\nmention: "@widget-bot"\nallow: [alice]\nallowWriters: true\ndryRun: true\n`,
+          `repo: ${repo}\nmention: "@widget-bot"\nallow: [alice]\nallowWriters: true\nrecord: true\n`,
         );
       }
       if (url.includes("/permission")) return new Response(JSON.stringify({ permission }));

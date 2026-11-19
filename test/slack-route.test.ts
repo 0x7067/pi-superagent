@@ -116,7 +116,7 @@ describe("POST /api/slack/events", () => {
       return reads++ === 0
         ? new Response("down", { status: 503 })
         : new Response(
-            `repo: ${repo}\nmention: "@widget-bot"\nallow: [alice]\ndryRun: true\nslack:\n  users:\n    U1: alice\n`,
+            `repo: ${repo}\nmention: "@widget-bot"\nallow: [alice]\nrecord: true\nslack:\n  users:\n    U1: alice\n`,
           );
     });
     const stub = env.SESSIONS.getByName(repoSessionName(repo));

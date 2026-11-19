@@ -75,7 +75,7 @@ describe("superagent.yml", () => {
 
   it("describes the three plain settings the same way in its own file and the README", () => {
     for (const line of [
-      "# Who may ask for work: only the GitHub logins listed.",
+      "# Who may ask for work: the GitHub logins listed, and anyone with write access when `allowWriters` is true.",
       "# What the mute does: when true, record what the agent would do and act on nothing.",
       "# What a new issue does: ask offers it to a person first, start starts it, and off ignores it.",
       "# `dryRun` is the older word for `record`.",
@@ -85,7 +85,7 @@ describe("superagent.yml", () => {
       expect(readmeText).toContain(line);
     }
     expect(configText).toContain("record: false");
-    expect(configText).toContain("triage: ask");
+    expect(configText).toContain("triage: start");
     expect(readmeText).toContain("record: true");
     expect(readmeText).toContain("triage: off");
   });
