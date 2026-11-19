@@ -681,6 +681,123 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   expect tree missing "activity-screen"
   expect state routed == "5"
 
+test "a busy session's Activity sheet keeps every row's place and height while the session updates"
+  at "/"
+  size 390x844
+  time-zone "UTC"
+  locale "en-US"
+  request POST "/test/mode" {"scenario": "s-busy"}
+  reload
+  clock settle
+  clock until state live.work.length == 6 within 15000
+  tap "background-pulse"
+  clock settle
+  // Six pieces of work at once, in the order the sheet lays them out: stuck first, then working, then waiting.
+  expect state live.work.0.id == 1
+  expect state live.work.1.id == 5
+  expect state live.work.2.id == 6
+  expect state live.work.3.id == 8
+  expect state live.work.4.id == 7
+  expect state live.work.5.id == 9
+  // Every row is one height on a phone, the next-look time on a waiting row included, and a status line is one line.
+  expect layout "work-1" height == 61
+  expect layout "work-7" height == 61
+  expect layout "work-9" height == 61
+  expect layout "work-doing-9" height == 16
+  // An update that changes nothing a person sees draws nothing: no row is built or evaluated again.
+  perf
+    request POST "/test/activity" {"tasks": "busy", "step": 2}
+    clock settle
+  expect perf built "WorkRow" == 0
+  expect perf evaluated "WorkRow" == 0
+  expect layout "work-9" height == 61
+  expect state live.work.5.id == 9
+  // A row whose words change keeps its place and its height, and nothing below it moves.
+  perf
+    request POST "/test/activity" {"tasks": "busy", "step": 3}
+    clock settle
+  expect perf built "WorkRow" == 0
+  expect text "work-doing-5" == "Thinking"
+  expect layout "work-5" height == 61
+  expect state live.work.1.id == 5
+  expect state live.work.3.id == 8
+  expect layout "work-8" height == 61
+  // A row that goes to sleep moves to Waiting once, and its next-look time takes no more room than its words did.
+  request POST "/test/activity" {"tasks": "busy", "step": 4}
+  clock settle
+  expect text "work-doing-5" == "Waiting for checks"
+  expect layout "work-5" height == 61
+  expect layout "work-doing-5" height == 16
+  expect state live.work.0.id == 1
+  expect state live.work.1.id == 6
+  expect state live.work.2.id == 8
+  expect state live.work.3.id == 5
+  expect layout "work-1" height == 61
+  expect layout "work-6" height == 61
+  // A new piece of work takes the end of its section, and the rows already there keep their height.
+  request POST "/test/activity" {"tasks": "busy", "step": 5}
+  clock settle
+  expect state live.work.length == 7
+  expect state live.work.0.id == 1
+  expect state live.work.1.id == 6
+  expect state live.work.2.id == 8
+  expect state live.work.3.id == 10
+  expect state live.work.4.id == 5
+  expect text "work-title-10" == "Subagent: read the tests"
+  expect layout "work-10" height == 61
+  expect layout "work-1" height == 61
+  // The same holds with the sheet wide, where the words and the next-look time share one line.
+  resize 1280x840
+  clock settle
+  expect layout "work-1" height == 59
+  expect layout "work-9" height == 59
+  expect text "work-doing-5" == "Waiting for checks"
+  expect state live.work.3.id == 10
+
+test "Activity holds its rows and its footer line through a momentary gap in the session's tasks"
+  at "/"
+  size 390x844
+  time-zone "UTC"
+  locale "en-US"
+  request POST "/test/mode" {"scenario": "s-busy"}
+  reload
+  clock settle
+  clock until state live.work.length == 6 within 15000
+  expect text "pulse-label" == "Subagent: search the docs"
+  expect layout "background-pulse" height == 38
+  tap "background-pulse"
+  clock settle
+  // A graph that empties for a moment leaves the sheet's rows and the sidebar's line where they are.
+  request POST "/test/activity" {"tasks": "none"}
+  request POST "/test/scheduled" {"scheduled": "none"}
+  clock settle
+  expect tree has "work-7"
+  expect tree has "scheduled-sch1"
+  expect tree missing "activity-empty"
+  expect tree has "background-pulse"
+  expect text "pulse-label" == "Subagent: search the docs"
+  expect layout "work-7" height == 61
+  expect layout "background-pulse" height == 38
+  // Past the grace both let go: the empty line appears once, and an idle foot takes no space.
+  clock +1600
+  expect tree has "activity-empty"
+  expect tree missing "work-7"
+  expect tree missing "background-pulse"
+  // Work that comes back fills the sheet again and takes the empty line away.
+  request POST "/test/activity" {"tasks": "busy", "step": 1}
+  request POST "/test/scheduled" {"scheduled": "two"}
+  clock settle
+  expect tree missing "activity-empty"
+  expect tree has "work-7"
+  expect text "pulse-label" == "Subagent: search the docs"
+  // A second background task changes the line in place, and the foot keeps its box.
+  perf
+    request POST "/test/activity" {"tasks": "busy", "step": 5}
+    clock settle
+  expect text "pulse-label" == "2 background tasks active"
+  expect layout "background-pulse" height == 38
+  expect perf built "background-pulse" == 0
+
 test "unified sidebar Search filters Workspace items live, searches messages across conversations, and jumps to + highlights the matched entry"
   at "/"
   size 1280x840
