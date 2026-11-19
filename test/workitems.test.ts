@@ -382,6 +382,10 @@ class FakeGit {
   pushFailure: string | undefined;
   /** Every push past this one fails, as a remote that refuses only the redundant re-push would. */
   failPushesAfter = Number.MAX_SAFE_INTEGER;
+  /** A conflicted merge the next `git merge` meets: the unmerged paths, and those this branch changed too. */
+  mergeConflict: { paths: string[]; ours: string[] } | undefined;
+  /** Set while a conflicted merge stands in the checkout. */
+  conflicted = false;
   /** Push attempts so far, successful or not. */
   pushCalls = 0;
   readonly sandboxes: MemorySandboxes;
@@ -454,6 +458,37 @@ class FakeGit {
       const tip = branch === undefined ? undefined : this.tips.get(branch);
       return tip === undefined ? out("") : out(`${tip.head}\trefs/heads/${branch}\n`);
     }
+    if (call.command.startsWith("git merge --abort")) {
+      this.conflicted = false;
+      return out("");
+    }
+    if (call.command.startsWith("git merge --no-commit")) {
+      if (this.mergeConflict === undefined) return out("Already up to date.\n");
+      this.conflicted = true;
+      return { exitCode: 1, stdout: "", stderr: "CONFLICT (content): Merge conflict\n" };
+    }
+    if (call.command === "git status --porcelain") return out("");
+    if (call.command === "git diff --name-only --diff-filter=U") {
+      return out(this.conflicted ? (this.mergeConflict?.paths ?? []).join("\n") : "");
+    }
+    const mergeBase = /^git merge-base HEAD origin\/(\S+)$/.exec(call.command);
+    if (mergeBase !== null) return out("base000\n");
+    const againstBase = /^git diff --name-only (\S+) HEAD -- (\S+)$/.exec(call.command);
+    if (againstBase !== null) {
+      const path = againstBase[2]!;
+      return out(this.mergeConflict?.ours.includes(path) ? `${path}\n` : "");
+    }
+    if (
+      call.command.startsWith("git checkout --theirs -- ") ||
+      call.command.startsWith("git add -- ")
+    )
+      return out("");
+    if (call.command.startsWith("git diff --diff-filter=U --unified=0")) {
+      return out('@@ -1,2 +1,3 @@\n-version = "1.0"\n+version = "1.1"\n');
+    }
+    const range = /^git log --oneline --no-decorate (\S+)\.\.(\S+)$/.exec(call.command);
+    if (range !== null) return out(`abc1234 a commit on ${range[2]}\n`);
+    if (call.command.startsWith("git fetch origin ")) return out("");
     if (call.command.includes("git push ")) {
       this.pushCalls++;
       if (this.pushCalls > this.failPushesAfter)
@@ -11391,8 +11426,12 @@ describe("a work item that keeps watching its pull request", () => {
    * conflict is merged in and GitHub answers a clean state again, as it does once the base is in the branch.
    */
   const workerOf = (w: World) => {
+    /** The turns the worker was woken for: one per request it reads, which is what a person pays for. */
     const prompts: string[] = [];
+    /** Every model call, a turn's tool calls included: a look that wakes nothing adds none. */
+    const calls: string[] = [];
     const route: Route = ({ role, text }) => {
+      calls.push(role);
       if (role === "user" && isReport(text)) return say("Noted.");
       if (role !== "user") return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
       prompts.push(text);
@@ -11408,12 +11447,19 @@ describe("a work item that keeps watching its pull request", () => {
           ].join(" "),
         });
       if (text.includes("conflicts with")) {
+        // The worker merges the base in, and GitHub and its own checkout see the conflict settled.
         w.github.conflicting.delete(1);
+        w.git.mergeConflict = undefined;
         return call("bash", { command: "cd repo && git add -A && git commit -m 'merge main in'" });
       }
       return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
     };
-    return { prompts, route };
+    return { prompts, calls, route };
+  };
+  /** The base branch moved under the pull request in code this work changed: only the worker can settle that. */
+  const semanticConflict = (w: World) => {
+    w.github.conflicting.add(1);
+    w.git.mergeConflict = { paths: ["src/app.ts"], ours: ["src/app.ts"] };
   };
   /** Advances to the watch's next look and lets it run: the item is asleep between looks. */
   const look = async (harness: Harness, set: (at: number) => void) => {
@@ -11425,7 +11471,7 @@ describe("a work item that keeps watching its pull request", () => {
 
   it("resolves a pull request that conflicts with its base branch, and pushes the new head", async () => {
     const w = world();
-    const { route, prompts } = workerOf(w);
+    const { route, prompts, calls } = workerOf(w);
     let now = 1_800_000_000_000;
     const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
     try {
@@ -11433,9 +11479,12 @@ describe("a work item that keeps watching its pull request", () => {
       await drain(harness);
       expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
       const said = w.github.visible(7);
-      // Main moves under the pull request, and the next look finds it: the worker is asked to merge it in.
-      w.github.conflicting.add(1);
+      const model = calls.length;
+      // Main moves under the pull request in a file this work changed: the worker is asked to merge it in, once.
+      semanticConflict(w);
       await look(harness, (at) => (now = at));
+      expect(prompts).toHaveLength(2);
+      expect(calls.length).toBeGreaterThan(model);
       const finding = prompts.find((text) => text.includes("conflicts with"));
       expect(finding).toContain("Automatic feedback on your pull request (round 1 of 3)");
       expect(finding).toContain("resolve every conflict keeping both sides' intent");
@@ -11450,18 +11499,56 @@ describe("a work item that keeps watching its pull request", () => {
     }
   });
 
+  it("settles a conflict in code, with no model call and no message", async () => {
+    const w = world();
+    const { route, prompts, calls } = workerOf(w);
+    let now = 1_800_000_000_000;
+    const run = w.sandboxes.run;
+    w.sandboxes.run = async (call) => {
+      const result = await run(call);
+      // A push makes the branch mergeable again, as GitHub recomputes it.
+      if (call.command.includes("git push ") && result.exitCode === 0)
+        w.github.conflicting.delete(1);
+      return result;
+    };
+    const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger());
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      const said = w.github.visible(7);
+      const model = calls.length;
+      // The base moved in a file this work did not change: merging the base in keeps both sides' intent.
+      w.github.conflicting.add(1);
+      w.git.mergeConflict = { paths: ["package-lock.json"], ours: [] };
+      await look(harness, (at) => (now = at));
+      // No model turn, no message: the merge is the harness's own work, and the checks of its head prove it.
+      expect(calls).toHaveLength(model);
+      expect(prompts).toHaveLength(1);
+      expect(w.git.pushed.map((push) => push.head)).toEqual(["commit1", "commit2"]);
+      // No automatic round was spent: the harness settled it, not the worker.
+      expect((await item(harness))!.autoRounds).toBe(0);
+      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+      expect((await item(harness))!.pushedSha).toBe("commit2");
+      expect(w.github.visible(7)).toEqual(said);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("sends a red check that appeared after the ready result back to the worker", async () => {
     const w = world();
-    const { route, prompts } = workerOf(w);
+    const { route, prompts, calls } = workerOf(w);
     let now = 1_800_000_000_000;
     const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
     try {
       await dispatch(trigger());
       await drain(harness);
       expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
-      // A re-run of the head's checks fails after the item came to rest ready.
+      // A re-run of the head's checks fails after the item came to rest ready: one event, one turn.
       w.github.checkResults.push([{ name: "test", result: "failure", detail: "2 tests failed" }]);
       await look(harness, (at) => (now = at));
+      expect(prompts).toHaveLength(2);
       const finding = prompts.find((text) => text.includes("These checks failed on"));
       expect(finding).toContain("Automatic feedback on your pull request (round 1 of 3)");
       expect(finding).toContain("- test: failure");
@@ -11481,12 +11568,13 @@ describe("a work item that keeps watching its pull request", () => {
     try {
       await dispatch(trigger());
       await drain(harness);
-      // The pull request stays conflicted whatever the worker does.
+      // The pull request stays conflicted in code this work changed, whatever the worker does.
       for (let round = 0; round < MAX_AUTO_ROUNDS; round++) {
-        w.github.conflicting.add(1);
+        semanticConflict(w);
         await look(harness, (at) => (now = at));
       }
-      w.github.conflicting.add(1);
+      expect(prompts).toHaveLength(1 + MAX_AUTO_ROUNDS);
+      semanticConflict(w);
       await look(harness, (at) => (now = at));
       expect((await item(harness))!.autoRounds).toBe(MAX_AUTO_ROUNDS);
       const held = (await item(harness))!;
@@ -11561,7 +11649,7 @@ describe("a work item that keeps watching its pull request", () => {
 
   it("waits silently under merge: person, and writes nothing to the pull request or the transcript", async () => {
     const w = world();
-    const { route } = workerOf(w);
+    const { route, calls } = workerOf(w);
     let now = 1_800_000_000_000;
     const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
     try {
@@ -11576,11 +11664,14 @@ describe("a work item that keeps watching its pull request", () => {
         (await worker.entries({ order: "ascending" }, 200, undefined, context)).items.length;
       const transcript = await entries();
       const reads = w.github.pullReads;
+      const model = calls.length;
       // Four looks at a pull request that needs nobody, each later than the one before.
       for (let index = 1; index <= 4; index++) {
         await look(harness, (at) => (now = at));
         expect(w.github.pullReads).toBe(reads + index);
       }
+      // Not one model call: a healthy look costs no tokens at all.
+      expect(calls).toHaveLength(model);
       // Nothing a person reads changed: no comment, no description, no transcript line, no notification.
       expect(w.github.visible(7)).toEqual(said);
       expect(w.github.state(1)).toBe(state);
@@ -11661,7 +11752,7 @@ describe("a work item that keeps watching its pull request", () => {
           expect(await item(second.harness)).toMatchObject({ status: "done", prReady: true });
           expect(second.harness.wake().at).toBe(now + WATCH_FIRST_MS);
           // Main moved while nothing ran: the watch resumes at its time and hands the conflict to the worker.
-          w.github.conflicting.add(1);
+          semanticConflict(w);
           now += WATCH_FIRST_MS;
           second.harness.resume();
           await drain(second.harness);

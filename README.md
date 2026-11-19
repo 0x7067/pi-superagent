@@ -205,27 +205,43 @@ merge, so a close webhook cannot lose that result or cause an extra completion m
 ### The pull request stays watched
 
 A work item does not end when its pull request is ready for review: it stays with that pull request until it merges or
-closes, and fixes what stands in the way. The watch is a durable task that looks at the pull request with a growing
-wait — soon after the push that rested the item, then less often, at most every five minutes — and sleeps between
-looks, so an eviction resumes it where it stopped and it polls no harder than the check-watching did. One look is a
-few GitHub reads and no sandbox, and a look that finds nothing wrong writes nothing at all: no comment, no transcript
-line, no notification, and no space in the Activity tab, as a healthy state takes none.
+closes, and settles what stands in the way. The watch is the run's own durable phase, not a conversation: it reads the
+pull request through the GitHub client in code — its state, mergeability, head and checks — decides in code, and sleeps
+between looks with a growing wait, soon after the push that rested the item and then less often, never past five
+minutes. No model call, prompt or transcript line is spent on a look, and a look that finds nothing wrong writes
+nothing at all: no comment, no description, no notification, and no space in the Activity tab, as a healthy state takes
+none. An eviction loses nothing, because the schedule is durable.
 
 On each look it acts on what it finds:
 
-- **A conflict with the base branch** goes to the worker, which merges the base in, resolves every conflict keeping
-  both sides' intent and pushes; the checks prove the new head as they prove any push.
-- **A red check** goes back to the worker as it does while the item waits for checks, bounded by the same three
-  automatic rounds.
-- **A review that asks for changes** reaches the worker as any review does.
-- **Green and proven** is left to the merge rule: `merge: auto` merges it through the delivery turn described below,
-  and `merge: person` waits, silently, while the watch keeps looking in case the base moves under it.
+- **A conflict with the base branch** is settled in code when the harness can. It merges the base in and keeps the
+  base's side of every file this work did not change — both sides' intent, since this work has none in that file, as
+  for a lockfile or a version bump — commits the merge and pushes it, and the checks prove the new head as they prove
+  any other. Only a conflict in a file this work changed wakes the worker, once, with the conflicting hunks and the two
+  branches' commits, bounded, and with nothing else.
+- **A red check** wakes the worker once, with the failing check and what it says of itself, bounded: never a log.
+- **A review that asks for changes** reaches the worker as any review does, through the delivery the review came in.
+- **A pull request the file lets the agent merge, with no delivery turn ever decided**, is the merge it should have made:
+  that turn is asked for once.
+- **Green and proven** is otherwise left to the merge rule: `merge: auto` merges it through the delivery turn described
+  above, and `merge: person` waits, silently, while the watch keeps looking in case the base moves under it.
 
-The watch ends at a merge, a close, a person's drop and their stop. When the three automatic rounds are spent it holds
-and says once that it waits for a person, as a failing check does, and when a pull request nobody merges has stood
-still for a day the watch stops and says so once, so it never looks at one for days. An item that rested ready before
-this version begins watching as the session opens, so the pull requests already open, including the ones that conflict
-now, are repaired without a person asking.
+A model turn is therefore spent only on an event a person can act on, and once per event: at most three per pull
+request, the automatic rounds, after which the item holds and says once that it waits for a person, as a failing check
+does. A pull request nobody merges for a day ends the watch, which says once that it stopped and that the pull request
+waits for review. The watch ends at a merge, a close, a person's drop and their stop.
+
+What it costs: a waiting pull request costs no tokens at all — a look is a few GitHub reads and no model call, where the
+sleep-and-poll loop it replaces spent a whole turn, with its growing context, at every wake. A pull request that merges
+on its first try costs the turn that did the work and, under `merge: auto`, the delivery turn that merges it; the watch
+adds none.
+
+The session's own look at its work and this watch divide the ground. The session looks every five minutes at what runs
+— a stalled turn, a run that ended without its request, a subagent nothing runs — and never reads GitHub; it counts a
+sleeping watch as nothing alive. The watch looks at one pull request and never at runs, and wakes the worker through the
+ordinary queue, so the limit on items running at once still decides when that turn starts. An item that rested ready
+before this version begins watching as the session opens, so the pull requests already open, including the ones that
+conflict now, are settled without a person asking.
 
 ### Threads
 
