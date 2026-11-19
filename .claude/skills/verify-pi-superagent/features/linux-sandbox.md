@@ -23,3 +23,10 @@ Pass:
    `✅ Updated the PR: <same url>` and the pull request gains a commit: the repository survived the stop.
 3. An item keeps the sandbox it opened with, so check Nimbus with a new item after setting `sandbox: nimbus` on the
    base branch: it answers through Nimbus (no new container starts). Put `sandbox: linux` back afterwards.
+
+## Verify a sandbox image change
+
+From the committed task branch, run `node scripts/pin-sandbox-image.mjs --push` with the production registry account
+in `CLOUDFLARE_ACCOUNT_ID` and Docker available. This builds and validates the image using the same size limit as the
+deploy job and publishes the tag for that commit's `sandbox/` tree. It does not deploy the Worker. Run the same script
+with `--check` and expect `true` before relying on the image in a deploy.
