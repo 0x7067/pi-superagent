@@ -87,7 +87,7 @@ export class ProviderSetup {
     return (await this.#models.getAvailable(provider)).map(({ id, name }) => ({ id, name }));
   }
 
-  async probe(selection: InstanceModel, signal: AbortSignal): Promise<boolean> {
+  async probe(selection: InstanceModel, sessionId: string, signal: AbortSignal): Promise<boolean> {
     const { provider, modelId } = selection;
     await this.#models.refresh({ providers: [provider], signal });
     const model = this.#models.getModel(provider, modelId);
@@ -96,7 +96,7 @@ export class ProviderSetup {
     const result = await this.#models.completeSimple(
       model,
       { messages: [{ role: "user", content: "Reply with OK.", timestamp: Date.now() }] },
-      { maxTokens: 256, signal },
+      { maxTokens: 256, sessionId, signal },
     );
     return (
       result.stopReason !== "error" &&

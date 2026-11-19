@@ -1,7 +1,6 @@
 # Shared Ravn instance setup
 
-Use a verification hostname with a Cloudflare Access application restricted to Ravn's identity provider and
-an `@ravn.co` email. Deploy the verification Worker with `SHARED_INSTANCES=true`, the verification Access team
+Use a verification hostname with a Cloudflare Access application restricted to sign-ins with a verified `@ravn.co` email. Deploy the verification Worker with `SHARED_INSTANCES=true`, the verification Access team
 and audience, and its own storage. Let GitHub reach only the signed inbound webhook path documented in the README.
 Use a test repository you administer and a provider account with a model ready to respond.
 

@@ -504,8 +504,7 @@ Put Cloudflare Access in front of the agent Worker:
 ### Shared Ravn deployment
 
 Set `SHARED_INSTANCES=true` on a Worker that has its own Cloudflare Access application and points at the shared
-sandbox Worker. Configure Access to admit people through Ravn's identity provider and require an `@ravn.co`
-email. Set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` to that application. The Worker also checks the verified email
+sandbox Worker. Configure Access to admit people with a verified `@ravn.co` email. Set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` to that application. The Worker also checks the verified email
 and uses the Access subject as the owner of every instance. Allow GitHub to reach
 `/api/github/webhook` without signing in. The App sends the instance ID in its webhook URL. The Worker checks the
 App's signature and installation

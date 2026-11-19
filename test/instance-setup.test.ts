@@ -67,3 +67,26 @@ it("lets the browser drive Pi's built-in key sign-in and never echoes the secret
   expect(rest).toContain("deepseek-v4.1-flash");
   expect(await credentials.read("opencode-go")).toMatchObject({ type: "api_key" });
 });
+
+it("exposes Pi's browser authorization and manual return prompt under Workerd", async () => {
+  const setup = new ProviderSetup(instanceModels(new InMemoryCredentialStore()));
+  const reader = setup
+    .start("openai", "oauth", "9b888b21-2374-4239-9039-84ac6ef3a336")
+    .body?.getReader();
+  if (reader === undefined) throw new Error("Expected an interactive response");
+  const decoder = new TextDecoder();
+  try {
+    await reader.read();
+    const notice: unknown = JSON.parse(decoder.decode((await reader.read()).value));
+    expect(notice).toMatchObject({
+      event: "notice",
+      details: { type: "auth_url", url: expect.stringContaining("auth.openai.com") },
+    });
+    expect(JSON.parse(decoder.decode((await reader.read()).value))).toMatchObject({
+      event: "prompt",
+      details: { type: "manual_code" },
+    });
+  } finally {
+    await reader.cancel();
+  }
+});

@@ -239,8 +239,10 @@ export class SessionIndex extends DurableObject<Env> {
     return providerChoices((this.#models ??= instanceModels(this.#credentials)));
   }
 
-  async availableModels(provider: string) {
-    return this.#inference().modelChoices(provider);
+  availableModels(provider: string) {
+    return this.#finish.run("finish", async () =>
+      (await this.setupResult()) === undefined ? this.#inference().modelChoices(provider) : [],
+    );
   }
 
   async finishInstance(
@@ -261,7 +263,7 @@ export class SessionIndex extends DurableObject<Env> {
       try {
         if (
           !(await this.#inference()
-            .probe(selection, AbortSignal.timeout(25_000))
+            .probe(selection, instance, AbortSignal.timeout(25_000))
             .catch(() => false))
         )
           return {
