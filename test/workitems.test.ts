@@ -1,9 +1,11 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Message } from "@earendil-works/pi-ai";
-import { createModels } from "@earendil-works/pi-ai/models";
+import type { AssistantMessage, Message, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type StreamFunction } from "@earendil-works/pi-ai";
+import { createModels, createProvider, type Provider } from "@earendil-works/pi-ai/models";
 import {
+  type FauxProviderHandle,
   type FauxResponseStep,
   fauxAssistantMessage,
   fauxProvider,
@@ -99,6 +101,7 @@ import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
 import { uniqueName } from "./names.ts";
 import { TemporaryTransportError } from "../src/sandbox/transport-failure.ts";
+import { createSpendWatch, type SpendPort } from "../src/model-spend.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -627,11 +630,63 @@ type Route = (last: {
 /** A report of a finished request, as the main conversation receives it. */
 const isReport = (text: string): boolean => text.startsWith("[work item ");
 
+/**
+ * What a suite that drives the session's model spend hands in: the clock the watch reads (the test moves it), where
+ * its state is kept and its one line lands, and, when the test prices answers (`meter`), that the models the agent is
+ * built with carry the watch — the gate is created inside `createAgent`, so the models must go through it.
+ */
+type SpendHarness = { clock: () => number; port: SpendPort; meter?: number };
+
+/**
+ * The faux provider with a price: every answer reports what it billed, as the APIs of providers that bill do, so a
+ * ceiling test is driven by spend rather than by a seeded number.
+ */
+function metered(faux: FauxProviderHandle, usd: number): Provider {
+  const priced =
+    (
+      inner: StreamFunction<string, SimpleStreamOptions>,
+    ): StreamFunction<string, SimpleStreamOptions> =>
+    (model, context, options) => {
+      const stream = createAssistantMessageEventStream();
+      void (async () => {
+        const source = inner(model, context, options);
+        for await (const event of source) {
+          // The price goes on the message the terminal event carries, before it is pushed: a stream's result is its
+          // terminal event's message, not what its end() is given.
+          if (event.type === "done") price(event.message);
+          else if (event.type === "error") price(event.error);
+          stream.push(event);
+        }
+        stream.end(await source.result());
+      })();
+      return stream;
+    };
+  return createProvider({
+    id: faux.provider.id,
+    name: faux.provider.name,
+    auth: faux.provider.auth,
+    models: faux.models,
+    api: {
+      [faux.api]: {
+        stream: priced(faux.provider.stream as StreamFunction<string, SimpleStreamOptions>),
+        streamSimple: priced(
+          faux.provider.streamSimple as StreamFunction<string, SimpleStreamOptions>,
+        ),
+      },
+    },
+  });
+
+  function price(message: AssistantMessage): void {
+    message.usage.cost = { ...message.usage.cost, total: usd, totalFromProvider: true };
+  }
+}
+
 async function open(
   route: Route,
   world: World,
   storage: Storage = new MemoryStorage(),
   now?: () => number,
+  spend?: SpendHarness,
 ) {
   const faux = fauxProvider();
   const step: FauxResponseStep = (request) => {
@@ -640,7 +695,9 @@ async function open(
   };
   faux.setResponses(Array.from({ length: 60 }, () => step));
   const models = createModels();
-  models.setProvider(faux.provider);
+  models.setProvider(spend?.meter === undefined ? faux.provider : metered(faux, spend.meter));
+  // A suite that drives the watch must give it the models the session runs on: the gate is built inside createAgent.
+  const watched = spend !== undefined;
   const agent = createAgent({
     mainModel: model,
     workerModel: model,
@@ -652,10 +709,17 @@ async function open(
       slack: world.slack,
       git: { username: world.botLogin ?? "widget-bot", token: TOKEN },
     },
+    // A suite that drives the watch gives it its models and its clock; every other suite keeps the plain provider.
+    ...(watched ? { models } : {}),
+    ...(spend === undefined ? {} : { spendClock: spend.clock, spend: spend.port }),
   });
   const harness = await Harness.open(
     storage,
-    { ...agent.options, models, ...(now === undefined ? {} : { now }) },
+    {
+      ...agent.options,
+      ...(watched ? {} : { models }),
+      ...(now === undefined ? {} : { now }),
+    },
     context,
   );
   const feedback = (input: Feedback, rules = config()) =>
@@ -768,6 +832,8 @@ async function open(
       context,
     );
   return {
+    agent,
+    faux,
     harness,
     dispatch,
     deliver,
@@ -12833,5 +12899,273 @@ describe("what an item reports while it is open and once it has ended", () => {
       release.resolve();
       await harness.close(context);
     }
+  });
+});
+
+describe("the session's model spend", () => {
+  /** What a provider really sends when its plan's cap is spent, with the link it carries. */
+  const QUOTA =
+    "GoUsageLimitError: Monthly usage limit reached. Enable available balance at https://opencode.ai/billing";
+  const DAY_MS = 24 * 60 * 60_000;
+  const MINUTE_MS = 60_000;
+
+  /** The clock a suite moves, and where the watch's one line lands as the session keeps it. */
+  function spend(options: { meter?: number } = {}) {
+    // A whole instant the test moves, so a window it lets pass is a window that really passed.
+    let at = 1_800_000_000_000;
+    const lines: string[] = [];
+    const port: SpendPort = {
+      save: () => undefined,
+      say: (line: string) => lines.push(line),
+    };
+    return {
+      lines,
+      clock: () => at,
+      port,
+      ...(options.meter === undefined ? {} : { meter: options.meter }),
+      advance: (ms: number) => {
+        at += ms;
+      },
+    };
+  }
+  type Spend = ReturnType<typeof spend>;
+
+  const opened = (route: Route, w: World, s: Spend, storage: Storage = new MemoryStorage()) =>
+    open(route, w, storage, undefined, {
+      clock: s.clock,
+      port: s.port,
+      ...(s.meter === undefined ? {} : { meter: s.meter }),
+    });
+
+  /** A provider that refuses every worker turn with the message it is given, and answers anything else. */
+  const refusing =
+    (message: string): Route =>
+    (last) =>
+      last.role === "user" && !isReport(last.text)
+        ? fauxAssistantMessage([], { stopReason: "error", errorMessage: message })
+        : say("Noted.");
+
+  it("stops the work and says once what the provider said when it refuses a turn", async () => {
+    const w = world();
+    const s = spend();
+    const { faux, harness, dispatch } = await opened(refusing(QUOTA), w, s);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      // The request is not the work's fault: it goes back to the queue, and the item keeps everything it has.
+      const current = await item(harness);
+      expect(current).toMatchObject({ status: "queued", branch: "superagent/7" });
+      expect(current?.error).toBeUndefined();
+      expect(current?.held).toBeUndefined();
+      expect(current?.pending).toMatchObject([{ commentId: 100 }]);
+      expect(w.sandboxes.destroyed).toEqual([]);
+      // One sentence, with the provider, what it said and the link it carries.
+      expect(s.lines).toHaveLength(1);
+      expect(s.lines[0]).toContain("faux");
+      expect(s.lines[0]).toContain("Monthly usage limit reached");
+      expect(s.lines[0]).toContain("https://opencode.ai/billing");
+      expect(faux.state.callCount).toBe(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("says it once for one condition, however many turns it refuses", async () => {
+    const w = world();
+    const s = spend();
+    const { harness, dispatch } = await opened(refusing(QUOTA), w, s);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      expect(s.lines).toHaveLength(1);
+      // The window passes; another item's turn is refused on the same condition, and a person is not told again.
+      s.advance(20 * MINUTE_MS);
+      expect(await dispatch(trigger({ issue: 9, commentId: 300, title: "Another typo" }))).toBe(
+        "opened",
+      );
+      await drain(harness);
+      expect(await item(harness, 9)).toMatchObject({ status: "queued" });
+      expect(s.lines).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("starts the request again by itself once the window passes, without saying it again", async () => {
+    const w = world();
+    const s = spend();
+    let refuse = true;
+    const { harness, dispatch, promoteWaiting } = await opened(
+      (last) => {
+        if (last.role === "user" && !isReport(last.text) && refuse)
+          return fauxAssistantMessage([], { stopReason: "error", errorMessage: QUOTA });
+        return fixer(last);
+      },
+      w,
+      s,
+    );
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      expect(await item(harness)).toMatchObject({ status: "queued" });
+      expect(s.lines).toHaveLength(1);
+      // A person is not needed: the window expires, and the next decision starts the request again.
+      refuse = false;
+      s.advance(20 * MINUTE_MS);
+      await promoteWaiting();
+      await settle(harness);
+      expect((await item(harness))?.status).toBe("done");
+      expect(s.lines).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("closes what needs no model while a refusal holds the work", async () => {
+    const w = world();
+    const s = spend();
+    const { agent, harness, dispatch } = await opened(refusing(QUOTA), w, s);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      // A second item at rest, its pull request merged on GitHub while it rested.
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(WorkItems);
+        doc.items["9"] = {
+          issue: 9,
+          title: "Another typo",
+          repo: "acme/widgets",
+          baseBranch: "main",
+          branch: "superagent/9",
+          conversationId: doc.items["7"]!.conversationId,
+          sandboxId: doc.items["7"]!.sandboxId,
+          status: "done",
+          prepared: true,
+          pending: [],
+          handled: [],
+          prUrl: "https://github.com/acme/widgets/pull/2",
+          prReady: true,
+        };
+      }, context);
+      w.github.pulls.set("superagent/9", {
+        url: "https://github.com/acme/widgets/pull/2",
+        title: "Another typo",
+        base: "main",
+        body: "",
+      });
+      w.github.merged.add(2);
+      const look = await agent.supervisor.supervise(harness, s.clock(), context);
+      // Reading a pull request and closing a merged item need no model, and go on.
+      expect(look.acted).toEqual(["closed #9, whose pull request merged"]);
+      expect((await item(harness, 9))?.status).toBe("closed");
+      // The refused item's request starts nothing while the session may not spend.
+      expect((await item(harness, 7))?.status).toBe("queued");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("does not mistake a real model error for a refusal", async () => {
+    const w = world();
+    const s = spend();
+    const { harness, dispatch } = await opened(
+      refusing("the prompt is too long for this model"),
+      w,
+      s,
+    );
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      // A real error is the work's or the session's to answer: it is reported as one, and nothing is paused.
+      expect(s.lines).toEqual([]);
+      const current = await item(harness);
+      expect(current?.status).not.toBe("queued");
+      expect(current?.error).toContain("too long");
+      // The next request starts at once, as it always did.
+      expect(await dispatch(trigger({ issue: 9, commentId: 300, title: "Another typo" }))).toBe(
+        "opened",
+      );
+      await drain(harness);
+      expect((await item(harness, 9))?.status).not.toBe("queued");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("pauses and reports the same way when the day has spent through the ceiling it read", async () => {
+    const w = world();
+    // Every answer bills $3, and the file allows $12 a day.
+    wroteConfig(w, "maxDailySpend: 12\n");
+    const s = spend({ meter: 3 });
+    const { faux, harness, dispatch, promoteWaiting } = await opened(() => say("Noted."), w, s);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      expect(s.lines).toEqual([]);
+      // The next request's turn crosses the ceiling: it answers, and the request after it waits.
+      expect(await dispatch(trigger({ commentId: 101, body: "@widget-bot and another" }))).toBe(
+        "continued",
+      );
+      await drain(harness);
+      expect(s.lines).toHaveLength(1);
+      expect(s.lines[0]).toContain("maxDailySpend");
+      const spent = faux.state.callCount;
+      expect(await dispatch(trigger({ commentId: 102, body: "@widget-bot and more" }))).toBe(
+        "continued",
+      );
+      await drain(harness);
+      // The request waits, and nothing more is spent on it.
+      expect(faux.state.callCount).toBe(spent);
+      expect((await item(harness))?.status).toBe("queued");
+      expect((await item(harness))?.pending).toHaveLength(1);
+      // The day turns over: the ceiling starts from nothing, and the request goes on by itself.
+      s.advance(DAY_MS);
+      await promoteWaiting();
+      await drain(harness);
+      expect(faux.state.callCount).toBeGreaterThan(spent);
+      expect((await item(harness))?.status).toBe("done");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("stops the work at once when a person throws the record-only switch", async () => {
+    const w = world();
+    const s = spend();
+    // The file turns to record: true while the item is prepared, as a person setting it in the app's config sheet does
+    // at any moment.
+    const run = w.sandboxes.run;
+    w.sandboxes.run = (call) => {
+      if (call.command.includes("git clone")) wroteConfig(w, "record: true\n");
+      return run(call);
+    };
+    const { faux, harness, dispatch, promoteWaiting } = await opened((last) => fixer(last), w, s);
+    try {
+      expect(await dispatch(trigger())).toBe("opened");
+      await drain(harness);
+      // The switch stops the work where it stands: no turn was taken, and the request waits.
+      expect(faux.state.callCount).toBe(0);
+      expect(await item(harness)).toMatchObject({ status: "queued", branch: "superagent/7" });
+      expect((await item(harness))?.pending).toHaveLength(1);
+      expect(w.sandboxes.destroyed).toEqual([]);
+      // Turning it off starts the request again, and the work is where it was.
+      wroteConfig(w, "");
+      await promoteWaiting();
+      await settle(harness);
+      expect((await item(harness))?.status).toBe("done");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("takes a person's mute as the stop for work, and not for what it tells them", () => {
+    const watch = createSpendWatch(undefined, () => 1_000);
+    expect(watch.work()).toBeUndefined();
+    watch.configure(config("record: true\n"));
+    expect(watch.work()).toBeDefined();
+    // A person who mutes the session still hears what it has to tell them: observe mode is not a silent mode.
+    expect(watch.spend()).toBeUndefined();
+    watch.configure(config("record: false\n"));
+    expect(watch.work()).toBeUndefined();
   });
 });

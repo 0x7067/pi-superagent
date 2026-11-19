@@ -13,6 +13,7 @@ import {
 import type { GitHubPort, PullRequest } from "./github/client.ts";
 import type { SuperagentConfig } from "./github/config.ts";
 import { lookAtSession, MONITOR_INTERVAL_MS, type MonitorOutcome, sayOnce } from "./monitor.ts";
+import type { SpendGate } from "./model-spend.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
@@ -107,6 +108,13 @@ export type SupervisorDeps = {
   readonly sandboxes?: SandboxProvider;
   /** The session's Harness; the task reads it here because only the session opens one. */
   readonly harness?: () => Harness | undefined;
+  /**
+   * The session's model spend. A look that finds the session may not spend does everything it does in code — reading
+   * pull requests, closing a merged one, cancelling a duplicate, correcting a record, merging a ready head — and
+   * nothing that would start a model turn: no hand-back, no report and no delivery decision, each of which waits for
+   * the look that finds the session may spend again.
+   */
+  readonly spend?: SpendGate;
   /** How often a look runs while anything is watched. */
   readonly intervalMs?: number;
 };
@@ -410,6 +418,7 @@ export async function superviseSession(
   now: number,
   context: Context,
 ): Promise<SupervisionOutcome> {
+  const paused = deps.spend?.spend() !== undefined;
   const state = await harness.snapshot(WorkItems, context);
   const record = (await harness.snapshot(Supervision, context)) ?? { conditions: {}, deployed: [] };
   const items = Object.values(state?.items ?? {});
@@ -464,6 +473,7 @@ export async function superviseSession(
       now,
       context,
       ...(config === undefined ? {} : { config }),
+      ...(deps.spend === undefined ? {} : { spend: deps.spend }),
     });
   } finally {
     await graph.stop();
@@ -550,7 +560,8 @@ export async function superviseSession(
     const conflictId = `conflict:${key}`;
     if (pull.mergeable === false) {
       const at = notes.seen(conflictId, pull.head, now);
-      if (!notes.handled(conflictId, pull.head)) {
+      // A hand-back and a report are both model turns; a paused session takes neither until it may spend again.
+      if (!paused && !notes.handled(conflictId, pull.head)) {
         const requestId = `${HOST_REQUEST_PREFIX.supervisor}conflict:${key}:${pull.head}`;
         if (item.stopped === true || isHolding(item)) {
           // The worker may not update it: a person hears why, once.
@@ -580,6 +591,7 @@ export async function superviseSession(
         .join(",")}`;
       const at = notes.seen(checksId, signature, now);
       if (
+        !paused &&
         !notes.handled(checksId, signature) &&
         !isEnded(item) &&
         !isHolding(item) &&
@@ -693,6 +705,7 @@ export async function superviseSession(
       const reported = record.conditions[`deploy:${sha.toLowerCase()}`]?.did !== undefined;
       if (
         reported &&
+        !paused &&
         (await sayOnce(
           harness,
           main,
@@ -718,13 +731,14 @@ export async function superviseSession(
     if (waited < SUPERVISOR_DEPLOY_GRACE_MS) continue;
     const requestId = `${HOST_REQUEST_PREFIX.supervisor}deploy:${sha}:${deployedVersion}`;
     if (
-      await sayOnce(
+      !paused &&
+      (await sayOnce(
         harness,
         main,
         deployReport(item, sha, deployedVersion, waited),
         requestId,
         context,
-      )
+      ))
     ) {
       woke.push(requestId);
       notes.acted(id, signature, at, "woke");
