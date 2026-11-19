@@ -34,6 +34,7 @@ export default defineConfig({
           GITHUB_WEBHOOK_SECRET: "test-webhook-secret",
           // The session suites exercise the chat protocol; test/auth.test.ts covers who gets in.
           AUTH: "off",
+          SHARED_INSTANCES: "false",
           // wrangler.jsonc names the live deployment's repository and Access app; tests serve none unless they say so.
           GITHUB_REPO: "",
           GITHUB_BOT_LOGIN: "",

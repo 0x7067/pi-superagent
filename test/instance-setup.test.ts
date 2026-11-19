@@ -1,7 +1,9 @@
+import { env } from "cloudflare:test";
 import { generateKeyPairSync } from "node:crypto";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import { appManifest, githubUser, previewPolicy, registerApp } from "../src/github/app.ts";
+import { configureGitHub } from "../src/instance-github.ts";
 import { parseConfig } from "../src/github/config.ts";
 import { instanceModels, ProviderSetup, providerChoices } from "../src/instance-inference.ts";
 
@@ -177,6 +179,62 @@ it("previews a starter repository policy accepted by the runtime", async () => {
       triage: "off",
       merge: "person",
     });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the existing repository out of personal instance selection", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs1", format: "pem" },
+  });
+  const id = "dedicated-repository-fixture";
+  const store = env.SESSION_INDEX.getByName(id);
+  await store.updateGitHubSetup(undefined, {
+    kind: "installed",
+    revision: "test-installed",
+    installation: 5,
+    app: {
+      id: 1,
+      slug: "app",
+      pem: privateKey,
+      webhookSecret: "test",
+      clientId: "id",
+      clientSecret: "secret",
+    },
+  });
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const r = new Request(input, init);
+    if (r.method === "POST")
+      return Response.json(
+        { token: "fixture", expires_at: "2026-11-20T00:00:00Z" },
+        { status: 201 },
+      );
+    return Response.json({
+      repositories: [
+        { id: 3, full_name: "Ravn/Live", default_branch: "main" },
+        { id: 4, full_name: "ravn/another", default_branch: "main" },
+      ],
+    });
+  });
+  try {
+    const call = (op: string, init?: RequestInit) =>
+      configureGitHub(
+        new Request(`https://agent.example/github/${op}`, init),
+        store,
+        id,
+        op,
+        "ravn/live",
+      );
+    expect(await (await call("repositories")).json()).toEqual({
+      repositories: [{ id: 4, name: "ravn/another", branch: "main" }],
+    });
+    expect(
+      (await call("authorize", { method: "POST", body: JSON.stringify({ repository: 3 }) })).status,
+    ).toBe(404);
+    expect((await store.githubSetup())?.kind).toBe("installed");
   } finally {
     vi.unstubAllGlobals();
   }

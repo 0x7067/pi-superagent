@@ -101,6 +101,7 @@ export async function configureGitHub(
   store: InstanceStore,
   id: string,
   operation: string,
+  existingRepository: string,
 ): Promise<Response> {
   const setup = await store.githubSetup();
   const url = new URL(request.url);
@@ -108,6 +109,10 @@ export async function configureGitHub(
   const page = `/setup/${id}`;
   const callback = `${url.origin}${apiPath}/github/authorized`;
   let phase = operation;
+  const availableRepositories = async (app: GitHubApp, installation: number) =>
+    (await githubRepos(app, installation)).filter(
+      ({ name }) => name.toLowerCase() !== existingRepository.toLowerCase(),
+    );
   try {
     if (operation === "start" && request.method === "POST") {
       if (setup !== undefined && setup.kind !== "registering")
@@ -143,14 +148,16 @@ export async function configureGitHub(
     if (operation === "repositories" && request.method === "GET") {
       if (setup?.kind !== "installed" && setup?.kind !== "authorizing")
         throw new GitHubSetupError(409, "Install the GitHub App to list repositories");
-      return json({ repositories: await githubRepos(setup.app, setup.installation) });
+      return json({ repositories: await availableRepositories(setup.app, setup.installation) });
     }
     if (operation === "authorize" && request.method === "POST") {
       if (setup?.kind !== "installed" && setup?.kind !== "authorizing")
         throw new GitHubSetupError(409, "Install the GitHub App before choosing a repository");
       const repository = githubId(member(await request.json().catch(() => null), "repository"));
       if (
-        !(await githubRepos(setup.app, setup.installation)).some((repo) => repo.id === repository)
+        !(await availableRepositories(setup.app, setup.installation)).some(
+          (repo) => repo.id === repository,
+        )
       )
         throw new GitHubSetupError(404, "This repository is not available to your GitHub App");
       const verifier = opaque();
@@ -176,7 +183,7 @@ export async function configureGitHub(
       if (setup?.kind !== "authorizing") return redirect(page);
       const code = await verifyCallback(url, setup);
       const user = await githubUser(setup.app, callback, code, setup.verifier);
-      const repo = (await githubRepos(setup.app, setup.installation)).find(
+      const repo = (await availableRepositories(setup.app, setup.installation)).find(
         (repo) => repo.id === setup.repository,
       );
       if (repo === undefined || !(await user.canAdminister(repo)))
