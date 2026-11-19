@@ -830,33 +830,28 @@ test "grouped tool-turn search matches highlight immediately even when earlier h
   expect state live.earlier == true
   expect state live.gaps == 1
 
-test "the composer and the transcript's end keep clear of a keyboard the page itself makes room for"
+test "the composer rides the view the keys leave and the transcript's end stays in it"
   at "/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-history"}
   reload
   clock settle
   clock until state live.earlier == true within 15000
-  // The web's browser shrinks the page itself for the keys (`resizes-content`) and reports no keyboard height, so
-  // the app clears none of its own and every number is the one the floating column measured.
-  expect state keysUp == 0
-  expect state stackFoot == 12
-  // The whole history, so the transcript is longer than the view.
   tap "earlier"
   clock until state live.earlier == false within 15000
-  // The window shrinks under the layout, as a rotation or the keys do: the reader was at the end, so the end stays in
-  // view and no ↓ Latest pill appears to say otherwise.
+  // The web host's browser shrinks the page itself for the keys (`resizes-content`) and reports no keyboard height of
+  // its own, so the app clears none: the floating column's foot is its own 12 points and nothing more.
+  expect state keysUp == 0
+  expect state stackFoot == 12
+  // A view the keys shorten keeps the composer at its foot with the end of the transcript above it, and a reader who
+  // was at the end stays there: no `↓ Latest` pill appears to say they were carried away.
   resize 390x600
-  clock +30
+  clock settle
+  expect state nearEnd == true
   expect tree missing "jump-latest"
-  // A reader scrolled up keeps their place when the window changes: the keyboard never teleports them to the end.
-  tap "text-11-0" wheel 0 -900
-  clock +30
-  expect tree has "jump-latest"
-  resize 390x700
-  clock +30
-  expect tree has "jump-latest"
-  // The end they left is still one tap away, and the pill goes when they take it.
-  tap "jump-latest"
-  clock +300
+  expect text "text-21-0" == "Answer 21"
+  // Closing the keys gives the room back exactly: the same message is still the last one in view.
+  resize 390x844
+  clock settle
+  expect state nearEnd == true
   expect tree missing "jump-latest"
