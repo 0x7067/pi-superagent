@@ -326,11 +326,13 @@ class FakeGitHub implements GitHubPort {
   pullRequestDiff = async () => "--- a/README.md\n+++ b/README.md\n-colour\n+color\n";
   /** Descriptions written after a pull request opened, in order. */
   readonly bodyUpdates: string[] = [];
-  editPullRequestBody = async (number: number, edit: (body: string) => string) => {
+  editPullRequestBody: GitHubPort["editPullRequestBody"] = async (number, edit) => {
     const found = [...this.pulls.values()].find((pull) => pull.url.endsWith(`/pull/${number}`));
-    if (found === undefined || edit(found.body) === found.body) return;
-    found.body = edit(found.body);
-    this.bodyUpdates.push(found.body);
+    if (found === undefined) return;
+    const body = edit(found.body, this.headOf(number));
+    if (body === found.body) return;
+    found.body = body;
+    this.bodyUpdates.push(body);
   };
   /** Review threads by the id of a review comment they hold. */
   readonly threads = new Map<
@@ -805,6 +807,21 @@ const world = (extra = ""): World => {
   // The repository's file, which every decision reads: a test that changes it changes the next decision.
   github.files.set(`main:${CONFIG_PATH}`, `${CONFIG_TEXT}${extra}`);
   return { sandboxes, github, git, slack: new FakeSlack() };
+};
+
+/** The Linux transport pushes to the same remote GitHub reads. */
+const linuxWorld = (extra = ""): World => {
+  const w = world(extra);
+  w.sandboxes.onGit = (operation, id) => {
+    if (operation === "clone") {
+      w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
+      return;
+    }
+    const repo = w.git.repos.get(id)!;
+    w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
+    w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
+  };
+  return w;
 };
 
 const item = async (harness: Harness, key: number | string = 7) =>
@@ -2242,25 +2259,6 @@ describe("GitHub work items", () => {
     }
   });
 
-  /**
-   * A world whose Linux sandboxes clone the repository, as a worker's container does. `extra` is added to the file on
-   * the base branch, which is where the merge rule is read at each decision.
-   */
-  const linuxWorld = (extra = ""): World => {
-    const w = world(extra);
-    w.sandboxes.onGit = (operation, id) => {
-      if (operation === "clone")
-        w.git.repos.set(id, { branch: "main", head: "base000", commits: 0 });
-      const repo = w.git.repos.get(id)!;
-      if (operation === "push") {
-        w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
-        // The bare remote GitHub reads: a pull request reports the tip of its branch as its head.
-        w.git.tips.set(repo.branch, { head: repo.head, commits: repo.commits });
-      }
-    };
-    return w;
-  };
-
   /** A worker that commits, leaves the push to the harness, and reports its change proven. */
   const proven: Route = ({ role, text }) => {
     if (role === "user" && isReport(text)) return say("Noted.");
@@ -2270,6 +2268,41 @@ describe("GitHub work items", () => {
       return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
     return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
   };
+
+  it.each(["never", "before edit", "during edit"])(
+    "delivers newly recorded evidence only on the matching head (head moved: %s)",
+    async (when) => {
+      const w = linuxWorld();
+      const moveHead = () => w.git.tips.set("superagent/7", { head: "human111", commits: 2 });
+      if (when === "during edit") {
+        const edit = w.github.editPullRequestBody;
+        w.github.editPullRequestBody = async (number, update) => {
+          await edit(number, update);
+          moveHead();
+        };
+      }
+      const { harness, dispatch } = await open((last) => {
+        if (last.role === "user" && last.text.startsWith("Your commits are pushed")) {
+          if (when === "before edit") moveHead();
+          return say('```json\n{"exitCode":0,"checked":23}\n```\nVERIFIED');
+        }
+        return proven(last);
+      }, w);
+      try {
+        await dispatch(trigger(), config("sandbox: linux"));
+        await settle(harness);
+        const pull = w.github.pulls.get("superagent/7");
+        const evidence = pull?.body.match(/```json\n(.*?)\n```/g) ?? [];
+        expect(evidence.map((block) => JSON.parse(block.split("\n")[1]!))).toEqual(
+          when === "never" ? [{ exitCode: 0, checked: 23 }] : [],
+        );
+        expect(w.github.drafts.size).toBe(Number(when !== "never"));
+        expect(w.github.visible(7)).toHaveLength(1);
+      } finally {
+        await harness.close(context);
+      }
+    },
+  );
 
   /** The result the person reads on the pull request, as each merge found it. */
   const watchingMerge = (w: World) => {
@@ -6635,14 +6668,7 @@ describe("a worker's question while it keeps working", () => {
   });
 
   it("clears an open question when the work is ready, as a ready report does", async () => {
-    const w = world();
-    w.sandboxes.onGit = (operation, sandboxId) => {
-      if (operation === "clone")
-        w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
-      const repo = w.git.repos.get(sandboxId)!;
-      if (operation === "push")
-        w.git.pushed.push({ branch: repo.branch, head: repo.head, token: undefined });
-    };
+    const w = linuxWorld();
     // The worker asks while it attaches its evidence, after its turn of work ended without a question.
     const { harness, dispatch } = await open((last) => {
       if (last.role === "user" && isReport(last.text)) return say("Noted.");
@@ -10732,12 +10758,8 @@ describe("credit for people who review a work item's pull request", () => {
 
   /** A Linux work item, whose worker attaches evidence for every head it pushes, proven and ready on GitHub. */
   async function provenLinuxItem(prompts: string[]) {
-    const w = world();
+    const w = linuxWorld();
     w.github.users.set("alice", { id: 11, name: "Alice Liddell" });
-    w.sandboxes.onGit = (operation, sandboxId) => {
-      if (operation === "clone")
-        w.git.repos.set(sandboxId, { branch: "main", head: "base000", commits: 0 });
-    };
     const opened = await open(worker(prompts), w);
     await opened.dispatch(trigger(), config("sandbox: linux"));
     await settle(opened.harness);
