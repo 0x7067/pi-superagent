@@ -11,7 +11,8 @@ itself and rolls back when its version does not answer.
   change that departs from them needs the owner's approval and its reason in the pull request; when the request
   does not give that approval, ask for it.
 - Auto-merge may use the agent's existing GitHub account, an owner-approved departure from DeepSeek; no separate
-  merge token is required. Production stays on `merge: person` until the owner asks to change it.
+  merge token is required. Production runs `merge: auto`, which the owner asked for; the delivery policy still
+  bounds it.
 - Set up with `pnpm install`, and run `pnpm format` before a commit. Push early and let CI prove the change: a draft
   pull request from your first push is expected, not a failure, and CI (`.github/workflows/ci.yml`) runs `pnpm lint`
   and `pnpm check`, the Vitest files your change reaches, and the web app's tests when the change reaches the app.

@@ -164,7 +164,8 @@ ready result reaches the person. It may then run `gh pr merge --auto --merge --m
 ready PR only when it changes fewer than 200 lines and every approval required by the assignment, rules and repository
 instructions covers that head. A user-visible change also needs the approver those instructions name. Otherwise a
 person merges. Readiness is reported without waiting for approvals. The owner approved using the existing agent
-account; no separate merge token is needed. Production stays on `merge: person`.
+account; no separate merge token is needed. Production runs `merge: auto`, so a work item that stays under
+those bounds lands without a person; anything else still waits for one.
 
 New input and every push withdraw auto-merge first, including a reviewer's credit rewrite. A failed withdrawal stops
 the push. The worker reassesses the new head before enabling it again. The ready result is delivered before any
@@ -292,11 +293,13 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
 - **On GitHub.** A signed `issue_comment` webhook reaches the session of the served repository, and the repo's own
   `.pi/superagent.yml` (allow list, label rules) decides whether the comment opens work. The worker replies with
   the pull request's link, or with its answer when the comment only asked something. A teammate with write access
-  who mentions the agent without being on the allow list is told once why nothing happened; anyone else gets
-  nothing.
-- **From written rules.** With `triage: true` (or `propose`), the main conversation records judgments about
-  unaddressed GitHub issues, comments and Slack discussion. With `triage: start`, an accepted candidate starts work
-  when its author may ask for it; `dryRun: true` always observes. No enabled written rules means no proactive work.
+  who mentions the agent without being on the allow list is told once why nothing happened, unless the file
+  lets writers ask; anyone else gets nothing.
+- **From written rules.** `triage: true` (or `propose`) is the record-only mode the philosophy asks a team to
+  begin with: the main conversation records judgments about unaddressed GitHub issues, comments and Slack
+  discussion. With `triage: start`, an accepted candidate starts work when its author may ask for it, as this
+  repository's own rule does, so an issue from someone who may ask is a request; `dryRun: true` always observes,
+  and no enabled written rules means no proactive work.
   The main agent reads the thread, assesses every enabled rule once and quotes three independent facts: this project,
   intent to implement a concrete change, and a settled target. Active acceptance posts one specific acknowledgement
   at the source and opens one work item with an English branch name. Observe, ignore and unavailable judgments post
