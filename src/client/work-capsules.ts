@@ -218,14 +218,24 @@ const activePhrase = (tool: CapsuleToolInput, target: string): string => {
  * - While running/waiting: a live morphing heartbeat ("Running tests… (step 2 of 4)").
  * - When settled: a human-phrased summary ("Read 3 files, edited 2, ran tests").
  */
+/**
+ * The phrase for the step a capsule is on now — "Running shell make test…" — and "" when nothing is running or
+ * waiting. A running turn names its work with it, so its live line and its capsule say the same words.
+ */
+export function activePhraseOf(tools: readonly CapsuleToolInput[]): string {
+  const current =
+    tools.find((tool) => tool.status === "running") ??
+    tools.find((tool) => tool.status === "waiting");
+  return current === undefined ? "" : activePhrase(current, toolTarget(current.args));
+}
+
 export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string {
   if (tools.length === 0) return "";
   const activeIndex = tools.findIndex((tool) => tool.status === "running");
   const waitingIndex =
     activeIndex === -1 ? tools.findIndex((tool) => tool.status === "waiting") : activeIndex;
   if (waitingIndex !== -1) {
-    const current = tools[waitingIndex]!;
-    const phrase = activePhrase(current, toolTarget(current.args));
+    const phrase = activePhraseOf(tools);
     return tools.length === 1 ? phrase : `${phrase} (step ${waitingIndex + 1} of ${tools.length})`;
   }
 

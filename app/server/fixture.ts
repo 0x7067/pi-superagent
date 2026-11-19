@@ -315,7 +315,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
     entries = [user(2, 1, "Run the work")];
     docs["pi.live"] = {
       run: { taskId: 5, inputs: [2], turns: 0 },
-      generation: { attempt: 1, message: message("Working on it") },
+      generation: { attempt: 1, message: message("Reading the change first.") },
     };
   }
   if (socket.data.id === "s-failed" && conversationId === 1) {

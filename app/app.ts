@@ -20,6 +20,7 @@ import {
   type TranscriptGap,
 } from "./shared/client/transcript-window.ts";
 import {
+  activePhraseOf,
   type CapsuleToolInput,
   stepVerb,
   summarizeWorkCapsule,
@@ -659,6 +660,8 @@ const emptyLive = (status: string): Result<"follow"> => ({
   gapEnd: 0,
   queued: [],
   responding: false,
+  runningTurn: 0,
+  runningVerb: "",
   liveText: "",
   liveSteps: 0,
   retrying: "",
@@ -1002,7 +1005,12 @@ const messagesOf = (
   who: string,
   workItems: readonly WorkItemSummary[],
   failure: { readonly taskId: number; readonly kind: string; readonly message: string } | undefined,
-): { messages: Result<"follow">["entries"]; gapEnd: number } => {
+): {
+  messages: Result<"follow">["entries"];
+  gapEnd: number;
+  runningTurn: number;
+  runningVerb: string;
+} => {
   const gaps = active?.gaps ?? [];
   const rows = transcriptRows(active?.entries ?? [], active?.tools ?? [], active?.live != null, {
     now: 0,
@@ -1171,7 +1179,15 @@ const messagesOf = (
     const inputs = turnWork.get(message.turnId);
     message.turnLabel = inputs === undefined ? "" : summarizeWorkCapsule(inputs);
   }
-  return { messages, gapEnd: gaps[next]?.after ?? 0 };
+  // The turn the app is in now: its id tells the running clock which turn it is counting, and its step in flight
+  // names what the turn is doing, in the capsule's own words.
+  const running = rows.at(-1)?.turnRunning === true;
+  return {
+    messages,
+    gapEnd: gaps[next]?.after ?? 0,
+    runningTurn: running ? turnId : 0,
+    runningVerb: running ? activePhraseOf(turnWork.get(turnId) ?? []) : "",
+  };
 };
 
 const costFormatter = new Intl.NumberFormat(undefined, {
@@ -1506,7 +1522,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const wanted = runtime.wanted;
   const activeId = state.activeConversationId ?? 0;
   const active = state.activeConversationId === undefined ? undefined : state.snapshots[activeId];
-  const { messages, gapEnd } = messagesOf(
+  const { messages, gapEnd, runningTurn, runningVerb } = messagesOf(
     active,
     runtime.username,
     state.workItems,
@@ -1550,6 +1566,8 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     gapEnd,
     queued: queuedOf(active, activeItem, runtime.username),
     responding: active?.live != null,
+    runningTurn,
+    runningVerb,
     liveText: active?.live?.text ?? "",
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
     retrying: active?.live?.retry?.error ?? "",
