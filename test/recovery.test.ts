@@ -73,7 +73,13 @@ async function openFauxHarness(
 }
 
 describe("session recovery", () => {
-  it("resumes an interrupted in-flight generation after eviction", async () => {
+  /**
+   * The request is never lost: the reopened Session finds the run the lost instance left and settles it, so the person's
+   * message is answered, unanswered with a reason, or queued behind a later answer — never gone. What `reason` says
+   * here is `no_model`, because the reopened Session gives the conversation the deployment's model, which a test has no
+   * credentials for; the answer a retried model call carries is proven at the harness level, in test/eviction.test.ts.
+   */
+  it("settles a generation an eviction cut off, so the message is never lost", async () => {
     const firstRequestStarted = Promise.withResolvers<void>();
     const interrupted: FauxResponseStep = async (_request, options) => {
       firstRequestStarted.resolve();
@@ -115,7 +121,7 @@ describe("session recovery", () => {
     });
     await evictDurableObject(stub);
 
-    let status: string | undefined;
+    let settled: SubmissionRecord | undefined;
     const wake = await worker.fetch(
       new Request("https://example.com/api/sessions/repo", { headers: { Upgrade: "websocket" } }),
       { ...env, GITHUB_REPO: repo },
@@ -124,16 +130,20 @@ describe("session recovery", () => {
     wake.webSocket!.accept();
     wake.webSocket!.close(1000, "test setup complete");
 
-    for (let attempt = 0; attempt < 100 && status === undefined; attempt++) {
-      status = await runInDurableObject(stub, async (_instance, state) => {
+    for (let attempt = 0; attempt < 100 && settled === undefined; attempt++) {
+      settled = await runInDurableObject(stub, async (_instance, state) => {
         const submission = await (
           await openStorage(state)
         ).submissionByRequest(ROOT_CONVERSATION_ID, "recovery-turn", context);
-        return submission?.status === "placed" ? undefined : submission?.status;
+        return submission?.status === "placed" ? undefined : submission;
       });
     }
 
-    expect(status).toBe("unanswered");
+    expect(settled).toMatchObject({
+      status: "unanswered",
+      reason: "no_model",
+      entry: expect.any(Number),
+    });
   });
 
   it("re-arms a persisted scheduled instruction after eviction and submits it from the alarm", async () => {
