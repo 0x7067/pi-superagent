@@ -64,6 +64,7 @@ import {
   stateBody,
   STATE_MARK,
   workItemSummaries,
+  writeState,
   WORK_ITEMS_KIND,
   WorkItems,
   type WorkItemsState,
@@ -11147,5 +11148,219 @@ describe("the main agent's control of a running item", () => {
         }
       },
     );
+  });
+});
+
+describe("what an item reports while it is open and once it has ended", () => {
+  /** A worker that commits a fix and says in one sentence what a person can now see. */
+  const fixing: Route = ({ role }) =>
+    role === "user"
+      ? call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" })
+      : say("Fixed the typo in README.md.\nOUTCOME: The README says color.\nVERIFIED");
+
+  /** The failure the record of an item that merged long ago still carries, as the report quoted it. */
+  const STALE_FAILURE = "git push failed: Push rejected because it was not a simple fast-forward";
+
+  /** The hold a person set on that work before it merged, and never lifted: nothing it holds still waits on. */
+  const STALE_HOLD = {
+    by: "0x7067",
+    until:
+      "hold further changes on this PR while I integrate the branches and merge it; do not make more commits",
+    to: { kind: "comment" as const, on: 7 },
+  };
+
+  /** An item with one round of work behind it, and what the main agent's work_items tool says when asked. */
+  const started = async () => {
+    const w = world();
+    const said: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === "What is open?") return call("work_items", {});
+      if (role === "user") return fixing({ role, text });
+      if (text.startsWith("#7")) said.push(text);
+      return say("Done.");
+    }, w);
+    const main = await harness.root(context);
+    /** What the main conversation hears when a person asks it what is open. */
+    const line = async (requestId: string): Promise<string> => {
+      await (
+        await main.submit({ type: "input", content: "What is open?", requestId }, context)
+      ).wait(context);
+      return said.at(-1) ?? "";
+    };
+    await dispatch(trigger());
+    await settle(harness);
+    return { w, harness, dispatch, line };
+  };
+
+  /** Puts on the record what an item that ended before the values were cleared still carries. */
+  const carries = (harness: Harness, values: Record<string, unknown>) =>
+    harness.commit(async (tx) => {
+      const current = (await tx.doc(WorkItems)).items["7"]!;
+      current.error = STALE_FAILURE;
+      current.held = true;
+      current.holds = [STALE_HOLD];
+      Object.assign(current, values);
+    }, context);
+
+  /** What an ended item must not say, wherever a person reads it. */
+  const quiet = (text: string): void => {
+    expect(text).not.toContain("git push failed");
+    expect(text).not.toContain("on hold for");
+    expect(text).not.toContain("held for");
+    expect(text).not.toContain("waiting on 0x7067");
+  };
+
+  it("reports neither the failure nor the hold a merged item's record still carries", async () => {
+    const { harness, line } = await started();
+    try {
+      await carries(harness, { status: "closed", merged: true });
+      // The stage is the item's own, and nothing after it is left over from the work that merged.
+      expect(await line("merged")).toContain("closed · PR merged");
+      quiet(await line("merged-again"));
+      const summary = (await listed(harness))!;
+      expect(summary).toMatchObject({ status: "closed", prUrl: expect.any(String) });
+      expect(summary.error).toBeUndefined();
+      expect(summary.held).toBeUndefined();
+      expect(summary.holds).toBeUndefined();
+      // What ended the work is a statement of the present; the failure stays where it was written.
+      const ended = (await item(harness))!;
+      expect(ended.error).toBe(STALE_FAILURE);
+      expect(stateBody(ended)).toContain("merged.");
+      quiet(stateBody(ended));
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("reports neither while the item is at rest where it ended, before its status is written", async () => {
+    const { harness, line } = await started();
+    try {
+      // A run that found nothing to do for a person's last message leaves the item at rest closed; the register of
+      // what failed and what holds it must not come back while that run finishes.
+      await carries(harness, {
+        status: "needs-human",
+        merged: true,
+        resting: { status: "closed" },
+      });
+      const rest = (await item(harness))!;
+      expect(rest.status).not.toBe("closed");
+      quiet(await line("resting"));
+      const summary = (await listed(harness))!;
+      expect(summary.error).toBeUndefined();
+      quiet(JSON.stringify(summary));
+      expect(stateBody(rest)).toContain("merged.");
+      quiet(stateBody(rest));
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("reports neither once a person closes the item, nor once it is dropped", async () => {
+    const { w, harness, line } = await started();
+    try {
+      w.github.merged.clear();
+      await closeWorkItem(harness, w.sandboxes.provider, { branch: "superagent/7" }, context);
+      await carries(harness, {});
+      expect(await line("closed")).toContain("closed");
+      quiet(await line("closed-again"));
+      quiet(JSON.stringify((await listed(harness))!));
+      quiet(stateBody((await item(harness))!));
+
+      // Dropped: a person stopped it, and it stays ended.
+      const dropped = await started();
+      try {
+        await closeWorkItem(
+          dropped.harness,
+          dropped.w.sandboxes.provider,
+          { branch: "superagent/7" },
+          context,
+          undefined,
+          true,
+        );
+        await carries(dropped.harness, {});
+        const stopped = (await item(dropped.harness))!;
+        expect(stopped).toMatchObject({ status: "closed", stopped: true });
+        quiet(await dropped.line("dropped"));
+        quiet(JSON.stringify((await listed(dropped.harness))!));
+        quiet(stateBody(stopped));
+      } finally {
+        await dropped.harness.close(context);
+      }
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("reports the failure that explains an open item's state", async () => {
+    const { harness, line } = await started();
+    try {
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items["7"]!;
+        current.status = "failed";
+        current.error = STALE_FAILURE;
+        delete current.held;
+        delete current.holds;
+      }, context);
+      expect(await line("failed")).toContain(`error: ${STALE_FAILURE}`);
+      expect(await line("failed-again")).toContain("failed ·");
+      expect((await listed(harness))!.error).toBe(STALE_FAILURE);
+      expect(stateBody((await item(harness))!)).toContain("stopped: git push failed");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("reports the hold that still holds an open item", async () => {
+    const { harness, line } = await started();
+    try {
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items["7"]!;
+        current.status = "running";
+        delete current.error;
+        delete current.held;
+        current.holds = [STALE_HOLD];
+      }, context);
+      expect(await line("held")).toContain(
+        `on hold for ${STALE_HOLD.by} until ${STALE_HOLD.until}`,
+      );
+      expect((await listed(harness))!.holds).toEqual([
+        { by: STALE_HOLD.by, until: STALE_HOLD.until },
+      ]);
+      expect(stateBody((await item(harness))!)).toContain(`waiting on ${STALE_HOLD.by} until`);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("reports neither at once when the item merges while it carries both", async () => {
+    const { w, harness, line } = await started();
+    try {
+      await carries(harness, { status: "running" });
+      // The failure and the hold are the item's own while the work is open.
+      expect(await line("carrying")).toContain("error: git push failed");
+      expect(await line("carrying-hold")).toContain("on hold for 0x7067");
+
+      // A person merges the pull request under the hold: the work ended there, and the hold released nothing.
+      w.github.merged.add(1);
+      await closeWorkItem(
+        harness,
+        w.sandboxes.provider,
+        { branch: "superagent/7", merged: { by: "pedro" } },
+        context,
+      );
+      const merged = await item(harness);
+      expect(merged).toMatchObject({ status: "closed", merged: true });
+      expect(await line("merged-now")).toContain("closed · PR merged");
+      quiet(await line("merged-after"));
+      expect((await listed(harness))!.error).toBeUndefined();
+      expect((await listed(harness))!.holds).toBeUndefined();
+      // The pull request's own comment says where the work ended, as the run's release rewrites it.
+      const stood = await writeState(w.github, merged!);
+      expect(stood?.body).toContain("merged.");
+      quiet(stood!.body);
+    } finally {
+      await harness.close(context);
+    }
   });
 });
