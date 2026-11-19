@@ -265,6 +265,7 @@ describe("the session's supervisor", () => {
       expect(scheduled.acted).toEqual(["scheduled repair of #7's failing checks"]);
       expect((await session.read()).items["7"]).toMatchObject({
         status: "queued",
+        autoRounds: 1,
         pending: [{ auto: true, request: expect.stringContaining("two tests failed") }],
       });
       expect(session.turns()).toBe(0);
@@ -274,6 +275,28 @@ describe("the session's supervisor", () => {
       expect(again.woke).toEqual([]);
       const later = await session.supervise(NOW + 40 * MINUTE);
       expect(later.woke).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("hands exhausted red checks to a person and clears readiness", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ checks: [{ name: "test", result: "failure" }] }));
+    const session = await open(github);
+    try {
+      await session.put(seeded({ items: {} }, { status: "done", autoRounds: MAX_AUTO_ROUNDS }));
+      await session.supervise();
+      const result = await session.supervise(NOW + 11 * MINUTE);
+      expect(result.woke).toEqual(["supervisor:checks-exhausted:7:head0000001"]);
+      const current = (await session.read()).items["7"]!;
+      expect(current).toMatchObject({
+        status: "needs-human",
+        pending: [],
+        autoRounds: MAX_AUTO_ROUNDS,
+      });
+      expect(current.prReady).toBeUndefined();
+      expect((await session.superviseAgain(NOW + 30 * MINUTE)).woke).toEqual([]);
     } finally {
       await session.close();
     }

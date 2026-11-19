@@ -507,7 +507,8 @@ export async function superviseSession(
         !isHolding(item) &&
         now - at >= SUPERVISOR_CHECK_GRACE_MS
       ) {
-        const queued = await harness.commit(async (tx) => {
+        const id = `supervisor-checks:${signature}`;
+        const action = await harness.commit(async (tx) => {
           const doc = await tx.doc(WorkItems);
           const current = doc.items[key];
           if (
@@ -517,26 +518,40 @@ export async function superviseSession(
             isHolding(current) ||
             pullNumberOf(current) !== number ||
             (current.pushedSha !== undefined && current.pushedSha !== pull.head) ||
-            (current.autoRounds ?? 0) >= MAX_AUTO_ROUNDS
+            current.handledIds?.includes(id)
           )
-            return false;
+            return undefined;
+          const rounds = current.autoRounds ?? 0;
+          if (rounds >= MAX_AUTO_ROUNDS) {
+            current.status = "needs-human";
+            current.wait = `Checks still fail after ${MAX_AUTO_ROUNDS} automatic repair rounds.`;
+            delete current.prReady;
+            return "exhausted" as const;
+          }
+          current.autoRounds = rounds + 1;
           await deps.workItems.nudge(
             tx,
             doc,
             current,
             {
-              id: `supervisor-checks:${signature}`,
+              id,
               author: current.mergeAccount ?? "",
               auto: true,
               request: checksHandback(current, pull),
             },
             config,
           );
-          return true;
+          return "queued" as const;
         }, context);
-        if (queued) {
+        if (action === "queued") {
           notes.acted(checksId, signature, at, "nudged");
           acted.push(`scheduled repair of ${itemName(item)}'s failing checks`);
+        } else if (action === "exhausted") {
+          const requestId = `${HOST_REQUEST_PREFIX.supervisor}checks-exhausted:${key}:${pull.head}`;
+          const report =
+            `[work item ${itemName(item)}] Checks still fail after ${MAX_AUTO_ROUNDS} automatic repair rounds. A person needs to take over. ${item.prUrl ?? ""}`.trim();
+          if (await sayOnce(harness, main, report, requestId, context)) woke.push(requestId);
+          notes.acted(checksId, signature, at, "woke");
         }
       }
     }
