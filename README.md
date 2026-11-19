@@ -43,7 +43,9 @@ request. Where requests come from, and the kinds without an issue, are under [St
   repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
   before calling a capability unavailable.
   It is told once when a request ends (ready for review, needs an answer, failed) and passes that on in one
-  sentence.
+  sentence. Before it says where work stands or what is waiting, it reads again — `work_items` for the items,
+  `work_item_changes` for a pull request's state and checks — and rebuilds any list from that read instead of
+  carrying an earlier one forward, so a stale claim is not made at all.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the
