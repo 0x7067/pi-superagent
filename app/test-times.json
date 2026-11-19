@@ -1,7 +1,7 @@
 {
   "a call with no result and no run to answer it reads No result": 949,
   "a command the server refuses shows its error and preserves the draft": 1079,
-  "a corrected work item surfaces which message corrected it in the status strip": 858,
+  "a forked work item names the item it came from, and shows no correction": 858,
   "a failed call names its tool and its error in crimson without opening anything": 975,
   "a failed run shows the reason in a crimson alert": 874,
   "a gap left by a reconnect shows where it is and fills when asked": 1038,

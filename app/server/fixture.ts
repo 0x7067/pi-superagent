@@ -376,7 +376,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
     ];
   }
   if (socket.data.id === "s-fork" && conversationId === 4) {
-    // #7 corrected from its message: the history up to that message, then the corrected try's own work.
+    // #7 forked from a message of #3: the history up to that message, then the fork's own work.
     entries = [
       user(2, 4, "Fix the billing bug by retrying the charge."),
       assistant(3, 4, "I retried the charge in the webhook handler."),
@@ -869,7 +869,7 @@ const quietItems = (): unknown[] => [
   },
 ];
 
-/** s-fork: an issue's item, corrected from one of its messages, and the attempt that was replaced. */
+/** s-fork: an issue's item forked from a message of another item, which keeps its own branch and pull request. */
 const forkItems = (): unknown[] => [
   {
     id: "7",
@@ -879,8 +879,7 @@ const forkItems = (): unknown[] => [
     repo: "acme/web",
     status: "running",
     prUrl: "https://github.com/acme/web/pull/50",
-    grant,
-    correctedFrom: { entry: 3, conversationId: 2 },
+    grant: { ...grant, fork: { item: "#3", conversationId: 2, entry: 3 } },
   },
 ];
 

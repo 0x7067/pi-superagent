@@ -627,13 +627,16 @@ test "a control's hold reads as a quiet machine line in the work item's own conv
   expect text "text-2-0" == "On hold for ada until the product design is settled."
   expect tree missing "bubble-2"
 
-test "a corrected work item surfaces which message corrected it in the status strip"
+test "a forked work item names the item it came from, and shows no correction"
   at "/chat/4"
   request POST "/test/mode" {"scenario": "s-fork"}
   reload
   clock settle
   clock until state live.active == 4 within 15000
-  expect text "item-corrected" == "Corrected from message 3"
+  expect tree has "status-strip"
+  expect text "item-fork" == "From #3"
+  expect tree missing "item-corrected"
+  expect tree missing "item-hold"
 
 test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar, and background subagents show a quiet pulse"
   time-zone "UTC"

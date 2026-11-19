@@ -535,7 +535,6 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemLink: "",
   itemConversation: 0,
   itemHold: "",
-  itemCorrected: "",
   itemForkLabel: "",
   itemForkConv: 0,
   activityLoaded: false,
@@ -1292,7 +1291,6 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemConversation:
       wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
-    itemCorrected: detail?.corrected ?? "",
     itemForkLabel: detail?.fork?.label ?? "",
     itemForkConv: detail?.fork?.conversationId ?? 0,
     activityLoaded: activity.loaded,

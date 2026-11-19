@@ -363,26 +363,16 @@ does not remove copies of messages already sent elsewhere.
 
 ### A second try
 
-A person who wants the work done differently at a point in an item's conversation can fork that message two ways,
-and one is the default because it is the smaller change and the common retry:
+A person who wants the work done differently at a point in an item's conversation forks that message: there is one
+kind of fork, and it starts a work item of its own with its own conversation, sandbox, branch off the base branch and
+draft pull request, keeping the history up to the message. A fork of an issue's item is a chat-style item (`c…`)
+named "A second try at #7", so one item per issue still holds; its grant records who forked and from which item and
+message, and the item says "From #7". The item it came from is untouched, keeping its own conversation, branch and
+pull request. Both items may be alive at once, with two branches from the same base that will probably conflict, and
+the fork's pull request says so.
 
-- **A correction** (the default, and `conversation_fork`'s `kind=correct`) continues the same item. The fork
-  becomes the item's conversation, keeping the history up to the message; the tail after it stays in storage and is
-  no longer the item's. The worker carries on the same sandbox, `superagent/…` branch and pull request, with the
-  person's direction as the request. Nothing new opens on GitHub and no second item appears: the item keeps the
-  grant it opened with, and says "Corrected from message N". The earlier try's run is stopped, and a run that was
-  answering when the fork landed publishes nothing, so the branch never carries work the conversation has dropped.
-- **A new item** (`kind=new`) starts a work item of its own with its own conversation, sandbox, branch off the
-  base branch and draft pull request, keeping the history up to the message. A new item forked from an issue's item
-  is a chat-style item (`c…`) named "A second try at #7", so one item per issue still holds; its grant records who
-  forked and from which item and message. Both items may be alive at once, with
-  two branches from the same base that will probably conflict, and the pull request says so.
-
-Both kinds are asked for in words: a person says in the main conversation that the work should go another way, and the
-main agent forks with `conversation_fork`. The app has no control for it, because a session is the main conversation and
-one per work item: a button on a message would put a second way to start work beside the one place a person talks to
-the agent, and every tap on a message would cost a decision. The item that a correction replaced says so in the row
-of its links ("Corrected from message N"). A fork with no direction runs nothing until the person writes in its
+A fork is asked for in words: a person says in the main conversation that the work should go another way, and the
+main agent forks with `conversation_fork`. A fork with no direction runs nothing until the person writes in its
 conversation: the message is then the item's request, as one passed on from the chat is.
 
 Any conversation of the session can be forked, not only a work item's, and at any of its entries: `conversation_fork`
@@ -393,8 +383,7 @@ Two tools make a conversation carrying a message the model refuses recoverable. 
 conversation's window of entries — each entry's ID, who or what wrote it, when, a short excerpt, the tools it called,
 and, for an image, the media type it declares, its size and the media type its bytes actually are. A provider that
 answers `unsupported image` is then diagnosed from the entry itself. `conversation_fork` with `before=true` on that
-entry cuts it out, and the work item continues from the fork with its context, branch and pull request, instead of
-being abandoned for a new one.
+entry cuts it out, and the work goes on from a fork that carries the history up to it, instead of being abandoned.
 
 ## Run it locally
 
