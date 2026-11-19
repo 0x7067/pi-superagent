@@ -433,8 +433,8 @@ describe("the session's supervisor", () => {
       expect((await session.read()).items["7"]!.pending).toMatchObject([
         { id: "delivery-ready-head", delivery: true },
       ]);
-      // The size of the change and the files it touches are the merge decision's own reading. What this code reads is
-      // the pull request and the checks of its head, never the diff.
+      // The size of the change and what it touches are not read anywhere: what this code reads is the pull request
+      // and the checks of its head, never the diff.
       expect(github.diffs).toBe(0);
 
       // One turn per head: the next look, and a restarted one, schedule nothing again.
