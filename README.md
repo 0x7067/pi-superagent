@@ -410,12 +410,13 @@ and one is the default because it is the smaller change and the common retry:
   two branches from the same base that will probably conflict, and the pull request says so.
 
 Either way it is asked for the same: a person taps the quiet `⋯` on a message, which reveals its exact time and one
-`Fork` action; or they say in the main conversation that the work should go another way, and the main agent forks
-with `conversation_fork`. The app's one action opens a conversation carrying the history up to that message: from a
-work item's message a work item of its own, with its own sandbox, branch and draft pull request, and from the main
-chat a conversation of its own, so a direction can be tried without disturbing the chat it came from. That
-conversation is listed under `Forks` in the sidebar and named by its first request, so a person can open it again
-after leaving it.
+`Fork from here` action; or they say in the main conversation that the work should go another way, and the main agent
+forks with `conversation_fork`. The app's one action continues the work somewhere else: a work item of its own from a
+work item's message, and a conversation of its own from the main chat, each carrying the history up to that message
+and the work the conversation had done, so a direction can be tried without disturbing the chat it came from. It
+reads as carrying the work on, never as starting it over, and its branch begins at the parent's work rather than at
+the base branch. That conversation is listed under `Forks` in the sidebar and named by its first request, so a person
+can open it again after leaving it.
 
 Either way the fork opens a field for what to do differently, in the place the composer sits, with `Cancel` beside
 the primary action; the primary action stays disabled until the direction has words, so a fork with no direction

@@ -1502,7 +1502,7 @@ component App
                                 :hover
                                   background-color="surface.hover"
                                   color="text.primary"
-                                text "Fork"
+                                text "Fork from here"
 
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`
@@ -1626,7 +1626,7 @@ component App
                               color="text.primary"
                             text "Cancel"
                           button press=submitFork disabled=(not forkSendable) appearance="none" min-height=34 padding="0 16px" border-radius=999 background-color=(forkSendable ? "fill.accent" : "surface.chip") color=(forkSendable ? "ink.on-accent" : "text.tertiary") font-size=13 font-weight=600 transition="background-color 120ms ease, color 120ms ease" testId="fork-go"
-                            text "Fork"
+                            text "Fork from here"
 
                     if not forking
                       // Sleek single-row Messages Pill Composer (zero footer chrome).
