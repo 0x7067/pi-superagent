@@ -61,35 +61,21 @@ Worker keeps the session in the worktree's `.wrangler/`. A feature that changes 
 branch; put the file back when it is done. Close the issues and pull requests a campaign opened in the test
 repository, and stop the forwarder.
 
-## Deployed copy
+## Permanent staging
 
-Only Cloudflare proves the deploy itself and the container platform's own behavior. The copy has no Cloudflare Access
-either: [features/auth.md](features/auth.md) checks Access on production after merge, with requests that change
-nothing. For the rest, deploy the copy `pi-superagent-verify` from the same `env.verify`, never
-production (`pi-superagent`). It gets its own Durable Objects and container application
-(`pi-superagent-sandboxes-linuxsandbox-verify`), in its sandbox Worker `pi-superagent-sandboxes-verify`, which
-`pnpm sandboxes:deploy:verify` deploys first. Every secret command carries the verify target; leave it off and you hit
-production.
+The Ravn staging site is [pi-superagent-verify](https://pi-superagent-verify.pedroguimaraes.workers.dev/).
+It runs shared instances behind its own Cloudflare Access application, separate from production and from the
+local `env.verify` recipe. Only `/api/github/webhook` bypasses Access; the Worker checks GitHub's signature.
+Use local verification for legacy single-repository and device-token checks.
 
-1. Keep the copy's secrets in a mode 600 file outside the repo, fresh per copy, with a new `ADMIN_TOKEN` and
-   `PERSON_TOKEN_SECRET` plus the model key from `.dev.vars`:
-   `printf 'ADMIN_TOKEN=%s\nPERSON_TOKEN_SECRET=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" >> <file>`.
-   The GitHub features also need the bot's `GITHUB_TOKEN` and a `GITHUB_WEBHOOK_SECRET` the repository webhook shares;
-   Slack needs the variables in [features/slack.md](features/slack.md). Never put production's `ADMIN_TOKEN` or
-   `PERSON_TOKEN_SECRET` on the copy.
-2. Build and deploy the copy with `pnpm run deploy:verify`. `wrangler` prints `Deployed pi-superagent-verify` and the
-   URL. The build fixes the deploy target, so `wrangler deploy --env verify` after a plain build deploys to
-   production; no other deploy command is used.
-3. Load the secrets on the copy by name: `pnpm exec wrangler secret bulk <secrets-file> --name pi-superagent-verify`.
-   Read the `Worker "pi-superagent-verify"` line it prints.
-4. Export `AGENT_URL=https://pi-superagent-verify.<account-subdomain>.workers.dev` and `ADMIN_TOKEN` (from the file).
-   For the GitHub features, point a repository webhook at the copy instead of running a forwarder.
+Deploy `pnpm sandboxes:deploy:verify --pin` first when its code or pinned image changed, then
+`pnpm run deploy:verify`. The agent deploy reads the existing Ravn policy and audience through the Cloudflare
+CLI profile `ravn`. It checks the Worker target and preserves shared mode on every redeploy.
 
-Before and after a campaign, `pnpm exec wrangler deployments list --name pi-superagent` and
-`pnpm exec wrangler containers list` should show production's latest deployment and
-`pi-superagent-sandboxes-linuxsandbox` unchanged. When it ends, delete the copy: `pnpm exec wrangler delete
-pi-superagent-verify` and `pnpm exec wrangler delete pi-superagent-sandboxes-verify`, then
-`pnpm exec wrangler containers delete <ID>` for `pi-superagent-sandboxes-linuxsandbox-verify` only.
+Drive the shared flow through [features/onboarding.md](features/onboarding.md). Clean up what the run creates in
+its test repository and instance. Keep the two verification Workers, their container application, and their
+Access rules for future runs. Check that production's version and sandbox application did not change as part of
+the staging campaign.
 
 ## Features
 

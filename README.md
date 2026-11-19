@@ -521,6 +521,10 @@ installation tokens are restricted to the selected repository and renewed as nee
 are supplied through setup, so a shared deployment does not need repository or inference secrets in Wrangler.
 Use a separate Access application and hostname when enabling shared setup alongside an existing installation.
 
+The repository keeps [Ravn staging](https://pi-superagent-verify.pedroguimaraes.workers.dev/) deployed for testing
+shared instances. `pnpm run deploy:verify` preserves its shared mode and reads the current staging Access audience
+using the `ravn` profile in the Cloudflare CLI. Staging deployment and test cleanup leave production alone.
+
 ## Serve a repository
 
 1. Invite the bot account to the repository with write access.
