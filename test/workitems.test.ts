@@ -718,6 +718,23 @@ async function open(
     ...(watched ? { models } : {}),
     ...(spend === undefined ? {} : { spendClock: spend.clock, spend: spend.port }),
   });
+  /**
+   * A test that sets one policy keeps the harness's own prompt sections, and the watch keeps its own answer about
+   * spending: the watch's is a getter on the base settings, which a spread would freeze into a value, so it is defined
+   * again on the merge and still read at each resolution.
+   */
+  const settingsWithBase = (): HarnessSettings | undefined => {
+    if (settings === undefined) return undefined;
+    const base = typeof agent.options.settings === "function" ? undefined : agent.options.settings;
+    if (base === undefined) return settings;
+    const merged: HarnessSettings = { ...base, ...settings };
+    Object.defineProperty(merged, "retry", {
+      enumerable: true,
+      get: () => base.retry ?? settings.retry,
+    });
+    return merged;
+  };
+  const merged = settingsWithBase();
   const harness = await Harness.open(
     storage,
     {
@@ -725,16 +742,7 @@ async function open(
       // A suite that drives the watch runs on the models the gate wrapped; every other suite keeps the plain provider.
       ...(watched ? {} : { models }),
       ...(now === undefined ? {} : { now }),
-      // A test that sets one policy keeps the harness's own prompt sections, and the watch keeps its own answer about
-      // spending: the base settings stay the prototype, so a getter is read rather than frozen into a value here.
-      ...(settings === undefined
-        ? {}
-        : {
-            settings:
-              typeof agent.options.settings === "function"
-                ? settings
-                : Object.assign(Object.create(agent.options.settings as object), settings),
-          }),
+      ...(merged === undefined ? {} : { settings: merged }),
     },
     context,
   );
