@@ -2014,12 +2014,18 @@ describe("chat application", () => {
         conversations: [{ id: 1 }, { id: childId, owner: { conversationId: 1 } }],
       },
     });
+    // The delivery the session resumed, and the supervisor the scheduled instruction gives it something to watch.
     expect(Object.values(snapshot.session.activity.tasks)).toEqual([
       expect.objectContaining({
         kind: "app.deliver-scheduled-instruction",
         conversationId: 1,
         background: true,
         conversations: [childId],
+      }),
+      expect.objectContaining({
+        kind: "app.session-supervisor",
+        conversationId: 1,
+        background: true,
       }),
     ]);
     socket.close(1000, "test complete");

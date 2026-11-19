@@ -1,0 +1,728 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { Harness, MemoryStorage, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
+import { describe, expect, it } from "vitest";
+import { createAgent } from "../src/chat.ts";
+import type { GitHubPort, PullRequest } from "../src/github/client.ts";
+import { DeliverScheduledInstruction, type ScheduledInstruction } from "../src/schedule.ts";
+import {
+  Supervision,
+  createSupervisorExtension,
+  sameCommit,
+  staleRecord,
+} from "../src/supervisor.ts";
+import type { WorkItem, WorkItemsState } from "../src/workitems.ts";
+import { MemorySandboxes } from "./memory-sandbox.ts";
+import { MAX_AUTO_ROUNDS, WorkItems } from "../src/workitems.ts";
+import { TASK_KIND } from "../src/protocol.ts";
+
+const context = BACKGROUND_CONTEXT;
+const model = { provider: "faux", modelId: "faux-1" };
+const NOW = 1_800_000_000_000;
+const MINUTE = 60_000;
+
+const unused = async (): Promise<never> => {
+  throw new Error("unused in this test");
+};
+
+/** GitHub as the supervisor sees it: the pull requests it reads, and the reads it costs. */
+class FakeGitHub implements GitHubPort {
+  readonly pulls = new Map<number, PullRequest>();
+  /** The file every decision reads; a file that only records work starts nothing, which this suite wants. */
+  config = 'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\nrecord: true\n';
+  diff = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n-colour\n+color\n";
+  /** Every request the supervisor made of GitHub, which is what an idle and a busy hour cost. */
+  reads = 0;
+  readFile: GitHubPort["readFile"] = async () => {
+    this.reads++;
+    return this.config;
+  };
+  /**
+   * Reads a pull request as the real client does: two requests to GitHub, one for the pull request and one for the
+   * checks of its head, which is what an hour of looks costs ({\@link FakeGitHub.reads} counts requests, not calls).
+   */
+  pullRequest: GitHubPort["pullRequest"] = async (number) => {
+    this.reads += 2;
+    return this.pulls.get(number) ?? null;
+  };
+  /** The diffs read: the supervisor never reads one, because the delivery policy's turn judges the change. */
+  diffs = 0;
+  pullReview = unused;
+  mergePullRequest = unused;
+  pullRequestDiff: GitHubPort["pullRequestDiff"] = async () => {
+    this.reads++;
+    this.diffs++;
+    return this.diff;
+  };
+  threadMessages = unused;
+  comments = unused;
+  comment = unused;
+  editComment = unused;
+  branchHead = unused;
+  findPullRequest = unused;
+  createPullRequest = unused;
+  markReady = unused;
+  markDraft = unused;
+  disableAutoMerge = unused;
+  issueTitle = unused;
+  issue = unused;
+  closePullRequest = unused;
+  reopenPullRequest = unused;
+  canWrite = unused;
+  editPullRequestBody = unused;
+  reviewThread = unused;
+  replyToReviewComment = unused;
+  resolveReviewThread = unused;
+  compareCommits = unused;
+  user = unused;
+}
+
+/** A work item as the session stores it, with what each test says about it. */
+const item = (overrides: Partial<WorkItem> = {}): WorkItem => ({
+  issue: 7,
+  title: "A change",
+  repo: "acme/widgets",
+  baseBranch: "main",
+  branch: "superagent/chat-7",
+  conversationId: 3 as ConversationId,
+  sandboxId: "sandbox-3",
+  status: "done",
+  prepared: true,
+  pending: [],
+  handled: [],
+  prUrl: "https://github.com/acme/widgets/pull/1",
+  prReady: true,
+  ...overrides,
+});
+
+/** A pull request as GitHub reports it: open, green and small unless a test says otherwise. */
+const pull = (overrides: Partial<PullRequest> = {}): PullRequest => ({
+  title: "A change",
+  body: "",
+  state: "open",
+  branch: "superagent/chat-7",
+  head: "head0000001",
+  mergeable: true,
+  additions: 4,
+  deletions: 3,
+  files: 1,
+  checks: [{ name: "test", result: "success" }],
+  ...overrides,
+});
+
+/** One session as this suite drives it: a Harness, the session's agent, and the conversations a look writes to. */
+async function open(github: FakeGitHub, deployed = "") {
+  let harness: Harness | undefined;
+  let turns = 0;
+  const faux = fauxProvider();
+  faux.setResponses(
+    Array.from({ length: 400 }, () => () => {
+      turns++;
+      return fauxAssistantMessage([fauxText("Noted.")]);
+    }),
+  );
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const sandboxes = new MemorySandboxes();
+  const agent = createAgent({
+    mainModel: model,
+    workerModel: model,
+    sessionKey: "supervisor-test",
+    sandboxes: sandboxes.provider,
+    workItems: { github, git: { username: "widget-bot", token: "token" } },
+    deployedVersion: () => deployed,
+    harness: () => harness,
+  });
+  const session = await Harness.open(
+    new MemoryStorage(),
+    { ...agent.options, models, now: () => NOW },
+    context,
+  );
+  harness = session;
+  await session.root(context);
+  // The item's worker conversation, where a hand-back reaches the worker.
+  const worker = await session.createConversation({ ownership: { kind: "ownerless" } }, context);
+  const put = (state: WorkItemsState) =>
+    session.commit(async (tx) => {
+      const doc = await tx.doc(WorkItems);
+      // Each item's worker is the conversation this session opened for it.
+      doc.items = Object.fromEntries(
+        Object.entries(state.items).map(([key, each]) => [
+          key,
+          { ...each, conversationId: worker.id },
+        ]),
+      );
+    }, context);
+  const read = async () => (await session.snapshot(WorkItems, context)) ?? { items: {} };
+  return {
+    session,
+    agent,
+    worker: worker.id,
+    turns: () => turns,
+    put,
+    read,
+    async supervise(now = NOW) {
+      return agent.supervisor.supervise(session, now, context);
+    },
+    sandboxes,
+    /** A second look by a freshly built supervisor, as a restarted instance makes it: the storage is the same. */
+    async superviseAgain(now = NOW) {
+      const restarted = createSupervisorExtension({
+        workItems: agent.workItems,
+        github,
+        deployedVersion: () => deployed,
+        harness: () => session,
+      });
+      return restarted.supervise(session, now, context);
+    },
+    sent: (conversationId: ConversationId, requestId: string) =>
+      session.commit((tx) => tx.submissionByRequest(conversationId, requestId), context),
+    supervision: () => session.snapshot(Supervision, context),
+    async close() {
+      await session.close(context);
+    },
+  };
+}
+
+/** One item with its pull request, in the state a test needs. */
+const seeded = (state: WorkItemsState, overrides: Partial<WorkItem> = {}): WorkItemsState => ({
+  items: { "7": item({ ...overrides }) },
+});
+
+describe("the session's supervisor", () => {
+  it("hands a pull request that conflicts with its base back to its worker, once", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ mergeable: false }));
+    const session = await open(github);
+    try {
+      await session.put(seeded({ items: {} }, { status: "done" }));
+      const first = await session.supervise();
+      expect(first.acted).toEqual(["scheduled the branch update of #7"]);
+      expect((await session.read()).items["7"]).toMatchObject({
+        status: "queued",
+        pending: [{ id: "supervisor-conflict-head000" }],
+      });
+
+      // The same head conflicts still, and the branch update it already scheduled is the whole answer.
+      const again = await session.superviseAgain(NOW + MINUTE);
+      expect(again.acted).toEqual([]);
+      expect((await session.read()).items["7"]!.pending).toHaveLength(1);
+      expect(session.turns()).toBe(0);
+
+      // Work items open their pull requests as drafts, and a draft conflicts with its base just as a ready one does.
+      await session.put(seeded({ items: {} }));
+      github.pulls.set(1, pull({ state: "draft", head: "draft0001", mergeable: false }));
+      const draft = await session.supervise(NOW + 2 * MINUTE);
+      expect(draft.acted).toEqual(["scheduled the branch update of #7"]);
+      expect((await session.read()).items["7"]!.pending).toMatchObject([
+        { id: "supervisor-conflict-draft00" },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("says once, to a person, when a conflicted branch has no worker that may update it", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ mergeable: false }));
+    const session = await open(github);
+    try {
+      // A person's hold keeps the worker from updating anything: the conflict is theirs to move.
+      await session.put(
+        seeded(
+          { items: {} },
+          {
+            holds: [{ by: "alice", until: "the design is settled", to: { kind: "chat" } }],
+          },
+        ),
+      );
+      const first = await session.supervise();
+      expect(first.woke).toEqual(["supervisor:conflict:7:head0000001"]);
+      expect((await session.read()).items["7"]!.pending).toEqual([]);
+      const report = await session.sent(ROOT_CONVERSATION_ID, "supervisor:conflict:7:head0000001");
+      expect(report?.status).not.toBe("unanswered");
+
+      // One wake per condition: the next look leaves the person's hold as quiet as they asked for.
+      expect((await session.supervise(NOW + MINUTE)).woke).toEqual([]);
+      expect((await session.superviseAgain(NOW + 40 * MINUTE)).woke).toEqual([]);
+      expect(session.turns()).toBe(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("hands a red check back to its worker once per head, and not again after a restart", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(
+      1,
+      pull({ checks: [{ name: "test", result: "failure", detail: "two tests failed" }] }),
+    );
+    const session = await open(github);
+    try {
+      await session.put(seeded({ items: {} }));
+      // The first look only sees the red check; a check gets the grace period a verification gives it.
+      expect((await session.supervise()).woke).toEqual([]);
+      const scheduled = await session.supervise(NOW + 11 * MINUTE);
+      expect(scheduled.acted).toEqual(["scheduled repair of #7's failing checks"]);
+      expect((await session.read()).items["7"]).toMatchObject({
+        status: "queued",
+        autoRounds: 1,
+        pending: [{ auto: true, request: expect.stringContaining("two tests failed") }],
+      });
+      expect(session.turns()).toBe(0);
+
+      // A restarted supervisor reads the record the first one left: the same condition wakes nobody again.
+      const again = await session.superviseAgain(NOW + 20 * MINUTE);
+      expect(again.woke).toEqual([]);
+      const later = await session.supervise(NOW + 40 * MINUTE);
+      expect(later.woke).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("hands exhausted red checks to a person and clears readiness", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ checks: [{ name: "test", result: "failure" }] }));
+    const session = await open(github);
+    try {
+      await session.put(seeded({ items: {} }, { status: "done", autoRounds: MAX_AUTO_ROUNDS }));
+      await session.supervise();
+      const result = await session.supervise(NOW + 11 * MINUTE);
+      expect(result.woke).toEqual(["supervisor:checks-exhausted:7:head0000001"]);
+      const current = (await session.read()).items["7"]!;
+      expect(current).toMatchObject({
+        status: "needs-human",
+        pending: [],
+        autoRounds: MAX_AUTO_ROUNDS,
+      });
+      expect(current.prReady).toBeUndefined();
+      expect((await session.superviseAgain(NOW + 30 * MINUTE)).woke).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("retries an exhaustion report after the item state was saved and the supervisor stopped", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ checks: [{ name: "test", result: "failure" }] }));
+    const session = await open(github);
+    try {
+      await session.put(
+        seeded(
+          { items: {} },
+          {
+            status: "needs-human",
+            prReady: false,
+            wait: `Checks still fail after ${MAX_AUTO_ROUNDS} automatic repair rounds.`,
+            autoRounds: MAX_AUTO_ROUNDS,
+          },
+        ),
+      );
+      await session.supervise();
+      expect((await session.superviseAgain(NOW + 11 * MINUTE)).woke).toEqual([
+        "supervisor:checks-exhausted:7:head0000001",
+      ]);
+      expect((await session.superviseAgain(NOW + 30 * MINUTE)).woke).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("leaves a failed draft waiting for a person after its repair rounds are exhausted", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ state: "draft", checks: [{ name: "test", result: "failure" }] }));
+    const session = await open(github);
+    try {
+      await session.put(
+        seeded({ items: {} }, { status: "needs-human", autoRounds: MAX_AUTO_ROUNDS }),
+      );
+      await session.supervise();
+      const result = await session.supervise(NOW + 11 * MINUTE);
+      expect(result.woke).toEqual([]);
+      expect(result.acted).toEqual([]);
+      expect((await session.read()).items["7"]).toMatchObject({
+        status: "needs-human",
+        pending: [],
+      });
+      expect(session.turns()).toBe(0);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("gives a ready, proven pull request under merge: auto the delivery turn the policy names, once per head", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull());
+    // The file lets the agent merge, and only records work, so the delivery turn is what this test reads.
+    github.config =
+      'repo: acme/widgets\nmention: "@widget-bot"\nallow: [alice]\nmerge: auto\nrecord: true\n';
+    const session = await open(github);
+    try {
+      // A container's worker is the only kind that may merge, so only its item is given a delivery turn.
+      await session.put(seeded({ items: {} }, { sandbox: "linux" }));
+      const first = await session.supervise();
+      expect(first.acted).toEqual(["gave #7 its delivery turn"]);
+      expect((await session.read()).items["7"]!.pending).toMatchObject([
+        { id: "delivery-ready-head", delivery: true },
+      ]);
+      // The size of the change and the files it touches are the delivery policy's own reading at that turn. What this
+      // code reads is the pull request and the checks of its head, never the diff.
+      expect(github.diffs).toBe(0);
+
+      // One turn per head: the next look, and a restarted one, schedule nothing again.
+      expect((await session.supervise(NOW + MINUTE)).acted).toEqual([]);
+      expect((await session.superviseAgain(NOW + 2 * MINUTE)).acted).toEqual([]);
+      expect((await session.read()).items["7"]!.pending).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("closes an item whose pull request merged while it rested, and releases its sandbox", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ state: "merged", mergedSha: "merged0001", mergedBy: "widget-bot" }));
+    const session = await open(github);
+    try {
+      await session.put(
+        seeded(
+          { items: {} },
+          {
+            status: "done",
+            mergeAccount: "widget-bot",
+            sandboxId: "sandbox-3",
+          },
+        ),
+      );
+      const first = await session.supervise();
+      expect(first.acted).toEqual(["closed #7, whose pull request merged"]);
+      expect((await session.read()).items["7"]).toMatchObject({
+        status: "closed",
+        merged: true,
+        mergedSha: "merged0001",
+      });
+      // Its sandbox is released, as the repository's own close path does; an item merely marked merged would keep it.
+      expect(session.sandboxes.destroyed).toContain("sandbox-3");
+
+      // The webhook that arrives after this look finds the merge already handled: one close, not two.
+      const again = await session.superviseAgain(NOW + MINUTE);
+      expect(again.acted).toEqual([]);
+      expect((await session.read()).items["7"]!.status).toBe("closed");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("speaks once when a merge never became the deployed build, and stops watching once it does", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ state: "merged" }));
+    const session = await open(github, "deployed0001");
+    try {
+      await session.put(
+        seeded({ items: {} }, { status: "closed", merged: true, mergedSha: "merged0001" }),
+      );
+      // The merge is seen now: the grace period starts here, and nothing is said yet.
+      const first = await session.supervise();
+      expect(first.woke).toEqual([]);
+      expect(first.watched).toBe(1);
+
+      const late = await session.supervise(NOW + 16 * MINUTE);
+      expect(late.woke).toEqual(["supervisor:deploy:merged0001:deployed0001"]);
+      const report = await session.sent(ROOT_CONVERSATION_ID, late.woke[0]!);
+      expect(report?.status).not.toBe("unanswered");
+
+      // The same build and version are one condition: a look that repeats, or a restart, says nothing again.
+      expect((await session.supervise(NOW + 20 * MINUTE)).woke).toEqual([]);
+      expect((await session.superviseAgain(NOW + 30 * MINUTE)).woke).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("stops watching a merged item once production serves its commit", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ state: "merged" }));
+    const session = await open(github, "merged0001");
+    try {
+      await session.put(
+        seeded({ items: {} }, { status: "closed", merged: true, mergedSha: "merged0001" }),
+      );
+      const first = await session.supervise();
+      expect(first.woke).toEqual([]);
+      // Nothing is alive to watch: the supervisor that finds that out ends, and the session starts another when the
+      // work does.
+      expect(first.watched).toBe(0);
+      expect((await session.supervision())?.deployed).toEqual(["merged0001"]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("corrects the record of an ended item that still reports a failure or a wait it no longer has", async () => {
+    const github = new FakeGitHub();
+    const session = await open(github);
+    try {
+      await session.put(
+        seeded(
+          { items: {} },
+          {
+            status: "closed",
+            merged: true,
+            summary: "BLOCKED: the checks never came back.",
+            error: "the checks never came back",
+            held: true,
+          },
+        ),
+      );
+      expect(staleRecord((await session.read()).items["7"]!)).toBe(true);
+      const first = await session.supervise();
+      expect(first.acted).toEqual(["corrected the record of #7"]);
+      expect((await session.read()).items["7"]).toMatchObject({
+        status: "closed",
+        summary: "Merged: https://github.com/acme/widgets/pull/1",
+      });
+      expect((await session.read()).items["7"]!.error).toBeUndefined();
+      expect((await session.read()).items["7"]!.held).toBeUndefined();
+
+      // The corrected record is no stale condition, so the next look corrects nothing.
+      expect((await session.superviseAgain(NOW + MINUTE)).acted).toEqual([]);
+
+      // A summary that already reads as the end still hides a failure the record kept: both flags go, once.
+      await session.put(
+        seeded(
+          { items: {} },
+          {
+            status: "closed",
+            summary: "Closed.",
+            error: "the checks never came back",
+            held: true,
+          },
+        ),
+      );
+      expect(staleRecord((await session.read()).items["7"]!)).toBe(true);
+      expect((await session.supervise(NOW + 2 * MINUTE)).acted).toEqual([
+        "corrected the record of #7",
+      ]);
+      expect((await session.read()).items["7"]!.error).toBeUndefined();
+      expect((await session.read()).items["7"]!.held).toBeUndefined();
+      expect((await session.read()).items["7"]!.summary).toBe("Closed.");
+
+      // A dropped item keeps no wait either: the person who stopped it is the one who ends it.
+      await session.put(
+        seeded(
+          { items: {} },
+          {
+            status: "closed",
+            stopped: true,
+            closedBecause: "the redesign replaced it",
+            summary: "Waiting for you: the hold stands until Tuesday.",
+          },
+        ),
+      );
+      expect((await session.read()).items["7"]).toMatchObject({
+        status: "closed",
+        stopped: true,
+        summary: "Waiting for you: the hold stands until Tuesday.",
+      });
+      expect(staleRecord((await session.read()).items["7"]!)).toBe(true);
+      expect((await session.supervise(NOW + 2 * MINUTE)).acted).toEqual([
+        "corrected the record of #7",
+      ]);
+      expect((await session.read()).items["7"]!.summary).toBe("Dropped by a person.");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("cancels the later of two scheduled instructions that would do the same thing", async () => {
+    const github = new FakeGitHub();
+    const session = await open(github);
+    try {
+      const instruction = (id: string, runAt: number): ScheduledInstruction => ({
+        id,
+        conversationId: ROOT_CONVERSATION_ID,
+        instruction: "Summarize the open pull requests for me",
+        runAt,
+        recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+      });
+      await session.session.commit(async (tx) => {
+        for (const each of [
+          instruction("schedule:early", NOW + MINUTE),
+          instruction("schedule:late", NOW + 2 * MINUTE),
+        ])
+          await tx.createTask(DeliverScheduledInstruction, each, {
+            ownership: { kind: "conversation" },
+            conversationId: ROOT_CONVERSATION_ID,
+            background: true,
+          });
+      }, context);
+      const first = await session.supervise();
+      expect(first.acted).toEqual(["cancelled schedule:late, which does what schedule:early does"]);
+      const live = await session.session.commit(async (tx) => {
+        const page = await tx.scanTasks({ kind: TASK_KIND.scheduledDelivery }, 10, undefined);
+        return page.items.map((record) => ({
+          id: (record.input as ScheduledInstruction).id,
+          cancelled: record.abortRequested === true,
+        }));
+      }, context);
+      expect(live).toEqual(
+        expect.arrayContaining([
+          { id: "schedule:early", cancelled: false },
+          { id: "schedule:late", cancelled: true },
+        ]),
+      );
+
+      // The duplicate is gone, so no later look cancels anything.
+      expect((await session.superviseAgain(NOW + MINUTE)).acted).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("keeps two one-off reminders with the same words when they are due at different times", async () => {
+    const github = new FakeGitHub();
+    const session = await open(github);
+    try {
+      await session.session.commit(async (tx) => {
+        for (const each of [
+          { id: "schedule:noon", instruction: "Check the oven", runAt: NOW + 60 * MINUTE },
+          { id: "schedule:six", instruction: "Check the oven", runAt: NOW + 8 * 60 * MINUTE },
+        ])
+          await tx.createTask(
+            DeliverScheduledInstruction,
+            { conversationId: ROOT_CONVERSATION_ID, ...each },
+            {
+              ownership: { kind: "conversation" },
+              conversationId: ROOT_CONVERSATION_ID,
+              background: true,
+            },
+          );
+      }, context);
+      // Different deadlines, so they do different jobs: both wait.
+      expect((await session.supervise()).acted).toEqual([]);
+      const waiting = await session.session.commit(async (tx) => {
+        const page = await tx.scanTasks({ kind: TASK_KIND.scheduledDelivery }, 10, undefined);
+        return page.items.map((record) => (record.input as ScheduledInstruction).id).sort();
+      }, context);
+      expect(waiting).toEqual(["schedule:noon", "schedule:six"]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("cancels a scheduled instruction that asks a turn to look at the session's own work", async () => {
+    const github = new FakeGitHub();
+    const session = await open(github);
+    try {
+      await session.session.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              id: "schedule:supervise",
+              conversationId: ROOT_CONVERSATION_ID,
+              instruction:
+                "Read work_items and each open pull request, and decide what needs attention.",
+              runAt: NOW + 60 * MINUTE,
+              recurrence: { cadence: { unit: "hour", interval: 1 }, timezone: "UTC" },
+            },
+            {
+              ownership: { kind: "conversation" },
+              conversationId: ROOT_CONVERSATION_ID,
+              background: true,
+            },
+          ),
+        context,
+      );
+      const first = await session.supervise();
+      expect(first.acted).toEqual(["cancelled the supervisory instruction schedule:supervise"]);
+      expect((await session.superviseAgain(NOW + MINUTE)).acted).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("says and stores nothing while the session's work is healthy", async () => {
+    const github = new FakeGitHub();
+    // Green, ready, and under a rule a person merges: nothing here is the supervisor's to do.
+    github.pulls.set(1, pull());
+    const session = await open(github);
+    try {
+      // No rule lets the harness merge it, which is the default: a person merges.
+      await session.put(seeded({ items: {} }));
+      const first = await session.supervise();
+      expect(first).toMatchObject({ acted: [], woke: [], watched: 1 });
+      expect(await session.supervision()).toBeUndefined();
+      expect(session.turns()).toBe(0);
+      expect((await session.read()).items["7"]!.pending).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("costs no reads and no model turns while nothing is watched, and one pull request read a look while it is", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ mergeable: false }));
+    const session = await open(github);
+    try {
+      // An idle session: nothing is watched, so a look reads nothing, wakes nobody and ends the supervisor.
+      const idle = await session.supervise();
+      expect(idle).toMatchObject({ watched: 0, acted: [], woke: [] });
+      expect(github.reads).toBe(0);
+      expect(session.turns()).toBe(0);
+
+      // An hour of a session with one watched pull request: twelve looks, which end once their work is settled.
+      await session.put(seeded({ items: {} }));
+      let busyReads = 0;
+      let busyTurns = 0;
+      for (let look = 0; look < 12; look++) {
+        const before = { reads: github.reads, turns: session.turns() };
+        await session.supervise(NOW + look * 5 * MINUTE);
+        busyReads += github.reads - before.reads;
+        busyTurns += session.turns() - before.turns;
+      }
+      // Three requests a look — the pull request, the checks of its head, and the rules that decide what it may do —
+      // and no model turn at all.
+      expect(busyReads).toBe(36);
+      expect(busyTurns).toBe(0);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("starts one supervisor for the work it watches, and none for a session with nothing to watch", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ mergeable: false }));
+    const session = await open(github);
+    try {
+      // Nothing is watched: no supervisor task exists to look at nothing.
+      expect(await session.agent.supervisor.ensure(session.session, context)).toBe(false);
+
+      await session.put(seeded({ items: {} }));
+      expect(await session.agent.supervisor.ensure(session.session, context)).toBe(true);
+      const created = await session.session.commit(async (tx) => {
+        const page = await tx.scanTasks({ kind: TASK_KIND.supervisor }, 10, undefined);
+        return page.items.map((record) => record.state.status);
+      }, context);
+      expect(created).toHaveLength(1);
+      expect(created[0]).not.toBe("terminal");
+
+      // The supervisor it started is the session's one: another look at the work starts no second one.
+      expect(await session.agent.supervisor.ensure(session.session, context)).toBe(false);
+      const again = await session.session.commit(async (tx) => {
+        const page = await tx.scanTasks({ kind: TASK_KIND.supervisor }, 10, undefined);
+        return page.items.length;
+      }, context);
+      expect(again).toBe(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("compares commit names as one commit, abbreviated or not", () => {
+    expect(sameCommit("abc1234def", "abc1234")).toBe(true);
+    expect(sameCommit("abc1234", "def5678")).toBe(false);
+    expect(sameCommit("", "abc1234")).toBe(false);
+  });
+});
