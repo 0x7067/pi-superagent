@@ -772,6 +772,8 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
    # What a new issue does: ask offers it to a person first, start starts it, and off ignores it.
    triage: off
    merge: person # auto: the item merges its own ready pull request under the delivery conditions
+   # The most the session's own work may spend on models in one UTC day, in US dollars; absent is no ceiling.
+   maxDailySpend: 25
    rules:
      - id: internal-copy
        instruction: Fix settled small internal copy defects in this repository.
@@ -808,11 +810,31 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
    its parse error, once however many decisions meet it, and `pnpm check`, which CI runs, refuses a broken file, so
    one cannot reach the base branch in the first place.
 
+   **When the provider refuses, or the day spends through the ceiling.** A provider that will not spend — an account
+   out of balance, a plan's quota or a key's cap, or a throttle — is a condition of the provider, not a fault of the
+   request, and so is the session's own `maxDailySpend`. Both stop the session's own work for a short, self-expiring
+   window: no work item's turn starts, no subagent's turn starts, no nudge and no report is delivered, and a request
+   already in flight goes back to its item's queue where it waits. Everything that needs no model goes on: reading a
+   pull request, closing a merged one, cancelling a duplicate instruction, correcting an item's record, and a
+   work item's own delivery, which merges the head it already proved. A paused item keeps its sandbox, its branch and
+   its pull request, and its request starts again by itself — a provider refusal waits fifteen minutes, the ceiling
+   waits for the day to turn over in UTC (or for the ceiling to be raised) — with nothing said when it does. One line
+   in the session's conversation names which provider refused, the message it sent and the link it carries, once per
+   condition however many items and turns meet it, and not again until the provider answers or the message changes.
+   **`record: true` is the stop a person throws**: it has always been the mute, and it now also stops a work turn
+   that is already under way, so a person who sets it in the app's config sheet spends no more from that moment; the
+   work waits and starts again when they turn the mute off. The check itself is one place — `models()` in
+   [`src/model-spend.ts`](src/model-spend.ts), which wraps the `Models` every conversation of the session runs on,
+   so no caller has to know about any of it. What it distinguishes from a real model error is in
+   `providerRefusalOf`: a context that does not fit, a request the model rejected or an aborted turn is the work's or
+   the session's to answer, and is reported as the failure it is.
+
    An item keeps three values as its own, written once as it opens, because an edit never changes running work: the
    repository it belongs to, its `baseBranch` and its `sandbox`. `work_items` names each item's branch and base
    branch, its sandbox kind and the merge rule in force, so a person can read what an item runs with. Everything
-   else — `allow`, `allowWriters`, `mention`, `rules`, `record`, `triage`, `maxConcurrent`, `merge` and the `slack`
-   mapping — is read at the decision it decides and kept nowhere: no stored work item carries a copy of it. An item
+   else — `allow`, `allowWriters`, `mention`, `rules`, `record`, `triage`, `maxConcurrent`, `merge`,
+   `maxDailySpend` and the `slack` mapping — is read at the decision it decides and kept nowhere: no stored work item
+   carries a copy of it. An item
    does record the `merge` rule it opened under, which stands only while neither the file nor the override gives one.
 
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
@@ -1000,6 +1022,7 @@ records no person.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
+- [`src/model-spend.ts`](src/model-spend.ts): the one place every model call passes: what the day has cost, whether a provider refused, and whether the session may spend now.
 - [`src/monitor.ts`](src/monitor.ts): the look at the session's live work: a run that ended, a worker that shows nothing new, a subagent nothing runs.
 - [`src/supervisor.ts`](src/supervisor.ts): the session's one durable supervisor task: the looks it takes in code, the conditions it records, what it does without a model and what it wakes a model for.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.

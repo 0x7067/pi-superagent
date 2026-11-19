@@ -23,6 +23,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
 import { imageGuardHooks } from "./image-guard.ts";
+import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
@@ -139,6 +140,13 @@ export type AgentConfig = {
    * tasks, which a tool's own transaction cannot reach. The session hands it in as it opens one.
    */
   readonly harness?: () => Harness | undefined;
+  /** Where the watch reads and writes the day's spend, and where its one line goes; absent, it keeps both in memory. */
+  readonly spend?: SpendPort;
+  /**
+   * The clock the watch reads, which must be the Harness's own so a pause runs out when a test says it does; absent,
+   * the wall clock, which is what the Harness uses.
+   */
+  readonly spendClock?: () => number;
 };
 
 export type Agent = {
@@ -157,6 +165,8 @@ export type Agent = {
   /** The session's supervisor: one durable task that looks at the work in code, and the session starts it. */
   readonly supervisor: SupervisorExtension;
   readonly upgradeIdleWorker: WorkerCoding["upgradeIdle"];
+  /** The session's model spend: the one check every model call passes, and what it stops. */
+  readonly spend: SpendWatch;
   /** Gives the main conversation the agent this session's new conversations start with. */
   configureMain(tx: Tx, conversationId?: ConversationId): Promise<void>;
   /** Names the session after its first request, once. */
@@ -174,10 +184,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sandboxes = config.sandboxes;
   const workerModel = config.workerModel ?? modelRef(undefined);
   const sessionKey = config.sessionKey ?? "session";
+  // What the code that starts a model turn reads, and what the one config read of every decision feeds.
+  const spend = createSpendWatch(config.spend, config.spendClock);
   const workItemDeps: WorkItemDeps | undefined =
     config.workItems === undefined || sandboxes === undefined
       ? undefined
-      : { ...config.workItems, sandboxes, workerModel, sessionKey };
+      : { ...config.workItems, sandboxes, workerModel, sessionKey, spend };
   const coding = createWorkerCoding(config.codemodeSandbox);
   const workItems = createWorkItemExtension(workItemDeps, coding);
   const sessionTitles = createSessionTitleExtension(
@@ -195,6 +207,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...(config.progressThrottleMs === undefined
         ? {}
         : { progressThrottleMs: config.progressThrottleMs }),
+      spend,
     },
     coding,
   );
@@ -212,6 +225,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     ...(sandboxes === undefined ? {} : { sandboxes }),
     deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
     ...(config.harness === undefined ? {} : { harness: config.harness }),
+    spend,
   });
   const chatExtension = defineExtension({
     name: "chat",
@@ -322,9 +336,17 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   };
 
   const options: HarnessOptions = {
-    models: config.models ?? models,
+    // Every model call of every conversation passes the watch, which is the one place a provider's refusal and the
+    // session's own ceiling are read.
+    models: () => spend.models(config.models ?? models),
     registry,
-    settings: { extensions: [chatExtension] },
+    settings: {
+      extensions: [chatExtension],
+      // While the session may not spend, a refusal is not retried: the wait is the pause, not the retry policy.
+      get retry() {
+        return spend.spend() === undefined ? undefined : { enabled: false };
+      },
+    },
     // A conversation gets an execution environment only once it is assigned a sandbox, as subagents are.
     env: async ({ conversationId, cwd, read }, context) => {
       if (sandboxes === undefined) return undefined;
@@ -363,6 +385,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     mainTools: defaultAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     upgradeIdleWorker: coding.upgradeIdle,
+    spend,
     configureMain: (tx, id = ROOT_CONVERSATION_ID) => configure(tx, id, defaultAgent),
   };
 }

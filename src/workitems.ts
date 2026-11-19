@@ -94,6 +94,7 @@ import { createWorkerCoding, type WorkerAgent } from "./coding.ts";
 import { postOnce, type SlackPort } from "./slack/client.ts";
 import { type SlackNote, slackProposalKey, slackProposalTitle } from "./slack/triage.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
+import { providerRefusalOf, type SpendWatch } from "./model-spend.ts";
 import { settledOrWait } from "./settle.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import { gitHttpTemporary, temporaryFailure } from "./sandbox/transport-failure.ts";
@@ -147,6 +148,13 @@ export type Job = {
   replyKey?: string;
   /** The failed workflow run that opened the item, by its address; nobody typed this request. */
   run?: string;
+  /**
+   * How many times this request was put back on the queue without being answered: the session could not spend when
+   * its turn came, or a provider refused the turn it got. The worker's transcript already holds the request, and a
+   * turn that was refused is settled and never runs again under the same request id, so a later attempt is submitted
+   * under an id of its own.
+   */
+  requeued?: number;
   /** Why the request was accepted. Absent on Jobs stored before grants existed. */
   readonly grant?: Grant;
   /** Messages on the item's threads that asked nothing, taken from the item with this request: the worker reads them as context. */
@@ -689,6 +697,14 @@ const agentHeld = (item: WorkItem): boolean =>
   (item.holds ?? []).some((hold) => hold.agent === true);
 
 /**
+ * The request an item would take next, without taking it: the same rules read on a copy of the queue. A pause reads
+ * it before it starts a run, so a request that needs no model — a delivery — still goes.
+ */
+export function nextRequest(item: WorkItem): Job | undefined {
+  return nextJob({ ...item, pending: [...item.pending] });
+}
+
+/**
  * The next request a worker takes. While a person's hold stands, automatic feedback (a failing check) waits in the queue,
  * silently, and reaches the worker once the hold lifts; people's messages go ahead of it. Automatic feedback that queued
  * before the worker gave up is recorded, not delivered.
@@ -1117,6 +1133,12 @@ export type WorkItemDeps = {
    * decision that depends on it; `undefined` when it gives no keys. Without it the file alone decides, as before.
    */
   readonly readConfig?: (ref?: string) => Promise<SuperagentConfig | undefined>;
+  /**
+   * The session's model spend: what the one read of the file above tells it (`record` mutes the session,
+   * `maxDailySpend` is the day's ceiling), and whether a turn may start now. Absent in a suite that drives the work
+   * items alone, which then always may spend.
+   */
+  readonly spend?: SpendWatch;
 };
 
 export const workGitToken = (git: WorkItemDeps["git"]): string | Promise<string> =>
@@ -3605,6 +3627,14 @@ export function createWorkItemExtension(
           }
           // A worker made before a setting or a tool of today's workers gets it from its next request on.
           await configure(tx, item.conversationId, { thinkingLevel: THINKING_LEVEL, ...worker });
+          // A request the session put back — it could not spend when the turn came, or a provider refused the turn it
+          // got — is in the worker's transcript already: only its next turn is new.
+          if (job.requeued !== undefined) {
+            return {
+              status: "running",
+              checkpoint: { phase: "prepare", job, requestRecorded: true },
+            };
+          }
           // A delivery needs no sandbox and no worker turn: the item reads its rule, the proof it recorded and its pull
           // request, and merges the head itself when they allow it.
           if (job.delivery === true) {
@@ -3848,7 +3878,23 @@ export function createWorkItemExtension(
         if (item === undefined || worker === undefined) return runtime.commit(() => done, context);
         // Read before the turn: what the worker hears about merging is the rule the file sets now, so a rule the team
         // changed reaches the work already open, and a merge decision that has not been taken yet follows it.
-        const merge = mergeRule(item, await currentConfig());
+        const config = await currentConfig();
+        const merge = mergeRule(item, config);
+        // The session may not spend — a provider refused, the day reached its ceiling, or a person muted it — so the
+        // request goes back to the queue rather than into a turn nobody can answer. It is taken again when the session
+        // may spend, and the item keeps its sandbox, its branch and its pull request meanwhile. Nothing is posted and
+        // nothing is pushed: what a pause leaves of the item's own state comment is true, since the worker still holds
+        // the request, and the next turn that takes it writes the comment again.
+        if (deps?.spend?.work() !== undefined) {
+          await runtime.commit(async (tx) => {
+            const state = await tx.doc(WorkItems);
+            const current = state.items[keyOf(task.input)];
+            if (current?.sandboxId !== item.sandboxId || current.status !== "running") return done;
+            await holdRequest(tx, state, current, job, config);
+            return done;
+          }, context);
+          return;
+        }
         // Items opened before `briefed` existed are briefed by the comment that opened them.
         const first =
           item.briefed === false ||
@@ -3886,8 +3932,9 @@ export function createWorkItemExtension(
                   }
                 : {}),
             whenBusy: "followUp",
-            // One submission per comment, however often this phase reruns.
-            requestId: `${HOST_REQUEST_PREFIX.workItem}${jobKey(job)}`,
+            // One submission per comment, however often this phase reruns, and one of its own for a request the
+            // session put back: the turn it lost is settled, so a new attempt is a new submission.
+            requestId: `${HOST_REQUEST_PREFIX.workItem}${jobKey(job)}${job.requeued === undefined ? "" : `+${job.requeued}`}`,
           },
           context,
         );
@@ -3909,7 +3956,8 @@ export function createWorkItemExtension(
           }
         }
         await runtime.commit(async (tx) => {
-          const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
+          const state = await tx.doc(WorkItems);
+          const current = state.items[keyOf(task.input)];
           if (current?.sandboxId !== item.sandboxId) return done;
           // The turn was stopped (`work_item_stop_turn`) or the item ended while it ran: this run publishes nothing and
           // has no failure to report, since nobody waited for the turn any more.
@@ -3925,12 +3973,26 @@ export function createWorkItemExtension(
           delete current?.deciding;
           if (settled.status !== "done" || settled.type !== "input") {
             const runFailure = (await tx.doc(LiveDoc, item.conversationId)).runFailure;
+            const detail =
+              runFailure?.inputs.includes(submission.id) === true && runFailure.detail !== undefined
+                ? runFailure.detail
+                : undefined;
+            // A provider that refused the turn is a condition of the provider, not a fault of the request: the request
+            // goes back to the queue and is taken again when the session may spend. Nothing is answered and nothing is
+            // posted, so a capped key costs no round and no work.
+            if (
+              current !== undefined &&
+              runFailure?.reason === "model_error" &&
+              detail !== undefined &&
+              providerRefusalOf({ stopReason: "error", errorMessage: detail }) !== undefined
+            ) {
+              await holdRequest(tx, state, current, job, config);
+              return done;
+            }
             return failed(
               job,
               "the worker did not answer",
-              runFailure?.inputs.includes(submission.id) && runFailure.detail !== undefined
-                ? runFailure.detail
-                : `the worker did not answer (${settled.status})`,
+              detail ?? `the worker did not answer (${settled.status})`,
             );
           }
           if (current !== undefined) {
@@ -6129,13 +6191,21 @@ export function createWorkItemExtension(
 
   async function currentConfig(): Promise<SuperagentConfig | undefined> {
     if (deps === undefined) return undefined;
-    if (deps.readConfig !== undefined) return deps.readConfig();
-    try {
-      const file = await deps.github.readFile(CONFIG_PATH);
-      return file === null ? undefined : parseConfig(file);
-    } catch {
-      return undefined;
-    }
+    const config =
+      deps.readConfig !== undefined
+        ? await deps.readConfig()
+        : await (async () => {
+            try {
+              const file = await deps.github.readFile(CONFIG_PATH);
+              return file === null ? undefined : parseConfig(file);
+            } catch {
+              return undefined;
+            }
+          })();
+    // The one read every other rule comes from is also what the session's spending rules come from: whether the file
+    // mutes the session, and the day's ceiling. A file that gives no keys decides neither.
+    deps.spend?.configure(config);
+    return config;
   }
 
   /**
@@ -6148,6 +6218,10 @@ export function createWorkItemExtension(
     if (state.maxConcurrent !== undefined) delete state.maxConcurrent;
     const items = Object.values(state.items);
     if (config === undefined || config.record) return;
+    // A turn nobody may take waits, judged by this decision's own clock: the queued requests start when the session
+    // may spend again, which the supervisor's look and the session's own wake bring about. A delivery is mechanical —
+    // it reads the pull request and merges the head — so a capped key never stops it.
+    const paused = deps?.spend?.work() !== undefined;
     // New input revokes an existing GitHub auto-merge request before a running delivery may proceed.
     for (const item of items)
       if (item.pending.some((job) => job.delivery !== true)) await withdraw(item);
@@ -6167,6 +6241,7 @@ export function createWorkItemExtension(
         agentHeld(item)
       )
         continue;
+      if (paused && nextRequest(item)?.delivery !== true) continue;
       // The mark ordered this start, and nothing else.
       delete item.front;
       item.status = "running";
@@ -6177,6 +6252,25 @@ export function createWorkItemExtension(
         { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
       );
     }
+  }
+
+  /**
+   * Puts a request the session could not spend on back where it came from: nothing is answered, the item keeps its
+   * sandbox, its branch and its pull request, and it holds no slot while it waits. `requeued` numbers the attempt, so
+   * a turn a provider refused — settled, and never run again under its id — is submitted under an id of its own, and
+   * the worker's transcript, which already holds the request, gets no copy of it.
+   */
+  async function holdRequest(
+    tx: Tx,
+    state: WorkItemState,
+    item: WorkItem,
+    job: Job,
+    config: Promotion | undefined,
+  ): Promise<void> {
+    item.pending.unshift({ ...job, requeued: (job.requeued ?? 0) + 1 });
+    delete item.active;
+    if (item.status === "running") item.status = "queued";
+    await promote(tx, state, config);
   }
 
   const extension = defineExtension({

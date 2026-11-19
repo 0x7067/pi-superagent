@@ -22,6 +22,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
+import type { SpendState } from "./model-spend.ts";
 import { Subagents } from "./subagents.ts";
 import { createChat, isChat, PersonChat, PERSON_CHAT_KIND } from "./person-chat.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
@@ -111,6 +112,8 @@ const CONVERSATION_DELETIONS = "pending-conversation-deletions";
 const CONFIG_OVERRIDE = "config-override";
 /** The last config problem told to the conversation, so a decision that keeps failing says it once. */
 const CONFIG_REPORT = "config-report";
+/** What the session has spent on models today, and the condition a person was told about, kept across restarts. */
+const SPEND_STATE = "model-spend";
 
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
@@ -330,9 +333,24 @@ export class Session extends DurableObject<SessionEnv> {
     const github = this.#github();
     const slack = this.#slack();
     const codeNamespace = this.env.CODEMODE_SANDBOX;
+    // The day's spend and the condition a person was told about survive the object: a restart neither forgets the
+    // spend nor says the same thing a second time.
+    const spent = await this.ctx.storage.get<SpendState>(SPEND_STATE);
     const agent = createAgent({
       repo: this.#repo,
       ...(models === undefined ? {} : { models }),
+      spend: {
+        ...(spent === undefined ? {} : { state: spent }),
+        save: (state: SpendState) => {
+          void this.ctx.storage.put(SPEND_STATE, state);
+        },
+        // One quiet line in the session's conversation: no submission, so telling a person costs no model turn.
+        say: (line: string) => {
+          void this.#machineLine(line).catch((error: unknown) =>
+            reportError("Reporting the paused model spend failed", error),
+          );
+        },
+      },
       // The schedule tools end and move deliveries, which only the session's own Harness can do; it opens below.
       harness: () => this.#harness,
       // The session list keeps the title, and reads it back as the title the session has: a stored one that names a
@@ -709,6 +727,7 @@ export class Session extends DurableObject<SessionEnv> {
       // person knows the repository needs the commit the override is standing in for.
       if (effective.fileProblem === undefined) await this.#clearConfigReport();
       else await this.#reportConfigProblem(effective.fileProblem);
+      this.#agent?.spend.configure(effective.config);
       return effective;
     } catch (error) {
       await this.#reportConfigProblem(error instanceof Error ? error.message : String(error));
@@ -792,12 +811,17 @@ export class Session extends DurableObject<SessionEnv> {
     const file = github === undefined ? null : await github.readFile(CONFIG_PATH).catch(() => null);
     const override: ConfigOverride = { text: input.text, by: input.by, at: Date.now() };
     let keys: readonly string[];
+    let effective: EffectiveConfig;
     try {
-      keys = effectiveConfig(file, override).overridden;
+      effective = effectiveConfig(file, override);
+      keys = effective.overridden;
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
     await this.ctx.storage.put(CONFIG_OVERRIDE, override);
+    // A person who mutes the session or sets its ceiling is obeyed now, not at the next read of the file: the stop
+    // they throw reaches the work in the same breath.
+    this.#agent?.spend.configure(effective.config);
     await this.#clearConfigReport();
     await this.#machineLine(configOverrideSetLine(override.by, keys));
     await this.#broadcastSessionSnapshot();
@@ -808,6 +832,8 @@ export class Session extends DurableObject<SessionEnv> {
   async clearConfigOverride(by: string): Promise<{ readonly ok: true }> {
     const had = await this.#configOverride();
     await this.ctx.storage.delete(CONFIG_OVERRIDE);
+    // The file decides alone again, so the session reads it again now: a mute the override held lifts at once.
+    this.#agent?.spend.configure((await this.#decisionConfig())?.config);
     if (had !== undefined) {
       await this.#machineLine(configOverrideClearedLine(by));
       await this.#broadcastSessionSnapshot();

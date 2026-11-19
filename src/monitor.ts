@@ -8,6 +8,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import type { SuperagentConfig } from "./github/config.ts";
+import type { SpendGate } from "./model-spend.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { type SubagentRecord, Subagents } from "./subagents.ts";
@@ -70,6 +71,12 @@ export type MonitorDeps = {
    * when something alive needs the rules.
    */
   readonly config?: SuperagentConfig;
+  /**
+   * The session's model spend. While it says the session may not spend, the look starts no run, sends no nudge and
+   * tells nobody anything — every one of those is a turn that cannot work — and the mechanical work it does in code
+   * (promoting a delivery, watching a pull request) goes on.
+   */
+  readonly spend?: SpendGate;
 };
 
 const minutesOf = (elapsed: number): number => Math.max(1, Math.round(elapsed / 60_000));
@@ -273,7 +280,9 @@ export async function lookAtSession({
   now,
   context,
   config: fixed,
+  spend,
 }: MonitorDeps): Promise<MonitorOutcome> {
+  const paused = spend?.spend() !== undefined;
   const state = await harness.snapshot(WorkItems, context);
   const live = graph();
   const runs = await livePhases(live, harness, TASK_KIND.workItemRun, context);
@@ -293,16 +302,21 @@ export async function lookAtSession({
 
   // An item running with no run task will never have its request taken: its run ended without finishing it. A session
   // whose items all rest has nothing to read there.
-  const repair = Object.values(state?.items ?? {}).some(
-    (item) => item.status === "running" || item.active !== undefined,
-  )
-    ? await repairEndedRuns(harness, workItems, main, now, fixed, context)
-    : { ended: new Set<string>(), repaired: [], lost: [], told: [] };
+  // While the session may not spend, a run whose turn was refused is not a request lost: it waits for the pause,
+  // which the item's own next look takes up. Repairing it now would start the very turn that cannot work.
+  const repair =
+    !paused &&
+    Object.values(state?.items ?? {}).some(
+      (item) => item.status === "running" || item.active !== undefined,
+    )
+      ? await repairEndedRuns(harness, workItems, main, now, fixed, context)
+      : { ended: new Set<string>(), repaired: [], lost: [], told: [] };
 
   const nudged: string[] = [];
   const told: string[] = [...repair.told];
 
-  for (const item of items) {
+  // A nudge and a report are both model turns: while the session may not spend, neither can work, so neither goes.
+  for (const item of paused ? [] : items) {
     const key = itemKey(item);
     const phase = runs.get(key);
     // An item whose run ended is repaired above, and one waiting on a person's hold waits on purpose.
@@ -344,7 +358,7 @@ export async function lookAtSession({
     }, context);
   }
 
-  for (const record of subagents) {
+  for (const record of paused ? [] : subagents) {
     if (subagentRuns.has(record.id)) continue;
     const requestId = `${HOST_REQUEST_PREFIX.monitorReport}subagent:${record.id}`;
     if (await sayOnce(harness, main, strandedReport(record), requestId, context)) {
