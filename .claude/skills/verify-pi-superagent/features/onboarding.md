@@ -1,8 +1,8 @@
 # Shared Ravn instance setup
 
-Use a verification hostname with a Cloudflare Access application restricted to sign-ins with a verified `@ravn.co` email. Deploy the verification Worker with `SHARED_INSTANCES=true`, the verification Access team
-and audience, and its own storage. Let GitHub reach only the signed inbound webhook path documented in the README.
-Use a test repository you administer and a provider account with a model ready to respond.
+Use the [permanent Ravn staging site](https://pi-superagent-verify.pedroguimaraes.workers.dev/). Update it
+through the staging deploy recipe in [SKILL.md](../SKILL.md) if the version under test is different. Use a test
+repository you administer and a provider account with a model ready to respond.
 
 1. Start a timer when you open the URL and sign in. Click **Create instance**. Create a private GitHub App under
    the repository's owner and install it on just the test repository. Select it and authorize the App.
@@ -17,6 +17,5 @@ Use a test repository you administer and a provider account with a model ready t
    the agent's draft is authored by this App. Repeat after the installation token has expired with the same
    existing instance and confirm clone and push still work.
 
-Record the repository and test PR URLs and the run evidence. Return the test repository and verification Worker
-to their original state, closing only artifacts created for the run. Keep credentials and OAuth callback URLs out
-of screenshots and logs.
+Record the repository and test PR URLs and the run evidence. Clean up the test data the run creates and leave
+permanent staging available. Keep credentials and OAuth callback URLs out of screenshots and logs.

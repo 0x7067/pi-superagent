@@ -1,6 +1,6 @@
 # Chat API authorization
 
-Without Access (the local Worker or the verify copy):
+Without Access, on the local Worker:
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' "$AGENT_URL/api/sessions"
@@ -17,7 +17,7 @@ Pass: `401`; `200`; `405` (the chat creates no session: the one session is the r
 without `PERSON_TOKEN_SECRET` it is `404`); `{"error":"invalid signature"} 401`; one session,
 `{"sessions":[{"id":"repo","title":"<GITHUB_REPO>",…,"url":"/chat/1"}]}`; `{"error":"No such session"} 404`.
 
-With Cloudflare Access in front (production only, after merge; the verify copy has none). Access sends a browser to
+With Cloudflare Access in front, on the existing single-repository production Worker after merge. Access sends a browser to
 its sign-in on the app's pages and on `/api/tokens`, and lets `/api/sessions`, `/api/identity`, the webhook and Slack
 through to the Worker, which checks the token itself. These requests change nothing:
 

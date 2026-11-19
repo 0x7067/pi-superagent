@@ -770,5 +770,5 @@ pnpm lint       # test guards: no real clocks, timers, network, retries, mocks o
 pnpm test:repeat  # every test 20 more times in a shuffled order
 pnpm check      # formatting, types, build, and deploy dry run
 pnpm run deploy  # build and deploy the agent Worker
-pnpm run deploy:verify  # build and deploy the verification copy, pi-superagent-verify
+pnpm run deploy:verify  # build and deploy permanent Ravn staging, pi-superagent-verify
 ```
