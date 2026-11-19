@@ -95,8 +95,9 @@ import type { SlackEvent } from "../src/slack/events.ts";
 import { handleSlack } from "../src/slack/handle.ts";
 import { handleGitHub } from "../src/github/handle.ts";
 import { InvalidClientCommand, parseClientCommand, workStage } from "../src/protocol.ts";
+import type { SpendGate } from "../src/model-spend.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
-import { lookAtSession, MONITOR_REPORT_MS, MONITOR_STALL_MS } from "../src/monitor.ts";
+import { lookAtSession, MONITOR_NUDGE_WINDOW_MS, MONITOR_STALL_MS } from "../src/monitor.ts";
 import { Subagents } from "../src/subagents.ts";
 import { type ExecCall, MemorySandboxes } from "./memory-sandbox.ts";
 import { drain } from "./drain.ts";
@@ -11721,10 +11722,22 @@ describe("the session's look at its own work", () => {
   const NOW = 1_800_000_000_000;
 
   /** One look at the session's work, at `now`, over a live view of its tasks. */
-  const look = async (harness: Harness, workItems: WorkItemExtension, now: number) => {
+  const look = async (
+    harness: Harness,
+    workItems: WorkItemExtension,
+    now: number,
+    spend?: SpendGate,
+  ) => {
     const graph = await harness.watchTaskGraph(context);
     try {
-      return await lookAtSession({ harness, workItems, graph: () => graph.value, now, context });
+      return await lookAtSession({
+        harness,
+        workItems,
+        graph: () => graph.value,
+        now,
+        context,
+        ...(spend === undefined ? {} : { spend }),
+      });
     } finally {
       await graph.stop();
     }
@@ -11783,6 +11796,20 @@ describe("the session's look at its own work", () => {
     sent(storage, worker, HOST_REQUEST_PREFIX.monitorNudge);
   const reports = (storage: Storage) =>
     sent(storage, ROOT_CONVERSATION_ID, HOST_REQUEST_PREFIX.monitorReport);
+  /** What the worker's conversation did with one nudge: the status the session stored for it. */
+  const nudgeStatus = async (storage: Storage, worker: number): Promise<string | undefined> => {
+    const [requestId] = await nudges(storage, worker);
+    const record =
+      requestId === undefined
+        ? undefined
+        : await storage.submissionByRequest(worker as never, requestId, context);
+    return record?.status;
+  };
+  /** The nudge an item's worker was sent, as the item recorded it, and the tally the session keeps for it. */
+  const nudgeOf = async (harness: Harness, issue = 7) => {
+    const current = (await item(harness, issue))!;
+    return { standing: current.nudge, tally: current.nudges };
+  };
 
   /** A worker whose first turn hangs, as one stuck on a model call does, until the test lets it go. */
   const hanging = () => {
@@ -11846,7 +11873,7 @@ describe("the session's look at its own work", () => {
     }
   });
 
-  it("nudges a worker that shows nothing new once, and tells a person once when it goes on", async () => {
+  it("nudges a worker that shows nothing new once, and sends nothing while that nudge stands", async () => {
     const w = world();
     const { gate, route } = hanging();
     const { harness, storage, dispatch, workItems } = await open(
@@ -11864,30 +11891,191 @@ describe("the session's look at its own work", () => {
       const stalled = await look(harness, workItems, NOW + MONITOR_STALL_MS + 60_000);
       expect(stalled.nudged).toEqual(["7"]);
       expect(await nudges(storage, worker)).toHaveLength(1);
-      // The same work, unchanged: the next look nudges nothing and tells nobody.
-      const again = await look(harness, workItems, NOW + MONITOR_STALL_MS + 120_000);
-      expect(again).toMatchObject({ nudged: [], told: [] });
+      // What the item expects by when, so the next look decides in code whether anything changed.
+      const { standing, tally } = await nudgeOf(harness);
+      expect(standing).toMatchObject({
+        at: NOW + MONITOR_STALL_MS + 60_000,
+        until: NOW + MONITOR_STALL_MS + 60_000 + MONITOR_NUDGE_WINDOW_MS,
+        asked: "a line on where the work stands",
+      });
+      expect(tally).toEqual({ sent: 1, changed: 0 });
+      // The same work, unchanged: every look while the nudge stands sends nothing at all and tells nobody.
+      for (const at of [MONITOR_STALL_MS + 120_000, MONITOR_STALL_MS + 10 * 60_000]) {
+        const again = await look(harness, workItems, NOW + at);
+        expect(again).toMatchObject({ nudged: [], told: [] });
+      }
       expect(await nudges(storage, worker)).toHaveLength(1);
       expect(await reports(storage)).toEqual([]);
 
-      // Far longer than a turn takes: a person hears of it, once, in one sentence.
-      const late = await look(harness, workItems, NOW + MONITOR_REPORT_MS + 60_000);
-      expect(late.told).toHaveLength(1);
-      expect(await reports(storage)).toHaveLength(1);
-      const later = await look(harness, workItems, NOW + MONITOR_REPORT_MS + 120_000);
-      expect(later.told).toEqual([]);
-      expect(await reports(storage)).toHaveLength(1);
-
+      // The nudge reaches the worker as the turn it held ends, and the work goes on from there.
       gate.resolve();
       await settle(harness);
       expect((await item(harness))!.status).toBe("done");
-      // The nudge reached the worker as the turn it held ended, and the work went on from there.
       expect(await said(harness, worker)).toContain(
         '[work item #7 "Typo in README"] Nothing new for 21 minutes.\nSay in one line where the work stands, then carry on with it; if you cannot continue, end your answer with `BLOCKED: <why>` or `FAILED: <why>`.',
       );
-      expect(await said(harness, ROOT_CONVERSATION_ID)).toContain(
-        '[work item #7 "Typo in README"] may be stuck: nothing new for 61 minutes, so it may need a look.',
+      // The look that follows reads what the nudge did from the stored work, in code, and counts it.
+      expect((await look(harness, workItems, NOW + MONITOR_STALL_MS + 15 * 60_000)).told).toEqual(
+        [],
       );
+      const after = await nudgeOf(harness);
+      expect(after.standing).toBeUndefined();
+      expect(after.tally).toEqual({ sent: 1, changed: 1 });
+      expect(await reports(storage)).toEqual([]);
+    } finally {
+      gate.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("sends no nudge while the worker already has a request waiting, or one is still unanswered", async () => {
+    const w = world();
+    const { gate, route } = hanging();
+    const { harness, storage, dispatch, workItems } = await open(
+      route,
+      w,
+      new MemoryStorage(),
+      () => NOW,
+    );
+    try {
+      await dispatch(trigger());
+      const worker = (await item(harness))!.conversationId;
+      await untilPhase(harness, ["prepare", "run"]);
+      // The worker has held its turn too long, and a request is already queued behind it: a nudge would only join
+      // that backlog, so the session sends none and records none.
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items[7]!;
+        current.pending.push({ commentId: 200, request: "and the footer", author: "alice" });
+        current.active = {
+          job: { ...current.active!.job },
+          since: NOW - MONITOR_STALL_MS - 60_000,
+        };
+      }, context);
+
+      const stalled = await look(harness, workItems, NOW);
+      expect(stalled.nudged).toEqual([]);
+      expect(await nudges(storage, worker)).toEqual([]);
+      expect((await nudgeOf(harness)).standing).toBeUndefined();
+
+      gate.resolve();
+      await settle(harness);
+    } finally {
+      gate.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("tells a person once, in one line, when a nudge changed nothing, and never nudges it again", async () => {
+    const w = world();
+    const { gate, route } = hanging();
+    const { harness, storage, dispatch, workItems } = await open(
+      route,
+      w,
+      new MemoryStorage(),
+      () => NOW,
+    );
+    try {
+      await dispatch(trigger());
+      const worker = (await item(harness))!.conversationId;
+      await untilPhase(harness, ["prepare", "run"]);
+      const nudgedAt = NOW + MONITOR_STALL_MS + 60_000;
+      expect((await look(harness, workItems, nudgedAt)).nudged).toEqual(["7"]);
+
+      // The window passes with the work unchanged: the nudge produced nothing, and one person hears it once.
+      const late = await look(harness, workItems, nudgedAt + MONITOR_NUDGE_WINDOW_MS + 60_000);
+      expect(late.nudged).toEqual([]);
+      expect(late.told).toHaveLength(1);
+      const reported = await reports(storage);
+      expect(reported).toHaveLength(1);
+      expect(await said(harness, ROOT_CONVERSATION_ID)).toContain(
+        '[work item #7 "Typo in README"] was asked for a line on where the work stands 31 minutes ago and nothing changed since, so it may need a look; 0 of 1 nudges this session were followed by a change.',
+      );
+      // The record says what became of it, so no look asks the same worker the same thing again.
+      const decided = await nudgeOf(harness);
+      expect(decided.standing).toMatchObject({ spent: true });
+      expect(decided.tally).toEqual({ sent: 1, changed: 0 });
+      const later = await look(harness, workItems, nudgedAt + MONITOR_NUDGE_WINDOW_MS + 5 * 60_000);
+      expect(later).toMatchObject({ nudged: [], told: [] });
+      expect(await nudges(storage, worker)).toHaveLength(1);
+      expect(await reports(storage)).toHaveLength(1);
+      // The nudge still waits in the worker's conversation: the person knows, and the worker still answers it.
+      expect(await nudgeStatus(storage, worker)).toBe("queued");
+    } finally {
+      gate.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("cancels a nudge the work moved past while it still waited in the worker's conversation", async () => {
+    const w = world();
+    const { gate, route } = hanging();
+    const { harness, storage, dispatch, workItems } = await open(
+      route,
+      w,
+      new MemoryStorage(),
+      () => NOW,
+    );
+    try {
+      await dispatch(trigger());
+      const worker = (await item(harness))!.conversationId;
+      await untilPhase(harness, ["prepare", "run"]);
+      const nudgedAt = NOW + MONITOR_STALL_MS + 60_000;
+      expect((await look(harness, workItems, nudgedAt)).nudged).toEqual(["7"]);
+
+      // The work moves on without the nudge — another request, another turn — while the nudge still waits in the
+      // worker's conversation: it is withdrawn rather than answered later, and it counts for nobody.
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items[7]!;
+        current.pushedSha = "commit9";
+      }, context);
+      const moved = await look(harness, workItems, nudgedAt + 60_000);
+      expect(moved).toMatchObject({ nudged: [], told: [] });
+      const decided = await nudgeOf(harness);
+      expect(decided.standing).toBeUndefined();
+      expect(decided.tally).toEqual({ sent: 1, changed: 0 });
+      expect(await nudgeStatus(storage, worker)).toBe("unanswered");
+
+      gate.resolve();
+      await settle(harness);
+    } finally {
+      gate.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("sends no nudge while the provider will not spend on work", async () => {
+    const w = world();
+    const { gate, route } = hanging();
+    const { harness, storage, dispatch, workItems } = await open(
+      route,
+      w,
+      new MemoryStorage(),
+      () => NOW,
+    );
+    try {
+      await dispatch(trigger());
+      const worker = (await item(harness))!.conversationId;
+      await untilPhase(harness, ["prepare", "run"]);
+      // The provider refuses to spend, as it does when a quota or a rate limit is reached: every nudge would burn a
+      // turn to fail, so the look sends none and records none.
+      const refusing: SpendGate = {
+        spend: () => ({ until: NOW + 15 * 60_000 }),
+        work: () => ({ until: NOW + 15 * 60_000 }),
+      };
+      const stalled = await look(harness, workItems, NOW + MONITOR_STALL_MS + 60_000, refusing);
+      expect(stalled).toMatchObject({ nudged: [], told: [] });
+      expect(await nudges(storage, worker)).toEqual([]);
+      expect((await nudgeOf(harness)).standing).toBeUndefined();
+
+      // The condition clears, and the same look then nudges once.
+      const spending: SpendGate = { spend: () => undefined, work: () => undefined };
+      expect(
+        (await look(harness, workItems, NOW + MONITOR_STALL_MS + 120_000, spending)).nudged,
+      ).toEqual(["7"]);
+      expect(await nudges(storage, worker)).toHaveLength(1);
+
+      gate.resolve();
+      await settle(harness);
     } finally {
       gate.resolve();
       await harness.close(context);
@@ -11915,7 +12103,11 @@ describe("the session's look at its own work", () => {
         ];
       }, context);
 
-      const held = await look(harness, workItems, NOW + MONITOR_REPORT_MS + 60_000);
+      const held = await look(
+        harness,
+        workItems,
+        NOW + MONITOR_STALL_MS + MONITOR_NUDGE_WINDOW_MS + 60_000,
+      );
       expect(held).toMatchObject({ nudged: [], told: [] });
       expect(await nudges(storage, worker)).toEqual([]);
       expect(await reports(storage)).toEqual([]);
