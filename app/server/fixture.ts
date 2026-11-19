@@ -57,6 +57,7 @@
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
+// s-deaf keeps its socket open and reads nothing a client sends, as a half-open connection does.
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
@@ -115,6 +116,8 @@ const CHART =
 let personReplyCommitted = false;
 function selectScenario(scenario: string) {
   personReplyCommitted = scenario === "s-person-committed";
+  // A scenario whose socket reads nothing a client sends: the silence a half-open connection gives a person.
+  mode.deaf = scenario === "s-deaf";
   mode.scenario = personReplyCommitted ? "s-waiting-many" : scenario;
 }
 selectScenario(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
