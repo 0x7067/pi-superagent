@@ -122,6 +122,12 @@ shape Message
   timeIso: string
   diagnostics: Diagnostic[]
   gapBefore: number
+  forkable: bool
+
+shape Forked
+  ok: bool
+  conversationId: number
+  error: string
 
 shape Page
   navigationType: string
@@ -226,6 +232,7 @@ shape Live
   rows: Row[]
   doneRows: Row[]
   doneCount: number
+  forks: Row[]
   decisions: Decision[]
   itemIssue: string
   itemIssueUrl: string
@@ -332,6 +339,11 @@ component App
   state rememberedKey = ""
   // The line at the foot of the sidebar, kept the same way so a gap never blinks it away.
   state heldPulse = ""
+  state revealed = 0
+  state forkAt = 0
+  state forkKind = "correct"
+  state forkDirection = ""
+  state forkExcerpt = ""
 
   resource list = listSessions(token, instanceId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
@@ -349,6 +361,7 @@ component App
   mutation found as shape Found
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
+  mutation forked as shape Forked then afterForked
 
   derive stackEntries = stack(nav)
   derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => "" }
@@ -419,6 +432,7 @@ component App
   derive filteredNeeds = filtering ? live.needs.filter(n => n.searchText.includes(searchLower)) : live.needs
   derive filteredRows = filtering ? live.rows.filter(r => r.searchText.includes(searchLower)) : live.rows
   derive filteredDone = filtering ? live.doneRows.filter(r => r.searchText.includes(searchLower)) : live.doneRows
+  derive filteredForks = filtering ? live.forks.filter(r => r.searchText.includes(searchLower)) : live.forks
   // The room a folded row takes: its 47-point box and the done column's 3-point gap. The last row's gap is the
   // toggle's own, so the room is one gap short of the rows it stands in for.
   derive doneRowRoom = 50
@@ -434,6 +448,16 @@ component App
   derive isGone = pinKey == ""
   derive answerKind = match pinned.at(0) { case some(d) => d.kind == "answer", case none => false }
   derive composerPlaceholder = answerKind ? `Answer ${live.activeTitle}…` : (live.active == 1 ? "Message the agent…" : `Message ${live.activeTitle}…`)
+  // A fork: the kind the person chose, its field's words, and the primary action's own name for it.
+  derive forking = forkAt != 0
+  // What the fork makes, in the action's own words: a work item's message continues an item or opens one, and the main
+  // chat's message opens a conversation of its own.
+  derive newForkLabel = live.itemKey != "" ? "New item from here" : "New conversation from here"
+  derive forkAction = forkKind == "correct" ? "Correct from here" : newForkLabel
+  derive forkHeading = `Fork from message ${forkAt}`
+  derive forkSendable = forking and forkDirection.trim() != "" and canSend and not pending(forked)
+  derive forkedOk = match forked { case some(r) => r.ok, case none => false }
+  derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
   derive headerPillsOn = live.itemKey != ""
   derive statusStripOn = live.itemHold != "" or live.itemCorrected != "" or live.itemForkLabel != ""
   derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
@@ -747,6 +771,37 @@ component App
       sendingAnswer = answerKind and not isPassed ? pinIdentity : ""
       haptic("impact-light")
       send submitted = submitPrompt(openId, live.active, message.trim(), shots)
+  // A message's own actions: the row its tap reveals, and the fork it offers.
+  action revealMessage(id: number)
+    revealed = revealed == id ? 0 : id
+  action startFork(id: number, kind: string, text: string)
+    revealed = id
+    forkAt = id
+    forkKind = kind
+    forkDirection = ""
+    forkExcerpt = text
+  action pickForkKind(kind: string)
+    forkKind = kind
+  action editForkDirection(v: string)
+    forkDirection = v
+  action cancelFork
+    forkAt = 0
+    forkDirection = ""
+    forkExcerpt = ""
+  action submitFork
+    if forkSendable
+      haptic("impact-light")
+      send forked = forkMessage(openId, live.active, forkAt, forkKind, forkDirection.trim())
+  action afterForked
+    if forkedOk
+      forkAt = 0
+      forkDirection = ""
+      forkExcerpt = ""
+      if forkedConversation != 0 and forkedConversation != live.active
+        send opened = openConversation(openId, forkedConversation)
+        let onDetail = routeView(top(nav).name) == "chat" or routeView(top(nav).name) == "work"
+        if routed != `${forkedConversation}`
+          nav = onDetail ? replace(nav, instancePath(instanceId, `/chat/${forkedConversation}`)) : go(nav, instancePath(instanceId, `/chat/${forkedConversation}`))
   action afterSubmit
     if match submitted { case some(r) => r.ok, case none => false }
       if message == sending
@@ -1061,6 +1116,15 @@ component App
                         :hover
                           background-color="surface.hover"
                         ConversationRow(r=r)
+                  // A conversation a person forked from a message: named by its first request, and its own row.
+                  if filteredForks.length > 0
+                    column gap=3 testId="forks"
+                      text "Forks" font-size=12 font-weight=600 color="text.secondary" padding="0 4px 2px"
+                      for r in filteredForks key=r.id
+                        link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius=10 background-color=(r.id == live.active and wide ? "surface.chip" : "transparent") padding="6px 8px" transition="background-color 120ms ease" testId=`conversation-${r.id}`
+                          :hover
+                            background-color="surface.hover"
+                          ConversationRow(r=r)
                   // Completed / closed work items folded neatly under Done.
                   if filteredDone.length > 0
                     column gap=3 testId="done"
@@ -1247,6 +1311,31 @@ component App
                             Icon(kind="arrow", size=12)
                             text "Messaged"
                             text r.text font-weight=500 color="text.primary" min-width=0 line-clamp=1
+                        if m.forkable
+                          // The row a message's own tap reveals: its exact time, and the actions that belong to it.
+                          row align-self=(m.mine ? "flex-end" : "flex-start") gap=8 align-items="center" flex-wrap="wrap" padding="0 14px" testId=`message-more-${m.id}`
+                            if revealed == m.id
+                              row gap=8 align-items="center" flex-wrap="wrap"
+                                if m.at != 0
+                                  row gap=4 align-items="center" color="text.tertiary" testId=`exact-${m.id}`
+                                    Icon(kind="clock", size=11)
+                                    Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`exact-date-${m.id}`, timeId=`exact-time-${m.id}`, seconds=true)
+                                if live.itemKey != ""
+                                  button press=startFork(m.id, "correct", m.text) appearance="none" retainFocus=true min-height=26 padding="0 10px" border-radius=999 border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId=`fork-correct-${m.id}`
+                                    :hover
+                                      background-color="surface.hover"
+                                      color="text.primary"
+                                    text "Correct from here"
+                                button press=startFork(m.id, "new", m.text) appearance="none" retainFocus=true min-height=26 padding="0 10px" border-radius=999 border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId=`fork-new-${m.id}`
+                                  :hover
+                                    background-color="surface.hover"
+                                    color="text.primary"
+                                  text newForkLabel
+                            button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=26 min-height=26 padding="0 6px" border-radius=999 color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.well" : "transparent") transition="background-color 120ms ease, color 120ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                              :hover
+                                background-color="surface.well"
+                                color="text.primary"
+                              Icon(kind="ellipsis", size=13)
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`
                         text "Load missing messages"
@@ -1348,30 +1437,55 @@ component App
                                         Icon(kind="external", size=13)
                                     else
                                       text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
-                    // Sleek single-row Messages Pill Composer (zero footer chrome).
-                    column pointer-events="auto" border-radius=24 border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 120ms ease" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
-                      if live.typing != ""
-                        text live.typing font-size=12 color="text.secondary" padding="2px 8px 0" testId="typing"
-                      if shots.length > 0
-                        row gap=8 align-items="center" flex-wrap="wrap" padding="4px 6px 0" testId="shots"
-                          for a, i in shots key=a.path
-                            row gap=6 align-items="center" background-color="surface.well" border-radius=10 padding="4px 6px 4px 4px" border-width=1 border-style="solid" border-color="line.hair" testId=`shot-${i}`
-                              image a.path width=36 height=36 border-radius=7 object-fit="cover" aria-label=a.name testId=`shot-image-${i}`
-                              button press=removeShot(a.path) disabled=pending(submitted) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=26 min-height=26 border-radius=999 color="text.secondary" aria-label=`Remove ${a.name}` testId=`shot-remove-${i}`
-                                Icon(kind="x", size=12)
-                      if shotError != ""
-                        text shotError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="attach-error"
-                      row gap=8 align-items="flex-end"
-                        button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius=999 display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 120ms ease, color 120ms ease" aria-label="Attach an image" testId="attach"
-                          :hover
-                            background-color="surface.hover"
-                            color="text.primary"
-                          Icon(kind="plus", size=18)
-                        textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="8px 2px" line-height="22px" testId="composer" id="composer"
+                    // The fork's direction field, where the decision's answer sits: nothing starts until it is sent.
+                    if forking
+                      column pointer-events="auto" border-radius=18 border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="12px 14px" gap=8 animation="fadein 160ms ease both" testId="fork-box"
+                        row gap=8 align-items="center" width="100%"
+                          Icon(kind="branch", size=14)
+                          text forkHeading flex=1 min-width=0 font-size=13 font-weight=600 color="text.primary" line-clamp=1 testId="fork-heading"
+                          if live.itemKey != ""
+                            row gap=6 align-items="center" testId="fork-kinds"
+                              button press=pickForkKind("correct") appearance="none" min-height=26 padding="0 10px" border-radius=999 border-width=1 border-style="solid" border-color=(forkKind == "correct" ? "fill.accent" : "line.hair") background-color="transparent" font-size=12 font-weight=600 color=(forkKind == "correct" ? "fill.accent" : "text.secondary") transition="background-color 120ms ease, color 120ms ease" testId="fork-kind-correct"
+                                text "Correct"
+                              button press=pickForkKind("new") appearance="none" min-height=26 padding="0 10px" border-radius=999 border-width=1 border-style="solid" border-color=(forkKind == "new" ? "fill.accent" : "line.hair") background-color="transparent" font-size=12 font-weight=600 color=(forkKind == "new" ? "fill.accent" : "text.secondary") transition="background-color 120ms ease, color 120ms ease" testId="fork-kind-new"
+                                text "New item"
+                        text forkExcerpt font-size=12 color="text.secondary" line-clamp=2 testId="fork-excerpt"
+                        textarea value=forkDirection input=editForkDirection rows=2 field-sizing="content" max-height=120 maxlength=4000 placeholder="What should be different?" aria-label="What should be different" outline="none" width="100%" box-sizing="border-box" min-height=38 padding="8px 10px" border-radius=12 border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" font-size=14 line-height="20px" testId="fork-direction" id="fork-field"
                           ::placeholder
                             color="text.tertiary"
-                        button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 120ms ease, color 120ms ease" aria-label="Send" testId="send"
-                          Icon(kind="up", size=17)
+                        row gap=8 align-items="center" justify-content="flex-end" width="100%"
+                          button press=cancelFork appearance="none" min-height=34 padding="0 12px" border-radius=999 border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 120ms ease, color 120ms ease" testId="fork-cancel"
+                            :hover
+                              background-color="surface.hover"
+                              color="text.primary"
+                            text "Cancel"
+                          button press=submitFork disabled=(not forkSendable) appearance="none" min-height=34 padding="0 16px" border-radius=999 background-color=(forkSendable ? "fill.accent" : "surface.chip") color=(forkSendable ? "ink.on-accent" : "text.tertiary") font-size=13 font-weight=600 transition="background-color 120ms ease, color 120ms ease" testId="fork-go"
+                            text forkAction
+                    // Sleek single-row Messages Pill Composer (zero footer chrome).
+                    if not forking
+                      column pointer-events="auto" border-radius=24 border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 120ms ease" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
+                        if live.typing != ""
+                          text live.typing font-size=12 color="text.secondary" padding="2px 8px 0" testId="typing"
+                        if shots.length > 0
+                          row gap=8 align-items="center" flex-wrap="wrap" padding="4px 6px 0" testId="shots"
+                            for a, i in shots key=a.path
+                              row gap=6 align-items="center" background-color="surface.well" border-radius=10 padding="4px 6px 4px 4px" border-width=1 border-style="solid" border-color="line.hair" testId=`shot-${i}`
+                                image a.path width=36 height=36 border-radius=7 object-fit="cover" aria-label=a.name testId=`shot-image-${i}`
+                                button press=removeShot(a.path) disabled=pending(submitted) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=26 min-height=26 border-radius=999 color="text.secondary" aria-label=`Remove ${a.name}` testId=`shot-remove-${i}`
+                                  Icon(kind="x", size=12)
+                        if shotError != ""
+                          text shotError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="attach-error"
+                        row gap=8 align-items="flex-end"
+                          button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius=999 display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 120ms ease, color 120ms ease" aria-label="Attach an image" testId="attach"
+                            :hover
+                              background-color="surface.hover"
+                              color="text.primary"
+                            Icon(kind="plus", size=18)
+                          textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="8px 2px" line-height="22px" testId="composer" id="composer"
+                            ::placeholder
+                              color="text.tertiary"
+                          button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius=999 display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 120ms ease, color 120ms ease" aria-label="Send" testId="send"
+                            Icon(kind="up", size=17)
                     input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"
 
           if routeView(e.name) == "activity"

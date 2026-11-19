@@ -46,6 +46,7 @@ import {
   type NewIssue,
   type WorkItemExtension,
   admitPrompt,
+  forkFromApp,
   forkWorkItem,
   promoteNow,
   proposedPlan,
@@ -67,7 +68,13 @@ import {
   type WorkItemsState,
 } from "../src/workitems.ts";
 import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
-import { PERSON_INPUT_KIND, personInput, TASK_KIND, workItemNote } from "../src/protocol.ts";
+import {
+  PERSON_INPUT_KIND,
+  personInput,
+  TASK_KIND,
+  userInputText,
+  workItemNote,
+} from "../src/protocol.ts";
 import type { Grant } from "../src/grant.ts";
 import type { SlackPort } from "../src/slack/client.ts";
 import { PNG_IMAGE } from "./images.ts";
@@ -560,6 +567,28 @@ async function open(
       },
       context,
     );
+  /** A fork a person picked in the app's message row, as the session's `fork.submit` takes it. */
+  const forkApp = (
+    conversationId: number,
+    entryId: number,
+    kind: "correct" | "new",
+    direction: string,
+    by = "kim",
+  ) =>
+    forkFromApp(
+      harness,
+      agent.workItems,
+      agent.workItemDeps!,
+      {
+        conversationId: conversationId as never,
+        entryId: entryId as never,
+        kind,
+        direction,
+        by,
+        identity: "kim@example.com",
+      },
+      context,
+    );
   /** A person's message in a work item's conversation, as the session's `prompt.submit` takes it. */
   const chatPrompt = (conversationId: number, content: string, requestId: string) =>
     dispatchChatPrompt(
@@ -589,6 +618,7 @@ async function open(
     storage,
     workItems: agent.workItems,
     fork,
+    forkApp,
     chatPrompt,
   };
 }
@@ -9191,6 +9221,86 @@ describe("forking a work item's message", () => {
         branch: "superagent/7",
         prUrl: "https://github.com/acme/widgets/pull/1",
       });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("forks the main conversation into a conversation of its own, keeping the history up to the message", async () => {
+    const w = world();
+    const { harness, dispatch, forkApp } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: "Try the charge another way", requestId: "root-1" },
+          context,
+        )
+      ).wait(context);
+      const entry = await latest(harness, ROOT_CONVERSATION_ID);
+      const forked = await forkApp(ROOT_CONVERSATION_ID, entry, "new", "Retry the charge with a queue.");
+      // No item owns the main chat, so its message forks into a conversation of its own, and no work item appears.
+      expect(forked.kind).toBe("conversation");
+      expect(forked.conversationId).not.toBe(ROOT_CONVERSATION_ID);
+      expect(await item(harness, "c1")).toBeUndefined();
+      expect(Object.values((await harness.snapshot(WorkItems, context))?.items ?? {})).toHaveLength(1);
+      const until = await main.entries(
+        { order: "ascending", maxEntryId: entry },
+        100,
+        undefined,
+        context,
+      );
+      const before = until.items
+        .flatMap((each) => each.model ?? [])
+        .map((each) => userInputText(each.content));
+      // Its conversation is the chat's history up to the message, then the person's direction as their message there.
+      const conversation = (await harness.conversation(forked.conversationId, context))!;
+      await drain(harness);
+      const history = await conversation.entries({ order: "ascending" }, 100, undefined, context);
+      const texts = history.items
+        .flatMap((each) => each.model ?? [])
+        .map((each) => userInputText(each.content));
+      expect(texts.slice(0, before.length)).toEqual(before);
+      expect(texts.slice(before.length).join("\n")).toContain("Retry the charge with a queue.");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("refuses to correct a conversation no work item owns, and to fork a result with no message of its own", async () => {
+    const w = world();
+    const { harness, dispatch, fork, forkApp } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const main = await harness.root(context);
+      await (
+        await main.submit(
+          { type: "input", content: "Try the charge another way", requestId: "root-2" },
+          context,
+        )
+      ).wait(context);
+      const entry = await latest(harness, ROOT_CONVERSATION_ID);
+      await expect(forkApp(ROOT_CONVERSATION_ID, entry, "correct", "Again.")).rejects.toThrow(
+        "Only a work item's message can be corrected from here",
+      );
+      // The history up to a message is a message's: a tool result stands for no message of its own.
+      const parent = (await item(harness, 7))!;
+      const worker = (await harness.conversation(parent.conversationId, context))!;
+      const page = await worker.entries({ order: "ascending" }, 100, undefined, context);
+      const result = page.items.find((each) => each.kind === "pi.tool-result")!;
+      await expect(fork(parent.conversationId, result.id, "Again.", "kim", "correct")).rejects.toThrow(
+        "A tool result is not a message",
+      );
+      await expect(forkApp(parent.conversationId, result.id, "correct", "Again.")).rejects.toThrow(
+        "A tool result is not a message",
+      );
+      // A fork with no direction starts nothing at all.
+      await expect(forkApp(parent.conversationId, entry, "new", "   ")).rejects.toThrow(
+        "Say what should be different before forking",
+      );
     } finally {
       await harness.close(context);
     }

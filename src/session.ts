@@ -14,6 +14,7 @@ import {
   type EntryId,
   Harness,
   type TaskGraph,
+  type Tx,
   type Wake,
   type WatchHandle,
 } from "@earendil-works/pi-durable";
@@ -44,6 +45,7 @@ import {
   closeWorkItem,
   dispatchChatPrompt,
   finishInterruptedCloses,
+  forkFromApp,
   promoteNow,
   WORK_ITEMS_KIND,
   WorkItems,
@@ -62,6 +64,7 @@ import {
   type ActivityGraph,
   parseClientCommand,
   promptContent,
+  userInputText,
   type ClientCommand,
   type ConversationSummary,
   type ServerEvent,
@@ -191,6 +194,36 @@ const conversationSummary = (conversation: ConversationRecord): ConversationSumm
     ? {}
     : { owner: { conversationId: conversation.owner.conversationId } }),
 });
+
+/** How long the title a conversation's first request gives it is, in characters. */
+const CONVERSATION_TITLE_CHARS = 80;
+/** Entries a title reads before it settles for none: a fork's first request is at its start. */
+const CONVERSATION_TITLE_ENTRIES = 100;
+
+/**
+ * A conversation's title, as its first request names it: the first line of its oldest person's message, without the
+ * speaker's name the chat writes in front of it, cut to one line. "" when it holds no such message yet.
+ */
+async function conversationTitle(tx: Tx, conversationId: ConversationId): Promise<string> {
+  const page = await tx.scanEntries(
+    { conversationId, order: "ascending" },
+    CONVERSATION_TITLE_ENTRIES,
+  );
+  for (const entry of page.items) {
+    for (const message of entry.model ?? []) {
+      if (message.role !== "user") continue;
+      const said = userInputText(message.content)
+        .replace(/^\[[^\]\n]{1,40}\]\n/u, "")
+        .split("\n")[0]!
+        .trim();
+      if (said === "") continue;
+      return said.length > CONVERSATION_TITLE_CHARS
+        ? `${said.slice(0, CONVERSATION_TITLE_CHARS - 1)}…`
+        : said;
+    }
+  }
+  return "";
+}
 
 /**
  * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
@@ -889,6 +922,39 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "fork.submit": {
+        // A work item's message forks into a correction or a new item; the main chat's into a conversation of its own.
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        const deps = this.#agent.workItemDeps;
+        if (deps === undefined) throw new Error("GitHub is not configured for this session");
+        const connection = connectionState(socket);
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        const forked = await forkFromApp(
+          this.#harness,
+          this.#agent.workItems,
+          deps,
+          {
+            conversationId: conversation.id,
+            entryId: command.entryId as EntryId,
+            kind: command.kind,
+            direction: command.direction,
+            by: connection?.username ?? "Guest",
+            ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
+          },
+          BACKGROUND_CONTEXT,
+        );
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: forked.conversationId,
+        });
+        return;
+      }
       case "prompt.submit": {
         this.#setTyping(socket, false);
         // Refused before the session list hears of it: a prompt to a chat the session does not hold names nothing.
@@ -1050,6 +1116,11 @@ export class Session extends DurableObject<SessionEnv> {
     };
   }
 
+  /**
+   * Every conversation of the session. One that no work item owns — a fork of a message — is named by its first
+   * request, so a person who opens it again knows which one it is; the main chat and a work item's conversation are
+   * named by the app from their own row.
+   */
   #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
     return this.#harness.commit(async (tx) => {
       const conversations: ConversationSummary[] = [];
@@ -1059,7 +1130,18 @@ export class Session extends DurableObject<SessionEnv> {
         conversations.push(...page.items.filter(inSession).map(conversationSummary));
         cursor = page.next;
       } while (cursor !== undefined);
-      return conversations;
+      const owned = new Set(
+        workItemSummaries(await tx.doc(WorkItems)).map((item) => item.conversationId),
+      );
+      const named: ConversationSummary[] = [];
+      for (const conversation of conversations) {
+        const title =
+          conversation.id === ROOT_CONVERSATION_ID || owned.has(conversation.id)
+            ? ""
+            : await conversationTitle(tx, conversation.id as ConversationId);
+        named.push(title === "" ? conversation : { ...conversation, title });
+      }
+      return named;
     }, BACKGROUND_CONTEXT);
   }
 
