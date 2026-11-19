@@ -681,11 +681,6 @@ const agentHeld = (item: WorkItem): boolean =>
   (item.holds ?? []).some((hold) => hold.agent === true);
 
 /**
- * The next request a worker takes. While a person's hold stands, automatic feedback (a failing check) waits in the queue,
- * silently, and reaches the worker once the hold lifts; people's messages go ahead of it. Automatic feedback that queued
- * before the worker gave up is recorded, not delivered.
- */
-/**
  * The request an item would take next, without taking it: the same rules read on a copy of the queue. A pause reads
  * it before it starts a run, so a request that needs no model — a delivery — still goes.
  */
@@ -693,6 +688,11 @@ export function nextRequest(item: WorkItem): Job | undefined {
   return nextJob({ ...item, pending: [...item.pending] });
 }
 
+/**
+ * The next request a worker takes. While a person's hold stands, automatic feedback (a failing check) waits in the queue,
+ * silently, and reaches the worker once the hold lifts; people's messages go ahead of it. Automatic feedback that queued
+ * before the worker gave up is recorded, not delivered.
+ */
 function nextJob(item: WorkItem): Job | undefined {
   // The main agent's own hold: nothing starts new, neither automatic feedback nor a person's message, until it is lifted.
   if (agentHeld(item)) return undefined;
@@ -3844,9 +3844,9 @@ export function createWorkItemExtension(
         const merge = mergeRule(item, config);
         // The session may not spend — a provider refused, the day reached its ceiling, or a person muted it — so the
         // request goes back to the queue rather than into a turn nobody can answer. It is taken again when the session
-        // may spend, and the item keeps its sandbox, its branch and its pull request meanwhile.
-        // Nothing is posted and nothing is pushed: the item's own state comment keeps saying that the worker holds
-        // this request, which is what a pause is, and the next turn that takes the request writes it again.
+        // may spend, and the item keeps its sandbox, its branch and its pull request meanwhile. Nothing is posted and
+        // nothing is pushed: what a pause leaves of the item's own state comment is true, since the worker still holds
+        // the request, and the next turn that takes it writes the comment again.
         if (deps?.spend?.work() !== undefined) {
           await runtime.commit(async (tx) => {
             const state = await tx.doc(WorkItems);
