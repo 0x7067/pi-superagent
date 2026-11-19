@@ -43,12 +43,14 @@ import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema"
 import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/client.ts";
 import { mergePolicy } from "./github/merge-policy.ts";
 import {
+  inSession,
   queuedWords,
   promptContent,
   PERSON_INPUT_KIND,
   personInput,
   WORKER_INPUT_KIND,
   WORK_ITEM_FAILURE_KIND,
+  WORK_ITEM_NOTE_KIND,
   type PromptImage,
   TASK_KIND,
   workStage,
@@ -87,6 +89,7 @@ import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { settledOrWait } from "./settle.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import { gitHttpTemporary, temporaryFailure } from "./sandbox/transport-failure.ts";
+import { conversationEntriesTool } from "./conversation-entries.ts";
 
 export type { WorkStatus };
 
@@ -355,6 +358,16 @@ export type WorkItem = {
   /** Requests waiting for the worker, oldest first. */
   pending: Job[];
   /**
+   * The main agent moved this item to the front of the queue (`work_item_promote`): the next free worker takes it
+   * before the others waiting. The mark clears itself when the item starts.
+   */
+  front?: true;
+  /**
+   * The requests the main agent cancelled (`work_item_cancel`), by the selector the call used and how many requests
+   * were left: the same call twice cancels nothing twice. The newest `MAX_CANCELLED` stay.
+   */
+  cancelled?: Array<{ by: string; left: number }>;
+  /**
    * The request the run holds now, and when the worker last moved it on. Written when a run takes a request and again
    * as the run passes each step, so the session's own monitor can tell from stored state alone how long the work in
    * hand has shown nothing new, across a restart. Absent while the item is at rest — and kept on an item whose run
@@ -573,10 +586,15 @@ function bindPull(item: WorkItem, url: string, branch: string): void {
 }
 
 /**
- * A person's request to wait, as DeepSeek's explicit human hold: `by` is the person (their GitHub login, or their name
- * in the chat), `until` the release condition in their words, `to` where they asked. Only `by` lifts it.
+ * A request to wait, as DeepSeek's explicit human hold: `by` is the person (their GitHub login, or their name in the
+ * chat) or, for the main agent's own hold, who the item is held for; `until` the release condition in their words;
+ * `to` where they asked. Only `by` lifts a person's hold; the main agent lifts its own with `work_item_unpause`.
+ *
+ * `agent` marks the hold the main agent set: nothing starts on the item — not automatic feedback and not a person's
+ * message — until the agent lifts it. A person's hold leaves people's messages delivered, which is how that person's
+ * next words lift it.
  */
-export type Hold = { by: string; until: string; to: QuestionTarget };
+export type Hold = { by: string; until: string; to: QuestionTarget; agent?: true };
 
 /** Who wrote a job, as a hold names them: the GitHub login when known, compared without case. */
 const personOf = (job: Job): string => job.login ?? job.author;
@@ -589,12 +607,18 @@ const samePerson = (left: string, right: string): boolean =>
  */
 const holding = (item: WorkItem): boolean => item.held === true || (item.holds?.length ?? 0) > 0;
 
+/** Whether the main agent put the item on hold (`work_item_pause`): it starts nothing new until that hold is lifted. */
+const agentHeld = (item: WorkItem): boolean =>
+  (item.holds ?? []).some((hold) => hold.agent === true);
+
 /**
  * The next request a worker takes. While a person's hold stands, automatic feedback (a failing check) waits in the queue,
  * silently, and reaches the worker once the hold lifts; people's messages go ahead of it. Automatic feedback that queued
  * before the worker gave up is recorded, not delivered.
  */
 function nextJob(item: WorkItem): Job | undefined {
+  // The main agent's own hold: nothing starts new, neither automatic feedback nor a person's message, until it is lifted.
+  if (agentHeld(item)) return undefined;
   if (item.pending[0]?.delivery === true) {
     const person = item.pending.findIndex((pending) => pending.auto !== true);
     if (person !== -1) return item.pending.splice(person, 1)[0];
@@ -908,10 +932,15 @@ export type WorkItemDeps = {
    * The agent's GitHub account, for `git clone` and `git push` run by the harness and, in the worker's environment, for
    * the worker's own `git` and `gh`, as in dsh-superagent. A default, not a security boundary.
    */
-  readonly git: { readonly username: string; readonly token: string };
+  readonly git: { readonly username: string; readonly token: string | (() => Promise<string>) };
 };
 
+export const workGitToken = (git: WorkItemDeps["git"]): string | Promise<string> =>
+  typeof git.token === "string" ? git.token : git.token();
+
 const MAX_SLACK_REPLIED = 100;
+/** The cancellations `work_item_cancel` remembers, so the same call twice cancels nothing twice. */
+const MAX_CANCELLED = 20;
 const MAX_REPLY_ATTEMPTS = 5;
 /** Wait before the first retry of a Slack reply; each later one waits longer. */
 const SLACK_RETRY_MS = 5_000;
@@ -1062,17 +1091,20 @@ const creditPrompt = (item: WorkItem, crediting: Crediting): string => {
 };
 
 /** What a worker hears while people's holds stand: the work waits for each of them. */
-const holdLine = (item: WorkItem): string =>
-  (item.holds ?? []).length === 0
+const holdLine = (item: WorkItem): string => {
+  // The main agent's own hold starts no turn at all, so a worker only ever hears the ones people asked for.
+  const holds = (item.holds ?? []).filter((hold) => hold.agent !== true);
+  return holds.length === 0
     ? ""
-    : `This work item is on hold: ${item
-        .holds!.map(
+    : `This work item is on hold: ${holds
+        .map(
           (hold) =>
             `${hold.by} asked ${placeWords(hold.to)} to wait (release condition: ${hold.until})`,
         )
         .join(
           "; ",
         )}. Do not resume that work until that person clearly lifts it; a pure status question may get a brief answer without resuming it.`;
+};
 
 /** What a worker hears of a message on a thread that joined its item after it started: it may not be about the item. */
 const joinedLine = (item: WorkItem, job: Job): string => {
@@ -1995,8 +2027,11 @@ export function createWorkItemExtension(
   const withdraw = async (item: WorkItem, number = pullNumberOf(item)): Promise<void> => {
     if (item.merge === "auto" && number !== undefined) await need().github.disableAutoMerge(number);
   };
-  const redact = (text: string): string =>
-    deps === undefined || deps.git.token === "" ? text : text.replaceAll(deps.git.token, "***");
+  const redact = (text: string, supplied?: string): string => {
+    const current = typeof deps?.git.token === "string" ? deps.git.token : supplied;
+    const safe = text.replace(/\bghs_[A-Za-z0-9_]+/gu, "***");
+    return current === undefined || current === "" ? safe : safe.replaceAll(current, "***");
+  };
   const recover = (phase: RecoverablePhase, step: string, error: unknown, now: number) =>
     recoverPhase(phase, error, now, {
       step,
@@ -2013,16 +2048,16 @@ export function createWorkItemExtension(
     options: { cwd?: string; credentials?: boolean; timeoutMs?: number } = {},
   ): Promise<string> => {
     const { git } = need();
+    const token = options.credentials === true ? await workGitToken(git) : undefined;
     const result = await box.exec(command, {
       cwd: options.cwd ?? box.root,
       timeoutMs: options.timeoutMs ?? 120_000,
-      ...(options.credentials === true
-        ? { env: { GIT_USERNAME: git.username, GIT_TOKEN: git.token } }
-        : {}),
+      ...(token !== undefined ? { env: { GIT_USERNAME: git.username, GIT_TOKEN: token } } : {}),
     });
     if (result.exitCode !== 0) {
       const message = redact(
         `${command} failed: ${result.stderr.trim() || result.stdout.trim() || result.exitCode}`,
+        token,
       );
       throw (
         (/^git (?:clone|fetch|push|ls-remote)\b/.test(command)
@@ -2794,8 +2829,15 @@ export function createWorkItemExtension(
           if (item === undefined || job === undefined) {
             // Only automatic feedback waits, for a person who asked to wait: the item waits for them, silently.
             if (item?.status === "running" && item.pending.length > 0) {
-              item.status = "needs-human";
-              delete item.resting;
+              // The main agent holds the item: its request waits for the lift, so it queues again instead of asking a
+              // person for the work the hold put off.
+              if (agentHeld(item)) {
+                item.status = "queued";
+                delete item.active;
+              } else {
+                item.status = "needs-human";
+                delete item.resting;
+              }
             }
             await promote(tx, state, config);
             return done;
@@ -3099,7 +3141,10 @@ export function createWorkItemExtension(
             return { status: "running", checkpoint: { phase: "take" } };
           }
           if (current?.sandboxId !== item.sandboxId) return done;
-          if (current !== undefined) settleCredit(current, item.crediting, rewritten);
+          // The turn was stopped (`work_item_stop_turn`) or the item ended while it ran: this run publishes nothing and
+          // has no failure to report, since nobody waited for the turn any more.
+          if (current === undefined || current.status !== "running") return done;
+          settleCredit(current, item.crediting, rewritten);
           // The turn that could acknowledge the request is over; one it handed over is still delivered.
           if (current?.owedAck?.text === undefined) delete current?.owedAck;
           // What the worker did with the person's message instead of doing it: handed it back, or detached its thread.
@@ -4593,15 +4638,24 @@ export function createWorkItemExtension(
     for (const item of items)
       if (item.pending.some((job) => job.delivery !== true)) await withdraw(item);
     let running = items.filter((item) => item.status === "running").length;
-    for (const item of items) {
+    // The items the main agent moved to the front (`work_item_promote`) start before the others waiting, in the order
+    // they were waiting among themselves.
+    for (const item of [
+      ...items.filter((candidate) => candidate.front === true),
+      ...items.filter((candidate) => candidate.front !== true),
+    ]) {
       if (running >= config.maxConcurrent) return;
       if (
         item.status !== "queued" ||
         item.pending.length === 0 ||
         item.closing !== undefined ||
-        item.correctedFrom?.stopping !== undefined
+        item.correctedFrom?.stopping !== undefined ||
+        // A held item starts nothing new: its requests wait for the lift, which promotes it again.
+        agentHeld(item)
       )
         continue;
+      // The mark ordered this start, and nothing else.
+      delete item.front;
       item.status = "running";
       running++;
       await tx.createTask(
@@ -5006,6 +5060,88 @@ export type ForkInput = {
 
 /** The two kinds of fork a work item's message offers. */
 export type ForkKind = "correct" | "new";
+
+/** What a fork of any conversation of the session opened: one of the two kinds, or a conversation of its own. */
+export type ForkedAt = {
+  readonly conversationId: ConversationId;
+  readonly kind: ForkKind | "conversation";
+  readonly item?: { readonly key: string; readonly title: string };
+  readonly replaced?: ConversationId;
+  readonly cleanup?: TaskId;
+};
+
+/** A fork the tool made, and the entry it was cut at. */
+type ForkAt = { readonly result: ForkedAt; readonly entry: EntryId };
+
+/**
+ * Where a conversation the fork tool made came from, keyed by the tool call that made it: a rerun of that call finds
+ * the conversation instead of forking a second one.
+ */
+const ConversationForks = defineDocFamily<
+  {
+    conversationId?: ConversationId;
+    parent?: ConversationId;
+    entry?: EntryId;
+  },
+  null
+>({
+  kind: "app.conversation-fork",
+  family: true,
+  version: 1,
+  scope: "session",
+  initial: () => ({}),
+  checkpointWhen: () => false,
+});
+
+/** The entry `at`, when it is one the conversation's context holds: forking at one it cannot see is refused by name. */
+async function visibleEntry(
+  tx: Tx,
+  conversationId: ConversationId,
+  at: EntryId,
+): Promise<EntryId | undefined> {
+  const page = await tx.scanEntries(
+    { conversationId, minEntryId: at, maxEntryId: at, order: "ascending" },
+    1,
+  );
+  return page.items.find((entry) => entry.id === at)?.id;
+}
+
+/** The visible entry just before `at`, so a fork can cut before it; undefined when `at` is the oldest. */
+async function entryBefore(
+  tx: Tx,
+  conversationId: ConversationId,
+  at: EntryId,
+): Promise<EntryId | undefined> {
+  const page = await tx.scanEntries({ conversationId, maxEntryId: at, order: "descending" }, 2);
+  const [newest, earlier] = page.items;
+  return newest?.id === at ? earlier?.id : undefined;
+}
+
+/**
+ * Forks a conversation that is no work item's: the fork keeps the history up to the entry and is a conversation of the
+ * session of its own, listed and opened like any other, with the same agent as the conversation it came from.
+ */
+async function forkConversationInTx(
+  tx: Tx,
+  input: {
+    readonly parentConversationId: ConversationId;
+    readonly entryId: EntryId;
+    readonly byTask: string;
+  },
+): Promise<ConversationId> {
+  const anchor = await tx.createTask(Anchor, null, {
+    ...BACKGROUND,
+    conversationId: ROOT_CONVERSATION_ID,
+  });
+  const fork = await tx.forkConversation(input.parentConversationId, input.entryId, {
+    ownership: { kind: "task", taskId: anchor },
+  });
+  const made = await tx.doc(ConversationForks, input.byTask, null);
+  made.conversationId = fork.id;
+  made.parent = input.parentConversationId;
+  made.entry = input.entryId;
+  return fork.id;
+}
 
 /** What a fork opened: its conversation, its kind, and the item's key and title when it has one. */
 export type ForkResult = {
@@ -6172,6 +6308,8 @@ const describeItem = (item: WorkItem): string =>
     `merge ${item.merge ?? "person"}`,
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [queuedWords(item.pending.length)]),
+    // Where the item stands in the queue, when the main agent moved it to the front.
+    ...(item.front === true ? ["next in the queue"] : []),
     ...(item.status !== "needs-human" || item.wait === undefined ? [] : [truncate(item.wait, 200)]),
     ...(item.grant?.fork === undefined
       ? []
@@ -6180,7 +6318,11 @@ const describeItem = (item: WorkItem): string =>
       ? []
       : [`corrected from message ${item.correctedFrom.entry}`]),
     ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
-    ...(item.holds ?? []).map((hold) => `on hold for ${hold.by} until ${hold.until}`),
+    ...(item.holds ?? []).map((hold) =>
+      hold.agent === true
+        ? `held for ${hold.by} until ${hold.until} (nothing starts until you lift it)`
+        : `on hold for ${hold.by} until ${hold.until}`,
+    ),
   ].join(" · ");
 
 const ITEM_ID = str({
@@ -6893,21 +7035,32 @@ export function createRepositoryExtension(options: {
   };
 
   const forkTool: ToolRegistration = {
-    name: "work_item_fork",
+    name: "conversation_fork",
     description:
-      "Fork a message of an existing work item's conversation, in one of two ways. kind=correct (the default) " +
-      "continues the same item from that message: the fork becomes its conversation, the tail after the message " +
-      "stays as history, and the worker carries on the same sandbox, branch and pull request. kind=new opens a " +
-      "work item of its own, with its own branch and pull request, keeping the history up to that message. Both " +
-      "run the direction the person gives; without one nothing runs until the person writes in the new " +
-      "conversation. Returns at once; the outcome arrives later as a [work item …] message.",
+      "Fork any conversation of this session at one of its entries, with the direction the person gives. " +
+      "conversation_entries lists the entries and their ids. before=true cuts there without that entry, so an " +
+      "entry the model refuses is left out of the fork. A fork of a work item's conversation keeps its two kinds: " +
+      "kind=correct (the default) continues the same item from that entry — the fork becomes its conversation, " +
+      "the tail after it stays as history, and the worker carries on the same sandbox, branch and pull request — " +
+      "and kind=new opens a work item of its own with its own branch and pull request. A fork of any other " +
+      "conversation is a conversation of its own. Without a direction nothing runs until the person writes in the " +
+      "new conversation. Returns at once; the outcome arrives later as a [work item …] message.",
     parameters: obj({
-      id: ITEM_ID,
+      conversation: int({
+        description: "The conversation id: the chat number work_items shows as /chat/…",
+        minimum: 1,
+      }),
       entry: opt(
         int({
           description:
-            "The message's id in the item's conversation; leave it out to fork from the newest message",
+            "The entry id conversation_entries shows; leave it out to fork at the newest entry",
           minimum: 1,
+        }),
+      ),
+      before: opt(
+        bool({
+          description:
+            "Cut before that entry instead of at it, leaving it out of the fork, as a message the model refuses needs",
         }),
       ),
       direction: opt(
@@ -6919,71 +7072,135 @@ export function createRepositoryExtension(options: {
       kind: opt(
         oneOf(["correct", "new"], {
           description:
-            "correct (default) continues this item on the same branch and pull request; new opens an item of its own",
+            "For a work item's conversation: correct (default) continues it on the same branch and pull request; new opens an item of its own",
         }),
       ),
       requestedBy: str({ description: "Display name of the person who asked" }),
     }),
-    // A rerun finds the item the first run made or corrected, by the id of the task that called.
+    // A rerun finds what the first run made, by the id of the task that called: an item, or a forked conversation.
     replay: "safe",
     execute: async (args, api, context) => {
-      const { id, entry, direction, kind, requestedBy } = args as {
-        id: string;
+      const { conversation, entry, before, direction, kind, requestedBy } = args as {
+        conversation: number;
         entry?: number;
+        before?: boolean;
         direction?: string;
         kind?: ForkKind;
         requestedBy: string;
       };
       const deps = need();
       const config = await options.currentConfig();
-      const result = await api.commit(async (tx): Promise<ForkResult | string> => {
+      const by = requestedBy.trim();
+      const byTask = String(api.taskId);
+      const conversationId = conversation as ConversationId;
+      const forked = await api.commit(async (tx): Promise<ForkAt | string> => {
         const state = await tx.doc(WorkItems);
-        const parent = state.items[keyFrom(id)];
-        if (parent === undefined) throw new Error(`no work item ${id}`);
-        const byTask = String(api.taskId);
+        const parent = Object.values(state.items).find(
+          (candidate) => candidate.conversationId === conversationId,
+        );
+        // A rerun of this call finds the item it made or corrected, as work_item_fork did before the tool could name
+        // any conversation.
         const known = Object.values(state.items).find(
           (candidate) =>
             candidate.grant?.fork?.byTask === byTask || candidate.correctedFrom?.byTask === byTask,
         );
         if (known !== undefined)
           return {
-            conversationId: known.conversationId,
-            kind: known.correctedFrom?.byTask === byTask ? "correct" : "new",
-            item: { key: itemKey(known), title: known.title },
-            ...(known.correctedFrom?.byTask === byTask
-              ? {
-                  replaced: known.correctedFrom.conversationId,
-                  cleanup: known.correctedFrom.cleanup,
-                }
-              : {}),
+            entry: (known.grant?.fork?.entry ?? known.correctedFrom!.entry) as EntryId,
+            result: {
+              conversationId: known.conversationId,
+              kind: known.correctedFrom?.byTask === byTask ? "correct" : "new",
+              item: { key: itemKey(known), title: known.title },
+              ...(known.correctedFrom?.byTask === byTask
+                ? {
+                    replaced: known.correctedFrom.conversationId,
+                    cleanup: known.correctedFrom.cleanup,
+                  }
+                : {}),
+            },
           };
-        const entryId = entry ?? (await tx.latestEntryId(parent.conversationId));
-        if (entryId === undefined)
-          return `Nothing to fork: ${itemName(parent)} has no message yet.`;
-        const grant = await chatGrant(tx, api, "explicit");
-        return forkWorkItemInTx(
-          tx,
-          state,
-          deps,
-          options.promote,
-          {
-            parentConversationId: parent.conversationId,
-            entryId: entryId as EntryId,
-            ...(direction === undefined ? {} : { direction }),
-            ...(kind === undefined ? {} : { kind }),
-            by: requestedBy.trim(),
+        const made = await tx.doc(ConversationForks, byTask, null);
+        if (made.conversationId !== undefined)
+          return {
+            entry: made.entry!,
+            result: { conversationId: made.conversationId, kind: "conversation" },
+          };
+        const record = await tx.conversation(conversationId);
+        if (record === undefined || !inSession(record))
+          return `Conversation ${conversation} does not exist.`;
+        const newest = entry ?? (await tx.latestEntryId(conversationId));
+        if (newest === undefined)
+          return `Nothing to fork: conversation ${conversation} has no entry yet.`;
+        if (entry !== undefined) {
+          const named = await tx.entry(entry as EntryId);
+          if (named === undefined || named.conversationId !== conversationId)
+            return `Entry ${entry} is not an entry of conversation ${conversation}; conversation_entries lists the ids it holds.`;
+        }
+        const at = await visibleEntry(tx, conversationId, newest as EntryId);
+        if (at === undefined)
+          return `Entry ${newest} is not visible from conversation ${conversation}, for example because a reset placed it out of context; conversation_entries lists the entries the conversation holds now.`;
+        let forkEntry = at;
+        if (before === true) {
+          const earlier = await entryBefore(tx, conversationId, at);
+          if (earlier === undefined)
+            return `Nothing to fork before entry ${at}: it is the first entry of conversation ${conversation}.`;
+          forkEntry = earlier;
+        }
+        if (parent === undefined) {
+          const fork = await forkConversationInTx(tx, {
+            parentConversationId: conversationId,
+            entryId: forkEntry,
             byTask,
-            ...(grant === undefined ? {} : { grant }),
-          },
-          config,
-        );
+          });
+          return { entry: forkEntry, result: { conversationId: fork, kind: "conversation" } };
+        }
+        const grant = await chatGrant(tx, api, "explicit");
+        return {
+          entry: forkEntry,
+          result: await forkWorkItemInTx(
+            tx,
+            state,
+            deps,
+            options.promote,
+            {
+              parentConversationId: parent.conversationId,
+              entryId: forkEntry,
+              ...(direction === undefined ? {} : { direction }),
+              ...(kind === undefined ? {} : { kind }),
+              by,
+              byTask,
+              ...(grant === undefined ? {} : { grant }),
+            },
+            config,
+          ),
+        };
       }, context);
-      if (typeof result === "string") return text(result);
+      if (typeof forked === "string") return text(forked);
+      const { result, entry: entryId } = forked;
       if (result.cleanup !== undefined) await api.waitForTask(result.cleanup, context);
+      if (result.kind === "conversation") {
+        // A plain conversation runs the person's direction as their message there, as one typed in the chat would.
+        const said = direction?.trim() ?? "";
+        if (said !== "") {
+          const fork = await api.conversation(result.conversationId, context);
+          await fork?.submit(
+            {
+              type: "input",
+              content: `[${by}]\n${said}`,
+              whenBusy: "followUp",
+              requestId: `fork-${byTask}`,
+            },
+            context,
+          );
+        }
+        return text(
+          `Forked conversation ${conversation} at entry ${entryId}: chat /chat/${result.conversationId}.`,
+        );
+      }
       return text(
         result.kind === "new"
-          ? `Started ${result.item?.key} "${result.item?.title}" from ${id}.`
-          : `Corrected ${result.item?.key} from its selected message.`,
+          ? `Started ${result.item?.key} "${result.item?.title}" from entry ${entryId}.`
+          : `Corrected ${result.item?.key} from entry ${entryId}.`,
       );
     },
   };
@@ -7088,6 +7305,303 @@ export function createRepositoryExtension(options: {
     },
   };
 
+  /**
+   * Writes one quiet machine line into a work item's conversation: what a control did to it, for a person who opens the
+   * conversation later. A passive entry, so it starts nothing and changes nothing the worker's model reads.
+   */
+  const noteLine = async (tx: Tx, item: WorkItem, line: string, at: number): Promise<void> => {
+    await tx.appendEntry(item.conversationId, {
+      kind: WORK_ITEM_NOTE_KIND,
+      data: { text: line, at },
+    });
+  };
+
+  /** What the item's queue and holds read as, in one place: the words every control's answers use. */
+  const holdWords = (item: WorkItem): string =>
+    (item.holds ?? []).map((hold) => `${hold.by} until ${hold.until}`).join(", ");
+
+  /**
+   * The main agent's own hold on a work item: it starts nothing new until the agent lifts it, so a queued request
+   * waits, automatic feedback is recorded but not delivered, and the item's pull request is not verified further. The
+   * hold is a person's hold stored on the item, marked as the agent's, so everything that already keeps a hold keeps
+   * this one, and the worker's own hold tool never lifts it.
+   */
+  const pauseTool: ToolRegistration = {
+    name: "work_item_pause",
+    description:
+      "Put a work item on hold because a person in this chat asked to wait: it starts nothing new, so a queued " +
+      "request waits, automatic feedback is recorded but not delivered, and its pull request is not verified " +
+      "further. Nothing is posted and nothing runs; its sandbox, branch and pull request stay. Safe to repeat: a " +
+      "second call says it is on hold already.",
+    parameters: obj({
+      id: ITEM_ID,
+      for: str({ description: "Who it is held for: a person's name, or a group" }),
+      until: str({
+        description:
+          "One sentence saying why it is on hold and what lifts it, in their words, such as: the product design is settled",
+      }),
+    }),
+    // Recording the same hold again changes nothing.
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const { id, for: heldFor, until } = args as { id: string; for: string; until: string };
+      const who = heldFor.trim();
+      const why = clipWords(until);
+      if (who === "") throw new Error("say who the item is held for");
+      if (why === "") throw new Error("say in one sentence why it is on hold, and what lifts it");
+      return text(
+        await api.commit(async (tx) => {
+          const item = (await tx.doc(WorkItems)).items[keyFrom(id)];
+          if (item === undefined) throw new Error(`no work item ${id}`);
+          const name = itemName(item);
+          if (item.status === "closed") {
+            return `${name} is closed: it starts nothing, so there is nothing to hold.`;
+          }
+          const holds = item.holds ?? [];
+          const mine = holds.filter((hold) => hold.agent === true);
+          if (mine.length === 1 && mine[0]!.by === who && mine[0]!.until === why) {
+            return `${name} is on hold already: ${holdWords(item)}. Nothing starts on it until you lift the hold.`;
+          }
+          item.holds = [
+            ...holds.filter((hold) => hold.agent !== true),
+            { by: who, until: why, to: { kind: "chat" }, agent: true },
+          ];
+          await noteLine(tx, item, `On hold for ${who} until ${why}.`, api.now());
+          return `Held ${name} for ${who} until ${why}: nothing starts on it until you lift the hold with work_item_unpause. Its sandbox, branch and pull request stay as they are.`;
+        }, context),
+      );
+    },
+  };
+
+  /**
+   * Lifts the main agent's hold: the item starts its queued request again, and the work goes on. A hold a person asked
+   * for stays, and only that person lifts it.
+   */
+  const unpauseTool: ToolRegistration = {
+    name: "work_item_unpause",
+    description:
+      "Lift the hold this chat put on a work item: its queued request starts again and automatic feedback reaches " +
+      "the worker. A hold a person asked to wait for stays. Safe to repeat: a second call finds nothing to lift.",
+    parameters: obj({ id: ITEM_ID }),
+    // Lifting a lifted hold changes nothing.
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const id = (args as { id: string }).id;
+      // Read before the commit: the work the lift releases starts at the limit the file sets now.
+      const config = await options.currentConfig();
+      return text(
+        await api.commit(async (tx) => {
+          const state = await tx.doc(WorkItems);
+          const item = state.items[keyFrom(id)];
+          if (item === undefined) throw new Error(`no work item ${id}`);
+          const name = itemName(item);
+          const holds = item.holds ?? [];
+          if (!holds.some((hold) => hold.agent === true)) {
+            return holds.length === 0
+              ? `${name} is not on hold, so there is nothing to lift.`
+              : `${name} is not on hold by this chat: ${holdWords(item)}, and only that person lifts it.`;
+          }
+          const others = holds.filter((hold) => hold.agent !== true);
+          if (others.length === 0) delete item.holds;
+          else item.holds = others;
+          await noteLine(
+            tx,
+            item,
+            others.length === 0
+              ? "The hold is lifted: the work carries on."
+              : `The hold is lifted; it still waits for ${others.map((hold) => hold.by).join(" and ")}.`,
+            api.now(),
+          );
+          await options.promote(tx, state, config);
+          return others.length === 0
+            ? `Lifted the hold on ${name}: its queued request starts again.`
+            : `Lifted this chat's hold on ${name}; it still waits for ${others.map((hold) => hold.by).join(" and ")}.`;
+        }, context),
+      );
+    },
+  };
+
+  /**
+   * Cancels one request a work item has not picked up yet, by its place in the queue or by words it carries. The item,
+   * its branch and its pull request are not touched, and a request the worker already picked up is not cancelled: the
+   * answer says so instead.
+   */
+  const cancelTool: ToolRegistration = {
+    name: "work_item_cancel",
+    description:
+      "Cancel one request a work item's worker has not picked up yet, by its position in the queue (1 is the oldest) " +
+      "or by words it carries. The item, its branch and its pull request stay as they are. A request the worker " +
+      "already picked up is not cancelled: stop the turn or drop the item instead. Safe: the same call twice " +
+      "cancels nothing twice.",
+    parameters: obj({
+      id: ITEM_ID,
+      position: opt(int({ description: "Its place in the queue, 1 for the oldest", minimum: 1 })),
+      words: opt(str({ description: "Words the request carries, as a person wrote them" })),
+    }),
+    // Not replay-safe: a rerun would cancel whichever request now stands where this one did.
+    replay: "unsafe",
+    execute: async (args, api, context) => {
+      const { id, position, words } = args as {
+        id: string;
+        position?: number;
+        words?: string;
+      };
+      const carried = words?.trim().toLowerCase() ?? "";
+      if ((position === undefined) === (carried === "")) {
+        throw new Error(
+          "give the queued request's position, or the words it carries, but not both",
+        );
+      }
+      return text(
+        await api.commit(async (tx) => {
+          const item = (await tx.doc(WorkItems)).items[keyFrom(id)];
+          if (item === undefined) throw new Error(`no work item ${id}`);
+          const name = itemName(item);
+          const by = position === undefined ? `words ${carried}` : `position ${position}`;
+          // The same call again finds the queue as its own cancellation left it, and changes nothing.
+          if (
+            (item.cancelled ?? []).some(
+              (entry) => entry.by === by && entry.left === item.pending.length,
+            )
+          ) {
+            return position === undefined
+              ? `Nothing to cancel on ${name}: no queued request carries those words any more.`
+              : `Nothing to cancel on ${name}: position ${position} was cancelled already, and the requests behind it moved up.`;
+          }
+          if (item.pending.length === 0) {
+            return `${name} has nothing queued: every request it had was picked up or cancelled.`;
+          }
+          const index =
+            position === undefined
+              ? item.pending.findIndex((job) => job.request.toLowerCase().includes(carried))
+              : position - 1;
+          const job = index < 0 ? undefined : item.pending[index];
+          if (job === undefined) {
+            return position === undefined
+              ? `No queued request on ${name} carries those words: the worker may have picked it up already.`
+              : `${name} has ${queuedWords(item.pending.length)}; there is no request at position ${position}, so the worker may have picked it up already.`;
+          }
+          item.pending.splice(index, 1);
+          item.cancelled = [...(item.cancelled ?? []), { by, left: item.pending.length }].slice(
+            -MAX_CANCELLED,
+          );
+          const author = requestAuthor(job);
+          await noteLine(
+            tx,
+            item,
+            `Cancelled the queued request "${clipWords(job.request)}"${author === "" ? "" : ` from ${author}`}.`,
+            api.now(),
+          );
+          return `Cancelled the queued request "${clipWords(job.request)}"${author === "" ? "" : ` from ${author}`} on ${name}; ${item.pending.length === 0 ? "nothing is queued now" : `${queuedWords(item.pending.length)} now`}. Its branch and pull request are unchanged.`;
+        }, context),
+      );
+    },
+  };
+
+  /**
+   * Stops the turn a work item's worker is running now, at a person's request: the item, its sandbox, its branch and
+   * its pull request stay as they are, and what the worker already pushed stays pushed. The run that waited for the
+   * turn ends where it stands, so nothing is published and nothing fails on its behalf.
+   */
+  const stopTurnTool: ToolRegistration = {
+    name: "work_item_stop_turn",
+    description:
+      "Stop the turn a work item's worker is running now: the item, its sandbox, its branch and its pull request " +
+      "stay as they are, and a request already queued starts next. What the worker already pushed stays pushed. " +
+      "Safe to repeat: a second call finds no turn running.",
+    parameters: obj({
+      id: ITEM_ID,
+      reason: str({ description: "One sentence: why the turn stops" }),
+    }),
+    // Stopping a stopped turn changes nothing; the answer says so.
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const { id, reason } = args as { id: string; reason: string };
+      const why = clipWords(reason);
+      if (why === "") throw new Error("give the reason in one sentence");
+      const item = await itemOf(api, id, context);
+      const name = itemName(item);
+      // A turn is a live run of the worker's own conversation: a verification asleep between checks has none to stop.
+      if (
+        item.status !== "running" ||
+        (await api.snapshot(LiveDoc, item.conversationId, context))?.run === undefined
+      ) {
+        return text(`No turn is running on ${name}, so there is nothing to stop.`);
+      }
+      // Read before the commits: the request waiting starts in the slot this turn leaves, at the limit set now.
+      const config = await options.currentConfig();
+      // The item is at rest before its turn is cut off, so the run that waits for that turn ends where it stands rather
+      // than publishing or reporting a failure nobody waits for any more.
+      const waiting = await api.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items[keyFrom(id)];
+        if (current === undefined || current.status !== "running") return undefined;
+        // What the stopped turn owed is not owed any more; nothing of it is published.
+        delete current.active;
+        delete current.deciding;
+        delete current.owedAck;
+        const queued = current.pending.length > 0;
+        if (queued) {
+          delete current.wait;
+          current.status = "queued";
+        } else {
+          current.status = "needs-human";
+          current.wait = `The turn was stopped: ${why}`;
+        }
+        await noteLine(tx, current, `Stopped the running turn: ${why}.`, api.now());
+        return queued;
+      }, context);
+      if (waiting === undefined)
+        return text(`No turn is running on ${name}, so there is nothing to stop.`);
+      // Stop the model turn itself; the item, its sandbox, its branch and its pull request stay as they are.
+      await (await api.conversation(item.conversationId, context))?.abort(context);
+      // The request it left waiting starts in the slot it freed.
+      await api.commit(async (tx) => {
+        await options.promote(tx, await tx.doc(WorkItems), config);
+      }, context);
+      return text(
+        waiting
+          ? `Stopped the turn on ${name}; its queued request starts next. Its branch and pull request are unchanged.`
+          : `Stopped the turn on ${name}. Its branch and pull request are unchanged; a new request carries on from there.`,
+      );
+    },
+  };
+
+  /**
+   * Puts an item at the front of the queue: the next free worker takes it before the others waiting. The mark clears
+   * itself when the item starts.
+   */
+  const promoteTool: ToolRegistration = {
+    name: "work_item_promote",
+    description:
+      "Put a work item at the front of the queue, because a person in this chat needs it before the others waiting: " +
+      "the next free worker takes it first. Safe to repeat: a second call says it is there already.",
+    parameters: obj({ id: ITEM_ID }),
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const id = (args as { id: string }).id;
+      // Read before the commit: a moved item may be the one the next free slot starts.
+      const config = await options.currentConfig();
+      return text(
+        await api.commit(async (tx) => {
+          const state = await tx.doc(WorkItems);
+          const item = state.items[keyFrom(id)];
+          if (item === undefined) throw new Error(`no work item ${id}`);
+          const name = itemName(item);
+          if (item.front === true) {
+            return `${name} is at the front of the queue already.`;
+          }
+          if (item.status !== "queued" || item.pending.length === 0) {
+            return `${name} has nothing waiting to start, so there is no queue to move it in.`;
+          }
+          item.front = true;
+          await noteLine(tx, item, "Moved to the front of the queue.", api.now());
+          await options.promote(tx, state, config);
+          return `Moved ${name} to the front of the queue: the next free worker takes it first, and the mark clears when it starts.`;
+        }, context),
+      );
+    },
+  };
+
   const tools = [
     evalTool,
     evalReadTool,
@@ -7098,10 +7612,16 @@ export function createRepositoryExtension(options: {
     fileTool,
     startTool,
     messageTool,
+    conversationEntriesTool,
     forkTool,
     ignoreTool,
     unsubscribeTool,
     dropTool,
+    pauseTool,
+    unpauseTool,
+    cancelTool,
+    stopTurnTool,
+    promoteTool,
   ];
   const extension = defineExtension({
     name: "repository",
@@ -7188,15 +7708,27 @@ export function createRepositoryExtension(options: {
           "When the person follows up on a work item or its pull request, use work_items to find it and pass their " +
           "words on with work_item_message, even if it is closed: it resumes in its own conversation unless a " +
           "person stopped it. Do not start a separate item for the same follow-up. When they want a work item's work done differently, fork it " +
-          "from a message with work_item_fork and their direction: kind=correct (the default) continues the same " +
+          "from an entry with conversation_fork and their direction: kind=correct (the default) continues the same " +
           "item on its branch and pull request, and kind=new opens an item of its own. When they want work stopped, " +
-          "use work_item_drop. When they ask to wait, as for product design or their confirmation, pass their " +
+          "use work_item_drop. Between messaging an item and dropping it, control it rather than wait it out: " +
+          "work_item_pause puts it on hold, so nothing starts, nothing is delivered and its pull request is not " +
+          "verified until work_item_unpause; work_item_cancel drops one queued request the worker has not picked " +
+          "up, by its position or the words it carries; work_item_stop_turn stops the turn running now and leaves " +
+          "the item, its sandbox, its branch and its pull request as they are; work_item_promote moves a waiting " +
+          "item ahead of the others. Each says in one sentence what it changed, and repeating it changes nothing. " +
+          "When they ask to wait, as for product design or their confirmation, pass their " +
           "words on with work_item_message: its worker records the hold. Preserve explicit human stops and " +
           "requests to wait for confirmation: pass discussion on, but do not authorize that work until the person " +
           "lifts the hold; work_items shows each hold. Act only on what a person in this chat asked, a worker " +
           "handed back, or a written-rule candidate passed through work_item_eval_decide.\n" +
           ADMISSION_PROMPT +
           "\n" +
+          "- A conversation whose model refuses a message — an image it cannot take, for one — is diagnosed and " +
+          "recovered from here. conversation_entries reads any conversation of this session by its id and says what " +
+          "each entry is, including what an image's bytes actually are against the media type it declares; " +
+          "conversation_fork forks at an entry id, with before=true to leave that entry out. Fork before the entry " +
+          "the model refuses and the work item keeps its context: never abandon it for a new work item when a fork " +
+          "does it.\n" +
           "- Work that needs the repository's files or history is a work item, or a look of your own with " +
           "repository_file and work_item_changes. A subagent has no access to the repository, so never give it " +
           "such work.\n" +

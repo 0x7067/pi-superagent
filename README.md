@@ -36,7 +36,9 @@ request. Where requests come from, and the kinds without an issue, are under [St
 - **Main agent.** A chat conversation in a Durable Object. It has no files or shell of its own; it delegates. In
   the served repository's session it follows the work items and can look at the work itself: `work_items` lists
   them, `work_item_changes` shows a pull request with its checks and diff, `repository_file` reads a file at any
-  branch, and `work_item_result` gives the worker's own account. It changes nothing in the repository; workers do.
+  branch, and `work_item_result` gives the worker's own account. It can also hold an item, cancel a queued
+  request, stop a turn and move a waiting item to the front (see Holding, stopping and moving an item). It changes
+  nothing in the repository; workers do.
   Its tools, its extensions and its prompt are the served repository's own files, and the Worker it runs in is that
   repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
   before calling a capability unavailable.
@@ -270,6 +272,30 @@ shows each hold. The web app's row says who asked to wait ("On hold for ada"), a
 what lifts it. This is DeepSeek's explicit human hold, which their orchestrator forwards as a routing fact and their
 workers preserve; unlike a worker's give-up hold, another person's message does not lift it.
 
+### Holding, stopping and moving an item
+
+Between passing an item a message and dropping it, the main agent can hold it, and let it go. Each of the four writes
+one quiet line into the item's conversation, says in the chat what it changed, is refused in one plain sentence when it
+does not apply, changes nothing when it is called twice, and is stored on the item, so it outlasts a restart.
+
+- `work_item_pause` puts the item on hold for a person and their release condition in one sentence: it starts nothing
+  new. A queued request waits, automatic feedback is recorded and not delivered, its pull request is not verified
+  further, and no delivery turn runs. `work_item_unpause` lifts it, and the queue goes on. Dropping the item and the
+  rest of the close path work while it stands. This is the main agent's own hold: a hold a person asked for is a
+  different one, and only that person lifts it.
+- `work_item_cancel` drops one request the worker has not picked up, by its place in the queue (1 is the oldest) or by
+  the words it carries. The item, its branch and its pull request are untouched, and the queued count falls. A request
+  the worker already picked up is refused in one sentence, since stopping the turn or dropping the item is what applies
+  then.
+- `work_item_stop_turn` stops the turn a worker is running now and leaves the item, its sandbox, its branch and its
+  pull request as they are: what it already pushed stays pushed, nothing is rolled back, failed or dropped, and the
+  item waits for the next request with a request already queued starting next.
+- `work_item_promote` marks a waiting item so the next free worker takes it before the others, and the mark clears
+  itself when it starts.
+
+The app shows them where it already shows state: a held item reads as held, its queued count falls as requests are
+cancelled, and a stopped turn stops reading as running. `work_items` carries the hold and the queue position.
+
 ### The session watches its own work
 
 Every five minutes, while anything is alive, the session looks at what it runs — queued and running work items with
@@ -340,7 +366,7 @@ does not remove copies of messages already sent elsewhere.
 A person who wants the work done differently at a point in an item's conversation can fork that message two ways,
 and one is the default because it is the smaller change and the common retry:
 
-- **A correction** (the default, and `work_item_fork`'s `kind=correct`) continues the same item. The fork
+- **A correction** (the default, and `conversation_fork`'s `kind=correct`) continues the same item. The fork
   becomes the item's conversation, keeping the history up to the message; the tail after it stays in storage and is
   no longer the item's. The worker carries on the same sandbox, `superagent/…` branch and pull request, with the
   person's direction as the request. Nothing new opens on GitHub and no second item appears: the item keeps the
@@ -353,11 +379,22 @@ and one is the default because it is the smaller change and the common retry:
   two branches from the same base that will probably conflict, and the pull request says so.
 
 Both kinds are asked for in words: a person says in the main conversation that the work should go another way, and the
-main agent forks with `work_item_fork`. The app has no control for it, because a session is the main conversation and
+main agent forks with `conversation_fork`. The app has no control for it, because a session is the main conversation and
 one per work item: a button on a message would put a second way to start work beside the one place a person talks to
 the agent, and every tap on a message would cost a decision. The item that a correction replaced says so in the row
 of its links ("Corrected from message N"). A fork with no direction runs nothing until the person writes in its
 conversation: the message is then the item's request, as one passed on from the chat is.
+
+Any conversation of the session can be forked, not only a work item's, and at any of its entries: `conversation_fork`
+takes the chat ID `work_items` shows as `/chat/…` and an entry ID `conversation_entries` lists, and `before=true`
+cuts _before_ that entry. A fork of a plain conversation is a conversation of its own, with the history up to the entry.
+
+Two tools make a conversation carrying a message the model refuses recoverable. `conversation_entries` reads any
+conversation's window of entries — each entry's ID, who or what wrote it, when, a short excerpt, the tools it called,
+and, for an image, the media type it declares, its size and the media type its bytes actually are. A provider that
+answers `unsupported image` is then diagnosed from the entry itself. `conversation_fork` with `before=true` on that
+entry cuts it out, and the work item continues from the fork with its context, branch and pull request, instead of
+being abandoned for a new one.
 
 ## Run it locally
 
@@ -503,6 +540,30 @@ Put Cloudflare Access in front of the agent Worker:
    device token, the admin token, or the sign-in cookie Access gave the browser, and refuses everything else with 401. Creating a device token (`/api/tokens`) and the app's pages stay behind the first application.
 4. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
    audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
+
+### Shared Ravn deployment
+
+Set `SHARED_INSTANCES=true` on a Worker that has its own Cloudflare Access application and points at the shared
+sandbox Worker. Configure Access to admit people with a verified `@ravn.co` email. Set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` to that application. The Worker also checks the verified email
+and uses the Access subject as the owner of every instance. Allow GitHub to reach
+`/api/github/webhook` without signing in. The App sends the instance ID in its webhook URL. The Worker checks the
+App's signature and installation
+and repository IDs. The setup pages, GitHub browser callbacks, and the instance's chat and HTTP API require Access.
+
+Open the shared URL, choose **Create instance**, create and install a private GitHub App, and select one
+repository you administer. Choose a provider and sign in with one of Pi's built-in methods, select a model, and
+review the repository policy. **Finish setup** verifies that the model responds and adds the policy if the
+repository does not have one. Where the default branch requires a pull request, the setup page links to the
+PR. Chat opens immediately, and repository work follows the policy once it reaches the default branch.
+
+Each instance owns its GitHub App, installation credentials, provider credentials, chat, and sandboxes. GitHub
+installation tokens are restricted to the selected repository and renewed as needed. The runtime credentials
+are supplied through setup, so a shared deployment does not need repository or inference secrets in Wrangler.
+Use a separate Access application and hostname when enabling shared setup alongside an existing installation.
+
+The repository keeps [Ravn staging](https://pi-superagent-verify.pedroguimaraes.workers.dev/) deployed for testing
+shared instances. `pnpm run deploy:verify` preserves its shared mode and reads the current staging Access audience
+using the `ravn` profile in the Cloudflare CLI. Staging deployment and test cleanup leave production alone.
 
 ## Serve a repository
 
@@ -752,5 +813,5 @@ pnpm lint       # test guards: no real clocks, timers, network, retries, mocks o
 pnpm test:repeat  # every test 20 more times in a shuffled order
 pnpm check      # formatting, types, build, and deploy dry run
 pnpm run deploy  # build and deploy the agent Worker
-pnpm run deploy:verify  # build and deploy the verification copy, pi-superagent-verify
+pnpm run deploy:verify  # build and deploy permanent Ravn staging, pi-superagent-verify
 ```

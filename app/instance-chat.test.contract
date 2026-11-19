@@ -1,0 +1,24 @@
+test "the owner opens a scoped chat and keeps the instance in links and after reload"
+  at "/i/294eceac-3fd0-4502-a25a-88976d40a457/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "repo-name" == "acme/web"
+  expect text "text-3-0" == "Hello, I am here."
+  expect tree has "all-instances"
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "text-3-0" == "Hello, I am here."
+
+test "an instance that cannot be opened never falls back to another instance's chat"
+  at "/i/dfd1b3b1-e838-4aaf-ad75-db015b764c81/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock data
+  expect tree has "no-repo-screen"
+  expect tree missing "transcript"
