@@ -42,13 +42,10 @@ import {
 } from "../src/protocol.ts";
 import { IMAGE_PROBLEMS } from "../src/image.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
+import { PNG_IMAGE } from "./images.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
 import { Anchor, SandboxAssignment } from "../src/subagents.ts";
 import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
-
-/** A 1 by 1 PNG: a real image, as a prompt carries when a person attaches a picture. */
-const PNG_IMAGE =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOQs6kAAAFOANMiZ19PAAAAAElFTkSuQmCC";
 
 type ProtocolMessage = {
   readonly type?: string;

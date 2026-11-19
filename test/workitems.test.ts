@@ -69,6 +69,7 @@ import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
 import { PERSON_INPUT_KIND, personInput, TASK_KIND } from "../src/protocol.ts";
 import type { Grant } from "../src/grant.ts";
 import type { SlackPort } from "../src/slack/client.ts";
+import { PNG_IMAGE } from "./images.ts";
 import type { SlackEvent } from "../src/slack/events.ts";
 import { handleSlack } from "../src/slack/handle.ts";
 import { handleGitHub } from "../src/github/handle.ts";
@@ -279,7 +280,7 @@ class FakeGitHub implements GitHubPort {
 class FakeSlack implements SlackPort {
   readImage: SlackPort["readImage"] = async () => ({
     type: "image",
-    data: "iVBORw==",
+    data: PNG_IMAGE,
     mimeType: "image/png",
   });
   threadMessages: SlackPort["threadMessages"] = async () => [];
@@ -710,7 +711,7 @@ describe("a worker that pushes for itself and gives up on its own", () => {
     "keeps a direct reply's images and original person entry through worker execution: %s",
     async (text) => {
       const w = world();
-      const images = [{ type: "image/png" as const, data: "AQID" }];
+      const images = [{ type: "image/png" as const, data: PNG_IMAGE }];
       const seen: Message[] = [];
       const { harness, dispatch, workItems } = await open((last) => {
         if (last.message !== undefined) seen.push(last.message);
@@ -741,7 +742,7 @@ describe("a worker that pushes for itself and gives up on its own", () => {
           seen.some(
             (message) =>
               Array.isArray(message.content) &&
-              message.content.some((part) => part.type === "image" && part.data === "AQID"),
+              message.content.some((part) => part.type === "image" && part.data === PNG_IMAGE),
           ),
         ).toBe(true);
       } finally {
