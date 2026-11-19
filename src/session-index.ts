@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import type { InstanceId, InstanceOwner, InstanceSummary } from "./instances.ts";
 
 /** One session as the landing page lists it. */
 export type SessionListing = {
@@ -85,6 +86,48 @@ export class SessionIndex extends DurableObject<Env> {
     }
   }
 
+  /** Only the directory object uses this table. Session titles stay in their own objects. */
+  #instanceDirectory() {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS instances (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )`);
+    sql.exec("CREATE INDEX IF NOT EXISTS instances_by_owner ON instances (owner, created_at)");
+    return sql;
+  }
+
+  createInstance(owner: InstanceOwner, id: InstanceId, at: number): InstanceSummary | undefined {
+    const sql = this.#instanceDirectory();
+    sql.exec(
+      "INSERT INTO instances (id, owner, created_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING",
+      id,
+      owner,
+      at,
+    );
+    return this.ownedInstance(owner, id);
+  }
+
+  ownedInstance(owner: InstanceOwner, id: InstanceId): InstanceSummary | undefined {
+    return this.#instanceDirectory()
+      .exec<InstanceSummary>(
+        "SELECT id, created_at AS createdAt FROM instances WHERE owner = ? AND id = ?",
+        owner,
+        id,
+      )
+      .toArray()[0];
+  }
+
+  listInstances(owner: InstanceOwner): InstanceSummary[] {
+    return this.#instanceDirectory()
+      .exec<InstanceSummary>(
+        "SELECT id, created_at AS createdAt FROM instances WHERE owner = ? ORDER BY created_at DESC, id",
+        owner,
+      )
+      .toArray();
+  }
+
   /** Records that the session was used at `at`. The first title given stays. */
   touch(id: string, at: number, title?: string): void {
     this.ctx.storage.sql.exec(
@@ -150,5 +193,8 @@ export class SessionIndex extends DurableObject<Env> {
 }
 
 /** The one index of this deployment. */
-export const sessionIndex = (env: Pick<Env, "SESSION_INDEX">): DurableObjectStub<SessionIndex> =>
-  env.SESSION_INDEX.getByName("index");
+export const sessionIndex = (
+  env: Pick<Env, "SESSION_INDEX">,
+  instance?: InstanceId,
+): DurableObjectStub<SessionIndex> =>
+  env.SESSION_INDEX.getByName(instance === undefined ? "index" : `instance:${instance}`);

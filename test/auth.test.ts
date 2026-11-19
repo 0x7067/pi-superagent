@@ -380,3 +380,66 @@ describe("POST /api/tokens", () => {
     expect(await response.json()).toEqual({ error: "Device tokens are not enabled" });
   });
 });
+
+describe("Ravn instance ownership", () => {
+  const shared = {
+    ...bindings,
+    AUTH: "",
+    ACCESS_TEAM_DOMAIN: TEAM,
+    ACCESS_AUD: AUD,
+    ADMIN_TOKEN: "admin",
+    SHARED_INSTANCES: "true",
+  };
+  const origin = "https://agent.example";
+  const path = "/api/instances";
+  const id = "bb3d7f00-4e8c-4200-bc83-a59a8c79f9fc";
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("lists only owned instances and cannot claim another person's ID", async () => {
+    const { sign, certs } = await accessIssuer();
+    vi.stubGlobal("fetch", certs);
+    const bearer = async (email: string, sub: string) => ({
+      "Cf-Access-Jwt-Assertion": await sign({
+        iss: `https://${TEAM}`,
+        aud: [AUD],
+        exp: NOW_SECONDS + 60,
+        email,
+        sub,
+      }),
+    });
+    const alice = await bearer("alice@ravn.co", "alice-subject");
+    const bob = await bearer("bob@ravn.co", "bob-subject");
+    const outsider = await bearer("alice@other-ravn.co", "outsider-subject");
+    const call = (route: string, init: RequestInit) =>
+      worker.fetch(new Request(origin + route, init), shared);
+    const create = (headers: Record<string, string>, from = origin) =>
+      call(path, {
+        method: "POST",
+        headers: { ...headers, Origin: from, "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+
+    expect((await create(alice, "https://other.example")).status).toBe(403);
+    expect((await create(outsider)).status).toBe(403);
+    expect((await create({ Authorization: "Bearer admin" })).status).toBe(403);
+    const expected = { id, createdAt: NOW };
+    expect(await (await create(alice)).json()).toEqual({ instance: expected });
+    expect(await (await create(alice)).json()).toEqual({ instance: expected });
+    expect(await (await call(path, { headers: alice })).json()).toEqual({ instances: [expected] });
+    expect(await (await call(path, { headers: bob })).json()).toEqual({ instances: [] });
+    expect((await call(`${path}/${id}`, { headers: bob })).status).toBe(404);
+    expect((await create(bob)).status).toBe(409);
+    expect(await (await call(`${path}/${id}`, { headers: alice })).json()).toEqual({
+      instance: expected,
+    });
+  });
+});

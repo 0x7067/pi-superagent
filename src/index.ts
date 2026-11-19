@@ -1,3 +1,4 @@
+import { sharedInstances } from "./instances.ts";
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
 import {
   closeFingerprint,
@@ -21,11 +22,16 @@ const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
 
 /** `Env` types each var as the literal in wrangler.jsonc; a deployment sets the repository it serves. */
-type WorkerEnv = Omit<Env, "GITHUB_REPO"> & { readonly GITHUB_REPO: string };
+type WorkerEnv = Omit<Env, "GITHUB_REPO"> & {
+  readonly GITHUB_REPO: string;
+  readonly SHARED_INSTANCES?: string;
+};
 
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
+
+    if (env.SHARED_INSTANCES === "true") return sharedInstances(request, env);
 
     // GitHub signs its deliveries; Cloudflare Access must let this one path through.
     if (url.pathname === "/api/github/webhook") {
