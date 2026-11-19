@@ -9414,7 +9414,7 @@ describe("forking a work item's message", () => {
       const forked = (await item(harness, "c1"))!;
       // The branch begins at that item's pushed commit, and nothing was uncommitted to bring along.
       expect(forked.carried).toEqual({ from: parent.pushedSha, work: "none" });
-      expect(forked.baseSha).toBe(parent.pushedSha);
+      expect(forked.baseSha).toBe("base000");
       expect(w.sandboxes.calls).toContainEqual(
         expect.objectContaining({ command: "git fetch origin superagent/7" }),
       );
@@ -9473,6 +9473,29 @@ describe("forking a work item's message", () => {
       expect(w.sandboxes.calls).not.toContainEqual(
         expect.objectContaining({ command: "git fetch origin superagent/7" }),
       );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("carries uncommitted edits from a parent that has never pushed", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      await harness.commit(async (tx) => {
+        delete (await tx.doc(WorkItems)).items[7]!.pushedSha;
+      }, context);
+      w.git.worktrees.set(parent.sandboxId, CARRY);
+      await fork(parent.conversationId, await latest(harness, parent.conversationId), "Try again.");
+      await settle(harness, "c1");
+      const forked = (await item(harness, "c1"))!;
+      expect(forked.carried).toEqual({ work: "carried" });
+      expect(forked.baseSha).toBe("base000");
+      expect(w.git.carried.get(forked.sandboxId)).toBe(CARRY);
+      expect(w.git.carried.has(parent.sandboxId)).toBe(false);
     } finally {
       await harness.close(context);
     }

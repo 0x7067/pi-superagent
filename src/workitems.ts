@@ -2302,7 +2302,9 @@ export function createWorkItemExtension(
     const result = await box.exec(command, {
       cwd: options.cwd ?? box.root,
       timeoutMs: options.timeoutMs ?? 120_000,
-      ...(token !== undefined ? { env: { GIT_USERNAME: git.username, GIT_TOKEN: token } } : {}),
+      ...(token !== undefined
+        ? { env: { GIT_USERNAME: git.username, GIT_TOKEN: token, GH_TOKEN: token } }
+        : {}),
     });
     if (result.exitCode !== 0) {
       const message = redact(
@@ -2332,13 +2334,19 @@ export function createWorkItemExtension(
   ): Promise<NonNullable<WorkItem["carried"]>["work"]> => {
     const parentBox = need().sandboxes(parent.sandboxId, parent.sandbox);
     const parentCwd = `${parentBox.root}/${REPO_DIR}`;
-    // A sandbox that was released has no clone left: the item's branch on GitHub is all there is to start from.
-    if ((await parentBox.stat(`${parentCwd}/.git`)) === null) return "gone";
-    const read = await parentBox.exec(
-      `rm -f ${CARRY_INDEX}; export GIT_INDEX_FILE=${CARRY_INDEX}; git read-tree HEAD && git add -A && ` +
-        `git diff --cached --binary --no-color ${start}; status=$?; rm -f ${CARRY_INDEX}; exit $status`,
-      { cwd: parentCwd, timeoutMs: 300_000 },
-    );
+    let read;
+    try {
+      // A released sandbox has no clone left: the item's branch on GitHub is all there is to start from.
+      if ((await parentBox.stat(`${parentCwd}/.git`)) === null) return "gone";
+      read = await parentBox.exec(
+        `rm -f ${CARRY_INDEX}; export GIT_INDEX_FILE=${CARRY_INDEX}; git read-tree HEAD && git add -A && ` +
+          `git diff --cached --binary --no-color ${start}; status=$?; rm -f ${CARRY_INDEX}; exit $status`,
+        { cwd: parentCwd, timeoutMs: 300_000 },
+      );
+    } catch (error) {
+      if (isObjectReset(error)) throw error;
+      return "failed";
+    }
     if (read.exitCode !== 0) return "failed";
     if (read.stdout.trim() === "") return "none";
     const patch = `${box.root}/${CARRY_PATCH}`;
@@ -3207,7 +3215,7 @@ export function createWorkItemExtension(
         let baseSha = item.baseSha;
         let branch = item.branch;
         // A fork begins at the work the item it came from has done, and the branch carries that work on.
-        const fork = item.grant?.fork;
+        const fork = item.briefed === true ? undefined : item.grant?.fork;
         const parent =
           fork === undefined
             ? undefined
@@ -3269,6 +3277,9 @@ export function createWorkItemExtension(
                   });
                   await must(box, `git checkout ${item.baseBranch}`, { cwd });
                 }
+                // A fork may publish the carried commits even when its worker adds no new commit.
+                if (fork !== undefined)
+                  baseSha ??= (await must(box, "git rev-parse HEAD", { cwd })).trim();
                 if (fork !== undefined && parent?.pushedSha !== undefined) {
                   try {
                     await must(box, `git fetch origin ${parent.branch}`, {
