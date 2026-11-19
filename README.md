@@ -464,8 +464,13 @@ Each look, in code:
 
 - finishes a close a person asked for that an earlier instance did not, gives a work item whose run ended without
   finishing it the run the work item gives it anyway, asks a worker that has shown nothing new for twenty minutes
-  where it stands (once per unchanged piece of work, and a person hears of it once after an hour), and reports a
-  subagent nothing runs any more. An item on hold is left alone;
+  where it stands, and reports a subagent nothing runs any more. One nudge stands at a time, and it carries the
+  change it expects and by when: the look that follows decides in code whether the work changed, so no model turn
+  reads a nudge. A nudge that changed nothing inside its window is not repeated — the item keeps it, marked spent, so
+  this piece of work is never nudged again — and one person hears it once, in one line, with what was asked, what came
+  back and how many of the session's nudges were followed by a change. A nudge the work moved past while it still
+  waited in the worker's conversation is withdrawn instead of answered later. An item on hold is left alone, and so is
+  a worker that already has requests waiting: another question would only join that backlog;
 - reads each open or draft pull request of the watched items, what production's build is, and — for a merge it has
   left to confirm — how that build stands to the merge;
 - hands a branch that conflicts with its base back to its worker as its next step, once per head; when a person's hold
