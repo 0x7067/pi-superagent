@@ -25,6 +25,16 @@ This section is for coding agents working on the repository from a checkout, suc
 worker, when it works on this repository, follows [.pi/AGENTS.md](.pi/AGENTS.md) instead. A rule that holds for both
 goes in both files.
 
+### Pi-durable first
+
+Maximize pi-durable's ownership of generic conversation, transcript, storage, task, recovery, and tool mechanisms.
+Before adding or changing one, inspect the pinned package's public exports and implementation. Use its primitives
+through thin host adapters and replace local copies when touching them. If no public primitive meets the contract,
+pursue the missing capability upstream even when a local implementation would be quicker. Verify import and behavior
+on the affected hosts. Keep product policy, presentation, and platform integration in pi-superagent.
+
+### Development and delivery
+
 The agent serves this repository itself (`.pi/superagent.yml`): a merge to `main` deploys to production, and the
 deploy checks itself and rolls back when its version does not answer.
 
