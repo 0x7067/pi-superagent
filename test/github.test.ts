@@ -802,3 +802,195 @@ describe("GitHub deliveries", () => {
     expect(await accepted.json()).toEqual({ result: "github not configured" });
   });
 });
+
+describe("reading CI state from GitHub", () => {
+  /** A client whose fetch answers from a script and records every URL it was asked for. */
+  const reading = (answer: (url: string) => Response) => {
+    const urls: string[] = [];
+    const client = githubClient({
+      repo: "acme/widgets",
+      token: "token",
+      fetch: async (url) => {
+        urls.push(String(url));
+        return answer(String(url));
+      },
+    });
+    return { client, urls };
+  };
+
+  it("resolves an abbreviated commit and reads the runs of that exact commit", async () => {
+    const head = "0123456789abcdef0123456789abcdef01234567";
+    const { client, urls } = reading((url) =>
+      url.includes("/actions/runs")
+        ? Response.json({
+            total_count: 2,
+            workflow_runs: [
+              {
+                id: 7,
+                name: "CI",
+                status: "completed",
+                conclusion: "failure",
+                html_url: "https://github.com/acme/widgets/actions/runs/7",
+                event: "push",
+                head_sha: head,
+              },
+              {
+                id: 8,
+                name: "deploy",
+                status: "queued",
+                conclusion: null,
+                html_url: "https://github.com/acme/widgets/actions/runs/8",
+                event: "workflow_run",
+                head_sha: head,
+              },
+            ],
+          })
+        : Response.json({ sha: head }),
+    );
+
+    expect(await client.workflowRuns("3a2a0b6")).toEqual([
+      {
+        id: 7,
+        workflow: "CI",
+        status: "completed",
+        conclusion: "failure",
+        url: "https://github.com/acme/widgets/actions/runs/7",
+        event: "push",
+        sha: head,
+      },
+      {
+        id: 8,
+        workflow: "deploy",
+        status: "queued",
+        conclusion: null,
+        url: "https://github.com/acme/widgets/actions/runs/8",
+        event: "workflow_run",
+        sha: head,
+      },
+    ]);
+    // The abbreviated commit was resolved first, and the runs were filtered by the full one.
+    expect(urls).toEqual([
+      "https://api.github.com/repos/acme/widgets/commits/3a2a0b6",
+      `https://api.github.com/repos/acme/widgets/actions/runs?head_sha=${head}&per_page=100`,
+    ]);
+  });
+
+  it("refuses a run list GitHub will not answer, rather than returning an empty one", async () => {
+    const { client } = reading(() => new Response("rate limited", { status: 403 }));
+    await expect(client.workflowRuns("main")).rejects.toThrow(GitHubError);
+  });
+
+  it("reads a run's jobs and one job's log, with no log for a job GitHub no longer holds", async () => {
+    const { client } = reading((url) => {
+      if (url.endsWith("/jobs?per_page=100"))
+        return Response.json({
+          total_count: 2,
+          jobs: [
+            {
+              id: 11,
+              name: "check",
+              status: "completed",
+              conclusion: "success",
+              steps: [{ name: "pnpm lint", status: "completed", conclusion: "success" }],
+            },
+            {
+              id: 12,
+              name: "test",
+              status: "completed",
+              conclusion: "failure",
+              steps: [
+                { name: "pnpm install", status: "completed", conclusion: "success" },
+                { name: "pnpm test", status: "completed", conclusion: "failure" },
+              ],
+            },
+          ],
+        });
+      // The log download GitHub answers is a redirect to a signed blob; a fetch that follows it returns the text.
+      if (url.endsWith("/actions/jobs/12/logs"))
+        return new Response("FAIL test/one.test.ts > case");
+      return new Response("gone", { status: 404 });
+    });
+
+    expect(await client.runJobs(7)).toEqual([
+      {
+        id: 11,
+        name: "check",
+        status: "completed",
+        conclusion: "success",
+        steps: [{ name: "pnpm lint", status: "completed", conclusion: "success" }],
+      },
+      {
+        id: 12,
+        name: "test",
+        status: "completed",
+        conclusion: "failure",
+        steps: [
+          { name: "pnpm install", status: "completed", conclusion: "success" },
+          { name: "pnpm test", status: "completed", conclusion: "failure" },
+        ],
+      },
+    ]);
+    expect(await client.jobLog(12)).toBe("FAIL test/one.test.ts > case");
+    expect(await client.jobLog(11)).toBeNull();
+  });
+
+  it("reads a ref's checks with the job behind each Actions check, every page of them", async () => {
+    const pages: string[] = [];
+    const { client } = reading((url) => {
+      const page = new URL(url).searchParams.get("page") ?? "1";
+      pages.push(page);
+      return Response.json({
+        total_count: 102,
+        // A full first page, as GitHub sends one: a failure past the hundred is on the second.
+        check_runs:
+          page === "1"
+            ? Array.from({ length: 100 }, (_, index) => ({
+                name: `shard-${index}`,
+                status: "completed",
+                conclusion: "success",
+                html_url: `https://github.com/acme/widgets/runs/${index}`,
+              }))
+            : [
+                {
+                  name: "test",
+                  status: "completed",
+                  conclusion: "failure",
+                  html_url: "https://github.com/acme/widgets/runs/12",
+                  details_url: "https://github.com/acme/widgets/actions/runs/7/job/12",
+                  // A check's own summary, which is what says why it failed when no job log stands behind it.
+                  output: { title: "pnpm test", summary: "1 test failed" },
+                },
+                // A check another app reports: no workflow run and no job behind it.
+                {
+                  name: "Devin Review",
+                  status: "completed",
+                  conclusion: "failure",
+                  html_url: "https://github.com/acme/widgets/runs/13",
+                  details_url: "https://example.com/review",
+                },
+              ],
+      });
+    });
+
+    const checks = await client.checkRuns("main");
+    expect(checks).toHaveLength(102);
+    // The job behind an Actions check is read from its details URL, so its log can be opened.
+    expect(checks.at(-2)).toEqual({
+      name: "test",
+      status: "completed",
+      conclusion: "failure",
+      url: "https://github.com/acme/widgets/runs/12",
+      detail: "pnpm test: 1 test failed",
+      runId: 7,
+      jobId: 12,
+    });
+    // An app's own check carries no workflow run and no job.
+    expect(checks.at(-1)).toEqual({
+      name: "Devin Review",
+      status: "completed",
+      conclusion: "failure",
+      url: "https://github.com/acme/widgets/runs/13",
+    });
+    expect(pages).toEqual(["1", "2"]);
+  });
+});

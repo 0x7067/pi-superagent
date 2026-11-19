@@ -39,6 +39,14 @@ request. Where requests come from, and the kinds without an issue, are under [St
   branch, and `work_item_result` gives the worker's own account. It can also hold an item, cancel a queued
   request, stop a turn and move a waiting item to the front (see Holding, stopping and moving an item). It changes
   nothing in the repository; workers do.
+  It reads CI and deployment state from GitHub itself, never from a work item's report or a version label:
+  `ci_runs` reads the workflow runs of a commit or branch — each run's workflow, status, conclusion and URL, and
+  for a failed run the job and step that failed with a bounded end of its log — where a queued run is not a failure;
+  `base_checks` reads whether the base branch's own checks are green and names the failing test when they are not;
+  `deploy_state` places the commit the deployed Worker reports against the base branch's head — or a commit the
+  caller names — by ancestry (which contains which, and how many commits apart), never by comparing two strings, and
+  names the workflow runs covering the deployed commit. Each refuses plainly when GitHub is not configured or will
+  not answer, rather than reporting no CI; nothing is polled and nothing is written.
   Its tools, its extensions and its prompt are the served repository's own files, and the Worker it runs in is that
   repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
   before calling a capability unavailable.
@@ -949,6 +957,7 @@ records no person.
 - [`src/sandbox/`](src/sandbox): the sandbox port, the pi-durable execution environment over it, and the Nimbus client.
 - [`src/workitems.ts`](src/workitems.ts): GitHub work items: dispatch, the durable run task, close.
 - [`src/github/`](src/github): the config file, dispatch rules, webhook verification and the REST client.
+- [`src/github/state.ts`](src/github/state.ts): the `ci_runs`, `deploy_state` and `base_checks` tools, and the commit comparison the supervisor's deploy alarm reads too, through `deployStanding`.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.

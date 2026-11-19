@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { GitHubPort, PullRequest } from "./github/client.ts";
 import type { SuperagentConfig } from "./github/config.ts";
+import { deployStanding, sameCommit } from "./github/state.ts";
 import { lookAtSession, MONITOR_INTERVAL_MS, type MonitorOutcome, sayOnce } from "./monitor.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -132,54 +133,6 @@ const pullNumberOf = (item: WorkItem): number | undefined => {
   const found = /\/pull\/(\d+)$/.exec(item.prUrl ?? "")?.[1];
   return found === undefined ? undefined : Number(found);
 };
-
-/** Whether two commit names are the same commit: equal, or one the other's abbreviation. */
-export const sameCommit = (left: string, right: string): boolean => {
-  const one = left.trim().toLowerCase();
-  const other = right.trim().toLowerCase();
-  if (one === "" || other === "") return false;
-  if (one === other) return true;
-  return one.length >= 7 && other.length >= 7 && (one.startsWith(other) || other.startsWith(one));
-};
-
-/**
- * How the build production serves stands to a merge, on the base branch the two commits share.
- *
- * `sameCommit` alone cannot tell newer from older: the merge onto the base branch that comes after this one replaces
- * the deployed build minutes later, and the merge's own commit stops being the one production serves while remaining in
- * it. That state is a deploy that landed, and reading it as a rollback costs a person their attention for a deploy
- * that is fine.
- */
-type DeployStanding =
-  /** Production serves the merge, or a build on top of it: its deploy landed. */
-  | "landed"
-  /** Production serves a commit the merge contains, so it is older than the merge. */
-  | "older"
-  /** The two are on lines that contain neither, or GitHub cannot read one of them: no evidence either way. */
-  | "unknown";
-
-/**
- * How production's build stands to a merge, asked of GitHub rather than remembered. A comparison answers with the
- * commits one side has that the other lacks, so an empty answer in the direction of the merge is ancestry: production
- * serving a commit the merge contains is the one state that is evidence of a deploy that did not land or was rolled
- * back, and everything else — an unreadable tag or commit among them — is no evidence, and so nothing a person hears.
- */
-async function deployStanding(
-  github: GitHubPort,
-  deployed: string,
-  merge: string,
-): Promise<DeployStanding> {
-  try {
-    // The commits the build serving now has that the merge lacks: none means it contains the merge.
-    if ((await github.compareCommits(deployed, merge)).length === 0) return "landed";
-    // The commits the merge has that the build serving now lacks: none means that build is older than the merge.
-    return (await github.compareCommits(merge, deployed)).length === 0 ? "older" : "unknown";
-  } catch {
-    // A version tag that names no commit of this repository, or a comparison GitHub refuses: nothing is known, so
-    // nothing is claimed. The next look asks again.
-    return "unknown";
-  }
-}
 
 /**
  * Whether the supervisor watches this item: it is running or queued, its pull request waits for a merge or a decision,
@@ -680,10 +633,12 @@ export async function superviseSession(
     const sha = item.mergedSha;
     if (sha === undefined || item.merged !== true) continue;
     if (deployed.some((each) => sameCommit(each, sha))) continue;
-    const standing = sameCommit(deployedVersion, sha)
-      ? "landed"
-      : github === undefined || deployedVersion === ""
-        ? "unknown"
+    // The same comparison the `deploy_state` tool makes, so the alarm and the tool can never disagree: the build
+    // serving now contains the merge (its deploy landed), the merge contains the build (older, the one state a
+    // rollback leaves), or nothing is known.
+    const { standing } =
+      github === undefined
+        ? { standing: "unknown" as const }
         : await deployStanding(github, deployedVersion, sha);
     if (standing === "landed") {
       deployed.push(sha);

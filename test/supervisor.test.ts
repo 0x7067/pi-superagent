@@ -6,13 +6,9 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@ear
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import type { GitHubPort, PullRequest } from "../src/github/client.ts";
+import { sameCommit } from "../src/github/state.ts";
 import { DeliverScheduledInstruction, type ScheduledInstruction } from "../src/schedule.ts";
-import {
-  Supervision,
-  createSupervisorExtension,
-  sameCommit,
-  staleRecord,
-} from "../src/supervisor.ts";
+import { Supervision, createSupervisorExtension, staleRecord } from "../src/supervisor.ts";
 import type { WorkItem, WorkItemsState } from "../src/workitems.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 import { MAX_AUTO_ROUNDS, WorkItems } from "../src/workitems.ts";
@@ -73,6 +69,11 @@ class FakeGitHub implements GitHubPort {
   reviewThread = unused;
   replyToReviewComment = unused;
   resolveReviewThread = unused;
+  /** The CI reads the deploy tool makes, which the supervisor's own alarm never does. */
+  workflowRuns = unused;
+  runJobs = unused;
+  jobLog = unused;
+  checkRuns = unused;
   /**
    * The base branch as GitHub holds it: what each commit contains, itself and every commit before it. Empty until a
    * test places a branch here, so a commit nobody placed is one GitHub does not hold, as its comparison refuses it.

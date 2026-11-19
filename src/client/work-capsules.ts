@@ -136,6 +136,17 @@ const INTERNAL_TOOL_PHRASE: Readonly<
     active: "Checking version",
     summary: "checked version",
   },
+  ci_runs: { past: "Checked CI", active: "Checking CI", summary: "checked CI runs" },
+  deploy_state: {
+    past: "Checked deploy",
+    active: "Checking deploy",
+    summary: "checked the deploy",
+  },
+  base_checks: {
+    past: "Checked main's checks",
+    active: "Checking main's checks",
+    summary: "checked main's checks",
+  },
   fetch_url: { past: "Fetched URL", active: "Fetching URL", summary: "fetched URL" },
 };
 

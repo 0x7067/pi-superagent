@@ -72,6 +72,20 @@ export interface GitHubPort {
   resolveReviewThread(threadId: string): Promise<void>;
   /** The commits on `head` that `base` lacks, oldest first, as the branches stand now (at most 250). */
   compareCommits(base: string, head: string): Promise<BranchCommit[]>;
+  /**
+   * The workflow runs of the commit a branch, tag or commit names, newest first, at most a hundred. An abbreviated
+   * commit is resolved through GitHub first, and a ref GitHub does not hold is refused rather than read as no runs.
+   */
+  workflowRuns(ref: string): Promise<WorkflowRun[]>;
+  /** The jobs of one workflow run, in GitHub's own order. */
+  runJobs(runId: number): Promise<WorkflowJob[]>;
+  /** One job's plain-text log; `null` when GitHub no longer holds it, which GitHub does after 90 days. */
+  jobLog(jobId: number): Promise<string | null>;
+  /**
+   * The check runs of the commit a ref names, page by page, so a branch's own checks are readable without a pull
+   * request. A refusal is thrown, never read as no checks.
+   */
+  checkRuns(ref: string): Promise<CheckRunSummary[]>;
   /** A GitHub account's id and display name; `null` when no account has that login. */
   user(login: string): Promise<{ readonly id: number; readonly name: string | null } | null>;
 }
@@ -159,6 +173,53 @@ export type PullRequest = {
    * watch reads to merge the base in rather than leaving it to a person.
    */
   readonly conflicts?: boolean;
+};
+
+/**
+ * One workflow run of a commit: what ran, how it stands, and where a person reads it. The commit it ran for is
+ * `sha`; a run whose status has no conclusion yet is still queued or running, which is not a failure.
+ */
+export type WorkflowRun = {
+  readonly id: number;
+  /** The workflow's name, such as CI or deploy, as GitHub reports it for the run. */
+  readonly workflow: string;
+  /** GitHub's own status: `queued`, `in_progress`, `completed`, `waiting`, `requested` or `pending`. */
+  readonly status: string;
+  /** How it ended, or `null` while it has not. */
+  readonly conclusion: string | null;
+  readonly url: string;
+  /** What started it, such as `push` or `workflow_run`. */
+  readonly event: string;
+  readonly sha: string;
+};
+
+/** One job of a workflow run: what it did, and how each of its steps ended. */
+export type WorkflowJob = {
+  readonly id: number;
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly steps: ReadonlyArray<{
+    readonly name: string;
+    readonly status: string;
+    readonly conclusion: string | null;
+  }>;
+};
+
+/**
+ * One check run of a ref: a check GitHub holds for a commit, whether or not a pull request exists for it. A check run
+ * GitHub Actions made carries the workflow run and the job behind it, whose log says what failed.
+ */
+export type CheckRunSummary = {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+  /** What the check itself says, such as its own summary; absent when it says nothing. */
+  readonly detail?: string;
+  readonly url: string;
+  /** The workflow run and job behind an Actions check run; absent for a check another app reports. */
+  readonly runId?: number;
+  readonly jobId?: number;
 };
 
 /** The line that begins what the agent writes on GitHub. */
@@ -253,6 +314,19 @@ export function githubClient(options: {
       throw new GitHubError(200, message);
     }
     return result.data;
+  };
+
+  /**
+   * The full commit a branch, tag or abbreviated commit names. GitHub filters workflow runs by a full commit only, so
+   * an abbreviated one is resolved first; a ref GitHub does not hold is a refusal, never an empty run list.
+   */
+  const resolveCommit = async (ref: string): Promise<string> => {
+    if (/^[0-9a-f]{40}$/i.test(ref)) return ref;
+    const found = await ok(
+      await call(`/commits/${encodeURIComponent(ref)}`),
+      `read the commit ${ref}`,
+    );
+    return ((await found.json()) as { sha: string }).sha;
   };
 
   return {
@@ -612,6 +686,109 @@ export function githubClient(options: {
           })),
         );
         if (listed.length < 100) return commits;
+      }
+    },
+    workflowRuns: async (ref) => {
+      const sha = await resolveCommit(ref);
+      // One page of a hundred: a commit's own runs are few, and a look answers one question rather than paging.
+      const listed = (await (
+        await ok(
+          await call(`/actions/runs?head_sha=${sha}&per_page=100`),
+          `read the runs of ${ref}`,
+        )
+      ).json()) as {
+        workflow_runs?: Array<{
+          id: number;
+          name: string;
+          status: string;
+          conclusion: string | null;
+          html_url: string;
+          event: string;
+          head_sha: string;
+        }>;
+      };
+      return (listed.workflow_runs ?? []).map((run) => ({
+        id: run.id,
+        workflow: run.name,
+        status: run.status,
+        conclusion: run.conclusion,
+        url: run.html_url,
+        event: run.event,
+        sha: run.head_sha,
+      }));
+    },
+    runJobs: async (runId) => {
+      const listed = (await (
+        await ok(
+          await call(`/actions/runs/${runId}/jobs?per_page=100`),
+          `read the jobs of run ${runId}`,
+        )
+      ).json()) as {
+        jobs?: Array<{
+          id: number;
+          name: string;
+          status: string;
+          conclusion: string | null;
+          steps?: Array<{ name: string; status: string; conclusion: string | null }> | null;
+        }>;
+      };
+      return (listed.jobs ?? []).map((job) => ({
+        id: job.id,
+        name: job.name,
+        status: job.status,
+        conclusion: job.conclusion,
+        steps: (job.steps ?? []).map((step) => ({
+          name: step.name,
+          status: step.status,
+          conclusion: step.conclusion,
+        })),
+      }));
+    },
+    jobLog: async (jobId) => {
+      const response = await call(`/actions/jobs/${jobId}/logs`);
+      // A log GitHub no longer holds, or a job that never wrote one: no log, which is not a refusal.
+      if (response.status === 404 || response.status === 410) return null;
+      // GitHub answers a redirect to a signed download, which carries the plain-text log.
+      return (await ok(response, `read the log of job ${jobId}`)).text();
+    },
+    checkRuns: async (ref) => {
+      const checks: CheckRunSummary[] = [];
+      for (let page = 1; ; page++) {
+        const listed = (await (
+          await ok(
+            await call(`/commits/${encodeURIComponent(ref)}/check-runs?per_page=100&page=${page}`),
+            `read the checks of ${ref}`,
+          )
+        ).json()) as {
+          total_count?: number;
+          check_runs?: Array<{
+            name: string;
+            status: string;
+            conclusion: string | null;
+            html_url: string;
+            details_url?: string | null;
+            output?: { title?: string | null; summary?: string | null } | null;
+          }>;
+        };
+        const runs = listed.check_runs ?? [];
+        checks.push(
+          ...runs.map((check) => {
+            const detail = [check.output?.title, check.output?.summary]
+              .filter((part): part is string => typeof part === "string" && part !== "")
+              .join(": ");
+            // The job behind an Actions check run, which its details URL names; another app's check has none.
+            const behind = /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(check.details_url ?? "");
+            return {
+              name: check.name,
+              status: check.status,
+              conclusion: check.conclusion,
+              url: check.html_url,
+              ...(detail === "" ? {} : { detail }),
+              ...(behind === null ? {} : { runId: Number(behind[1]), jobId: Number(behind[2]) }),
+            };
+          }),
+        );
+        if (runs.length < 100 || checks.length >= (listed.total_count ?? 0)) return checks;
       }
     },
     user: async (login) => {
