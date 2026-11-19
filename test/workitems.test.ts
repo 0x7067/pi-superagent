@@ -2111,6 +2111,41 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("delivers a ready pull request the session finds waiting, as it opens after a deploy", async () => {
+    const w = linuxWorld();
+    const { harness, dispatch, promoteWaiting } = await open(proven, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+
+      // A version that never asked GitHub for the merge left this item: ready for review, and no attempt recorded.
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items["7"]!;
+        current.status = "done";
+        current.prReady = true;
+        delete current.mergeAttempt;
+        delete current.merged;
+        delete current.mergedSha;
+      }, context);
+      w.github.merged.clear();
+      w.github.mergeCalls.length = 0;
+
+      // The session's own look as it opens starts the delivery it finds owed, with no message from anybody.
+      await promoteWaiting();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
+
+      // It was asked for once: the same look again schedules nothing.
+      await promoteWaiting();
+      await drain(harness);
+      expect(w.github.mergeCalls).toHaveLength(1);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("merges nothing whose checks are red at the head, and says what waits for a person", async () => {
     const w = linuxWorld();
     // The checks phase reads green and marks the pull request ready; the delivery then finds a check that failed.

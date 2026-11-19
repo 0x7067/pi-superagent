@@ -2065,6 +2065,12 @@ export type WorkItemExtension = {
    */
   promote(tx: Tx, state: WorkItemState, config?: Promotion): Promise<void>;
   /**
+   * Queues the delivery of every ready pull request whose head commit the item has not asked GitHub to merge yet. The
+   * session calls it as it opens, so a ready pull request a deploy, a restart or a lost run found waiting is merged
+   * without a new request, and never asked for twice for one head.
+   */
+  deliverReady(tx: Tx, state: WorkItemState, config?: Promotion): Promise<void>;
+  /**
    * Gives each running work item whose run ended without finishing it a new run. `config` is the file read at this
    * decision, which decides whether the work it releases starts now.
    */
@@ -4794,9 +4800,7 @@ export function createWorkItemExtension(
       item.question !== undefined ||
       // Each head commit is asked for once: a ready result for a head the item already asked GitHub to merge schedules
       // nothing, so a repeated answer or a restarted run never asks twice.
-      (item.mergeAttempt !== undefined &&
-        item.mergeAttempt.number === pullNumberOf(item) &&
-        item.mergeAttempt.head === item.pushedSha)
+      mergeAsked(item)
     )
       return;
     await enqueue(tx, state, promote, config, item, {
@@ -4812,6 +4816,14 @@ export function createWorkItemExtension(
    * The file as it is now, read outside a commit so that every promotion that decides which queued items run compares
    * them against the rules in force, not the ones the last request saw.
    */
+  /** Queues the delivery of every ready pull request still owed one, as the session opens. */
+  async function deliverReady(tx: Tx, state: WorkItemsState, config?: Promotion): Promise<void> {
+    for (const item of Object.values(state.items)) {
+      if (!deliveryOwed(item)) continue;
+      await scheduleDelivery(tx, state, item, `ready-${item.pushedSha ?? "head"}`, config);
+    }
+  }
+
   async function currentConfig(): Promise<SuperagentConfig | undefined> {
     if (deps === undefined) return undefined;
     try {
@@ -5045,6 +5057,7 @@ export function createWorkItemExtension(
     extension,
     worker,
     promote,
+    deliverReady,
     restartStalledRuns,
     currentConfig,
     triage,
@@ -5221,6 +5234,24 @@ async function followUpFromChat(
 /** Whether a queued item has a request of a person's to work on: what a promotion can start. */
 const waitsToRun = (item: WorkItem): boolean => item.status === "queued" && item.pending.length > 0;
 
+/** Whether the item already asked GitHub to merge the head its pull request shows: one head is asked for once. */
+const mergeAsked = (item: WorkItem): boolean =>
+  item.mergeAttempt !== undefined &&
+  item.mergeAttempt.number === pullNumberOf(item) &&
+  item.mergeAttempt.head === item.pushedSha;
+
+/**
+ * Whether a ready pull request's delivery is still owed: the item rests ready for review, its rule lets the item merge,
+ * and that head was never asked for and has no delivery waiting. The session looks for these as it opens, which is how
+ * a ready pull request merges after a deploy or a restart without anybody writing again.
+ */
+export const deliveryOwed = (item: WorkItem): boolean =>
+  item.status === "done" &&
+  item.prReady === true &&
+  item.merge === "auto" &&
+  !mergeAsked(item) &&
+  !item.pending.some((pending) => pending.delivery === true);
+
 /**
  * Starts the work waiting in the slots that are free now, against the file as it is today. The session calls this as it
  * opens, so a raised `maxConcurrent` on the base branch starts the items already queued then, without another request.
@@ -5231,13 +5262,16 @@ export async function promoteNow(
   context: Context,
 ): Promise<void> {
   const state = await harness.snapshot(WorkItems, context);
+  const items = Object.values(state?.items ?? {});
   // Nothing waits: no read of the file, which a start pays for only when it can start something.
-  if (!Object.values(state?.items ?? {}).some(waitsToRun)) return;
+  if (!items.some(waitsToRun) && !items.some(deliveryOwed)) return;
   // As a delivery does before its commit: a commit alone starts nothing until scheduling is on.
   harness.resume();
   const config = await workItems.currentConfig();
   await harness.commit(async (tx) => {
-    await workItems.promote(tx, await tx.doc(WorkItems), config);
+    const current = await tx.doc(WorkItems);
+    await workItems.deliverReady(tx, current, config);
+    await workItems.promote(tx, current, config);
   }, context);
 }
 
