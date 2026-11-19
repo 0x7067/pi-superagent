@@ -80,11 +80,17 @@ async function api(path, body) {
 }
 const json = async (path, body) => (await api(path,body)).json();
 async function directory(){
-  const {instances}=await json('');
-  const card=section(instances.length?'':'Set up your first instance');
-  if(instances.length){
+  const {instances,repository}=await json('');
+  const hasInstances=Boolean(repository) || instances.length>0;
+  const card=section(hasInstances?'':'Set up your first instance');
+  if(hasInstances){
     const list=el('ul');
     card.append(list);
+    if(repository){
+      const row=el('li');
+      row.append(link(repository.name,repository.url,{class:'row'}));
+      list.append(row);
+    }
     for(const {id: key} of instances){
       const row=el('li'); list.append(row);
       const item=link('Loading instance…','/setup/'+key,{class:'row'});

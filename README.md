@@ -550,7 +550,8 @@ and uses the Access subject as the owner of every instance. Allow GitHub to reac
 App's signature and installation
 and repository IDs. The setup pages, GitHub browser callbacks, and the instance's chat and HTTP API require Access.
 
-Open the shared URL, choose **Create instance**, create and install a private GitHub App, and select one
+Open [production](https://pi-superagent.pedroguimaraes.workers.dev/), sign in with your Ravn email, and choose
+**Create instance**. Create and install a private GitHub App, and select one
 repository you administer. Choose a provider and sign in with one of Pi's built-in methods, select a model, and
 review the repository policy. **Finish setup** verifies that the model responds and adds the policy if the
 repository does not have one. Where the default branch requires a pull request, the setup page links to the
@@ -559,7 +560,9 @@ PR. Chat opens immediately, and repository work follows the policy once it reach
 Each instance owns its GitHub App, installation credentials, provider credentials, chat, and sandboxes. GitHub
 installation tokens are restricted to the selected repository and renewed as needed. The runtime credentials
 are supplied through setup, so a shared deployment does not need repository or inference secrets in Wrangler.
-Use a separate Access application and hostname when enabling shared setup alongside an existing installation.
+The existing production repository is the first entry in **Your instances**, available to every signed-in
+Ravn teammate. Its chat, API, and webhooks keep their addresses. A personal instance cannot connect that
+repository again.
 
 The repository keeps [Ravn staging](https://pi-superagent-verify.pedroguimaraes.workers.dev/) deployed for testing
 shared instances. `pnpm run deploy:verify` preserves its shared mode and reads the current staging Access audience

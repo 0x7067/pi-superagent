@@ -1,6 +1,7 @@
 import { env as bindings, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
+import { hmacSha256Hex } from "../src/signatures.ts";
 import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS, type Fetch } from "../src/auth.ts";
 
 const TEAM = "team.cloudflareaccess.com";
@@ -442,6 +443,56 @@ describe("Ravn instance ownership", () => {
       instance: expected,
     });
   });
+  it("lists the existing repository for every Ravn member and preserves its API and webhook", async () => {
+    const { sign, certs } = await accessIssuer();
+    vi.stubGlobal("fetch", certs);
+    const member = async (username: string) => ({
+      "Cf-Access-Jwt-Assertion": await sign({
+        iss: `https://${TEAM}`,
+        aud: [AUD],
+        exp: NOW_SECONDS + 60,
+        email: `${username}@ravn.co`,
+        sub: `${username}-subject`,
+      }),
+    });
+    const repo = "example/production";
+    const deployed = { ...shared, GITHUB_REPO: repo };
+    const call = (route: string, init?: RequestInit) =>
+      worker.fetch(new Request(origin + route, init), deployed);
+    const alice = await member("alice");
+    const bob = await member("bob");
+    const homepage = await call("/");
+    expect(homepage.status).toBe(303);
+    expect(homepage.headers.get("Location")).toBe("/setup");
+    expect(await (await call("/setup", { headers: bob })).text()).toContain("Your instances");
+    const created = await call(path, {
+      method: "POST",
+      headers: { ...alice, Origin: origin },
+      body: JSON.stringify({ id }),
+    });
+    expect(created.status).toBe(200);
+    const repository = { name: repo, url: "/chat/1" };
+    expect(await (await call(path, { headers: alice })).json()).toEqual({
+      repository,
+      instances: [{ id, createdAt: NOW }],
+    });
+    expect(await (await call(path, { headers: bob })).json()).toEqual({
+      repository,
+      instances: [],
+    });
+    for (const headers of [bob, { Authorization: "Bearer admin" }]) {
+      expect(await (await call("/api/sessions", { headers })).json()).toMatchObject({
+        sessions: [{ id: "repo", repo, url: "/chat/1" }],
+      });
+    }
+
+    const body = "{";
+    const signed = "sha256=" + (await hmacSha256Hex(deployed.GITHUB_WEBHOOK_SECRET, body));
+    const hook = { method: "POST", body, headers: { "X-Hub-Signature-256": signed } };
+    expect((await call("/api/github/webhook", hook)).status).toBe(400);
+    expect((await call(`/api/github/webhook?instance=${id}`, hook)).status).toBe(401);
+  });
+
   it("keeps a shared chat display name separate from the verified GitHub identity", async () => {
     const { sign, certs } = await accessIssuer();
     vi.stubGlobal("fetch", certs);
