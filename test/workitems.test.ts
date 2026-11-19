@@ -751,6 +751,12 @@ async function open(
     },
     context,
   );
+  // A Session's own object opens the main conversation as it arms its next look, so a suite that opens a Harness
+  // beside a live Session finds it already there: it gives that conversation this suite's model and tools rather than
+  // the deployment's, which no faux provider here answers.
+  if ((await harness.conversation(ROOT_CONVERSATION_ID, context)) !== undefined) {
+    await harness.commit((tx) => agent.configureMain(tx), context);
+  }
   const feedback = (input: Feedback, rules = config()) =>
     dispatchFeedback(harness, agent.workItems, rules, input, context);
   const dispatch = (input: Trigger, rules = config(), by: Grant = GRANT) =>

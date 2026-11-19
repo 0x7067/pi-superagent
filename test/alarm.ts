@@ -20,3 +20,26 @@ export async function alarmOnceSettled(
   }
   return alarm;
 }
+
+/** How far ahead the Session's alarm is armed, in milliseconds; `null` when it holds none. */
+export async function alarmAhead(stub: DurableObjectStub): Promise<number | null> {
+  const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+  return alarm === null ? null : alarm - Date.now();
+}
+
+/**
+ * The Session's alarm once it is armed more than `beyond` milliseconds ahead, read as `alarmAhead` reads it: the
+ * deadline the supervisor's next look carries, rather than the earlier heartbeat a running turn holds. The alarm is
+ * written after the work that changes it, so this polls.
+ */
+export async function alarmAheadOnce(
+  stub: DurableObjectStub,
+  beyond: number,
+): Promise<number | null> {
+  for (let attempt = 0; attempt < 2000; attempt++) {
+    const ahead = await alarmAhead(stub);
+    if (ahead !== null && ahead > beyond) return ahead;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return alarmAhead(stub);
+}

@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   AgentDoc,
+  type AgentChange,
   configure,
   type Conversation,
   type ConversationId,
@@ -25,6 +26,7 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createAgent, createChatHarnessOptions, modelRef } from "../src/chat.ts";
+import { alarmAheadOnce } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
@@ -137,9 +139,21 @@ const jsonMessages = (socket: WebSocket) => {
         await next();
       }
     },
-    /** Session snapshot, root conversation view, and typing presence. */
+    /**
+     * Reads the frames a connection opens with: the session snapshot, the root conversation's view, and typing presence.
+     * A session that arms its next look broadcasts activity as it opens, so a frame that is not one of these may arrive
+     * first: the connection's own frames are read in order, whatever else comes.
+     */
     skipConnectFrames: async (): Promise<void> => {
-      for (let index = 0; index < 3; index++) await next();
+      let snapshot = false;
+      let view = false;
+      for (;;) {
+        const frame = await next<{ type?: string; conversationId?: number }>();
+        if (frame.type === "session.snapshot") snapshot = true;
+        if (frame.type === "conversation.view" && frame.conversationId === ROOT_CONVERSATION_ID)
+          view = true;
+        if (snapshot && view && frame.type === "presence.typing") return;
+      }
     },
   };
 };
@@ -169,6 +183,17 @@ async function seedSession<T>(
   return result;
 }
 
+/**
+ * The main conversation as a seed opens it. A Session opens its own main conversation when it starts, so a seed finds
+ * it already there and gives it this suite's agent instead of the deployment's, which no faux provider here answers:
+ * `agent` applies only to a conversation that is absent.
+ */
+const openRoot = async (harness: Harness, agent: AgentChange): Promise<Conversation> => {
+  const root = await harness.root(BACKGROUND_CONTEXT);
+  await harness.commit((tx) => configure(tx, root.id, agent), BACKGROUND_CONTEXT);
+  return root;
+};
+
 /** Forgets the title the shared index gave `repo`, so a test that names the session leaves nothing for the next. */
 const forgetRepoTitle = (): Promise<void> =>
   runInDurableObject(env.SESSION_INDEX.getByName("index"), (_instance, state) => {
@@ -195,8 +220,9 @@ const seedUserEntry = (sessionId: string, content: string): Promise<number> => {
   faux.setResponses([fauxAssistantMessage([fauxText("Seeded")])]);
   models.setProvider(faux.provider);
   return seedSession(sessionId, { models, registry: createRegistry() }, async (harness) => {
-    const root = await harness.root(BACKGROUND_CONTEXT, {
-      agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
+    const root = await openRoot(harness, {
+      model: { provider: "faux", modelId: "faux-1" },
+      tools: [],
     });
     const submission = await root.submit(
       { type: "input", content, requestId: "seed" },
@@ -419,16 +445,10 @@ describe("chat application", () => {
 
     // A settled turn leaves the session's next look armed rather than clearing the alarm: the supervisor sleeps to
     // its next look, five minutes out, and the alarm carries that deadline. A session that watches nothing must
-    // never look healthy.
-    let alarm: number | null = null;
-    for (let attempt = 0; attempt < 2000; attempt++) {
-      alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
-      // The recovery heartbeat is a minute out; the supervisor's next look is the interval, five minutes out.
-      if (alarm !== null && alarm > Date.now() + 2 * 60_000) break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    expect(alarm).not.toBeNull();
-    expect(alarm!).toBeLessThanOrEqual(Date.now() + SUPERVISOR_INTERVAL_MS + 1_000);
+    // never look healthy. The earlier heartbeat a running turn holds is a minute out; the look's is the interval.
+    const ahead = await alarmAheadOnce(stub, 2 * 60_000);
+    expect(ahead).not.toBeNull();
+    expect(ahead!).toBeLessThanOrEqual(SUPERVISOR_INTERVAL_MS + 1_000);
     socket.close(1000, "test complete");
   });
 
@@ -1014,17 +1034,22 @@ describe("chat application", () => {
     const messages = jsonMessages(socket!);
     socket!.accept();
 
-    const session = await messages.next<{
+    const session = await messages.nextMatching<{
       type: string;
       session: {
         conversations: Array<{ id: number }>;
         activity: { tasks: Record<string, unknown> };
       };
-    }>();
-    expect(session).toEqual({
+    }>(({ type }) => type === "session.snapshot");
+    expect(session).toMatchObject({
       type: "session.snapshot",
-      session: { conversations: [{ id: 1 }], activity: { tasks: {} } },
+      session: { conversations: [{ id: 1 }] },
     });
+    // The session's own supervisor sleeps between its looks: plumbing the app's activity leaves out, and the only work
+    // the session reports as it opens.
+    expect(Object.values(session.session.activity.tasks)).toEqual([
+      expect.objectContaining({ kind: "app.session-supervisor" }),
+    ]);
 
     await expect(messages.next()).resolves.toMatchObject({
       type: "conversation.view",
@@ -1835,7 +1860,7 @@ describe("chat application", () => {
         sessionId,
         seedOptions(["Main answer", "Branch answer", "Chat answer"]),
         async (harness) => {
-          const root = await harness.root(BACKGROUND_CONTEXT, { agent });
+          const root = await openRoot(harness, agent);
           const answer = await ask(root, "Main question");
           // "Branch from here" on the main chat.
           const branch = await root.fork(
@@ -1894,7 +1919,7 @@ describe("chat application", () => {
         sessionId,
         seedOptions(["Waiting answer", "Forked answer"]),
         async (harness) => {
-          const root = await harness.root(BACKGROUND_CONTEXT, { agent });
+          const root = await openRoot(harness, agent);
           // A chat whose scheduled delivery still sleeps, owning a conversation of its own.
           const waiting = await harness.createConversation(
             { ownership: { kind: "ownerless" }, agent },
@@ -1951,7 +1976,9 @@ describe("chat application", () => {
 
     socket.send("{");
 
-    await expect(messages.next()).resolves.toEqual({
+    await expect(
+      messages.nextMatching<{ type: string }>(({ type }) => type === "error"),
+    ).resolves.toEqual({
       type: "error",
       error: { code: "invalid_command", message: "Message must contain valid JSON" },
     });
@@ -1974,7 +2001,9 @@ describe("chat application", () => {
 
     socket.send("x".repeat(MAX_CLIENT_FRAME_CHARACTERS + 1));
 
-    await expect(messages.next()).resolves.toEqual({
+    await expect(
+      messages.nextMatching<{ type: string }>(({ type }) => type === "error"),
+    ).resolves.toEqual({
       type: "error",
       error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
     });
@@ -2161,7 +2190,10 @@ describe("chat application", () => {
     const socket = response.webSocket!;
     const messages = jsonMessages(socket);
     socket.accept();
-    const snapshot = await messages.next<{ session: { workItems?: unknown } }>();
+    const snapshot = await messages.nextMatching<{
+      type: string;
+      session: { workItems?: unknown };
+    }>(({ type }) => type === "session.snapshot");
     expect(snapshot.session.workItems).toEqual([
       {
         id: "7",
@@ -2375,18 +2407,19 @@ describe("chat application", () => {
         conversations: [{ id: 1 }, { id: childId, owner: { conversationId: 1 } }],
       },
     });
-    // The delivery the session resumed, and the supervisor the scheduled instruction gives it something to watch.
+    // The supervisor the session armed as it opened, and the delivery it resumed: the session's own work, in the order
+    // it started it.
     expect(Object.values(snapshot.session.activity.tasks)).toEqual([
+      expect.objectContaining({
+        kind: "app.session-supervisor",
+        conversationId: 1,
+        background: true,
+      }),
       expect.objectContaining({
         kind: "app.deliver-scheduled-instruction",
         conversationId: 1,
         background: true,
         conversations: [childId],
-      }),
-      expect.objectContaining({
-        kind: "app.session-supervisor",
-        conversationId: 1,
-        background: true,
       }),
     ]);
     socket.close(1000, "test complete");
@@ -2493,8 +2526,9 @@ describe("images in a message", () => {
       sessionId,
       { ...createChatHarnessOptions(), models },
       async (harness) => {
-        const root = await harness.root(BACKGROUND_CONTEXT, {
-          agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
+        const root = await openRoot(harness, {
+          model: { provider: "faux", modelId: "faux-1" },
+          tools: [],
         });
         // An image stored as an earlier version let one through: words the model can read beside it, and bytes it cannot.
         const first = await root.submit(
@@ -2545,8 +2579,9 @@ describe("images in a message", () => {
       sessionId,
       { models, registry: createRegistry() },
       async (harness) => {
-        const root = await harness.root(BACKGROUND_CONTEXT, {
-          agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
+        const root = await openRoot(harness, {
+          model: { provider: "faux", modelId: "faux-1" },
+          tools: [],
         });
         // The submission the socket's prompt.submit admits: the person's words, then their image.
         const submission = await root.submit(

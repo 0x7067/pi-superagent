@@ -460,8 +460,8 @@ harness reports nothing armed, such as after a fault — and it stays armed whet
 session that finds nothing armed repairs that itself at the next opportunity and, if it cannot, says once in one
 sentence that it has stopped watching: a session that watches nothing never looks healthy. It looks every five
 minutes, the session's own default rather than a setting: a look reads about 18 pieces of the session's own state
-and stores nothing, and arming the next one reads about 4 more, so an idle session costs 288 wakes and about 6,300
-storage reads a day, with no GitHub request and no model turn. No cap ends it, and only a merge, a close, a drop or a
+and writes the one commit that sleeps it to the next, and arming the next look reads about 4 more, so an idle session
+costs 288 wakes and about 6,300 storage reads a day, with no GitHub request and no model turn. No cap ends it, and only a merge, a close, a drop or a
 person's stop ends a watched item's part of it.
 
 Each look, in code:

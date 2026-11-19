@@ -945,9 +945,10 @@ export function createSupervisorExtension(deps: SupervisorDeps): SupervisorExten
 
   async function ensure(harness: Harness, context: Context): Promise<SupervisorArming> {
     try {
-      // The task names the session's main conversation as its owner without opening it: opening a conversation here
-      // can land inside a commit the Harness is already making, and the storage refuses the second document. The task
-      // runs in code and needs no conversation, and the main one opens when a person or the session first writes there.
+      // The task names the session's main conversation as its owner, so that conversation must exist: the session
+      // opens it as it opens, before arming this, so that write stays out of the Harness's own commit here. Opening a
+      // conversation inside this commit can land beside one the Harness is already making, and the storage refuses the
+      // second document.
       const created = await harness.commit(async (tx) => {
         if (await live(tx)) return false;
         // The heartbeat is the session's own, so it is armed whether or not anything is watched: a session that
