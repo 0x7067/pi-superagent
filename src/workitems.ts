@@ -1,3 +1,4 @@
+import { findItemReference, handleFrom, type ItemLookup } from "./work-item-reference.ts";
 import {
   ADMISSION_PROMPT,
   admissionRules,
@@ -764,128 +765,12 @@ export type NewIssue = {
 /** The key an item is stored under, and what its address, its grants and its stored records use. */
 export const itemKey = (item: WorkItem): string => item.id ?? String(item.issue);
 
-/** An item's key from a reference alone: `7` and `#7` are the same item. */
-const itemKeyFrom = (id: string): string => id.trim().replace(/^#/, "");
-
 /**
  * How an item reads in a sentence: a person says it by its handle (`new-chat-button`), an issue's item by its number
  * (`#7`), and work asked for in the chat whose title gave no handle by its key (`c2`).
  */
 export const itemName = (item: WorkItem): string =>
   item.handle ?? (item.issue === undefined ? itemKey(item) : `#${item.issue}`);
-
-/** The little words a handle leaves out: articles, prepositions and pronouns nobody says an item by. */
-const HANDLE_LITTLE_WORDS: ReadonlySet<string> = new Set([
-  "a",
-  "about",
-  "an",
-  "and",
-  "are",
-  "as",
-  "at",
-  "be",
-  "but",
-  "by",
-  "can",
-  "could",
-  "did",
-  "do",
-  "does",
-  "for",
-  "from",
-  "he",
-  "her",
-  "here",
-  "his",
-  "how",
-  "i",
-  "if",
-  "in",
-  "into",
-  "is",
-  "it",
-  "its",
-  "me",
-  "my",
-  "no",
-  "not",
-  "of",
-  "on",
-  "one",
-  "or",
-  "our",
-  "please",
-  "she",
-  "should",
-  "so",
-  "than",
-  "that",
-  "the",
-  "their",
-  "them",
-  "then",
-  "there",
-  "these",
-  "they",
-  "this",
-  "those",
-  "to",
-  "up",
-  "us",
-  "was",
-  "we",
-  "were",
-  "when",
-  "which",
-  "while",
-  "who",
-  "why",
-  "will",
-  "with",
-  "would",
-  "you",
-  "your",
-]);
-
-/** The most words a handle holds; a title with fewer gives what it has. */
-const HANDLE_WORDS = 4;
-
-/**
- * What a title is made of, as a handle writes it: lower case ASCII, one word per run of letters and digits, so
- * "session-naming" is two words and "café" is one.
- */
-const handleWordsIn = (title: string): string[] =>
-  title
-    .normalize("NFKD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word !== "");
-
-/**
- * The words a handle is built from: the title's own, in order, without the little words and at most `HANDLE_WORDS` of
- * them. A title of little words alone keeps them rather than giving no handle at all.
- */
-export const handleWords = (title: string): string[] => {
-  const words = handleWordsIn(title);
-  const kept = words.filter((word) => !HANDLE_LITTLE_WORDS.has(word));
-  return (kept.length === 0 ? words : kept).slice(0, HANDLE_WORDS);
-};
-
-/**
- * The handle a title gives, unique among `taken`: two to four words joined by hyphens, and a short numeric suffix when
- * those words are already an item's own. `undefined` when the title holds no word a handle can, as one written in
- * another script: such an item keeps its key alone, which is what a person says anyway.
- */
-export const handleFrom = (title: string, taken: ReadonlySet<string>): string | undefined => {
-  const words = handleWords(title);
-  if (words.length === 0) return undefined;
-  const base = words.join("-");
-  for (let suffix = 1; ; suffix += 1) {
-    const candidate = suffix === 1 ? base : `${base}-${suffix}`;
-    if (!taken.has(candidate)) return candidate;
-  }
-};
 
 /** The handles the session has given, so a new item's handle is one no item has. */
 export const handlesOf = (state: Pick<WorkItemsState, "items"> | undefined): Set<string> =>
@@ -901,43 +786,10 @@ const handleField = (state: WorkItemsState, title: string): { handle?: string } 
   return handle === undefined ? {} : { handle };
 };
 
-/** The words an item answers to: its title's, and its handle's. */
-const answerWords = (item: WorkItem): string[] => [
-  ...handleWordsIn(item.title),
-  ...(item.handle ?? "").split("-").filter((word) => word !== ""),
-];
-
-/** What a reference to a work item names. */
-export type ItemLookup =
-  | { readonly kind: "item"; readonly item: WorkItem }
-  | { readonly kind: "none" }
-  | { readonly kind: "many"; readonly items: readonly WorkItem[] };
-
-/**
- * The item `ref` names: its key (`7`, `#7`, `c2`), its handle, or the words of its title, as a person says them —
- * "the new chat button one" reaches the item whose title or handle carries those words. A reference two items answer is
- * not a guess: the caller is told which they are, and says which one they mean.
- */
 export const lookupItem = (
   state: Pick<WorkItemsState, "items"> | undefined,
   ref: string,
-): ItemLookup => {
-  const items = Object.values(state?.items ?? {});
-  const key = itemKeyFrom(ref);
-  const exact = items.find((item) => itemKey(item) === key);
-  if (exact !== undefined) return { kind: "item", item: exact };
-  const handle = ref.trim().toLowerCase();
-  const named = items.filter((item) => item.handle !== undefined && item.handle === handle);
-  if (named.length === 1) return { kind: "item", item: named[0]! };
-  const words = handleWordsIn(ref).filter((word) => !HANDLE_LITTLE_WORDS.has(word));
-  if (words.length === 0) return { kind: "none" };
-  const matches = items.filter((item) => {
-    const own = answerWords(item);
-    return words.every((word) => own.some((mine) => mine.startsWith(word)));
-  });
-  if (matches.length === 1) return { kind: "item", item: matches[0]! };
-  return matches.length === 0 ? { kind: "none" } : { kind: "many", items: matches };
-};
+): ItemLookup<WorkItem> => findItemReference(Object.values(state?.items ?? {}), ref, itemKey);
 
 export const WORK_ITEMS_KIND = "app.work-items";
 

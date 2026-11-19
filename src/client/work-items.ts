@@ -1,3 +1,4 @@
+import { findItemReference } from "../work-item-reference.ts";
 import { grantSentence } from "../grant.ts";
 import {
   ROOT_CONVERSATION_ID,
@@ -20,11 +21,8 @@ export const itemByReference = (
   items: readonly WorkItemSummary[],
   ref: string,
 ): WorkItemSummary | undefined => {
-  const wanted = ref.trim().toLowerCase();
-  return (
-    items.find((item) => item.id === wanted) ??
-    items.find((item) => item.handle !== undefined && item.handle === wanted)
-  );
+  const found = findItemReference(items, ref, (item) => item.id);
+  return found.kind === "item" ? found.item : undefined;
 };
 
 /**

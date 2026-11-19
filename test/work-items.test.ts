@@ -1,3 +1,4 @@
+import { handleFrom, handleWords } from "../src/work-item-reference.ts";
 import { describe, expect, it } from "vitest";
 import {
   waitsForPerson,
@@ -15,14 +16,7 @@ import {
   workItemDetail,
   workItemHref,
 } from "../src/client/work-items.ts";
-import {
-  handleFrom,
-  handleWords,
-  itemKey,
-  lookupItem,
-  type WorkItem,
-  type WorkItemsState,
-} from "../src/workitems.ts";
+import { itemKey, lookupItem, type WorkItem, type WorkItemsState } from "../src/workitems.ts";
 
 const item = (fields: Partial<WorkItemSummary> & Pick<WorkItemSummary, "id">): WorkItemSummary => ({
   conversationId: 2,
@@ -129,6 +123,11 @@ describe("the item a reference names", () => {
   it("names nothing it does not hold, and refuses to guess between two items", () => {
     expect(lookupItem(itemState, "the dark mode one")).toEqual({ kind: "none" });
     expect(lookupItem(itemState, "")).toEqual({ kind: "none" });
+    expect(lookupItem(state([workItem({ id: "c1", title: "Upgrade Node 24" })]), "#24")).toEqual({
+      kind: "none",
+    });
+    expect(handleFrom("C2", new Set())).toBe("c2-2");
+    expect(handleFrom("24", new Set())).toBe("24-2");
     // Two items carry the words a person said: the caller is told which they are, and says which one they mean.
     const found = lookupItem(itemState, "chat");
     expect(found.kind).toBe("many");
@@ -150,6 +149,10 @@ describe("the name of an item", () => {
     expect(itemByReference(items, "c2")?.id).toBe("c2");
     expect(itemByReference(items, " new-chat-button ")?.id).toBe("c2");
     expect(itemByReference(items, "12")?.id).toBe("12");
+    expect(itemByReference(items, "#12")?.id).toBe("12");
+    expect(
+      itemByReference([item({ id: "c2", title: "Tidy the chat" })], "the tidy chat one")?.id,
+    ).toBe("c2");
     expect(itemByReference(items, "no-such-item")).toBeUndefined();
   });
 });

@@ -1383,7 +1383,7 @@ const needsOf = (
       prompt: "",
       prLabel: prPillLabel(item.prUrl),
       prUrl: isReview ? detail.prUrl : "",
-      searchText: `${sentence} ${sub} ${item.id}`.toLowerCase(),
+      searchText: `${sentence} ${sub} ${item.title} ${item.id}`.toLowerCase(),
     };
   }),
 ];
