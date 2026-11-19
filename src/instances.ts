@@ -1,0 +1,249 @@
+import { authorize, IDENTITY_HEADER, type AuthEnv, type Authorization } from "./auth.ts";
+import { configureGitHub, githubStatus } from "./instance-github.ts";
+import { sessionIndex } from "./session-index.ts";
+import {
+  closeFingerprint,
+  parseEvent,
+  verifySignature,
+  REPO_SESSION_ID,
+} from "./github/webhook.ts";
+import { instanceDirectoryPage, instanceSetupPage } from "./onboarding-view.ts";
+import { normalizeUsername } from "./identity.ts";
+
+export type InstanceId = string & { readonly __brand: "InstanceId" };
+export type InstanceOwner = string & { readonly __brand: "InstanceOwner" };
+
+export type InstanceSummary = {
+  readonly id: InstanceId;
+  readonly createdAt: number;
+};
+
+export function isInstanceId(value: unknown): value is InstanceId {
+  return typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
+}
+
+function isOwnerSubject(value: string | undefined): value is InstanceOwner {
+  return value !== undefined && value.length > 0 && value.length <= 256;
+}
+
+function ravnOwner(authorization: Authorization): InstanceOwner | undefined {
+  if (!authorization.ok || authorization.via !== "access") return undefined;
+  if (!/^[^@\s]+@ravn\.co$/iu.test(authorization.email ?? "")) return undefined;
+  return isOwnerSubject(authorization.subject) ? authorization.subject : undefined;
+}
+
+const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
+  Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
+
+type SharedEnv = AuthEnv & Pick<Env, "SESSION_INDEX" | "SESSIONS" | "VERSION">;
+
+const namePrefix = "instance:";
+const sessionName = (id: InstanceId) => namePrefix + id;
+export function instanceFromSessionName(name?: string): InstanceId | undefined {
+  const id = name?.startsWith(namePrefix) ? name.slice(namePrefix.length) : undefined;
+  return isInstanceId(id) ? id : undefined;
+}
+
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null
+    ? Object.entries(value).find(([name]) => name === key)?.[1]
+    : undefined;
+}
+
+async function instanceWebhook(
+  request: Request,
+  env: SharedEnv,
+  id: InstanceId,
+): Promise<Response> {
+  if (request.method !== "POST")
+    return reply({ error: "Method not allowed" }, 405, { Allow: "POST" });
+  const store = sessionIndex(env, id);
+  const github = await store.instanceGitHub();
+  if (github === undefined) return reply({ error: "Invalid signature" }, 401);
+  const raw = await request.text();
+  if (
+    !(await verifySignature(
+      raw,
+      request.headers.get("X-Hub-Signature-256"),
+      github.app.webhookSecret,
+    ))
+  )
+    return reply({ error: "Invalid signature" }, 401);
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return reply({ error: "Invalid delivery" }, 400);
+  }
+  if (request.headers.get("X-GitHub-Event") === "ping") return reply({ result: "connected" }, 200);
+  if (
+    field(field(body, "installation"), "id") !== github.installation ||
+    field(field(body, "repository"), "id") !== github.repository.id ||
+    (await store.setupResult()) === undefined
+  )
+    return reply({ result: "ignored: repository is not connected" }, 200);
+  const event = parseEvent(request.headers.get("X-GitHub-Event"), body);
+  if (event.kind === "ignored") return reply({ result: `ignored: ${event.reason}` }, 200);
+  if (event.repo.toLowerCase() !== github.repository.name.toLowerCase())
+    return reply({ result: "ignored: repository name has changed" }, 200);
+  const verified =
+    event.kind !== "closed"
+      ? event
+      : { ...event, closed: { ...event.closed, delivery: await closeFingerprint(raw) } };
+  return reply(await env.SESSIONS.getByName(sessionName(id)).github(verified), 200);
+}
+
+export async function sharedInstances(request: Request, env: SharedEnv): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const page = /^\/setup(?:\/([^/]+))?\/?$/u.exec(path);
+  const match = /^\/api\/instances\/([^/]+)(?:\/(.+))?\/?$/u.exec(path);
+  const id = match?.[1] ?? page?.[1];
+  const collection = path === "/api/instances" || path === "/api/instances/";
+  if (path === "/api/github/webhook") {
+    const target = url.searchParams.get("instance");
+    return isInstanceId(target)
+      ? instanceWebhook(request, env, target)
+      : reply({ error: "Invalid signature" }, 401);
+  }
+  if (!collection && match === null && page === null) return reply({ error: "Not found" }, 404);
+
+  const authorization = await authorize(request, env);
+  if (!authorization.ok) return reply({ error: authorization.reason }, 401);
+  const owner = ravnOwner(authorization);
+  if (owner === undefined) return reply({ error: "Sign in with your Ravn account" }, 403);
+
+  const directory = env.SESSION_INDEX.getByName("instance-directory");
+  if (page !== null && id === undefined && request.method === "GET") return instanceDirectoryPage();
+  if (collection) {
+    if (request.method === "GET")
+      return reply({ instances: await directory.listInstances(owner) }, 200);
+    if (request.method !== "POST")
+      return reply({ error: "Method not allowed" }, 405, { Allow: "GET, POST" });
+    if (request.headers.get("Origin") !== url.origin)
+      return reply({ error: "Cross-origin request" }, 403);
+    const input: unknown = await request.json().catch(() => null);
+    if (
+      typeof input !== "object" ||
+      input === null ||
+      !("id" in input) ||
+      !isInstanceId(input.id)
+    ) {
+      return reply({ error: "An instance ID is required" }, 400);
+    }
+    const instance = await directory.createInstance(owner, input.id, Date.now());
+    return instance === undefined
+      ? reply({ error: "Instance ID is unavailable" }, 409)
+      : reply({ instance }, 200);
+  }
+
+  if (!isInstanceId(id)) return reply({ error: "Not found" }, 404);
+  const instance = await directory.ownedInstance(owner, id);
+  if (instance === undefined) return reply({ error: "Not found" }, 404);
+  if (page !== null && request.method === "GET") return instanceSetupPage(id);
+  const operation = match?.[2];
+  const store = sessionIndex(env, id);
+  const changing = request.method !== "GET";
+  if (
+    (changing || request.headers.get("Upgrade")?.toLowerCase() === "websocket") &&
+    request.headers.get("Origin") !== url.origin
+  )
+    return reply({ error: "Cross-origin request" }, 403);
+  if (operation?.startsWith("github/")) {
+    return configureGitHub(request, store, id, operation.slice(7));
+  }
+  if (operation === "setup" && request.method === "GET") {
+    const [setup, finished] = await Promise.all([store.githubSetup(), store.setupResult()]);
+    return reply({ github: githubStatus(setup), finished: finished ?? null }, 200);
+  }
+  if (operation === "providers" && request.method === "GET") {
+    const [providers, credentials] = await Promise.all([
+      store.inferenceProviders(),
+      store.inferenceCredentials(),
+    ]);
+    const connected = new Set(credentials.map(({ providerId }) => providerId));
+    return reply(
+      {
+        providers: providers.map((provider) => ({
+          ...provider,
+          connected: connected.has(provider.id),
+        })),
+      },
+      200,
+    );
+  }
+  if (operation === "models" && request.method === "GET") {
+    const provider = url.searchParams.get("provider") ?? "";
+    const providers = await store.inferenceProviders();
+    if (!providers.some(({ id }) => id === provider))
+      return reply({ error: "Provider not found" }, 404);
+    return reply({ models: await store.availableModels(provider) }, 200);
+  }
+  if ((operation === "login/start" || operation === "login/answer") && request.method === "POST") {
+    const data: unknown = await request.json().catch(() => null);
+    const body =
+      operation === "login/start"
+        ? { id, provider: field(data, "provider"), method: field(data, "method") }
+        : data;
+    return store.fetch(`https://inference.invalid/${operation.slice(6)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+  if (operation === "finish" && request.method === "POST") {
+    const input: unknown = await request.json().catch(() => null);
+    const provider = field(input, "provider");
+    const modelId = field(input, "modelId");
+    if (
+      typeof provider !== "string" ||
+      provider.length > 100 ||
+      typeof modelId !== "string" ||
+      modelId.length > 256
+    )
+      return reply({ error: "Choose an inference model" }, 400);
+    const result = await store.finishInstance({ provider, modelId }, id);
+    return result.ok ? reply(result.result, 200) : reply({ error: result.message }, 409);
+  }
+  if (
+    request.method === "GET" &&
+    (operation === "sessions" || operation === "sessions/repo" || operation === "identity")
+  ) {
+    const [setup, github] = await Promise.all([store.setupResult(), store.instanceGitHub()]);
+    if (setup === undefined || github === undefined)
+      return reply({ error: "Finish setup to open chat" }, 404);
+    if (operation === "identity") return reply({ username: github.login }, 200);
+    if (operation === "sessions") {
+      let sessions = await store.list(github.repository.name);
+      if (sessions.length === 0) {
+        await store.touch(REPO_SESSION_ID, Date.now());
+        sessions = await store.list(github.repository.name);
+      }
+      return reply(
+        {
+          sessions: sessions.map((session) => ({
+            ...session,
+            title: session.title ?? github.repository.name,
+            repo: github.repository.name,
+            url: `/i/${id}/chat/1`,
+          })),
+          version: env.VERSION.tag ?? "",
+        },
+        200,
+      );
+    }
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
+      return reply({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
+    const headers = new Headers(request.headers);
+    headers.set(IDENTITY_HEADER, github.login);
+    const socketUrl = new URL(request.url);
+    socketUrl.search = new URLSearchParams({
+      username: normalizeUsername(url.searchParams.get("username") ?? "") || github.login,
+    }).toString();
+    return env.SESSIONS.getByName(sessionName(id)).fetch(new Request(socketUrl, { headers }));
+  }
+  if (operation !== undefined) return reply({ error: "Not found" }, 404);
+  if (request.method !== "GET")
+    return reply({ error: "Method not allowed" }, 405, { Allow: "GET" });
+  return reply({ instance }, 200);
+}

@@ -27,11 +27,15 @@ export function stripMention(body: string, mention: string): string {
   return body.replace(new RegExp(escape(mention), "gi"), "").trim();
 }
 
-export function decide(trigger: Trigger, config: SuperagentConfig) {
+export function decide(
+  trigger: Trigger,
+  config: SuperagentConfig,
+  botLogin = config.mention.slice(1),
+) {
   return decideRequest(
     {
       ...trigger,
-      botLogin: config.mention.slice(1),
+      botLogin,
       addressed: mentions(trigger.body, config.mention),
     },
     config,

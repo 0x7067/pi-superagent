@@ -23,6 +23,8 @@ export type Authorization =
       readonly via: "off" | "token" | "access" | "person";
       /** Who Cloudflare Access signed in; a service token has none. */
       readonly email?: string;
+      /** The stable Cloudflare Access identity, when the assertion represents a person. */
+      readonly subject?: string;
     }
   | { readonly ok: false; readonly reason: string };
 
@@ -180,7 +182,12 @@ export async function verifyAccessJwt(
   );
   if (!valid) return { ok: false, reason: "Access token signature invalid" };
   return typeof claims.email === "string" && claims.email !== ""
-    ? { ok: true, via: "access", email: claims.email }
+    ? {
+        ok: true,
+        via: "access",
+        email: claims.email,
+        ...(typeof claims.sub === "string" && claims.sub !== "" ? { subject: claims.sub } : {}),
+      }
     : { ok: true, via: "access" };
 }
 

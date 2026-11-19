@@ -57,6 +57,12 @@ const INTERNAL_TOOL_PHRASE: Readonly<
   },
   work_item_start: { past: "Started work", active: "Starting work", summary: "started work" },
   work_item_fork: { past: "Forked work", active: "Forking work", summary: "forked work" },
+  conversation_fork: { past: "Forked chat", active: "Forking chat", summary: "forked chat" },
+  conversation_entries: {
+    past: "Read chat",
+    active: "Reading chat",
+    summary: "read a conversation",
+  },
   work_items: {
     past: "Checked work",
     active: "Checking work",

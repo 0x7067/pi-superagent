@@ -68,7 +68,7 @@ import {
   type WorkItemsState,
 } from "../src/workitems.ts";
 import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
-import { PERSON_INPUT_KIND, personInput, TASK_KIND } from "../src/protocol.ts";
+import { PERSON_INPUT_KIND, personInput, TASK_KIND, workItemNote } from "../src/protocol.ts";
 import type { Grant } from "../src/grant.ts";
 import type { SlackPort } from "../src/slack/client.ts";
 import type { SlackEvent } from "../src/slack/events.ts";
@@ -509,7 +509,7 @@ async function open(
     workItems: {
       github: world.github,
       slack: world.slack,
-      git: { username: "widget-bot", token: TOKEN },
+      git: { username: world.botLogin ?? "widget-bot", token: TOKEN },
     },
   });
   const harness = await Harness.open(
@@ -583,7 +583,7 @@ async function open(
       context,
     );
   };
-  /** A fork of a message of a work item's conversation, as `work_item_fork` makes it. */
+  /** A fork of a message of a work item's conversation, as `conversation_fork` makes it. */
   const fork = (
     parentConversationId: number,
     entryId: number,
@@ -638,6 +638,7 @@ async function open(
 }
 
 type World = {
+  botLogin?: string;
   sandboxes: MemorySandboxes;
   github: FakeGitHub;
   git: FakeGit;
@@ -7211,6 +7212,29 @@ describe("the threads a work item subscribes to", () => {
     }
   });
 
+  it("does not feed a GitHub App's own issue comments back to its worker", async () => {
+    const w = { ...world(), botLogin: "widget-bot[bot]" };
+    const { harness, dispatch, githubEvent } = await open(recording([]), w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      await closeWorkItem(harness, w.sandboxes.provider, { issue: 7 }, context);
+      expect(
+        await githubEvent(
+          comment({
+            commentId: 172,
+            author: "widget-bot[bot]",
+            bot: true,
+            body: "I’ll take a look at this.",
+          }),
+        ),
+      ).toBe("skipped: own comment");
+      expect((await item(harness))?.context).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("gives what was written while an item was ended to its worker when it resumes, as context only", async () => {
     const w = world();
     const prompts: string[] = [];
@@ -8848,11 +8872,16 @@ describe("forking a work item's message", () => {
       let now = 1_800_000_000_000;
       const entered = Promise.withResolvers<void>();
       const gate = Promise.withResolvers<void>();
+      let conversation = 0;
       if (sleeping) w.github.checkResults.push([{ name: "test", result: "in_progress" }]);
       const { harness, dispatch } = await open(
         async (last) => {
           if (last.role === "user" && last.text === "Correct without a direction")
-            return call("work_item_fork", { id: "7", kind: "correct", requestedBy: "kim" });
+            return call("conversation_fork", {
+              conversation,
+              kind: "correct",
+              requestedBy: "kim",
+            });
           if (!sleeping && last.role === "user" && last.text.startsWith("You are pi-superagent")) {
             entered.resolve();
             await gate.promise;
@@ -8873,6 +8902,7 @@ describe("forking a work item's message", () => {
         if (sleeping) await drain(harness);
         else await entered.promise;
         const before = (await item(harness))!;
+        conversation = before.conversationId;
         const stopped = Promise.withResolvers<void>();
         watch = await harness.watchDoc(WorkItems, context);
         watch!.start(async (call) => {
@@ -9310,6 +9340,300 @@ describe("forking a work item's message", () => {
         }
       },
     );
+  });
+});
+
+describe("a conversation's entries, and forking any conversation at any entry", () => {
+  /** The base64 a client sends for an image: an image part carries its bytes, not a file. */
+  const base64 = (bytes: number[]): string => btoa(String.fromCharCode(...bytes));
+  /** JPEG bytes declared as PNG: what a provider refuses, and what a reader must be able to show. */
+  const LYING_PNG = base64([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a]);
+
+  const history = async (harness: Harness, conversationId: number) =>
+    (
+      await harness.commit(
+        (tx) =>
+          tx.scanEntries({ conversationId: conversationId as never, order: "ascending" }, 100),
+        context,
+      )
+    ).items;
+
+  /** The conversations forked from `parent`, as the session stores them. */
+  const forksOf = async (harness: Harness, parent: number) =>
+    (await harness.commit((tx) => tx.scanConversations({}, 100), context)).items.filter(
+      (record) => record.parent?.conversationId === parent,
+    );
+
+  /** A person's message in a conversation: their words, and their image when they attached one. */
+  const tell = async (
+    harness: Harness,
+    conversationId: number,
+    content: string | Array<Record<string, string>>,
+    requestId: string,
+  ) => {
+    const conversation =
+      conversationId === ROOT_CONVERSATION_ID
+        ? await harness.root(context)
+        : (await harness.conversation(conversationId as never, context))!;
+    await (
+      await conversation.submit({ type: "input", content: content as never, requestId }, context)
+    ).wait(context);
+    await drain(harness);
+  };
+
+  it("reads a window of a conversation's entries: their ids, and what each image actually is", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const root = ROOT_CONVERSATION_ID;
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && text === "[kim]\nRead its entries")
+        return call("conversation_entries", { conversation: root, order: "oldest", limit: 50 });
+      if (role === "toolResult") {
+        answers.push(text);
+        return say("Read them.");
+      }
+      return say("Noted.");
+    }, w);
+    try {
+      await tell(
+        harness,
+        root,
+        [
+          { type: "text", text: "[kim]\nlook at this" },
+          { type: "image", data: LYING_PNG, mimeType: "image/png" },
+        ],
+        "with-image",
+      );
+      const entries = await history(harness, root);
+      const image = entries.find((entry) =>
+        entry.model?.some(
+          (message) =>
+            typeof message.content !== "string" &&
+            message.content.some((part) => part.type === "image"),
+        ),
+      );
+      expect(image).toBeDefined();
+      await tell(harness, root, "[kim]\nRead its entries", "read-entries");
+      const lines = answers.at(-1)!.split("\n");
+      // The heading counts the entries it holds, and every other line is one of them.
+      expect(lines[0]).toBe(
+        `Conversation ${root}, oldest ${lines.length - 1} entries first, ids ascending:`,
+      );
+      // The entry's id, who wrote it, its words, and the image's declaration against its bytes.
+      expect(lines).toContainEqual(
+        expect.stringMatching(
+          new RegExp(
+            `^#${image!.id} user \\(kim\\) · \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}Z · "look at this" · image declared image/png, 7 bytes, bytes are image/jpeg — they are not what the entry declares$`,
+          ),
+        ),
+      );
+      // The tool call this read answers is in the window too, with the tool it called.
+      expect(answers.at(-1)).toContain('calls conversation_entries({"conversation":');
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("refuses plainly for a conversation that does not exist", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && text === "[kim]\nRead chat 999")
+        return call("conversation_entries", { conversation: 999 });
+      if (role === "toolResult") {
+        answers.push(text);
+        return say("No such chat.");
+      }
+      return say("Noted.");
+    }, w);
+    try {
+      const root = ROOT_CONVERSATION_ID;
+      await tell(harness, root, "[kim]\nRead chat 999", "missing");
+      expect(answers.at(-1)).toBe("Conversation 999 does not exist.");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("forks before an entry, and the fork's history ends at the one before it", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const root = ROOT_CONVERSATION_ID;
+    let third: number | undefined;
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && text === "[kim]\nFork before it")
+        return call("conversation_fork", {
+          conversation: root,
+          entry: third!,
+          before: true,
+          requestedBy: "kim",
+        });
+      if (role === "toolResult") {
+        answers.push(text);
+        return say("Forked.");
+      }
+      return say("Noted.");
+    }, w);
+    try {
+      await tell(harness, root, "[kim]\nfirst", "one");
+      await tell(harness, root, "[kim]\nsecond", "two");
+      const asking = await history(harness, root);
+      third = asking.filter((entry) => entry.model?.[0]?.role === "user").at(-1)!.id;
+      const before = asking[asking.findIndex((entry) => entry.id === third) - 1]!;
+      await tell(harness, root, "[kim]\nFork before it", "fork-before");
+      const [forked] = await forksOf(harness, root);
+      expect(forked).toBeDefined();
+      // The fork lands on the entry before the one asked for, and says so with that entry's id.
+      expect(answers.at(-1)).toBe(
+        `Forked conversation ${root} at entry ${before.id}: chat /chat/${forked!.id}.`,
+      );
+      // The fork keeps the history up to the entry before, and nothing after it.
+      const child = (await harness.conversation(forked!.id, context))!;
+      const kept = (await child.entries({ order: "ascending" }, 100, undefined, context)).items;
+      const said = kept
+        .flatMap((entry) => entry.model ?? [])
+        .map((message) => textOf(message as never));
+      // The history ends at the entry before the one asked for: that one, and everything after, is left out.
+      expect(kept.at(-1)!.id).toBe(before.id);
+      expect(said).toContain("[kim]\nfirst");
+      expect(said.join("\n")).not.toContain("[kim]\nsecond");
+      expect(said.join("\n")).not.toContain("[kim]\nFork before it");
+      expect(kept.map((entry) => entry.id)).not.toContain(third);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("leaves the image of the entry it cuts before out of the fork", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const root = ROOT_CONVERSATION_ID;
+    let poisoned: number | undefined;
+    const { harness } = await open(({ role, text }) => {
+      if (role === "user" && text === "[kim]\nFork before the image")
+        return call("conversation_fork", {
+          conversation: root,
+          entry: poisoned!,
+          before: true,
+          requestedBy: "kim",
+        });
+      if (role === "toolResult") {
+        answers.push(text);
+        return say("Forked.");
+      }
+      return say("Noted.");
+    }, w);
+    try {
+      await tell(harness, root, "[kim]\nfirst", "one");
+      await tell(
+        harness,
+        root,
+        [
+          { type: "text", text: "[kim]\nlook at this" },
+          { type: "image", data: LYING_PNG, mimeType: "image/png" },
+        ],
+        "the-image",
+      );
+      const entries = await history(harness, root);
+      const at = entries.findIndex((entry) =>
+        entry.model?.some(
+          (message) =>
+            typeof message.content !== "string" &&
+            message.content.some((part) => part.type === "image"),
+        ),
+      );
+      poisoned = entries[at]!.id;
+      await tell(harness, root, "[kim]\nFork before the image", "fork-image");
+      const [forked] = await forksOf(harness, root);
+      expect(answers.at(-1)).toBe(
+        `Forked conversation ${root} at entry ${entries[at - 1]!.id}: chat /chat/${forked!.id}.`,
+      );
+      const child = (await harness.conversation(forked!.id, context))!;
+      const kept = (await child.entries({ order: "ascending" }, 100, undefined, context)).items;
+      const images = kept.flatMap((entry) =>
+        (entry.model ?? []).flatMap((message) =>
+          typeof message.content === "string"
+            ? []
+            : message.content.filter((part) => part.type === "image"),
+        ),
+      );
+      expect(images).toEqual([]);
+      expect(kept.map((entry) => entry.id)).not.toContain(poisoned);
+      expect(kept.length).toBeGreaterThan(0);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("forks a work item's conversation as a correction and as an item of its own", async () => {
+    const w = world();
+    const answers: string[] = [];
+    let conversation: number | undefined;
+    let entry: number | undefined;
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && text === "[kim]\nFork it as a second try")
+        return call("conversation_fork", {
+          conversation: conversation!,
+          entry: entry!,
+          kind: "new",
+          direction: "Try the charge path instead.",
+          requestedBy: "kim",
+        });
+      if (role === "user" && text === "[kim]\nCorrect it")
+        return call("conversation_fork", {
+          conversation: conversation!,
+          entry: entry!,
+          kind: "correct",
+          direction: "Try the charge path instead.",
+          requestedBy: "kim",
+        });
+      if (role === "toolResult" && text.startsWith("Started c")) {
+        answers.push(text);
+        return say("Started a second try.");
+      }
+      if (role === "toolResult" && text.startsWith("Corrected")) {
+        answers.push(text);
+        return say("Corrected it.");
+      }
+      return fixer({ role, text });
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      conversation = parent.conversationId;
+      entry = (await harness.commit((tx) => tx.latestEntryId(conversation as never), context))!;
+      const root = ROOT_CONVERSATION_ID;
+      await tell(harness, root, "[kim]\nFork it as a second try", "fork-new");
+      const second = (await item(harness, "c1"))!;
+      expect(answers.at(-1)).toBe('Started c1 "A second try at #7" from entry ' + entry + ".");
+      expect(second.grant?.fork).toMatchObject({
+        item: "#7",
+        conversationId: parent.conversationId,
+        entry,
+      });
+      await settle(harness, "c1");
+      // The item's own branch and pull request are untouched, and one item per issue still holds.
+      expect((await item(harness, 7))!.conversationId).toBe(parent.conversationId);
+      expect(w.github.pulls.size).toBe(2);
+      // A correction of the same item continues it on the same branch and pull request.
+      await tell(harness, root, "[kim]\nCorrect it", "fork-correct");
+      const corrected = (await item(harness, 7))!;
+      expect(answers.at(-1)).toBe(`Corrected 7 from entry ${entry}.`);
+      expect(corrected.conversationId).not.toBe(parent.conversationId);
+      expect(corrected.branch).toBe("superagent/7");
+      expect(corrected.prUrl).toBe("https://github.com/acme/widgets/pull/1");
+      expect(corrected.correctedFrom).toMatchObject({
+        entry,
+        conversationId: parent.conversationId,
+      });
+      expect(Object.keys((await harness.snapshot(WorkItems, context))!.items).sort()).toEqual([
+        "7",
+        "c1",
+      ]);
+    } finally {
+      await harness.close(context);
+    }
   });
 });
 
@@ -10298,5 +10622,492 @@ describe("the state comment of a work item", () => {
     } finally {
       await harness.close(context);
     }
+  });
+});
+
+describe("the main agent's control of a running item", () => {
+  const ask = (words: string) => `[Pedro]\n${words}`;
+
+  /** What a tool of the main agent answered, as its result reaches the main conversation. */
+  const ANSWERS =
+    /^(Held|Lifted|Nothing to|Cancelled|No queued|Moved|Stopped|No turn|#\d+ is|#\d+ has)/;
+
+  /** A worker blocked in its commit until the test releases it, as one on a long turn is. */
+  const stuckCommit = (w: World) => {
+    const release = Promise.withResolvers<void>();
+    const committing = Promise.withResolvers<void>();
+    let armed = true;
+    w.sandboxes.run = async (entry) => {
+      if (armed && entry.command.includes("git commit")) {
+        armed = false;
+        committing.resolve();
+        await release.promise;
+      }
+      return w.git.run(entry);
+    };
+    return { release, committing };
+  };
+
+  /** The quiet machine lines the main agent's controls wrote into a work item's conversation. */
+  const notes = async (harness: Harness, id: string): Promise<string[]> => {
+    const found = (await harness.snapshot(WorkItems, context))?.items[id]!;
+    const worker = (await harness.conversation(found.conversationId, context))!;
+    const page = await worker.entries({ order: "ascending" }, 200, undefined, context);
+    return page.items.flatMap((entry) => {
+      const note = workItemNote(entry);
+      return note === undefined ? [] : [note.text];
+    });
+  };
+
+  it("holds an item, starts nothing while the hold stands, and carries on when it lifts", async () => {
+    const w = world();
+    const { release, committing } = stuckCommit(w);
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === ask("Hold it."))
+        return call("work_item_pause", {
+          id: "7",
+          for: "Pedro",
+          until: "the design is settled",
+        });
+      if (role === "user" && text === ask("Hold it again."))
+        return call("work_item_pause", {
+          id: "7",
+          for: "Pedro",
+          until: "the design is settled",
+        });
+      if (role === "user" && text === ask("What is open?")) return call("work_items", {});
+      if (role === "user" && text === ask("Go ahead."))
+        return call("work_item_unpause", { id: "7" });
+      if (role === "user" && text === ask("Go ahead again."))
+        return call("work_item_unpause", { id: "7" });
+      if (role === "user" && text === ask("Drop it."))
+        return call("work_item_drop", { id: "7", reason: "No longer needed." });
+      if (role === "user" && text === ask("Hold the dropped one."))
+        return call("work_item_pause", {
+          id: "7",
+          for: "Pedro",
+          until: "the design is settled",
+        });
+      if (role === "user") {
+        prompts.push(text);
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
+      }
+      if (ANSWERS.test(text) || text.startsWith("#7")) answers.push(text);
+      return say("Done.");
+    }, w);
+    const main = await harness.root(context);
+    /** Says one thing in the chat and waits for its turn; a worker blocked in a call is drained where it is released. */
+    const tell = async (requestId: string, words: string) => {
+      await (
+        await main.submit({ type: "input", content: ask(words), requestId }, context)
+      ).wait(context);
+    };
+    try {
+      await dispatch(trigger());
+      await committing.promise;
+      // A person's request waits behind the turn the worker is on.
+      await dispatch(trigger({ commentId: 200, body: "@widget-bot also fix the footer" }));
+      expect((await item(harness))!.pending).toHaveLength(1);
+
+      await tell("hold", "Hold it.");
+      expect(answers.at(-1)).toBe(
+        "Held #7 for Pedro until the design is settled: nothing starts on it until you lift the hold with work_item_unpause. Its sandbox, branch and pull request stay as they are.",
+      );
+      expect((await item(harness))!.holds).toEqual([
+        { by: "Pedro", until: "the design is settled", to: { kind: "chat" }, agent: true },
+      ]);
+      // The row the app draws reads it as any hold, and the main agent's own view carries it with the queue.
+      expect(await listed(harness)).toMatchObject({
+        status: "running",
+        holds: [{ by: "Pedro", until: "the design is settled" }],
+      });
+      expect(await notes(harness, "7")).toEqual(["On hold for Pedro until the design is settled."]);
+      await tell("open", "What is open?");
+      expect(answers.at(-1)).toContain("1 request queued");
+      expect(answers.at(-1)).toContain("held for Pedro until the design is settled");
+
+      // The same call twice changes nothing and says so, and writes no second line.
+      await tell("hold-again", "Hold it again.");
+      expect(answers.at(-1)).toBe(
+        "#7 is on hold already: Pedro until the design is settled. Nothing starts on it until you lift the hold.",
+      );
+      expect((await item(harness))!.holds).toHaveLength(1);
+      expect(await notes(harness, "7")).toHaveLength(1);
+
+      // The turn that was running ends; the request behind it waits for the lift.
+      release.resolve();
+      await drain(harness);
+      expect((await item(harness))!.status).toBe("queued");
+      expect(prompts).toHaveLength(1);
+
+      await tell("go", "Go ahead.");
+      expect(answers.at(-1)).toBe("Lifted the hold on #7: its queued request starts again.");
+      expect((await item(harness))!.holds).toBeUndefined();
+      await settle(harness);
+      expect(prompts.at(-1)).toContain("also fix the footer");
+      expect((await item(harness))!.status).toBe("done");
+      expect(await notes(harness, "7")).toEqual([
+        "On hold for Pedro until the design is settled.",
+        "The hold is lifted: the work carries on.",
+      ]);
+
+      // Lifting a lifted hold changes nothing, and a closed item has nothing to hold.
+      await tell("go-again", "Go ahead again.");
+      expect(answers.at(-1)).toBe("#7 is not on hold, so there is nothing to lift.");
+      await tell("drop", "Drop it.");
+      expect((await item(harness))!.status).toBe("closed");
+      await tell("hold-dropped", "Hold the dropped one.");
+      expect(answers.at(-1)).toBe("#7 is closed: it starts nothing, so there is nothing to hold.");
+      // The pull request is closed without a comment of its own: its one state comment says why.
+      expect(w.github.closed).toEqual([{ number: 1 }]);
+      expect(w.github.state(1)).toContain("closed: No longer needed.");
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("cancels one queued request by its words or its position, and touches nothing else", async () => {
+    const w = world();
+    const { release, committing } = stuckCommit(w);
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === ask("Cancel the footer one."))
+        return call("work_item_cancel", { id: "7", words: "footer" });
+      if (role === "user" && text === ask("Cancel it again."))
+        return call("work_item_cancel", { id: "7", words: "footer" });
+      if (role === "user" && text === ask("Cancel the first one."))
+        return call("work_item_cancel", { id: "7", position: 1 });
+      if (role === "user" && text === ask("Cancel the first one again."))
+        return call("work_item_cancel", { id: "7", position: 1 });
+      if (role === "user" && text === ask("Cancel position 9."))
+        return call("work_item_cancel", { id: "7", position: 9 });
+      if (role === "user" && text === ask("Cancel the typo."))
+        return call("work_item_cancel", { id: "7", words: "typo" });
+      if (role === "user" && text === ask("What is open?")) return call("work_items", {});
+      if (role === "user") {
+        prompts.push(text);
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
+      }
+      if (ANSWERS.test(text) || text.startsWith("#7")) answers.push(text);
+      return say("Done.");
+    }, w);
+    const main = await harness.root(context);
+    /** Says one thing in the chat and waits for its turn; a worker blocked in a call is drained where it is released. */
+    const tell = async (requestId: string, words: string) => {
+      await (
+        await main.submit({ type: "input", content: ask(words), requestId }, context)
+      ).wait(context);
+    };
+    try {
+      await dispatch(trigger());
+      await committing.promise;
+      await dispatch(trigger({ commentId: 200, body: "@widget-bot also fix the footer" }));
+      await dispatch(trigger({ commentId: 201, body: "@widget-bot and the changelog" }));
+      expect((await item(harness))!.pending).toHaveLength(2);
+
+      // By the words it carries.
+      await tell("cancel", "Cancel the footer one.");
+      expect(answers.at(-1)).toBe(
+        'Cancelled the queued request "also fix the footer" from alice on #7; 1 request queued now. Its branch and pull request are unchanged.',
+      );
+      expect((await item(harness))!.pending.map((job) => job.request)).toEqual([
+        "and the changelog",
+      ]);
+      // The queued count falls where the app and the main agent show it.
+      expect((await listed(harness))!.waiting).toHaveLength(1);
+      await tell("open", "What is open?");
+      expect(answers.at(-1)).toContain("1 request queued");
+      expect(await notes(harness, "7")).toEqual([
+        'Cancelled the queued request "also fix the footer" from alice.',
+      ]);
+      // The same call twice cancels nothing twice.
+      await tell("cancel-again", "Cancel it again.");
+      expect(answers.at(-1)).toBe(
+        "Nothing to cancel on #7: no queued request carries those words any more.",
+      );
+      expect((await item(harness))!.pending).toHaveLength(1);
+
+      // A request the worker already picked up is not queued, and nothing else is cancelled instead.
+      await tell("cancel-typo", "Cancel the typo.");
+      expect(answers.at(-1)).toBe(
+        "No queued request on #7 carries those words: the worker may have picked it up already.",
+      );
+      expect((await item(harness))!.pending).toHaveLength(1);
+
+      // By its position, once, and the same position again changes nothing.
+      await tell("cancel-first", "Cancel the first one.");
+      expect(answers.at(-1)).toBe(
+        'Cancelled the queued request "and the changelog" from alice on #7; nothing is queued now. Its branch and pull request are unchanged.',
+      );
+      expect((await item(harness))!.pending).toHaveLength(0);
+      await tell("cancel-first-again", "Cancel the first one again.");
+      expect(answers.at(-1)).toBe(
+        "Nothing to cancel on #7: position 1 was cancelled already, and the requests behind it moved up.",
+      );
+      // A position nothing stands at says so, on an item with nothing queued.
+      await tell("cancel-9", "Cancel position 9.");
+      expect(answers.at(-1)).toBe(
+        "#7 has nothing queued: every request it had was picked up or cancelled.",
+      );
+      expect(prompts).toHaveLength(1);
+
+      // The item, its branch and its pull request are untouched by a cancellation.
+      release.resolve();
+      await settle(harness);
+      expect(await item(harness)).toMatchObject({
+        status: "done",
+        branch: "superagent/7",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+      });
+      expect(w.github.closed).toEqual([]);
+      expect(w.sandboxes.destroyed).toEqual([]);
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("stops the running turn and leaves the item, its sandbox and its pull request as they are", async () => {
+    const w = world();
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    let slow = false;
+    const ordinary = w.sandboxes.run;
+    w.sandboxes.run = async (entry) => {
+      if (slow && entry.command.includes("git commit")) {
+        slow = false;
+        started.resolve();
+        await release.promise;
+      }
+      return ordinary(entry);
+    };
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === ask("Stop the turn."))
+        return call("work_item_stop_turn", { id: "7", reason: "the branch is wrong" });
+      if (role === "user" && text === ask("Stop it again."))
+        return call("work_item_stop_turn", { id: "7", reason: "the branch is wrong" });
+      if (role === "user") {
+        prompts.push(text);
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
+      }
+      if (ANSWERS.test(text) || text.startsWith("#7")) answers.push(text);
+      return say("Done.");
+    }, w);
+    const main = await harness.root(context);
+    /** Says one thing in the chat and waits for its turn; a stopped worker's call is left to finish first. */
+    const sayTo = async (requestId: string, words: string) => {
+      await (
+        await main.submit({ type: "input", content: ask(words), requestId }, context)
+      ).wait(context);
+    };
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const before = (await item(harness))!;
+      expect(before).toMatchObject({
+        status: "done",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+      });
+      const pushed = w.git.pushed.length;
+
+      // A follow-up turns; it is stopped while its commit is in flight.
+      slow = true;
+      await dispatch(trigger({ commentId: 200, body: "@widget-bot also fix the footer" }));
+      await started.promise;
+      await sayTo("stop", "Stop the turn.");
+      release.resolve();
+      await drain(harness);
+
+      expect(answers.at(-1)).toBe(
+        "Stopped the turn on #7. Its branch and pull request are unchanged; a new request carries on from there.",
+      );
+      const stopped = (await item(harness))!;
+      expect(stopped).toMatchObject({
+        status: "needs-human",
+        sandboxId: before.sandboxId,
+        branch: before.branch,
+        prUrl: before.prUrl,
+      });
+      expect(stopped.wait).toBe("The turn was stopped: the branch is wrong");
+      expect(stopped.active).toBeUndefined();
+      // Nothing was rolled back, nothing was released, and nothing new was published.
+      expect(w.git.pushed).toHaveLength(pushed);
+      expect(w.sandboxes.destroyed).toEqual([]);
+      expect(w.github.closed).toEqual([]);
+      // The row reads as waiting for a person, not as running.
+      expect(await listed(harness)).toMatchObject({
+        status: "needs-human",
+        wait: "The turn was stopped: the branch is wrong",
+      });
+      expect(await notes(harness, "7")).toEqual(["Stopped the running turn: the branch is wrong."]);
+
+      // A second stop finds no turn to stop.
+      await sayTo("stop-again", "Stop it again.");
+      await drain(harness);
+      expect(answers.at(-1)).toBe("No turn is running on #7, so there is nothing to stop.");
+
+      // The item is ready for the next request.
+      await dispatch(trigger({ commentId: 201, body: "@widget-bot try the footer again" }));
+      await settle(harness);
+      expect(prompts.at(-1)).toContain("try the footer again");
+      expect((await item(harness))!.status).toBe("done");
+      expect(w.git.pushed).toHaveLength(pushed + 1);
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("puts a waiting item in front of the queue, and the mark clears when it starts", async () => {
+    const w = world();
+    const { release, committing } = stuckCommit(w);
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const { harness, dispatch } = await open(({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === ask("Put #9 first."))
+        return call("work_item_promote", { id: "9" });
+      if (role === "user" && text === ask("Put #9 first again."))
+        return call("work_item_promote", { id: "9" });
+      if (role === "user" && text === ask("Put #7 first."))
+        return call("work_item_promote", { id: "7" });
+      if (role === "user" && text === ask("What is open?")) return call("work_items", {});
+      if (role === "user") {
+        prompts.push(text);
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
+      }
+      if (ANSWERS.test(text) || text.startsWith("#")) answers.push(text);
+      return say("Done.");
+    }, w);
+    const main = await harness.root(context);
+    /** Says one thing in the chat and waits for its turn; a worker blocked in a call is drained where it is released. */
+    const tell = async (requestId: string, words: string) => {
+      await (
+        await main.submit({ type: "input", content: ask(words), requestId }, context)
+      ).wait(context);
+    };
+    try {
+      await dispatch(trigger());
+      await committing.promise;
+      await dispatch(trigger({ issue: 8, commentId: 200, title: "Second issue" }));
+      await dispatch(trigger({ issue: 9, commentId: 201, title: "Third issue" }));
+      expect([(await item(harness, 8))!.status, (await item(harness, 9))!.status]).toEqual([
+        "queued",
+        "queued",
+      ]);
+
+      await tell("front", "Put #9 first.");
+      expect(answers.at(-1)).toBe(
+        "Moved #9 to the front of the queue: the next free worker takes it first, and the mark clears when it starts.",
+      );
+      expect((await item(harness, 9))!.front).toBe(true);
+      expect((await item(harness, 8))!.front).toBeUndefined();
+      expect(await notes(harness, "9")).toEqual(["Moved to the front of the queue."]);
+      await tell("open", "What is open?");
+      expect(answers.at(-1)).toContain("next in the queue");
+
+      // The same call twice changes nothing and says so.
+      await tell("front-again", "Put #9 first again.");
+      expect(answers.at(-1)).toBe("#9 is at the front of the queue already.");
+
+      // An item that is running has no place in the queue.
+      await tell("front-running", "Put #7 first.");
+      expect(answers.at(-1)).toBe(
+        "#7 has nothing waiting to start, so there is no queue to move it in.",
+      );
+
+      // The free slot takes the marked item before the one that was waiting longer.
+      release.resolve();
+      await drain(harness);
+      expect((await item(harness, 9))!.front).toBeUndefined();
+      expect(prompts.findIndex((prompt) => prompt.includes("issue #9"))).toBeGreaterThan(-1);
+      expect(prompts.findIndex((prompt) => prompt.includes("issue #9"))).toBeLessThan(
+        prompts.findIndex((prompt) => prompt.includes("issue #8")),
+      );
+      expect([(await item(harness, 8))!.status, (await item(harness, 9))!.status]).toEqual([
+        "done",
+        "done",
+      ]);
+    } finally {
+      release.resolve();
+      await harness.close(context);
+    }
+  });
+
+  it("keeps a hold across an eviction, and the lift carries on in the new session", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const answers: string[] = [];
+    const route: Route = ({ role, text }) => {
+      if (role === "user" && isReport(text)) return say("Noted.");
+      if (role === "user" && text === ask("Hold it."))
+        return call("work_item_pause", {
+          id: "7",
+          for: "Pedro",
+          until: "the design is settled",
+        });
+      if (role === "user" && text === ask("Go ahead."))
+        return call("work_item_unpause", { id: "7" });
+      if (role === "user") {
+        prompts.push(text);
+        return call("bash", { command: "cd repo && git add -A && git commit -m 'fix: typo'" });
+      }
+      if (ANSWERS.test(text)) answers.push(text);
+      return say("Done.");
+    };
+    /** Says one thing in a session's chat and waits for its turn. */
+    const tell = async (harness: Harness, requestId: string, words: string) => {
+      const main = await harness.root(context);
+      await (
+        await main.submit({ type: "input", content: ask(words), requestId }, context)
+      ).wait(context);
+      await drain(harness);
+    };
+    await runInDurableObject(
+      env.SESSIONS.getByName(uniqueName("work-item-control")),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const first = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
+        try {
+          await first.dispatch(trigger());
+          await settle(first.harness);
+          expect(prompts).toHaveLength(1);
+          await tell(first.harness, "hold", "Hold it.");
+          // A person's request arrives while the hold stands: it waits, and nothing starts.
+          await first.dispatch(
+            trigger({ commentId: 200, body: "@widget-bot also fix the footer" }),
+          );
+          expect((await item(first.harness))!.status).toBe("queued");
+          expect(prompts).toHaveLength(1);
+        } finally {
+          await first.harness.close(context);
+        }
+
+        const second = await open(route, w, await openDurableObjectSqliteStorage(state.storage));
+        try {
+          // The hold outlives the eviction: the queued request still waits for its lift.
+          expect((await item(second.harness))!.holds).toEqual([
+            { by: "Pedro", until: "the design is settled", to: { kind: "chat" }, agent: true },
+          ]);
+          expect((await item(second.harness))!.status).toBe("queued");
+          expect(prompts).toHaveLength(1);
+          await tell(second.harness, "go", "Go ahead.");
+          expect(answers.at(-1)).toBe("Lifted the hold on #7: its queued request starts again.");
+          expect(prompts.at(-1)).toContain("also fix the footer");
+          expect((await item(second.harness))!.status).toBe("done");
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
   });
 });
