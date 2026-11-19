@@ -1,10 +1,15 @@
-# The main conversation, and the chats an older version made
+# The main conversation, the chats a person starts, and the chats an older version made
 
-The session holds the main conversation (id 1) and the conversations a task owns: a work item's worker, a subagent,
-triage, a history search. Chats a person started (`conversation.create`) or forked (`conversation.fork`) before #64
-are deleted when the session starts (the Worker logs `Removed conversations the session does not hold` with
-their ids), and nothing lists, opens, prompts or searches them. `scripts/conversations-check.mjs` drives the socket
-checks; it reads `AGENT_URL` and `ADMIN_TOKEN` as `live-chat.mjs` does.
+The session holds the main conversation (id 1), the chats a person starts of their own (`conversation.create`, marked
+by the `app.person-chat` document of their conversation) and the conversations a task owns: a work item's worker, a
+subagent, triage, a history search. Chats an older version started or forked before #64 carry no such document: they
+are deleted when the session starts (the Worker logs `Removed conversations the session does not hold` with their
+ids), and nothing lists, opens, prompts or searches them. `scripts/conversations-check.mjs` drives the socket checks;
+it reads `AGENT_URL` and `ADMIN_TOKEN` as `live-chat.mjs` does.
+
+A chat a person starts is a conversation of the session that no task and no work item owns: the snapshot lists it (with
+its title once the agent has named it from its first message), it opens and takes prompts like the main conversation,
+and the app shows a `New chat` control in the sidebar header that sends `conversation.create`.
 
 ## Make the old chats
 
@@ -38,11 +43,12 @@ Pass, for each id:
 2. `conversation.entries`, `conversation.open` and `prompt.submit` each answer `refused: Conversation <id> does not
    exist`.
 3. `session.search quokkaplum: 0 matches` and `session.search walrusfig: 1 matches in conversation 1`.
-4. `conversation.create` and `conversation.fork` each get `error invalid_command "Unknown command type: …", closed
-   1002`.
+4. `conversation.fork` gets `error invalid_command "Unknown command type: …", closed 1002`, and
+   `conversation.create` answers `ok, conversationId <n>` with a chat the snapshot then lists.
 
-A version before #64 lists both chats, answers `ok` to all three (`quokkaplum returned` for `<A>`), finds quokkaplum in
-conversation `<A>`, and answers create and fork with `ok, conversationId <n>`.
+A version before #64 lists both chats, answers `ok` to all three (`quokkaplum returned` for `<A>`), and finds
+quokkaplum in conversation `<A>`. The old chats stay unlisted however many chats a person starts now: theirs carry
+the `app.person-chat` document and the old ones do not.
 
 ## The agent's search
 
@@ -73,7 +79,8 @@ drive "tap tab-search" "clock +1000 real" "type search-input quokkaplum" "clock 
 
 Pass:
 
-1. The list shows `[row-title-1] "Main chat"` and no other row but work items'; neither `<A>` nor `<F>` has one.
+1. The list shows `[row-title-1] "Main chat"`, the chats a person started, and work items' rows; neither `<A>`
+   nor `<F>` has one.
 2. The link to `<A>` lands on `"routed":"1"` and `[conversation-heading] "Main chat"`, with no `live-error` or
    `failure`: an old bookmark opens the main chat.
 3. The tapped message shows `[time-<e>]` and no `[fork-<e>]` ("Branch from here").

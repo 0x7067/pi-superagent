@@ -53,12 +53,7 @@ async function ask(conversation: Conversation, content: string) {
   return settled;
 }
 
-const searchFrom = (harness: Harness, term: string) =>
-  searchConversations(
-    { commit: (change, commitContext) => harness.commit(change, commitContext) },
-    term,
-    context,
-  );
+const searchFrom = (harness: Harness, term: string) => searchConversations(harness, term, context);
 
 describe("conversation search", () => {
   it("finds user and assistant messages across the main conversation and work items, skipping ownerless forks", async () => {

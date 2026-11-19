@@ -62,9 +62,12 @@ everything else stays quiet and legible without competing for attention.
 
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
-  person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
-  conversation and one per work item, and the app offers no way to start or fork another. A fork or correction of a
-  work item's message is work asked for in the main conversation and carried out by the worker.
+  person may also write to the worker directly. A person may also start a chat of their own — a fresh conversation in
+  the same session, with its own transcript, its own row in the list and a title the agent gives it after its first
+  message — which is a place to put an unrelated question without mixing it into the main thread. A chat carries no
+  work of its own: work asked for in it becomes a work item with its own branch and pull request, tracked as work is
+  tracked anywhere. A fork or correction of a work item's message is work asked for in a conversation and carried out
+  by the worker; the app has no fork control, since a control on every message would cost a decision per tap.
 - A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
   Copy link control places on the clipboard with a 2-second `Copied` confirmation. An address no work item answers
   opens the main chat, as does an unknown `/chat/<id>`.
@@ -73,13 +76,15 @@ everything else stays quiet and legible without competing for attention.
   sidebar away for focus mode and persists across launches. On phones, the sidebar is the home screen and tapping any
   conversation pushes it full-screen.
 - **Header and menu**: The sidebar header shows the repository name (`owner/repo` on wide windows, short name on
-  phones), and a trailing `⋯` menu. The menu shows the signed-in display name, opens `Activity & Schedules`,
+  phones), a 44-point `New chat` compose action (the platform's own create affordance, beside the `⋯` menu on a
+  phone and beside the list on a wide window; it sits on the header's own row, so the search field keeps its row
+  beneath and `Needs you` keeps its place), and a trailing `⋯` menu. The menu shows the signed-in display name, opens `Activity & Schedules`,
   `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
 - **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
   quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters sidebar rows and `Needs you` cards by
   title, issue or pull request number. Once the term has two characters, `250ms` after the last keystroke, full-text
-  search runs across both the main conversation and every work item's conversation. Message matches render inline in
+  search runs across the main conversation, the person's own chats and every work item's conversation. Message matches render inline in
   the sidebar with bolded snippets; tapping a match opens its conversation, pages through history if needed, and
   scrolls directly to the matched message, highlighting it briefly.
 - **Connection resilience**: Connecting says nothing. When an open connection drops, a single calm status pill
@@ -94,7 +99,8 @@ everything else stays quiet and legible without competing for attention.
   - Worker-question cards open the item's conversation and focus the composer to reply.
   - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
     multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
-- **Stable conversations list**: `Main chat` leads, followed by active `Work items` ordered by waiting on a person,
+- **Stable conversations list**: `Main chat` leads, followed by the person's own chats newest first, then active
+  `Work items` ordered by waiting on a person,
   failed, then running or queued, with completed and closed items folded under `Done · N`. Work items keep their row
   in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
   `Done` keeps the room its rows take while it is folded, so opening or closing it changes only what is inside it:

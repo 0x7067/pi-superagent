@@ -55,6 +55,9 @@
 // Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
 // conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends both again).
+// Chats: s-chats holds the main conversation, a work item whose worker asks a person a question (so Needs you shows) and
+// `conversation.create`, which makes chat 40 onward; the first message in a chat titles it "Retry the deploy", as the
+// Worker's naming task does.
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 const PORT = Number(process.env.PORT ?? 4801);
@@ -215,6 +218,8 @@ type Data = {
   entries: Map<number, number>;
   next: number;
   connection: number;
+  /** The chats a person started in session s-chats, as the Worker would list them. */
+  chats: { id: number; title: string }[];
 };
 type Socket = Bun.ServerWebSocket<Data>;
 const sockets = new Set<Socket>();
@@ -686,9 +691,15 @@ const conversationsOf = (id: string): { id: number; owner?: { conversationId: nu
         ? [1, 5, 6, 7, 8, 9]
         : id === "s-fork"
           ? [1, 2, 4]
-          : ["s-multi", "s-quiet", "s-people", "s-waiting", "s-waiting-many", "s-blocked"].includes(
-                id,
-              )
+          : [
+                "s-multi",
+                "s-quiet",
+                "s-people",
+                "s-waiting",
+                "s-waiting-many",
+                "s-blocked",
+                "s-chats",
+              ].includes(id)
             ? [1, 2]
             : [1];
   return ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
@@ -1071,39 +1082,43 @@ const append = (socket: Socket, conversationId: number, entry: unknown): void =>
   });
 };
 
+/** The session's snapshot: its conversations (with the chats a person started, and their titles) and what it holds. */
+const sessionOf = (socket: Socket): unknown => ({
+  conversations: [
+    ...conversationsOf(socket.data.id),
+    ...socket.data.chats.map(({ id, title }) => (title === "" ? { id } : { id, title })),
+  ],
+  ...(socket.data.id === "s-chats" ? { workItems: blockedItems() } : {}),
+  ...(socket.data.id === "s-work" || isWorkHistory(socket.data.id)
+    ? {
+        workItems: workItems("first", socket.data.id === "s-work-preparing"),
+        proposals: workProposals("first"),
+      }
+    : {}),
+  ...(socket.data.id === "s-shot"
+    ? {
+        workItems: shotItems(),
+        proposals: shotProposals(),
+        activity: activityGraph(),
+        scheduled: scheduledTwo(),
+      }
+    : {}),
+  ...(socket.data.id === "s-many" ? { proposals: manyProposals() } : {}),
+  ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
+    ? { workItems: quietItems() }
+    : {}),
+  ...(socket.data.id === "s-fork" ? { workItems: forkItems() } : {}),
+  ...(socket.data.id === "s-multi" ? { workItems: multiItems() } : {}),
+  ...(socket.data.id === "s-waiting" ? { workItems: waitingItems() } : {}),
+  ...(socket.data.id === "s-blocked" ? { workItems: blockedItems() } : {}),
+  ...(socket.data.id === "s-waiting-many" ? { workItems: manyWaitingItems() } : {}),
+  ...(socket.data.id === "s-activity"
+    ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
+    : {}),
+});
+
 const connect = (socket: Socket): void => {
-  send(socket, {
-    type: "session.snapshot",
-    session: {
-      conversations: conversationsOf(socket.data.id),
-      ...(socket.data.id === "s-work" || isWorkHistory(socket.data.id)
-        ? {
-            workItems: workItems("first", socket.data.id === "s-work-preparing"),
-            proposals: workProposals("first"),
-          }
-        : {}),
-      ...(socket.data.id === "s-shot"
-        ? {
-            workItems: shotItems(),
-            proposals: shotProposals(),
-            activity: activityGraph(),
-            scheduled: scheduledTwo(),
-          }
-        : {}),
-      ...(socket.data.id === "s-many" ? { proposals: manyProposals() } : {}),
-      ...(socket.data.id === "s-quiet" || socket.data.id === "s-people"
-        ? { workItems: quietItems() }
-        : {}),
-      ...(socket.data.id === "s-fork" ? { workItems: forkItems() } : {}),
-      ...(socket.data.id === "s-multi" ? { workItems: multiItems() } : {}),
-      ...(socket.data.id === "s-waiting" ? { workItems: waitingItems() } : {}),
-      ...(socket.data.id === "s-blocked" ? { workItems: blockedItems() } : {}),
-      ...(socket.data.id === "s-waiting-many" ? { workItems: manyWaitingItems() } : {}),
-      ...(socket.data.id === "s-activity"
-        ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
-        : {}),
-    },
-  });
+  send(socket, { type: "session.snapshot", session: sessionOf(socket) });
   send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
   // Session s-alpha streams one more answer once connected.
   if (socket.data.id === "s-alpha") append(socket, 1, assistant(4, 1, "Streamed reply."));
@@ -1200,6 +1215,20 @@ const handle = (socket: Socket, raw: string): void => {
       ok: true,
       page: { items, ...(ordered.length > items.length ? { next: { more: true } } : {}) },
     });
+  } else if (command.type === "conversation.create") {
+    // The Worker makes an ownerless conversation the session lists: session s-chats is where a test drives it.
+    if (socket.data.id !== "s-chats") {
+      send(socket, {
+        ...result,
+        ok: false,
+        error: { code: "refused", message: "This scenario holds no chat to start" },
+      });
+      return;
+    }
+    const id = 40 + socket.data.chats.length;
+    socket.data.chats.push({ id, title: "" });
+    send(socket, { type: "session.snapshot", session: sessionOf(socket) });
+    send(socket, { ...result, ok: true, conversationId: id });
   } else if (command.type === "conversation.open") {
     lastOpened = command.conversationId;
     send(socket, {
@@ -1240,6 +1269,13 @@ const handle = (socket: Socket, raw: string): void => {
       command.conversationId,
       user(100 + socket.data.next, command.conversationId, content),
     );
+    // A chat a person started is named after its first message, as the Worker's naming task titles it.
+    const chat = socket.data.chats.find(({ id }) => id === command.conversationId);
+    if (chat !== undefined && chat.title === "") {
+      chat.title = "Retry the deploy";
+      send(socket, { type: "session.snapshot", session: sessionOf(socket) });
+      append(socket, command.conversationId, assistant(200, command.conversationId, "On it."));
+    }
     send(socket, { ...result, ok: true, submissionId: 1 });
   }
 };
@@ -1449,7 +1485,7 @@ const server = Bun.serve<Data>({
       connections.set(mode.scenario, connection);
       if (
         srv.upgrade(request, {
-          data: { id: mode.scenario, username, entries: new Map(), next: 0, connection },
+          data: { id: mode.scenario, username, entries: new Map(), next: 0, connection, chats: [] },
         })
       )
         return undefined;

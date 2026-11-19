@@ -9,6 +9,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { int, obj, oneOf } from "@earendil-works/pi-schema";
+import { isChat } from "./person-chat.ts";
 import { inSession, userInputText } from "./protocol.ts";
 import { SandboxAssignment, Subagents } from "./subagents.ts";
 import { personOfTurn, WorkItems } from "./workitems.ts";
@@ -26,11 +27,13 @@ export type ConversationLifecycle = {
   ): Promise<void>;
 };
 
-async function conversationTarget(tx: Tx, id: number) {
+/** A conversation the main chat may close or delete: the session's, including a chat a person started. */
+async function conversationTarget(tx: Tx, id: number, chat: boolean) {
   let cursor: Cursor | undefined;
   do {
     const page = await tx.scanConversations({}, 100, cursor);
-    for (const record of page.items) if (record.id === id && inSession(record)) return record;
+    for (const record of page.items)
+      if (record.id === id && (inSession(record) || chat)) return record;
     cursor = page.next;
   } while (cursor !== undefined);
   return undefined;
@@ -92,12 +95,14 @@ export function conversationLifecycle(lifecycle: ConversationLifecycle) {
         conversationId: number;
         action: "close" | "delete";
       };
+      // Read, never drafted: a chat a person started is the session's too, and the main chat may close or delete it.
+      const chat = await isChat(api, conversationId as ConversationId, context);
       const checked = await api.commit(async (tx) => {
         if ((await personOfTurn(tx, ROOT_CONVERSATION_ID)) === undefined)
           return { error: "A verified person must ask in the main chat." };
         if (conversationId === ROOT_CONVERSATION_ID)
           return { error: "The main chat cannot be closed or deleted." };
-        const record = await conversationTarget(tx, conversationId);
+        const record = await conversationTarget(tx, conversationId, chat);
         if (record === undefined)
           return { error: `Conversation ${conversationId} does not exist.` };
         const words = await requestWords(tx);

@@ -382,13 +382,15 @@ test "another person typing shows above the composer input"
   clock until state live.typing == "" within 15000
   expect tree missing "typing"
 
-test "choosing a conversation switches the transcript on the same socket, and offers no button to start arbitrary chats"
+test "choosing a conversation switches the transcript on the same socket"
   at "/"
   size 390x844
   request POST "/test/mode" {"scenario": "s-multi"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
+  // The one create control is the header's New chat; there is no second one beside the list.
+  expect tree has "new-chat"
   expect tree missing "new-conversation"
   tap "conversation-2"
   clock +1
@@ -842,3 +844,90 @@ test "grouped tool-turn search matches highlight immediately even when earlier h
   expect state targetEntry == 0
   expect state live.earlier == true
   expect state live.gaps == 1
+
+
+test "a phone's Chats list carries a New chat control in its header, above the search field and away from Needs you"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  // The control sits in the sidebar's header row, at the top where a person looks first: the search field keeps its own
+  // row beneath it, Needs you keeps the strip below that, and the list's first row is still Main chat.
+  expect tree has "new-chat"
+  expect tree has "search-input"
+  expect state searchDraft == ""
+  expect text "attention-heading" == "Needs you"
+  expect tree has "need-i-2"
+  expect text "row-title-1" == "Main chat"
+  expect state live.rows.length == 2
+  // A phone has no sidebar toggle, and the control does not become one.
+  expect tree missing "sidebar-toggle-chats"
+  // A wide window shows the same control in the sidebar header, beside the list, and displaces no search hint.
+  resize 1280x840
+  clock settle
+  expect tree has "new-chat"
+  expect tree has "sidebar-toggle-chats"
+  expect tree has "search-input"
+  expect tree has "search-shortcut"
+  expect text "attention-heading" == "Needs you"
+  expect tree has "need-i-2"
+  expect text "row-title-1" == "Main chat"
+  expect state live.rows.length == 2
+
+test "tapping New chat on a phone makes a conversation of its own and opens it with a composer and no work item"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  tap "new-chat"
+  clock until state live.active == 40 within 15000
+  clock settle
+  // It opens on a fresh transcript, in a chat of its own listed under Workspace beside Main chat, and nothing is a
+  // work item: Needs you still holds only the request that was already waiting.
+  expect text "conversation-heading" == "New chat"
+  expect enabled "composer"
+  expect state live.entries.length == 0
+  expect state live.rows.length == 3
+  expect state live.rows.1.id == 40
+  expect state live.rows.1.title == "New chat"
+  expect state live.needs.length == 1
+  // Its first message titles it, as the agent names a conversation after what was asked.
+  type "composer" "Retry the deploy after the rollback"
+  tap "send"
+  clock until state live.rows.1.title == "Retry the deploy" within 15000
+  expect text "conversation-heading" == "Retry the deploy"
+  expect state live.needs.length == 1
+  expect tree has "search-input"
+
+test "a wide window lists a new chat's row and its title beside the open chat, with search and Needs you untouched"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  tap "new-chat"
+  clock until state live.active == 40 within 15000
+  clock settle
+  type "composer" "Retry the deploy after the rollback"
+  tap "send"
+  clock until state live.rows.1.title == "Retry the deploy" within 15000
+  clock settle
+  // The list's own row and the open conversation's heading carry the name, the main chat still leads, and the header
+  // the control sits in keeps the search field and the Needs you section as they were.
+  expect text "row-title-40" == "Retry the deploy"
+  expect text "conversation-heading" == "Retry the deploy"
+  expect text "row-title-1" == "Main chat"
+  expect tree has "search-input"
+  expect tree has "search-shortcut"
+  expect text "attention-heading" == "Needs you"
+  expect state live.rows.length == 3
+  expect state live.needs.length == 1
+

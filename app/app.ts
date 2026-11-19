@@ -93,6 +93,7 @@ type Runtime = {
   windows: Map<number, TranscriptWindow>;
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
+  chats: Map<string, { settle: (made: Made) => void }>;
   outbox: CommandOutbox;
   connection: Connection;
   generation: number;
@@ -227,6 +228,7 @@ const newRuntime = (conversation: number, username: string, wanted: string): Run
   windows: new Map(),
   pages: new Map(),
   searches: new Map(),
+  chats: new Map(),
   outbox: new CommandOutbox(),
   connection: { kind: "connecting" },
   generation: 0,
@@ -393,6 +395,17 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
       parsed.ok
         ? foundOf(runtime, asked.term, parsed.matches, parsed.truncated === true)
         : { term: asked.term, error: parsed.error.message, truncated: false, results: [] },
+    );
+    return;
+  }
+  if (parsed.type === "command.result" && parsed.command === "conversation.create") {
+    const pending = runtime.chats.get(parsed.requestId);
+    runtime.chats.delete(parsed.requestId);
+    if (pending === undefined) return;
+    pending.settle(
+      parsed.ok
+        ? { ok: true, conversationId: parsed.conversationId ?? 0, error: "" }
+        : { ok: false, conversationId: 0, error: parsed.error.message },
     );
     return;
   }
@@ -731,6 +744,14 @@ const failSearches = (runtime: Runtime): void => {
     settle({ term, error: "The session is not connected", truncated: false, results: [] });
   }
   runtime.searches.clear();
+};
+
+/** A chat asked for on a socket that dropped is not made: the person taps again once it is back. */
+const failChats = (runtime: Runtime): void => {
+  for (const { settle } of runtime.chats.values()) {
+    settle({ ok: false, conversationId: 0, error: "The session is not connected" });
+  }
+  runtime.chats.clear();
 };
 
 const plainMarkdown = (text: string): string => text.replace(/[\\`*_{}[\]()#+!|<>~&-]/g, "\\$&");
@@ -1091,6 +1112,23 @@ const homeOf = (
       searchText: `main chat ${phrase}`.toLowerCase(),
     });
   }
+  // A chat a person started is a conversation of their own: it keeps its own row under the main chat, newest first,
+  // named by the agent after its first message (a chat it has not named yet reads "New chat").
+  const chats = state.conversations
+    .filter(({ id, owner }) => id !== ROOT_CONVERSATION_ID && owner === undefined)
+    .sort((left, right) => right.id - left.id);
+  for (const chat of chats) {
+    const title = chat.title === undefined || chat.title === "" ? "New chat" : chat.title;
+    const phrase = lastSaid(state.snapshots[chat.id]) || "A chat of its own";
+    rows.push({
+      id: chat.id,
+      kind: "chat",
+      title,
+      phrase,
+      mark: "",
+      searchText: `${title} ${phrase} chat`.toLowerCase(),
+    });
+  }
   const work = [...items.values()]
     .map((item, index) => ({ item, index }))
     .sort((a, b) => RANK[workStage(a.item)] - RANK[workStage(b.item)] || a.index - b.index);
@@ -1294,6 +1332,9 @@ const BAD_LINK = "not a conversation";
 
 const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
 
+/** A chat the Worker made: its conversation id, or why it made none. */
+type Made = Result<"createChat">;
+
 const follow = (
   id: string,
   token: string,
@@ -1333,6 +1374,7 @@ const follow = (
         const was = current.connection;
         current.pages.clear();
         failSearches(current);
+        failChats(current);
         const reason = event.type === "close" ? (event.reason ?? "") : "";
         const ended =
           was.kind === "open" && was.ending !== undefined
@@ -1447,6 +1489,24 @@ const sources: Sources = {
       );
     }
     return ack(true);
+  },
+  /**
+   * A chat of the person's own in this repository's session: the Worker creates a conversation nothing else owns, and
+   * the chat opens on its first message like the main chat does.
+   */
+  createChat: ([id]) => {
+    const runtime = runtimes.get(id);
+    const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
+    if (runtime === undefined) return failed("The session is not connected");
+    const requestId = crypto.randomUUID();
+    return new Promise<Made>((resolve) => {
+      const sent = sendFrame(runtime, { type: "conversation.create", requestId });
+      if (!sent) {
+        resolve(failed(runtime.state.error ?? "The session is not connected"));
+        return;
+      }
+      runtime.chats.set(requestId, { settle: resolve });
+    });
   },
   openConversation: ([id, conversationId]) => {
     const runtime = runtimes.get(id);

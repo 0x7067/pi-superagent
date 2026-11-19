@@ -22,6 +22,7 @@ import { IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import { Subagents } from "./subagents.ts";
+import { createChat, isChat, PersonChat, PERSON_CHAT_KIND } from "./person-chat.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
 import { handleSlack } from "./slack/handle.ts";
@@ -181,11 +182,15 @@ const reciprocateClose = (socket: WebSocket, code: number, reason: string): void
 
 const attributedPrompt = (username: string, content: string): string => `[${username}]\n${content}`;
 
-const conversationSummary = (conversation: ConversationRecord): ConversationSummary => ({
+const conversationSummary = (
+  conversation: ConversationRecord,
+  title = "",
+): ConversationSummary => ({
   id: conversation.id,
   ...(conversation.owner === undefined
     ? {}
     : { owner: { conversationId: conversation.owner.conversationId } }),
+  ...(title === "" ? {} : { title }),
 });
 
 /**
@@ -445,9 +450,25 @@ export class Session extends DurableObject<SessionEnv> {
               scheduledChanged = this.#scheduled.track(change.value) || scheduledChanged;
               continue;
             }
-            // A work item opened, moved to another status or got its pull request.
+            // A work item opened, moved to another status or got its pull request: a person's chat that the
+            // naming task titled is a change of the list too.
             if (change.type === "document") {
-              if (change.kind !== "change" || change.record.kind !== WORK_ITEMS_KIND) continue;
+              if (change.kind !== "change") continue;
+              // A chat a person started, named by its first message: the row and the open heading take the title.
+              if (change.record.kind === PERSON_CHAT_KIND) {
+                const chat = change.value as unknown as { chat?: true; title?: string };
+                if (change.conversationId !== undefined && chat.chat === true) {
+                  this.#broadcast({
+                    type: "conversation.created",
+                    conversation: conversationSummary(
+                      { id: change.conversationId },
+                      (chat.title ?? "").trim(),
+                    ),
+                  });
+                }
+                continue;
+              }
+              if (change.record.kind !== WORK_ITEMS_KIND) continue;
               // The value of this kind is the document `WorkItems` defines.
               const state = change.value as unknown as WorkItemsState;
               this.#broadcast({
@@ -781,6 +802,20 @@ export class Session extends DurableObject<SessionEnv> {
           ok: true,
         });
         return;
+      case "conversation.create": {
+        // A chat of the person's own in this repository's session: no task, no work item, and its own transcript. The
+        // snapshot goes out before the answer, so a client that opens the new chat finds it listed.
+        const chat = await this.#harness.commit((tx) => createChat(tx), BACKGROUND_CONTEXT);
+        await this.#broadcastSessionSnapshot();
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: chat.id,
+        });
+        return;
+      }
       case "conversation.entries": {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
@@ -811,11 +846,7 @@ export class Session extends DurableObject<SessionEnv> {
       }
       case "session.search": {
         // The same search the agent's `search_conversations` tool runs, asked for by a person.
-        const found = await searchConversations(
-          { commit: (run, context) => this.#harness.commit(run, context) },
-          command.term,
-          BACKGROUND_CONTEXT,
-        );
+        const found = await searchConversations(this.#harness, command.term, BACKGROUND_CONTEXT);
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -876,7 +907,7 @@ export class Session extends DurableObject<SessionEnv> {
           });
           return;
         }
-        await this.#listPrompt(command.content);
+        await this.#listPrompt(conversation.id, command.content);
         // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
         // still woken. An early alarm is harmless; a missing one strands the turn.
         await this.#arm({ ...this.#harness.wake(), active: true });
@@ -906,22 +937,37 @@ export class Session extends DurableObject<SessionEnv> {
     }
   }
 
-  /** Keeps the session list current: this session was used now, and its first request gives it its title. */
-  async #listPrompt(content: string): Promise<void> {
+  /**
+   * Keeps the session list current: this session was used now, and its first request gives it its title. The first
+   * message in a chat a person started names that chat.
+   */
+  async #listPrompt(conversationId: ConversationId, content: string): Promise<void> {
     try {
       await sessionIndex(this.env).touch(REPO_SESSION_ID, Date.now());
       // Naming is its own task, so the prompt goes through and the model names the session after it.
       await this.#agent.sessionTitles.name(this.#harness, content, BACKGROUND_CONTEXT);
+      if (conversationId !== ROOT_CONVERSATION_ID) {
+        await this.#agent.personChats.name(
+          this.#harness,
+          conversationId,
+          content,
+          BACKGROUND_CONTEXT,
+        );
+      }
     } catch (error) {
       // The list is a convenience; a prompt goes through without it.
       reportError("Session list update failed", error);
     }
   }
 
-  /** One of the session's conversations (see `inSession`), or undefined for any other id. */
+  /**
+   * One of the session's conversations (see `inSession` and `isChat`), or undefined for any other id: the main one, a
+   * chat a person started, or one a task owns.
+   */
   async #sessionConversation(id: ConversationId): Promise<Conversation | undefined> {
     const record = await this.#harness.commit((tx) => tx.conversation(id), BACKGROUND_CONTEXT);
-    return record !== undefined && inSession(record)
+    if (record === undefined) return undefined;
+    return inSession(record) || (await isChat(this.#harness, id, BACKGROUND_CONTEXT))
       ? await this.#harness.conversation(id, BACKGROUND_CONTEXT)
       : undefined;
   }
@@ -987,17 +1033,26 @@ export class Session extends DurableObject<SessionEnv> {
     };
   }
 
-  #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
-    return this.#harness.commit(async (tx) => {
-      const conversations: ConversationSummary[] = [];
+  async #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
+    const records = await this.#harness.commit(async (tx) => {
+      const all: ConversationRecord[] = [];
       let cursor: Cursor | undefined;
       do {
         const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        conversations.push(...page.items.filter(inSession).map(conversationSummary));
+        all.push(...page.items);
         cursor = page.next;
       } while (cursor !== undefined);
-      return conversations;
+      return all;
     }, BACKGROUND_CONTEXT);
+    const conversations: ConversationSummary[] = [];
+    for (const record of records) {
+      // A chat a person started is the session's as well, which its record cannot say: its document does. The document
+      // is read, never drafted: a draft would write an empty one on a conversation that is no chat.
+      const chat = await this.#harness.snapshot(PersonChat, record.id, BACKGROUND_CONTEXT);
+      if (!inSession(record) && chat?.chat !== true) continue;
+      conversations.push(conversationSummary(record, chat?.chat === true ? chat.title : ""));
+    }
+    return conversations;
   }
 
   async #watchConversation(
