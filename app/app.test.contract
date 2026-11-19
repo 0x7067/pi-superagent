@@ -1022,3 +1022,74 @@ test "the composer rides the view the keys leave and the transcript's end stays 
   clock settle
   expect state nearEnd == true
   expect tree missing "jump-latest"
+
+test "a config override says so in the status strip with who and when, and the config sheet saves, refuses and clears one"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-config"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // The one line a person reads: which keys, by whom, since when, and the action that clears the override.
+  expect text "config-override-label" == "Config override:"
+  expect text "config-override-keys" == "record"
+  expect text "config-override-by" == "by kim"
+  expect text "config-override-clear" == "Clear"
+  // The sheet it edits in, opened from the menu.
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect text "config-caption" == "The repository's .pi/superagent.yml decides every key this override does not name. It is kept in this session, so it works while the file cannot be read."
+  expect text "config-file-keys" == "The file defines: repo, mention, allow, record"
+  expect text "config-in-force-text" == "record: true"
+  // A key the file does not define is refused, with the message, and the sheet keeps what was typed.
+  type "config-input" "merge: auto"
+  tap "config-save"
+  clock data
+  expect text "config-error" == "superagent.yml: an override may not name `merge`, which this file does not define"
+  // A readable one is kept, and says so.
+  type "config-input" "record: false"
+  tap "config-save"
+  clock data
+  expect text "config-saved" == "Override saved."
+  expect text "config-in-force-text" == "record: false"
+  tap "config-cancel"
+  clock settle
+  clock data
+  expect text "config-override-keys" == "record"
+  // Clearing it there restores the file, and the line goes.
+  tap "config-override-open"
+  clock settle
+  clock data
+  tap "config-clear"
+  clock data
+  expect text "config-saved" == "Override cleared."
+  tap "config-cancel"
+  clock settle
+  clock data
+  expect tree missing "config-override-line"
+
+test "a config sheet lists the keys the file defines and refuses an override it cannot parse"
+  time-zone "UTC"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect text "config-file-keys" == "The file defines: repo, mention, allow, record"
+  type "config-input" "record: ["
+  tap "config-save"
+  clock data
+  expect text "config-error" == "superagent.yml: Flow sequence in block collection must be inside brackets (in the override)"
+  expect tree missing "config-in-force"

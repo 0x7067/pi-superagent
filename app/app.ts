@@ -181,6 +181,99 @@ const listSessions = async (token: string, instance: string): Promise<Result<"li
   return sessions.length === 0 ? failure("none") : { state: "ok", sessions };
 };
 
+/** The config override as the API states it, and as the config sheet shows it. */
+type ConfigView = {
+  ok: boolean;
+  error: string;
+  fileKeys: string;
+  fileProblem: string;
+  override: string;
+  keys: string;
+  by: string;
+  at: number;
+};
+
+const emptyConfig = (error = ""): ConfigView => ({
+  ok: false,
+  error,
+  fileKeys: "",
+  fileProblem: "",
+  override: "",
+  keys: "",
+  by: "",
+  at: 0,
+});
+
+const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
+
+const listOf = (value: unknown): string =>
+  Array.isArray(value) ? value.filter((each) => typeof each === "string").join(", ") : "";
+
+const configOf = (body: unknown): ConfigView => {
+  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  const file =
+    typeof record.file === "object" && record.file !== null
+      ? (record.file as Record<string, unknown>)
+      : {};
+  const override =
+    typeof record.override === "object" && record.override !== null
+      ? (record.override as Record<string, unknown>)
+      : {};
+  return {
+    ok: record.ok !== false && record.error === undefined,
+    error: textOf(record.error),
+    fileKeys: listOf(file.keys),
+    fileProblem: textOf(file.problem),
+    override: textOf(override.text),
+    keys: listOf(override.keys),
+    by: textOf(override.by),
+    at: typeof override.at === "number" ? override.at : 0,
+  };
+};
+
+/** The override in force, and the file's keys it may name. */
+const readConfig = async (token: string, instance: string): Promise<ConfigView> => {
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/config`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    if (!response.ok) return emptyConfig("Could not read the session's config.");
+    return configOf(await response.json());
+  } catch {
+    return emptyConfig("Could not read the session's config.");
+  }
+};
+
+/** Writes the override, or clears it: the Worker refuses one a decision could not read. */
+const writeConfig = async (
+  token: string,
+  instance: string,
+  method: "PUT" | "DELETE",
+  text: string,
+): Promise<ConfigView> => {
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/config`, {
+      method,
+      headers: {
+        ...authorized(token),
+        ...(method === "PUT" ? { "content-type": "application/json" } : {}),
+      },
+      ...(method === "PUT" ? { body: JSON.stringify({ text }) } : {}),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const stated = configOf(body);
+      return { ...emptyConfig(stated.error || "The override was refused."), ...stated, ok: false };
+    }
+    // The answer states what is in force; the file's keys come with the next read.
+    return { ...emptyConfig(), ...configOf(body), ok: true };
+  } catch {
+    return emptyConfig("Could not reach the session.");
+  }
+};
+
 const createToken = async (): Promise<Result<"createToken">> => {
   const generic = "Could not create a device token.";
   try {
@@ -551,6 +644,9 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemCorrected: "",
   itemForkLabel: "",
   itemForkConv: 0,
+  configKeys: "",
+  configBy: "",
+  configSince: 0,
   activityLoaded: false,
   work: [],
   scheduled: [],
@@ -1284,6 +1380,9 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemCorrected: detail?.corrected ?? "",
     itemForkLabel: detail?.fork?.label ?? "",
     itemForkConv: detail?.fork?.conversationId ?? 0,
+    configKeys: state.config?.keys.join(", ") ?? "",
+    configBy: state.config?.by ?? "",
+    configSince: state.config?.at ?? 0,
     activityLoaded: activity.loaded,
     work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
     scheduled: state.scheduled.map((each) => ({
@@ -1372,6 +1471,9 @@ const follow = (
 const sources: Sources = {
   listSessions: ([token, scope]) => listSessions(token, scope),
   loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
+  readConfig: ([token, scope]) => readConfig(token, scope),
+  saveConfig: ([token, scope, text]) => writeConfig(token, scope, "PUT", text),
+  clearConfig: ([token, scope]) => writeConfig(token, scope, "DELETE", ""),
   retryList: () => ack(true),
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);

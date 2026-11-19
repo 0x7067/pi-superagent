@@ -197,6 +197,16 @@ shape Work
   section: string
   wakeAt: number
 
+shape Config
+  ok: bool
+  error: string
+  fileKeys: string
+  fileProblem: string
+  override: string
+  keys: string
+  by: string
+  at: number
+
 shape Live
   status: string
   retryMs: number
@@ -241,6 +251,9 @@ shape Live
   itemCorrected: string
   itemForkLabel: string
   itemForkConv: number
+  configKeys: string
+  configBy: string
+  configSince: number
   activityLoaded: bool
   work: Work[]
   scheduled: Sched[]
@@ -267,11 +280,13 @@ routes nav
     activity "/activity"
     device "/device"
     profile "/profile"
+    config "/config"
     instanceHome "/i/:instance"
       instanceChat "/i/:instance/chat/:id"
       instanceWork "/i/:instance/w/:item"
       instanceActivity "/i/:instance/activity"
       instanceProfile "/i/:instance/profile"
+      instanceConfig "/i/:instance/config"
 
 component App
   state token = "" persist
@@ -306,6 +321,13 @@ component App
   state copiedKey = ""
   state copiedReply = 0
   state tokenCopied = false
+  state configDraft = ""
+  state configFileKeys = ""
+  state configFileProblem = ""
+  state configInForce = ""
+  state configBy = ""
+  state configError = ""
+  state configNotice = ""
   state foldsOpen = "|"
   state foldLast = 0
   state foldSeq = 0
@@ -348,6 +370,9 @@ component App
   mutation gapAsked as shape Ack
   mutation entryAsked as shape EnsureResult then afterEnsureEntry
   mutation minted as shape Minted then afterMint
+  mutation configRead as shape Config then afterConfigRead
+  mutation configSaved as shape Config then afterConfigSave
+  mutation configCleared as shape Config then afterConfigClear
   mutation found as shape Found
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
@@ -437,7 +462,7 @@ component App
   derive answerKind = match pinned.at(0) { case some(d) => d.kind == "answer", case none => false }
   derive composerPlaceholder = answerKind ? `Answer ${live.activeTitle}…` : (live.active == 1 ? "Message the agent…" : `Message ${live.activeTitle}…`)
   derive headerPillsOn = live.itemKey != ""
-  derive statusStripOn = live.itemHold != "" or live.itemCorrected != "" or live.itemForkLabel != ""
+  derive statusStripOn = live.itemHold != "" or live.itemCorrected != "" or live.itemForkLabel != "" or live.configKeys != ""
   derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
   derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
   derive resolvedTarget = targetEntry != 0 and live.active == targetConv ? matchedTarget : 0
@@ -697,6 +722,56 @@ component App
     renameDraft = who
     renameError = ""
     nav = push(nav, instancePath(instanceId, "/profile"))
+  action openConfig
+    configError = ""
+    configNotice = ""
+    nav = push(nav, instancePath(instanceId, "/config"))
+    if not pending(configRead)
+      send configRead = readConfig(token, instanceId)
+  action afterConfigRead
+    match configRead
+      case some(r)
+        configFileKeys = r.fileKeys
+        configFileProblem = r.fileProblem
+        configInForce = r.override
+        configBy = r.by
+        configDraft = r.override
+        configError = r.ok ? "" : r.error
+      case none
+        configError = ""
+  action editConfigDraft(v: string)
+    configDraft = v
+    configNotice = ""
+  action saveConfigOverride
+    if configDraft.trim() != ""
+      configError = ""
+      configNotice = ""
+      send configSaved = saveConfig(token, instanceId, configDraft)
+  action afterConfigSave
+    match configSaved
+      case some(r)
+        configError = r.ok ? "" : r.error
+        configNotice = r.ok ? "Override saved." : ""
+        if r.ok
+          send configRead = readConfig(token, instanceId)
+      case none
+        configError = ""
+  action clearConfigOverride
+    configError = ""
+    configNotice = ""
+    send configCleared = clearConfig(token, instanceId)
+  action afterConfigClear
+    match configCleared
+      case some(r)
+        configError = r.ok ? "" : r.error
+        configNotice = r.ok ? "Override cleared." : ""
+        if r.ok
+          configInForce = ""
+          configBy = ""
+          configDraft = ""
+          send configRead = readConfig(token, instanceId)
+      case none
+        configError = ""
   action editRenameDraft(v: string)
     renameDraft = v
   action saveRename
@@ -711,7 +786,7 @@ component App
   action follow(url: string)
     nearEnd = true
     targetEntry = 0
-    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile"
+    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config"
     let base = inModal ? back(nav) : nav
     let onDetail = routeView(top(base).name) == "chat" or routeView(top(base).name) == "work"
     nav = onDetail and (url.startsWith(instancePath(instanceId, "/chat/")) or url.startsWith(instancePath(instanceId, "/w/"))) ? replace(base, url) : go(base, url)
@@ -982,6 +1057,8 @@ component App
                     text "Your instances"
                 button press=openProfile popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-profile"
                   text `Display name (${who})`
+                button press=openConfig popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-config"
+                  text "Session config"
                 if token != ""
                   hr
                   button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-disconnect"
@@ -1173,6 +1250,19 @@ component App
                   if live.itemForkLabel != "" and live.itemForkConv != 0
                     link href=instancePath(instanceId, `/chat/${live.itemForkConv}`) color="fill.accent" font-weight=500 testId="item-fork"
                       text live.itemForkLabel
+                  // A config override is in force: which keys, who set it, since when, and the action that clears it.
+                  if live.configKeys != ""
+                    row gap=8 align-items="center" flex-wrap="wrap" testId="config-override-line"
+                      text "Config override:" color="signal.wait" font-weight=500 testId="config-override-label"
+                      text live.configKeys font-family="Ioskeley Mono" font-size=12 color="text.primary" testId="config-override-keys"
+                      text `by ${live.configBy}` color="text.secondary" testId="config-override-by"
+                      Stamp(at=live.configSince, day=today, offset=time.utcOffset, dateId="config-override-date", timeId="config-override-time", seconds=false)
+                      button press=clearConfigOverride buttonStyle="glass" align-self="center" min-height=(wide ? 24 : 30) testId="config-override-clear"
+                        text "Clear"
+                    // A wide window has the room to edit here; a phone opens the same sheet from the menu.
+                    if wide
+                      button press=openConfig buttonStyle="glass" align-self="center" min-height=24 testId="config-override-open"
+                        text "Edit"
               column flex=1 min-height=0 position="relative"
                 scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding="18px 20px 0" scroll-padding-bottom=(scrollRoom)
                   column gap=18 width="100%" min-height="100%" max-width="48rem" margin="0 auto"
@@ -1464,6 +1554,33 @@ component App
                 input value=renameDraft input=editRenameDraft submit=saveRename placeholder="Display name" aria-label="Display name" maxlength=40 autofocus=true min-height=44 padding="0 14px" border-radius=12 border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="profile-input"
                 if renameError != ""
                   text renameError color="signal.fail" font-size=13 testId="profile-error"
+
+          if routeView(e.name) == "config"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="config-screen"
+              header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+                button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="config-cancel"
+                  image "symbol:close"
+                text "Session config" font-size=17 font-weight=600 role="heading" aria-level=1
+                button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configDraft.trim() == "") testId="config-save"
+                  text "Save"
+              column gap=10 box-sizing="border-box" padding="16px 20px" max-width="30rem" width="100%" margin="0 auto"
+                text "The repository's .pi/superagent.yml decides every key this override does not name. It is kept in this session, so it works while the file cannot be read." font-size=14 color="text.secondary" testId="config-caption"
+                if configFileKeys != ""
+                  text `The file defines: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
+                if configFileProblem != ""
+                  text `The file cannot be read: ${configFileProblem}` role="alert" font-size=12 color="signal.fail" overflow-wrap="anywhere" testId="config-file-problem"
+                if configInForce != ""
+                  row gap=8 align-items="center" flex-wrap="wrap" padding="8px 12px" border-radius=10 background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="signal.wait" testId="config-in-force"
+                    text `In force, by ${configBy}:` font-size=12 color="signal.wait" font-weight=600 testId="config-in-force-by"
+                    text configInForce font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="config-in-force-text"
+                textarea value=configDraft input=editConfigDraft aria-label="Config override" placeholder="record: false" min-height=140 padding="10px 12px" border-radius=12 border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" font-size=13 color="text.primary" testId="config-input"
+                if configError != ""
+                  text configError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="config-error"
+                if configNotice != ""
+                  text configNotice color="text.secondary" font-size=13 testId="config-saved"
+                row gap=8 align-items="center" flex-wrap="wrap"
+                  button press=clearConfigOverride buttonStyle="bordered" disabled=(configInForce == "") testId="config-clear"
+                    text "Clear override"
 
       // Full-screen glass lightbox for inspecting attached images uncropped.
       dialog id="lightbox" closedby="any" close=closeLightbox padding=20 border-radius=20 backgroundMaterial="glass" border-width=1 border-style="solid" border-color="line.hair" max-width="92%" max-height="90%" testId="lightbox"
