@@ -1136,19 +1136,23 @@ component App
         for e in stackEntries key=e.id
           if (instanceId == "" and e.name == "home") or e.name == "instanceHome"
             column navigationKey=`${e.id}` navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
-              header display="flex" flex-wrap="wrap" align-items="center" gap=6 padding="10px 14px 6px" border-bottom-width=0 background-color="surface.sidebar"
+              header display="flex" flex-wrap="wrap" align-items="center" gap=6 padding="10px 14px 6px" border-bottom-width=0 background-color="surface.sidebar" testId="sidebar-header"
                 if wideWeb
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
-                column display="flex" flex-direction="column" align-items="flex-start" gap=1 flex=1 min-width=0
+                // The name takes the row's leftover width and ellipsizes there, so a long owner/repo can never widen its
+                // own box over the actions: min-width=0 lets this column shrink, and overflow=hidden is the hard stop.
+                column display="flex" flex-direction="column" gap=1 flex=1 min-width=0 overflow="hidden" testId="header-title"
                   text (wide ? repoName : repoShort) font-size=17 font-weight=600 line-clamp=1 role="heading" aria-level=1 testId="repo-name"
                 // The platform's own create affordance, at the top where a person looks first: a 44-point target beside
-                // the ⋯ menu, on its own row above the search field so it displaces neither the field nor the list.
-                button press=newChat disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius=10 display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "text.secondary" : "text.tertiary") transition="background-color 120ms ease, color 120ms ease" aria-label="New chat" testId="new-chat"
+                // the ⋯ menu, in the accent that marks it as the action rather than a third glyph, on its own row above
+                // the search field so it displaces neither the field nor the list.
+                button press=newChat disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius=10 display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 120ms ease, color 120ms ease" aria-label="New chat" testId="new-chat"
                   :hover
                     background-color="surface.hover"
-                    color="text.primary"
                   Icon(kind="compose", size=17)
-                button popovertarget="workspace-menu" appearance="none" width=32 height=32 padding=0 border-radius=8 display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 120ms ease, color 120ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
+                // The app's floors for a target: 44 points on a phone, 28 on a wide window. New chat already keeps 44 at
+                // every width; the menu takes 44 where a finger is and its wider-window 32, above that floor.
+                button popovertarget="workspace-menu" appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius=8 display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 120ms ease, color 120ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
                   :hover
                     background-color="surface.hover"
                     color="text.primary"
