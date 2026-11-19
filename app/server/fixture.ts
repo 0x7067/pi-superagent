@@ -71,6 +71,7 @@
 // Worker's naming task does.
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
+// s-deaf keeps its socket open and reads nothing a client sends, as a half-open connection does.
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
@@ -144,6 +145,9 @@ function selectScenario(scenario: string) {
   // s-undelivered is a phone whose network stopped delivering: the connection opens and never says anything, which no
   // test can reach from a scenario alone, and the shot names it (scripts/app-shot.mjs takes a scenario, not a mode).
   if (scenario === "s-undelivered") mode.socket = "silent";
+  // A scenario whose socket reads nothing a client sends: the other half of the same silence, which is what a
+  // half-open connection gives a person who presses Send.
+  mode.deaf = scenario === "s-deaf";
   mode.scenario = personReplyCommitted ? "s-waiting-many" : scenario;
   // s-config opens with a repair in force, as a person leaves one while the file is fixed: the line says so.
   configOverride =
