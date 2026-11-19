@@ -129,6 +129,13 @@ ones. Let existing tasks finish or cancel them through the harness, then verify 
 before removing the dependency. The next session skips missing extension names in stored conversations. Retained
 documents stay subject to the plugin's retention policy.
 
+A task that is still persisted when its definition is gone is neither run nor discarded. The scheduler refuses it
+with the blocked reason `missing_task` (`BlockedReason` in `dist/harness/scheduler.d.ts`), and the Activity sheet
+lists it first, in words a person reads: "Stopped: the running version no longer has this kind of task"
+([`src/client/activity-tree.ts`](../src/client/activity-tree.ts)). It waits there, and installing the plugin again
+resumes it, because a registry change wakes the scheduler to reconsider blocked tasks — which is why the order above
+drains or cancels them deliberately instead of relying on removal to end them.
+
 ## Seam 3: plugins loaded at run time
 
 The only way code can arrive after deploy. Recommended only for code someone else writes, where the alternative is
