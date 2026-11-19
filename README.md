@@ -402,7 +402,8 @@ Each look, in code:
   finishing it the run the work item gives it anyway, asks a worker that has shown nothing new for twenty minutes
   where it stands (once per unchanged piece of work, and a person hears of it once after an hour), and reports a
   subagent nothing runs any more. An item on hold is left alone;
-- reads each open or draft pull request of the watched items, and what is deployed;
+- reads each open or draft pull request of the watched items, what production's build is, and — for a merge it has
+  left to confirm — how that build stands to the merge;
 - hands a branch that conflicts with its base back to its worker as its next step, once per head; when a person's hold
   or a stop keeps the worker from updating it, a person hears why instead, once;
 - hands a check that stayed red on a resting item back to its worker, once per head, with the checks that failed;
@@ -411,8 +412,12 @@ Each look, in code:
   read, so the policy's own turn — which reads the head, the checks, the size, the required reviews and those
   instructions — applies it, and GitHub merges once its own required reviews pass;
 - closes an item whose pull request merged while it rested, the repository's own way, releasing its sandbox;
-- says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen, and
-  once per build and deployed version, since a deploy that did not land may have been rolled back;
+- says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen,
+  and once per build and deployed version. It asks GitHub how the build serving now stands to the merge first, and speaks
+  only where that build is older than the merge — the one state a deploy that did not land, or one that was rolled back,
+  leaves behind. A build on top of the merge is the deploy that landed, since the merge after this one replaces it
+  minutes later; a commit GitHub cannot read, and one on a line that contains neither, say nothing. A merge the build
+  serving now contains takes an earlier report of it back in one line;
 - corrects an ended item whose own record still reports a failure, a wait or a hold it no longer has, clearing the
   flags and the summary with it;
 - cancels a recurring scheduled instruction that asks a turn to read `work_items` and the pull requests those items

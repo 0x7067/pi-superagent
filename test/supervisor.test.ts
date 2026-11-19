@@ -1,4 +1,5 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Message } from "@earendil-works/pi-ai";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Harness, MemoryStorage, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
@@ -72,7 +73,35 @@ class FakeGitHub implements GitHubPort {
   reviewThread = unused;
   replyToReviewComment = unused;
   resolveReviewThread = unused;
-  compareCommits = unused;
+  /**
+   * The base branch as GitHub holds it: what each commit contains, itself and every commit before it. Empty until a
+   * test places a branch here, so a commit nobody placed is one GitHub does not hold, as its comparison refuses it.
+   */
+  history = new Map<string, string[]>();
+  /**
+   * Places the base branch, one line per argument, each oldest first: `branch(["a", "b"], ["c"])` makes `a` an
+   * ancestor of `b`, and `c` a commit of a line that contains neither.
+   */
+  branch(...lines: ReadonlyArray<readonly string[]>): void {
+    this.history = new Map(
+      lines.flatMap((line) => line.map((sha, index) => [sha, line.slice(0, index + 1)] as const)),
+    );
+  }
+  /**
+   * GitHub's comparison, as the deploy watch reads it: the commits `head` has that `base` lacks — empty means
+   * `base` contains `head` — and a refusal for a commit GitHub does not hold, as an unknown ref is to the real
+   * client.
+   */
+  compareCommits: GitHubPort["compareCommits"] = async (base, head) => {
+    this.reads++;
+    const held = this.history.get(head);
+    const lacks = this.history.get(base);
+    if (held === undefined || lacks === undefined)
+      throw new Error(`GitHub has no commit ${base} or ${head} of acme/widgets`);
+    return held.flatMap((sha) =>
+      lacks.includes(sha) ? [] : [{ sha, tree: sha, message: sha, author: "", committer: "" }],
+    );
+  };
   user = unused;
   /** The merge the item asks GitHub for itself, which this suite's supervisor never reaches. */
   mergePullRequest = unused;
@@ -123,6 +152,8 @@ const pull = (overrides: Partial<PullRequest> = {}): PullRequest => ({
 /** One session as this suite drives it: a Harness, the session's agent, and the conversations a look writes to. */
 async function open(github: FakeGitHub, deployed = "") {
   let harness: Harness | undefined;
+  /** The commit production's build carries now, as the next deploy replaces it. */
+  let tag = deployed;
   let turns = 0;
   const faux = fauxProvider();
   faux.setResponses(
@@ -140,7 +171,7 @@ async function open(github: FakeGitHub, deployed = "") {
     sessionKey: "supervisor-test",
     sandboxes: sandboxes.provider,
     workItems: { github, git: { username: "widget-bot", token: "token" } },
-    deployedVersion: () => deployed,
+    deployedVersion: () => tag,
     harness: () => harness,
   });
   const session = await Harness.open(
@@ -180,10 +211,14 @@ async function open(github: FakeGitHub, deployed = "") {
       const restarted = createSupervisorExtension({
         workItems: agent.workItems,
         github,
-        deployedVersion: () => deployed,
+        deployedVersion: () => tag,
         harness: () => session,
       });
       return restarted.supervise(session, now, context);
+    },
+    /** What production's build carries from now on, as the next deploy replaces it. */
+    deploy(next: string) {
+      tag = next;
     },
     sent: (conversationId: ConversationId, requestId: string) =>
       session.commit((tx) => tx.submissionByRequest(conversationId, requestId), context),
@@ -198,6 +233,26 @@ async function open(github: FakeGitHub, deployed = "") {
 const seeded = (state: WorkItemsState, overrides: Partial<WorkItem> = {}): WorkItemsState => ({
   items: { "7": item({ ...overrides }) },
 });
+
+/** The text of a message as a person reads it, whatever shape its content has. */
+const textOf = (message: Message | undefined): string => {
+  if (message === undefined) return "";
+  if (typeof message.content === "string") return message.content;
+  return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+};
+
+/** What the main conversation holds as the text of its user lines, oldest first: what a person was told. */
+async function heard(session: Awaited<ReturnType<typeof open>>): Promise<string[]> {
+  const page = await session.session.commit(
+    (tx) => tx.scanEntries({ conversationId: ROOT_CONVERSATION_ID }, 200),
+    context,
+  );
+  return page.items
+    .toReversed()
+    .flatMap((entry) => entry.model ?? [])
+    .filter((message) => message.role === "user")
+    .map((message) => textOf(message));
+}
 
 describe("the session's supervisor", () => {
   it("hands a pull request that conflicts with its base back to its worker, once", async () => {
@@ -430,6 +485,9 @@ describe("the session's supervisor", () => {
     github.pulls.set(1, pull({ state: "merged" }));
     const session = await open(github, "deployed0001");
     try {
+      // Production serves a commit the merge contains: it is older than the merge, which is what a deploy that never
+      // landed or was rolled back leaves behind.
+      github.branch(["deployed0001", "merged0001"]);
       await session.put(
         seeded({ items: {} }, { status: "closed", merged: true, mergedSha: "merged0001" }),
       );
@@ -442,10 +500,141 @@ describe("the session's supervisor", () => {
       expect(late.woke).toEqual(["supervisor:deploy:merged0001:deployed0001"]);
       const report = await session.sent(ROOT_CONVERSATION_ID, late.woke[0]!);
       expect(report?.status).not.toBe("unanswered");
+      // The sentence names the item, both commits, and which of the two is older.
+      const sentence = (await heard(session)).find((line) =>
+        line.includes("the deployed build is"),
+      )!;
+      expect(sentence).toContain('[work item #7 "A change"]');
+      expect(sentence).toContain("merged as merged0");
+      expect(sentence).toContain("the deployed build is deploye");
+      expect(sentence).toContain("older than the merge and does not contain it");
+      expect(sentence).toContain("https://github.com/acme/widgets/pull/1");
 
       // The same build and version are one condition: a look that repeats, or a restart, says nothing again.
       expect((await session.supervise(NOW + 20 * MINUTE)).woke).toEqual([]);
       expect((await session.superviseAgain(NOW + 30 * MINUTE)).woke).toEqual([]);
+      // Nothing is retracted either: there was nothing false to take back.
+      expect((await heard(session)).filter((line) => line.includes("no longer stands"))).toEqual(
+        [],
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("reads a build on top of the merge as the deploy that landed, and says nothing", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ state: "merged" }));
+    const session = await open(github, "nextmerge01");
+    try {
+      // The merge is in production, and the merge that landed after it is the build serving now: the merge's own
+      // commit stopped being what production serves without anything rolling back.
+      github.branch(["merged0001", "nextmerge01"]);
+      await session.put(
+        seeded({ items: {} }, { status: "closed", merged: true, mergedSha: "merged0001" }),
+      );
+      const first = await session.supervise();
+      expect(first.woke).toEqual([]);
+      expect(first.acted).toEqual([]);
+      // Its deploy is settled, so the merge is recorded as served and the watch ends.
+      expect(first.watched).toBe(0);
+      expect((await session.supervision())?.deployed).toEqual(["merged0001"]);
+      expect((await session.read()).items["7"]!.mergedSha).toBe("merged0001");
+
+      // A later look, and a restarted one, find nothing to say either.
+      expect((await session.supervise(NOW + 16 * MINUTE)).woke).toEqual([]);
+      expect((await session.superviseAgain(NOW + 30 * MINUTE)).woke).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("says nothing when production's build and the merge are on lines that contain neither", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ state: "merged" }));
+    const session = await open(github, "other00001");
+    try {
+      // Production's build and the merge are on lines that contain neither: no evidence of a rollback, so nothing is
+      // said and nothing is recorded as served.
+      github.branch(["other00001"], ["merged0001"]);
+      await session.put(
+        seeded({ items: {} }, { status: "closed", merged: true, mergedSha: "merged0001" }),
+      );
+      expect((await session.supervise()).woke).toEqual([]);
+      const late = await session.supervise(NOW + 16 * MINUTE);
+      expect(late.woke).toEqual([]);
+      expect((await session.supervision())?.deployed).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("says nothing when the deployed build's commit cannot be read", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ state: "merged" }));
+    // A build whose version tag names no commit of this repository: GitHub refuses the comparison.
+    const session = await open(github, "unreadable1");
+    try {
+      github.branch(["merged0001"]);
+      await session.put(
+        seeded({ items: {} }, { status: "closed", merged: true, mergedSha: "merged0001" }),
+      );
+      expect((await session.supervise()).woke).toEqual([]);
+      expect((await session.supervise(NOW + 16 * MINUTE)).woke).toEqual([]);
+      expect((await session.supervision())?.deployed).toBeUndefined();
+
+      // An unversioned build is no evidence either: the tag reads as nothing at all.
+      session.deploy("");
+      expect((await session.supervise(NOW + 20 * MINUTE)).woke).toEqual([]);
+      expect((await session.supervision())?.deployed).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("retracts a report that a merge did not deploy once a build containing it serves", async () => {
+    const github = new FakeGitHub();
+    github.pulls.set(1, pull({ state: "merged" }));
+    const session = await open(github, "nextmerge01");
+    try {
+      github.branch(["before0001", "merged0001", "nextmerge01"]);
+      await session.put(
+        seeded({ items: {} }, { status: "closed", merged: true, mergedSha: "merged0001" }),
+      );
+      // What an earlier look left behind: it reported this merge as undeployed.
+      await session.session.commit(async (tx) => {
+        const doc = await tx.doc(Supervision);
+        doc.conditions["deploy:merged0001"] = {
+          signature: "merged0001:before0001",
+          at: NOW - 30 * MINUTE,
+          did: "woke",
+        };
+      }, context);
+
+      session.deploy("unreadable");
+      expect((await session.supervise()).woke).toEqual([]);
+      expect((await session.supervision())?.conditions["deploy:merged0001"]?.did).toBe("woke");
+      session.deploy("");
+      expect((await session.supervise()).woke).toEqual([]);
+      expect((await session.supervision())?.conditions["deploy:merged0001"]?.did).toBe("woke");
+
+      session.deploy("nextmerge01");
+      const look = await session.supervise();
+      expect(look.woke).toEqual(["supervisor:deploy-corrected:merged0001"]);
+      const sentence = (await heard(session)).find((line) => line.includes("no longer stands"))!;
+      expect(sentence).toContain('[work item #7 "A change"]');
+      expect(sentence).toContain("deployed build nextmer");
+      expect(sentence).toContain("contains its merge merged0");
+      expect(sentence).toContain("https://github.com/acme/widgets/pull/1");
+      // The retraction is one line, once: the merge is recorded as served, and a later look says nothing.
+      const record = await session.supervision();
+      expect(record?.deployed).toEqual(["merged0001"]);
+      // The record of the alarm goes with the condition it was about: nothing keeps a report that no longer stands.
+      expect(record?.conditions["deploy:merged0001"]).toBeUndefined();
+      expect((await session.supervise(NOW + 16 * MINUTE)).woke).toEqual([]);
+      expect(
+        (await heard(session)).filter((line) => line.includes("no longer stands")),
+      ).toHaveLength(1);
     } finally {
       await session.close();
     }
