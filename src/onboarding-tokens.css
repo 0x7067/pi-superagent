@@ -1,14 +1,14 @@
 :root {
   color-scheme: dark;
   --color-paper: #171614;
-  --color-panel: #201e1b;
-  --color-field: #1a1816;
-  --color-hover: #2d2924;
+  --color-panel: #1e1b18;
+  --color-field: #221e1a;
+  --color-hover: #342d26;
   --color-ink: #f4efe7;
   --color-secondary: #c8bfb3;
-  --color-muted: #a59a8d;
-  --color-rule: #39342d;
-  --color-field-edge: #74695b;
+  --color-muted: #a99e90;
+  --color-rule: #3d352c;
+  --color-field-edge: #796a58;
   --color-accent: #ffa36c;
   --color-accent-hover: #ffb98d;
   --color-accent-ink: #2a160b;
