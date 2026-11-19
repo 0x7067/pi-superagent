@@ -32,3 +32,11 @@ theme
   line.hair = light-dark(#ded4c8, #3d352c)
   line.mine = light-dark(#e0c7b1, #524030)
   line.strong = light-dark(#b2a391, #796a58)
+  radius.mark: length = 2px
+  radius.tag: length = 5px
+  radius.row: length = 6px
+  radius.control: length = 8px
+  radius.card: length = 10px
+  radius.sheet: length = 14px
+  radius.float: length = 24px
+  radius.pill: length = 999px

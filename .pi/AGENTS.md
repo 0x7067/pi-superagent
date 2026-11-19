@@ -13,19 +13,17 @@ itself and rolls back when its version does not answer.
 - Auto-merge may use the agent's existing GitHub account, an owner-approved departure from DeepSeek; no separate
   merge token is required. Production runs `merge: auto`, which the owner asked for; the delivery policy still
   bounds it.
-- Set up with `pnpm install`, and run `pnpm format` before a commit. Push early and let CI prove the change: a draft
-  pull request from your first push is expected, not a failure, and CI (`.github/workflows/ci.yml`) runs `pnpm lint`
-  and `pnpm check`, the Vitest files your change reaches, and the web app's tests when the change reaches the app.
-  Read the result in the pull request's checks with `gh pr checks`, and fix a red check, or a rebase that resolved a
-  conflict, by pushing again rather than redoing the suites here. The work item marks the pull request ready for
-  review only when the checks of its head commit are green.
-- On the first turn, finish after pushing so the harness can open the pull request; inspect its checks in later turns.
-  Skip a local suite only when the repository's CI definition covers it for this change. If CI is absent or filters
-  out a required suite, run it locally and record the result; missing checks prove nothing.
-- Locally, run only the cheap checks that catch a mistake before it costs a CI round: `pnpm format:check`, `pnpm lint`,
-  the type check (`pnpm exec tsc -p tsconfig.json && pnpm exec tsc -p tsconfig.client.json`) and
-  `pnpm test --changed <base>` for the Vitest files your change reaches. Leave `pnpm test` over the whole suite, and
-  `pnpm check`'s builds and deploy dry run, to CI.
+- Deliver the requested outcome. Choose your tools and order of work, and make reversible decisions within scope.
+  Use `pnpm install` when you need dependencies, and run `pnpm format` before a commit. Choose the smallest local
+  check that could catch a defect in your change. Useful checks include lint, the relevant type check, and
+  `pnpm test --changed <base>`. Read `.github/workflows/ci.yml` to see what CI covers. Run and record any required
+  check CI does not cover; leave covered suites, builds and deploy dry runs to CI.
+- Push a reviewable result early and end the turn so the harness can open the draft. Attach proof in the evidence
+  turn. Let the harness wait for checks and bring failures back; don't poll for results or repeat a covering suite.
+  The pull request is ready for review when the checks of its head commit are green. Report what you saw; missing
+  checks prove nothing.
+- Tests assert outcomes, state and side effects, not prompt wording or prose. Verify a prompt change by driving the
+  real worker and checking what it does and delivers.
 - A change to the web app (`app/`, `src/client/`) still needs its own proof, because CI cannot look at a screen: the
   contract file of the screen or flow you changed, `pnpm app:test <screen>.test.contract` (a path inside `app/`),
   against the fixed backend `app/server/fixture.ts`, and the screenshot pair below. CI runs all of the app's tests in

@@ -124,16 +124,12 @@ the checks: when it asks for nothing, or only asks something the worker answers,
 stopped, and otherwise the request it interrupted gets its result with the next result that finds the pull request
 ready, just before that one.
 
-A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
-missing>`. The repository's CI is what runs the suites, so the worker pushes early: a draft pull request from its
-first push is expected, not a failure, and the checks of its head commit are the run that counts. In its sandbox it
-runs only the cheap checks that catch a mistake before it costs a CI round — the formatter, the linter, the
-type-checker and the tests covering the files it touched where those are quick — and what CI cannot do. A red check
-returns to it as feedback, and it fixes and pushes again; the three automatic rounds bound that loop, so a worker
-cannot spin. The worker finishes its first turn after pushing so the harness can open the pull request; it reads
-those checks in later turns. It skips a local suite only after confirming the repository's CI definition covers it
-for this change. When CI is absent or filters out a required suite, the worker runs it locally and records its result;
-missing checks prove nothing.
+A worker chooses how to deliver the requested outcome within scope, follows the repository's required checks, and
+uses the smallest local proof that can catch a defect. It runs and records required checks CI does not cover. It
+pushes a reviewable result and ends the turn so the harness can open the draft. In the evidence turn it attaches
+its proof, with a verdict line `VERIFIED` or `UNVERIFIED: <what is missing>`. The harness waits for the checks of
+that commit and brings a failure back to the worker; the worker does not wait for the check in a model turn.
+Missing checks prove nothing.
 
 A change that touches behaviour only a device reports — the keyboard's inset, a rotation, a safe-area edge, focus
 after the keyboard closes, a connection that goes silent — is proven in two named halves, never as a whole, and the
@@ -415,7 +411,8 @@ Each look, in code:
   finishing it the run the work item gives it anyway, asks a worker that has shown nothing new for twenty minutes
   where it stands (once per unchanged piece of work, and a person hears of it once after an hour), and reports a
   subagent nothing runs any more. An item on hold is left alone;
-- reads each open or draft pull request of the watched items, and what is deployed;
+- reads each open or draft pull request of the watched items, what production's build is, and — for a merge it has
+  left to confirm — how that build stands to the merge;
 - hands a branch that conflicts with its base back to its worker as its next step, once per head; when a person's hold
   or a stop keeps the worker from updating it, a person hears why instead, once;
 - hands a check that stayed red on a resting item back to its worker, once per head, with the checks that failed;
@@ -423,8 +420,12 @@ Each look, in code:
   head. It arms no auto-merge itself: the policy's own turn reads the head, the proof, the checks and the review
   state, and the item asks GitHub for the merge itself, once per head commit;
 - closes an item whose pull request merged while it rested, the repository's own way, releasing its sandbox;
-- says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen, and
-  once per build and deployed version, since a deploy that did not land may have been rolled back;
+- says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen,
+  and once per build and deployed version. It asks GitHub how the build serving now stands to the merge first, and speaks
+  only where that build is older than the merge — the one state a deploy that did not land, or one that was rolled back,
+  leaves behind. A build on top of the merge is the deploy that landed, since the merge after this one replaces it
+  minutes later; a commit GitHub cannot read, and one on a line that contains neither, say nothing. A merge the build
+  serving now contains takes an earlier report of it back in one line;
 - corrects an ended item whose own record still reports a failure, a wait or a hold it no longer has, clearing the
   flags and the summary with it;
 - cancels a recurring scheduled instruction that asks a turn to read `work_items` and the pull requests those items
@@ -471,7 +472,9 @@ This is a default, not a setting: a team that wants none removes the `ensure` ca
   [Slack](#slack).
 - **From the chat.** Anyone who can open the chat, which is the repository's session, can ask the main agent for
   work. `work_item_start` works on an existing issue, or on a request of the person's own, which becomes a branch
-  and a pull request without an issue and is named `c1`, `c2`, and so on. `work_item_message` passes an instruction
+  and a pull request without an issue. Such an item carries a short handle taken from its title (`new-chat-button`),
+  which is what a person and the agent call it, while its key (`c1`, `c2`, …) stays what its address and its
+  records use; either one, or the words of its title, names it to the tools. `work_item_message` passes an instruction
   or an answer to a worker. A follow-up from the main chat or the item's own chat resumes a closed item in the same
   conversation. If its pull request merged, new changes start on a fresh branch. `work_item_drop` stops an item and
   closes its pull request with the reason; an item a person stopped does not resume.
@@ -790,7 +793,8 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
 The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older
 `/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A work item has an
 address of its own, `/w/42` for an issue and `/w/c2` for work asked for in the chat, which the conversation's Copy
-link offers and which opens that item's conversation; an address no work item of the session answers opens the main
+link offers and which opens that item's conversation; the handle an item of the chat carries opens the same one, so
+`/w/c2` and `/w/tidy-chat` are one item. An address no work item of the session answers opens the main
 chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
 `GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
