@@ -19,5 +19,5 @@ collapsed `Done`) and read the line beside its issue and pull request, or drive 
 Pass: the issue item says `Asked by <author> on GitHub, allowed by the allow list`; the chat item says
 `Asked by <the token's email> on the chat, allowed by chat access`, or `admin token` in place of the email when the
 admin token authorized the socket. An item started from a triage proposal ([slack.md](slack.md), or a new issue with
-`triage: propose`) says `Proposed by triage, approved by <the same> on the chat`. An item without a grant shows no line.
+`triage: ask`) says `Proposed by triage, approved by <the same> on the chat`. An item without a grant shows no line.
 `pnpm app:test` checks an explicit and a triage-approved grant over the fixed backend (`app/server/fixture.ts`).

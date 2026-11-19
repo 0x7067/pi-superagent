@@ -1,5 +1,7 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import configText from "../.pi/superagent.yml?raw";
+import readmeText from "../README.md?raw";
 import { ConfigError, parseConfig } from "../src/github/config.ts";
 import { decide, mentions, stripMention, type Trigger } from "../src/github/decide.ts";
 import { GitHubError, githubClient } from "../src/github/client.ts";
@@ -41,7 +43,7 @@ describe("superagent.yml", () => {
         { label: "agent-ok", action: "work" },
         { label: "no-agent", action: "ignore" },
       ],
-      dryRun: false,
+      record: false,
       sandbox: "nimbus",
       triage: "off",
       merge: "person",
@@ -49,14 +51,43 @@ describe("superagent.yml", () => {
     const withRule = (rule: string) =>
       parseConfig(`repo: a/b\nmention: "@bot"\nallow: [a]\n${rule}\n`);
     expect(withRule("triage: off").triage).toBe("off");
-    expect(withRule("triage: propose").triage).toBe("propose");
+    expect(withRule("triage: ask").triage).toBe("ask");
     expect(withRule("triage: start").triage).toBe("start");
-    // Legacy spellings from before `start` existed still read as the words they stood for.
-    expect(withRule("triage: true").triage).toBe("propose");
+    // The older word for `ask`, and the booleans from before `start` existed, still read as the same meaning.
+    expect(withRule("triage: propose").triage).toBe("ask");
+    expect(withRule("triage: true").triage).toBe("ask");
     expect(withRule("triage: false").triage).toBe("off");
-    expect(() => withRule("triage: always")).toThrow("`triage` must be off, propose or start");
+    expect(() => withRule("triage: always")).toThrow("`triage` must be off, ask or start");
+    expect(withRule("record: true").record).toBe(true);
+    expect(withRule("record: false").record).toBe(false);
+    // `dryRun` is the older name for `record`.
+    expect(withRule("dryRun: true").record).toBe(true);
+    expect(withRule("dryRun: false").record).toBe(false);
     expect(withRule("merge: auto").merge).toBe("auto");
     expect(() => withRule("merge: always")).toThrow("`merge` must be person or auto");
+  });
+
+  it("keeps the defaults when neither record nor triage is in the file", () => {
+    const absent = parseConfig('repo: a/b\nmention: "@bot"\nallow: [a]\n');
+    expect(absent.record).toBe(false);
+    expect(absent.triage).toBe("off");
+  });
+
+  it("describes the three plain settings the same way in its own file and the README", () => {
+    for (const line of [
+      "# Who may ask for work: only the GitHub logins listed.",
+      "# What the mute does: when true, record what the agent would do and act on nothing.",
+      "# What a new issue does: ask offers it to a person first, start starts it, and off ignores it.",
+      "# `dryRun` is the older word for `record`.",
+      "# `propose` is the older word for `ask`.",
+    ]) {
+      expect(configText).toContain(line);
+      expect(readmeText).toContain(line);
+    }
+    expect(configText).toContain("record: false");
+    expect(configText).toContain("triage: ask");
+    expect(readmeText).toContain("record: true");
+    expect(readmeText).toContain("triage: off");
   });
 
   it("lets a repository choose the Linux sandbox and refuses an unknown one", () => {
@@ -83,7 +114,7 @@ describe("superagent.yml", () => {
       'repo: 0x7067/playground\nmention: "@0x7067-bot"\nallow: [0x7067, 123, true, NULL]\ndryRun: true\nmaxConcurrent: 3\n',
     );
     expect(parsed.allow).toEqual(["0x7067", "123", "true", "null"]);
-    expect(parsed.dryRun).toBe(true);
+    expect(parsed.record).toBe(true);
     expect(parsed.maxConcurrent).toBe(3);
     expect(decide(trigger({ author: "0x7067", body: "@0x7067-bot go" }), parsed)).toEqual({
       act: true,

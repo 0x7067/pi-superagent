@@ -22,23 +22,24 @@ export type SuperagentConfig = {
   readonly repo: string;
   /** The agent's GitHub account, such as `@my-agent-bot`. */
   readonly mention: string;
-  /** Lowercase GitHub logins allowed to dispatch work. */
+  /** Lowercase GitHub logins allowed to ask for work. */
   readonly allow: readonly string[];
-  /** Anyone with write access to the repository may dispatch work, besides `allow`. */
+  /** Anyone with write access to the repository may ask for work, besides `allow`. */
   readonly allowWriters: boolean;
   readonly baseBranch: string;
   /** Work items running at once; further ones queue. */
   readonly maxConcurrent: number;
   readonly rules: readonly Rule[];
-  /** Record work items without acting on them. */
-  readonly dryRun: boolean;
+  /** Record work items without acting on them; the file calls this `record`, and still reads `dryRun`. */
+  readonly record: boolean;
   /** Where work items run: `nimbus` (default), or `linux` for any runtime and test runner. */
   readonly sandbox: SandboxKind;
   /**
-   * `off` (default), `propose` to judge written-rule candidates only, or `start` to also start the accepted ones
-   * from allowed authors; dryRun always observes.
+   * `off` (default), `ask` to offer written-rule candidates to a person first, or `start` to also start the
+   * accepted ones from allowed authors; `record` always observes. `propose` is still read as the older word for
+   * `ask`.
    */
-  readonly triage: "off" | "propose" | "start";
+  readonly triage: "off" | "ask" | "start";
   /**
    * `person` (default), or `auto`: the Linux worker may auto-merge eligible ready work under the delivery policy
    * (size, checks and required approvals), using the existing agent account.
@@ -121,17 +122,20 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
   if (merge !== "person" && merge !== "auto") {
     throw new ConfigError("superagent.yml: `merge` must be person or auto");
   }
-  // `true` and `false` are how the file said propose and off before `start` existed.
+  // `true` and `false` are how the file said ask and off before `start` existed; `propose` is the older
+  // word for `ask`.
   const triage =
     config.triage === undefined || config.triage === "false" || config.triage === false
       ? "off"
-      : config.triage === "true" || config.triage === true
-        ? "propose"
+      : config.triage === "true" || config.triage === true || config.triage === "propose"
+        ? "ask"
         : config.triage;
-  if (triage !== "off" && triage !== "propose" && triage !== "start") {
-    throw new ConfigError("superagent.yml: `triage` must be off, propose or start");
+  if (triage !== "off" && triage !== "ask" && triage !== "start") {
+    throw new ConfigError("superagent.yml: `triage` must be off, ask or start");
   }
   const maxConcurrent = Number(config.maxConcurrent ?? 1);
+  // `record` is the file's word; `dryRun` is its older name and still reads when `record` is absent.
+  const record = config.record ?? config.dryRun;
   return {
     repo,
     mention,
@@ -140,7 +144,7 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     baseBranch: typeof config.baseBranch === "string" ? config.baseBranch : "main",
     maxConcurrent: Number.isInteger(maxConcurrent) && maxConcurrent >= 1 ? maxConcurrent : 1,
     rules: parsedRules,
-    dryRun: config.dryRun === true || config.dryRun === "true",
+    record: record === true || record === "true",
     sandbox,
     triage,
     merge,
