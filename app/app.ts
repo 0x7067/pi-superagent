@@ -99,6 +99,8 @@ type Runtime = {
   failures: number;
   countedAttempt: number;
   conversationOpened: boolean;
+  /** This connection has said something: until it has, the session is connecting, whatever the socket reports. */
+  heard: boolean;
   selectedConversation: number;
   wanted: string;
   username: string;
@@ -233,6 +235,7 @@ const newRuntime = (conversation: number, username: string, wanted: string): Run
   failures: 0,
   countedAttempt: -1,
   conversationOpened: false,
+  heard: false,
   selectedConversation: conversation,
   wanted,
   username,
@@ -467,10 +470,13 @@ const compactionLabel = (compactions: ConversationSnapshot["compactions"]): stri
       ? "Compacting context before responding…"
       : "Compacting context in the background…";
 
-const connectionOf = ({ connection }: Runtime): string => {
+const connectionOf = ({ connection, heard }: Runtime): string => {
   switch (connection.kind) {
     case "open":
-      return connection.ending === undefined ? "live" : "failed";
+      if (connection.ending !== undefined) return "failed";
+      // An open socket that has delivered nothing is not a live session: a network that stops delivering leaves it
+      // open, and the handshake's own deadline takes it from here.
+      return heard ? "live" : "connecting";
     case "lost":
       return "offline";
     case "failed":
@@ -1317,6 +1323,7 @@ const follow = (
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
         current.generation = attempt;
+        current.heard = false;
         current.connection = { kind: "open", socket };
         flushReports(current);
         current.conversationOpened = false;
@@ -1325,6 +1332,7 @@ const follow = (
       }
       if (attempt < current.generation) return snapshotOf(current);
       if (event.type === "message" && socket !== undefined) {
+        current.heard = true;
         flushReports(current);
         receive(current, socket, event.data);
         return snapshotOf(current);
@@ -1377,6 +1385,10 @@ const sources: Sources = {
   abandon: ([id, attempt]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return { retryMs: retryDelay(0) };
+    // An open socket that never said anything is given up on rather than kept: the app opens another, and this one
+    // goes, so a network that stopped delivering does not leave two connections behind.
+    if (runtime.generation === attempt && !runtime.heard)
+      openSocket(runtime)?.close(3000, "The session said nothing");
     if (runtime.countedAttempt !== attempt) {
       runtime.failures += 1;
       currentAttemptCounted(runtime, attempt);

@@ -59,6 +59,7 @@ import {
   technicalOf,
   unverified,
   withSummary,
+  workerPrompt,
   proposalSummaries,
   workItemSummaries,
   WORK_ITEMS_KIND,
@@ -2822,6 +2823,42 @@ describe("GitHub work items", () => {
     } finally {
       await harness.close(context);
     }
+  });
+
+  it("asks every worker to prove a platform-sensitive change in two halves, and to name the half no test proves", () => {
+    // The rule lives in the brief each worker reads first, and in .pi/AGENTS.md and README.md beside it.
+    const prompt = workerPrompt(
+      {
+        id: "c1",
+        title: "Keep the composer above the keyboard",
+        repo: "acme/widgets",
+        baseBranch: "main",
+        branch: "superagent/chat-1",
+        conversationId: ROOT_CONVERSATION_ID,
+        sandboxId: "box",
+        sandbox: "linux",
+        status: "running",
+        prepared: true,
+        handled: [],
+        pending: [],
+      },
+      { id: "m1", chat: true, author: "Pedro", request: "Keep the composer above the keyboard." },
+    );
+    // The logic half: the platform's input, fed in the web host, through the app's own code path.
+    expect(prompt).toContain("is proven in two named halves, never as a whole");
+    expect(prompt).toContain(
+      "prove it in the web host by feeding the app's own code path the input the platform would, with a contract test",
+    );
+    expect(prompt).toContain("never with a test-only branch in the app");
+    // The platform half: one line on the pull request, with the steps a person follows on a device.
+    expect(prompt).toContain(
+      "your pull request names it in one line, what was not proven and the exact steps a person follows on a device to confirm it",
+    );
+    expect(prompt).toContain("it is never described as fully proven");
+    // Its absence is a review failure, and the merge rules do not change with it.
+    expect(prompt).toContain(
+      "a pull request that touches such a path without that line fails review",
+    );
   });
 
   it("starts work asked for in the chat without an issue, steers it and drops it", async () => {
