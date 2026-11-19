@@ -332,6 +332,11 @@ class Conditions {
     return found?.signature === signature && found.did !== undefined;
   }
 
+  /** Retains an unresolved condition when this look could not check it. */
+  keep(id: string): void {
+    this.#seen.add(id);
+  }
+
   /** Records what was done about this state, so no later look or restart repeats it. */
   acted(id: string, signature: string, at: number, did: string): void {
     this.#seen.add(id);
@@ -671,57 +676,58 @@ export async function superviseSession(
   // that landed — the merge after it on the base branch replaces it — and never a rollback.
   const deployedVersion = deps.deployedVersion();
   const deployed = [...record.deployed];
-  if (deployedVersion !== "") {
-    for (const item of items) {
-      const sha = item.mergedSha;
-      if (sha === undefined || item.merged !== true) continue;
-      if (deployed.some((each) => sameCommit(each, sha))) continue;
-      const standing = sameCommit(deployedVersion, sha)
-        ? "landed"
-        : github === undefined
-          ? "unknown"
-          : await deployStanding(github, deployedVersion, sha);
-      if (standing === "landed") {
-        deployed.push(sha);
-        // A person already heard of this merge: what the record holds as done is a report that its deploy did not
-        // land, and the build serving now says otherwise. One line retracts it, once per merge.
-        const requestId = `${HOST_REQUEST_PREFIX.supervisor}deploy-corrected:${sha}`;
-        const reported = record.conditions[`deploy:${sha.toLowerCase()}`]?.did !== undefined;
-        if (
-          reported &&
-          (await sayOnce(
-            harness,
-            main,
-            deployCorrection(item, sha, deployedVersion),
-            requestId,
-            context,
-          ))
-        )
-          woke.push(requestId);
-        continue;
-      }
-      // Nothing is known about the build serving now — a tag GitHub cannot read among the reasons — or the two lines
-      // contain neither: no evidence of a rollback, and so nothing a person hears.
-      if (standing !== "older") continue;
-      const id = `deploy:${sha.toLowerCase()}`;
-      const signature = `${sha}:${deployedVersion}`;
-      const at = notes.seen(id, signature, now);
-      if (notes.handled(id, signature)) continue;
-      const waited = now - at;
-      if (waited < SUPERVISOR_DEPLOY_GRACE_MS) continue;
-      const requestId = `${HOST_REQUEST_PREFIX.supervisor}deploy:${sha}:${deployedVersion}`;
+  for (const item of items) {
+    const sha = item.mergedSha;
+    if (sha === undefined || item.merged !== true) continue;
+    if (deployed.some((each) => sameCommit(each, sha))) continue;
+    const standing = sameCommit(deployedVersion, sha)
+      ? "landed"
+      : github === undefined || deployedVersion === ""
+        ? "unknown"
+        : await deployStanding(github, deployedVersion, sha);
+    if (standing === "landed") {
+      deployed.push(sha);
+      // A person already heard of this merge: what the record holds as done is a report that its deploy did not
+      // land, and the build serving now says otherwise. One line retracts it, once per merge.
+      const requestId = `${HOST_REQUEST_PREFIX.supervisor}deploy-corrected:${sha}`;
+      const reported = record.conditions[`deploy:${sha.toLowerCase()}`]?.did !== undefined;
       if (
-        await sayOnce(
+        reported &&
+        (await sayOnce(
           harness,
           main,
-          deployReport(item, sha, deployedVersion, waited),
+          deployCorrection(item, sha, deployedVersion),
           requestId,
           context,
-        )
-      ) {
+        ))
+      )
         woke.push(requestId);
-        notes.acted(id, signature, at, "woke");
-      }
+      continue;
+    }
+    // Nothing is known about the build serving now — a tag GitHub cannot read among the reasons — or the two lines
+    // contain neither: no evidence of a rollback, and so nothing a person hears.
+    const id = `deploy:${sha.toLowerCase()}`;
+    if (standing === "unknown") {
+      if (record.conditions[id]?.did !== undefined) notes.keep(id);
+      continue;
+    }
+    const signature = `${sha}:${deployedVersion}`;
+    const at = notes.seen(id, signature, now);
+    if (notes.handled(id, signature)) continue;
+    const waited = now - at;
+    if (waited < SUPERVISOR_DEPLOY_GRACE_MS) continue;
+    const requestId = `${HOST_REQUEST_PREFIX.supervisor}deploy:${sha}:${deployedVersion}`;
+    if (
+      await sayOnce(
+        harness,
+        main,
+        deployReport(item, sha, deployedVersion, waited),
+        requestId,
+        context,
+      )
+    ) {
+      woke.push(requestId);
+      notes.acted(id, signature, at, "woke");
     }
   }
 

@@ -611,6 +611,14 @@ describe("the session's supervisor", () => {
         };
       }, context);
 
+      session.deploy("unreadable");
+      expect((await session.supervise()).woke).toEqual([]);
+      expect((await session.supervision())?.conditions["deploy:merged0001"]?.did).toBe("woke");
+      session.deploy("");
+      expect((await session.supervise()).woke).toEqual([]);
+      expect((await session.supervision())?.conditions["deploy:merged0001"]?.did).toBe("woke");
+
+      session.deploy("nextmerge01");
       const look = await session.supervise();
       expect(look.woke).toEqual(["supervisor:deploy-corrected:merged0001"]);
       const sentence = (await heard(session)).find((line) => line.includes("no longer stands"))!;
