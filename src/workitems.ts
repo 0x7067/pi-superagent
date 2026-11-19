@@ -4357,10 +4357,19 @@ export function createWorkItemExtension(
               .join("\n\n");
             try {
               let matches = false;
-              await need().github.editPullRequestBody(number, (body, currentHead) => {
+              const { github } = need();
+              const removeEvidence = (body: string) =>
+                body.replace(accountSection(account), () => accountSection(original));
+              await github.editPullRequestBody(number, (body, currentHead) => {
                 matches = currentHead === head;
-                return matches ? withAccount(body, account) : body;
+                return matches ? withAccount(body, account) : removeEvidence(body);
               });
+              if (matches && (await github.branchHead(item.branch)) !== head) {
+                matches = false;
+                // GitHub cannot condition a description update on its head. Remove just the account
+                // written by this turn, leaving an account someone already changed alone.
+                await github.editPullRequestBody(number, removeEvidence);
+              }
               if (!matches) missing ??= "the pull request head moved before evidence was published";
             } catch (error) {
               const step = "I could not publish the worker's evidence";
@@ -5616,6 +5625,7 @@ export function createWorkItemExtension(
       if (
         phase.phase === "prepare" ||
         phase.phase === "publish" ||
+        phase.phase === "evidence" ||
         phase.phase === "checks" ||
         phase.phase === "deliver"
       ) {

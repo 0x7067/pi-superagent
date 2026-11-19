@@ -2269,13 +2269,21 @@ describe("GitHub work items", () => {
     return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
   };
 
-  it.each([false, true])(
+  it.each(["never", "before edit", "during edit"])(
     "delivers newly recorded evidence only on the matching head (head moved: %s)",
-    async (moved) => {
+    async (when) => {
       const w = linuxWorld();
+      const moveHead = () => w.git.tips.set("superagent/7", { head: "human111", commits: 2 });
+      if (when === "during edit") {
+        const edit = w.github.editPullRequestBody;
+        w.github.editPullRequestBody = async (number, update) => {
+          await edit(number, update);
+          moveHead();
+        };
+      }
       const { harness, dispatch } = await open((last) => {
         if (last.role === "user" && last.text.startsWith("Your commits are pushed")) {
-          if (moved) w.git.tips.set("superagent/7", { head: "human111", commits: 2 });
+          if (when === "before edit") moveHead();
           return say('```json\n{"exitCode":0,"checked":23}\n```\nVERIFIED');
         }
         return proven(last);
@@ -2286,9 +2294,9 @@ describe("GitHub work items", () => {
         const pull = w.github.pulls.get("superagent/7");
         const evidence = pull?.body.match(/```json\n(.*?)\n```/g) ?? [];
         expect(evidence.map((block) => JSON.parse(block.split("\n")[1]!))).toEqual(
-          moved ? [] : [{ exitCode: 0, checked: 23 }],
+          when === "never" ? [{ exitCode: 0, checked: 23 }] : [],
         );
-        expect(w.github.drafts.size).toBe(Number(moved));
+        expect(w.github.drafts.size).toBe(Number(when !== "never"));
         expect(w.github.visible(7)).toHaveLength(1);
       } finally {
         await harness.close(context);
