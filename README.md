@@ -507,7 +507,8 @@ Set `SHARED_INSTANCES=true` on a Worker that has its own Cloudflare Access appli
 sandbox Worker. Configure Access to admit people through Ravn's identity provider and require an `@ravn.co`
 email. Set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` to that application. The Worker also checks the verified email
 and uses the Access subject as the owner of every instance. Allow GitHub to reach
-`/api/instances/<id>/github/webhook` without signing in. The Worker checks the App's signature and installation
+`/api/github/webhook` without signing in. The App sends the instance ID in its webhook URL. The Worker checks the
+App's signature and installation
 and repository IDs. The setup pages, GitHub browser callbacks, and the instance's chat and HTTP API require Access.
 
 Open the shared URL, choose **Create instance**, create and install a private GitHub App, and select one

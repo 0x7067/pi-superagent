@@ -74,6 +74,7 @@ const api = async (
     headers: {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "pi-superagent",
       ...(input.token === undefined ? {} : { Authorization: `Bearer ${input.token}` }),
       ...(input.body === undefined ? {} : { "Content-Type": "application/json" }),
     },
@@ -110,7 +111,10 @@ export function appManifest({
     manifest: JSON.stringify({
       name: `pi-superagent-${id.slice(0, 8)}`,
       url: origin,
-      hook_attributes: { url: `${origin}${apiPath}/github/webhook`, active: true },
+      hook_attributes: {
+        url: `${origin}/api/github/webhook?instance=${encodeURIComponent(id)}`,
+        active: true,
+      },
       redirect_url: `${origin}${apiPath}/github/registered`,
       setup_url: `${origin}${apiPath}/github/installed`,
       callback_urls: [`${origin}${apiPath}/github/authorized`],

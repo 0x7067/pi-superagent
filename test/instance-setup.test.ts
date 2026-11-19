@@ -20,7 +20,10 @@ it("registers the private GitHub App under the repository owner with instance-sp
   expect(action.searchParams.get("state")).toBe("state-returned-by-github");
   expect(JSON.parse(form.manifest)).toMatchObject({
     public: false,
-    hook_attributes: { active: true, url: `${origin}${apiPath}/github/webhook` },
+    hook_attributes: {
+      active: true,
+      url: `${origin}/api/github/webhook?instance=be444783-f552-428f-a88c-22775bb4bda1`,
+    },
     redirect_url: `${origin}${apiPath}/github/registered`,
     setup_url: `${origin}${apiPath}/github/installed`,
     callback_urls: [`${origin}${apiPath}/github/authorized`],

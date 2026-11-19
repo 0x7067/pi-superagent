@@ -99,7 +99,12 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
   const match = /^\/api\/instances\/([^/]+)(?:\/(.+))?\/?$/u.exec(path);
   const id = match?.[1] ?? page?.[1];
   const collection = path === "/api/instances" || path === "/api/instances/";
-  if (isInstanceId(id) && match?.[2] === "github/webhook") return instanceWebhook(request, env, id);
+  if (path === "/api/github/webhook") {
+    const target = url.searchParams.get("instance");
+    return isInstanceId(target)
+      ? instanceWebhook(request, env, target)
+      : reply({ error: "Invalid signature" }, 401);
+  }
   if (!collection && match === null && page === null) return reply({ error: "Not found" }, 404);
 
   const authorization = await authorize(request, env);
