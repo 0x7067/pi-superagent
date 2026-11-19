@@ -87,11 +87,11 @@ models.setProvider(openrouterProvider());
 models.setProvider(opencodeGoProvider());
 models.setProvider(opendesignOnOpencodeGo());
 
-export const DEFAULT_MODEL = "deepseek/deepseek-flash";
+export const DEFAULT_MODEL = "openrouter/deepseek/deepseek-v4.1-flash";
 export const DEFAULT_MAX_SUBAGENTS = 3;
 
 /**
- * A model named `<provider>/<model id>`, such as `deepseek/deepseek-flash` or
+ * A model named `<provider>/<model id>`, such as `openrouter/deepseek/deepseek-v4.1-flash` or
  * `openrouter/z-ai/glm-5.3-flash`; empty or absent names the default.
  */
 export function modelRef(name: string | undefined): ModelRef {
