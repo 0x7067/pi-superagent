@@ -18,7 +18,8 @@ type ToolContext = Parameters<ToolRegistration["execute"]>[2];
 
 export type ConversationLifecycle = {
   closeWorkItem(id: ConversationId, context: ToolContext): Promise<boolean>;
-  queueDeletion(id: ConversationId): Promise<void>;
+  /** Asks for the conversation's rows to be removed by the session's next open. `fromApp` is the app's own delete. */
+  queueDeletion(id: ConversationId, options?: { readonly fromApp?: true }): Promise<void>;
   reconcileMerged(
     pull: number,
     branch: string,

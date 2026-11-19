@@ -542,7 +542,8 @@ test "choosing a conversation switches the transcript on the same socket"
   expect state routed == "2"
   request GET "/test/sockets/1"
   expect text "text-3-0" == "Answer in the second conversation"
-  expect text "conversation-heading" == "Answer the second question"
+  // Work asked for in the chat shows the handle a person says it by, not the words its title was opened with.
+  expect text "conversation-heading" == "answer-second-question"
   back
   clock settle
   tap "conversation-1"
@@ -624,6 +625,28 @@ test "Workspace rows keep every active work item in place (including ones in Nee
   expect tree has "conversation-7"
   expect tree has "conversation-8"
   expect text "row-phrase-7" == "Issue #16 (closed)"
+
+test "a work item asked for in the chat is named by the handle a person says it by, in its row and its header"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.rows.length == 7 within 15000
+  // The row carries the handle, and the words its title was opened with still find it in the list.
+  expect text "row-title-6" == "tidy-chat"
+  type "search-input" "tidy the chat"
+  clock +50
+  expect state filteredRows.length == 1
+  expect state filteredRows.0.title == "tidy-chat"
+  // Opening it shows the same name in the header, while the address it copies is still the item's key.
+  tap "row-title-6"
+  clock +1
+  clock +1
+  clock until state live.active == 6 within 15000
+  expect text "conversation-heading" == "tidy-chat"
+  expect state live.itemKey == "c6"
+  expect state live.itemHref == "/w/c6"
 
 test "Done folds in place: the folded rows keep their room, so opening and closing it moves nothing above it"
   at "/"
@@ -1246,7 +1269,7 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect text "attention-heading" == "Needs you"
   expect tree has "need-i-2"
   expect text "row-title-1" == "Main chat"
-  expect state live.rows.length == 2
+  expect state live.rows.length == 3
   // A phone has no sidebar toggle, and the control does not become one.
   expect tree missing "sidebar-toggle-chats"
   // A wide window shows the same control in the sidebar header, beside the repository name, and displaces no search
@@ -1260,7 +1283,7 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect text "attention-heading" == "Needs you"
   expect tree has "need-i-2"
   expect text "row-title-1" == "Main chat"
-  expect state live.rows.length == 2
+  expect state live.rows.length == 3
 
 test "a 20-character repository name ellipsizes in the sidebar header and leaves the New chat and menu actions their targets"
   at "/"
@@ -1347,7 +1370,7 @@ test "tapping New chat on a phone makes a conversation of its own and opens it w
   expect text "conversation-heading" == "New chat"
   expect enabled "composer"
   expect state live.entries.length == 0
-  expect state live.rows.length == 3
+  expect state live.rows.length == 4
   expect state live.rows.1.id == 40
   expect state live.rows.1.title == "New chat"
   expect state live.needs.length == 1
@@ -1382,10 +1405,10 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
-  expect state live.rows.length == 3
+  expect state live.rows.length == 4
   expect state live.needs.length == 1
   reload
   clock settle
   clock until state live.status == "live" within 15000
   expect text "row-title-40" == "Retry the deploy"
-  expect state live.rows.length == 3
+  expect state live.rows.length == 4

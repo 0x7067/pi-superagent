@@ -125,7 +125,7 @@ export function formatScheduledInstruction(scheduled: {
   if (scheduled.recurrence === undefined) return text;
   const { interval, unit } = scheduled.recurrence.cadence;
   const cadence = `${interval} ${unit}${interval === 1 ? "" : "s"}`;
-  return `${text}${RECURRENCE_NOTE_PREFIX} It repeats every ${cadence} in ${scheduled.recurrence.timezone}. After carrying it out, call schedule with this instruction and sourceScheduleId ${JSON.stringify(scheduled.id)} — omit delaySeconds, at, and recurrence because the next UTC deadline and recurrence policy are derived from the source — and then end this check by calling nothing_to_report on its own, or by replying when there is something to tell.`;
+  return `${text}${RECURRENCE_NOTE_PREFIX} It repeats every ${cadence} in ${scheduled.recurrence.timezone}. Its next occurrence is already scheduled, so nothing has to be scheduled to keep it going. Carry it out, then end this check by calling nothing_to_report on its own, or by replying when there is something to tell. A check that must look again may schedule a follow-up of itself instead: two in a run and three in a chain at most, because work nobody asked for must not multiply.`;
 }
 
 /** The instruction text of a scheduled delivery input, or `undefined` for ordinary input. */
@@ -270,7 +270,18 @@ export interface ConversationSummary {
     readonly conversationId: number;
   };
   readonly title?: string;
+  /** A chat the person archived: it leaves the active list for a folded section of its own. */
+  readonly archived?: true;
+  /** When the person pinned a chat, in Unix milliseconds: pinned chats sort above the rest, in this order. */
+  readonly pinnedAt?: number;
 }
+
+/** What a person asked for one of their chats, as the app sends it: one of the four verbs on a chat of their own. */
+export type ChatManageAction =
+  | { readonly kind: "rename"; readonly title: string }
+  | { readonly kind: "archive"; readonly archived: boolean }
+  | { readonly kind: "pin"; readonly pinned: boolean }
+  | { readonly kind: "delete" };
 
 /**
  * Whether a conversation belongs to the session by its record alone: the main one, or one a task owns. A chat a
@@ -315,11 +326,17 @@ export const queuedWords = (count: number): string =>
 
 /** What the chat shows of a GitHub work item: the issue behind one conversation. */
 export interface WorkItemSummary {
-  /** What the main agent calls the item: the issue number, or `c2` for work asked for in the chat. */
+  /** The item's key, which its address and its stored record use: the issue number, or `c2` for chat work. */
   readonly id: string;
   readonly conversationId: number;
   /** Absent for work asked for in the chat. */
   readonly issue?: number;
+  /**
+   * The short handle a person and the agent say the item by, such as `new-chat-button`: taken from its title when the
+   * item was created, and never changed since. Absent on an item with an issue, whose number is already its name, and
+   * on a title that gives no handle. It names the item; `id` stays what addresses and stored records use.
+   */
+  readonly handle?: string;
   readonly title: string;
   readonly repo: string;
   readonly status: WorkStatus;
@@ -477,6 +494,17 @@ export type ClientCommand =
       /** A chat of the person's own in this repository's session: a fresh transcript, no work item behind it. */
       readonly type: "conversation.create";
       readonly requestId: string;
+    }
+  | {
+      /**
+       * A person manages a chat of their own: renames it, archives it, pins it, or removes it for good. Only a chat
+       * they started answers: the main chat, a work item's conversation and a fork belong to the session, the item and
+       * the task that owns them.
+       */
+      readonly type: "conversation.manage";
+      readonly requestId: string;
+      readonly conversationId: number;
+      readonly action: ChatManageAction;
     }
   | {
       /** A page of a conversation's transcript, for entries outside the view's window. */
@@ -750,6 +778,7 @@ const optionalCommandId = (value: unknown, name: string): number | undefined => 
 const commandTypes = new Set<ClientCommandType>([
   "conversation.open",
   "conversation.create",
+  "conversation.manage",
   "conversation.entries",
   "prompt.submit",
   "fork.submit",
@@ -888,6 +917,15 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
     if (typeof value.title !== "string") throw new Error("Conversation title is invalid");
     if (value.title !== "") summary.title = value.title;
   }
+  if (value.archived !== undefined) {
+    if (typeof value.archived !== "boolean") throw new Error("Conversation archived is invalid");
+    if (value.archived) summary.archived = true;
+  }
+  if (value.pinnedAt !== undefined) {
+    if (typeof value.pinnedAt !== "number" || !Number.isFinite(value.pinnedAt))
+      throw new Error("Conversation pinnedAt is invalid");
+    summary.pinnedAt = value.pinnedAt;
+  }
   return summary;
 };
 
@@ -944,6 +982,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       typeof item.id !== "string" ||
       typeof item.title !== "string" ||
       typeof item.repo !== "string" ||
+      (item.handle !== undefined && typeof item.handle !== "string") ||
       !isWorkStatus(item.status) ||
       (item.question !== undefined && typeof item.question !== "string") ||
       (item.wait !== undefined && typeof item.wait !== "string") ||
@@ -966,6 +1005,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       id: item.id,
       conversationId: requireId(item.conversationId, "workItem.conversationId"),
       ...(item.issue === undefined ? {} : { issue: requireId(item.issue, "workItem.issue") }),
+      ...(typeof item.handle === "string" ? { handle: item.handle } : {}),
       title: item.title,
       repo: item.repo,
       status: item.status,
@@ -1076,6 +1116,44 @@ export function parseClientCommand(message: string): ClientCommand {
       };
     case "conversation.create":
       return { type: value.type, requestId };
+    case "conversation.manage": {
+      const action = value.action as
+        | { kind?: unknown; title?: unknown; archived?: unknown; pinned?: unknown }
+        | undefined;
+      if (!isRecord(action)) throw new InvalidClientCommand("action must be an object");
+      const conversationId = requireId(value.conversationId, "conversationId");
+      if (action.kind === "rename") {
+        if (typeof action.title !== "string")
+          throw new InvalidClientCommand("title must be a string");
+        return {
+          type: value.type,
+          requestId,
+          conversationId,
+          action: { kind: "rename", title: action.title },
+        };
+      }
+      if (action.kind === "archive" || action.kind === "pin") {
+        const field = action.kind === "archive" ? "archived" : "pinned";
+        if (typeof action[field] !== "boolean")
+          throw new InvalidClientCommand(`${field} must be a boolean`);
+        return action.kind === "archive"
+          ? {
+              type: value.type,
+              requestId,
+              conversationId,
+              action: { kind: "archive", archived: action.archived as boolean },
+            }
+          : {
+              type: value.type,
+              requestId,
+              conversationId,
+              action: { kind: "pin", pinned: action.pinned as boolean },
+            };
+      }
+      if (action.kind === "delete")
+        return { type: value.type, requestId, conversationId, action: { kind: "delete" } };
+      throw new InvalidClientCommand("action.kind is not a change to a chat");
+    }
     case "prompt.submit": {
       const images = parsePromptImages(value.images);
       if (typeof value.content !== "string") {

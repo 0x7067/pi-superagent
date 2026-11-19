@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
-import { createSupervisorExtension } from "../src/supervisor.ts";
+import { SUPERVISOR_INTERVAL_MS, createSupervisorExtension } from "../src/supervisor.ts";
 import { createWorkItemExtension } from "../src/workitems.ts";
 import { TASK_KIND } from "../src/protocol.ts";
 import { alarmOnceSettled } from "./alarm.ts";
@@ -72,8 +72,83 @@ async function openFauxHarness(
   return Harness.open(storage, { models, registry: createRegistry() }, context);
 }
 
+/** The alarm the Session holds, once it has armed one: its next look, or an earlier deadline. */
+async function heartbeatAlarm(stub: DurableObjectStub): Promise<number> {
+  for (let attempt = 0; attempt < 2000; attempt++) {
+    const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+    if (alarm !== null) return alarm;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("the Session never armed its next look");
+}
+
+/** The alarm once it differs from `was`: the Session re-armed it after an early one. */
+async function rearmedAlarm(stub: DurableObjectStub, was: number): Promise<number | null> {
+  for (let attempt = 0; attempt < 2_000; attempt++) {
+    const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+    if (alarm !== was) return alarm;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return null;
+}
+
+/** Ends the session's supervisor as a fault would: its task goes terminal and nothing looks at the work. */
+async function endSupervisor(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    // Let the Session finish opening its harness before writing beside it.
+    await state.blockConcurrencyWhile(async () => {});
+    const registry = createRegistry();
+    registry.install(defineExtension({ name: "supervisor", tasks: [supervisor.task] }));
+    const harness = await Harness.open(
+      await openStorage(state),
+      { models: createModels(), registry },
+      context,
+    );
+    try {
+      const page = await harness.commit(
+        (tx) => tx.scanTasks({ kind: TASK_KIND.supervisor }, 10, undefined),
+        context,
+      );
+      for (const record of page.items) {
+        await harness.abortTask(record.id, context);
+        await harness.waitForTask(record.id, context);
+      }
+    } finally {
+      await harness.close(context);
+    }
+  });
+}
+
+/** The states of the session's supervisor tasks, as the storage holds them. */
+async function supervisorStates(stub: DurableObjectStub): Promise<string[]> {
+  return runInDurableObject(stub, async (_instance, state) => {
+    const registry = createRegistry();
+    registry.install(defineExtension({ name: "supervisor", tasks: [supervisor.task] }));
+    const harness = await Harness.open(
+      await openStorage(state),
+      { models: createModels(), registry },
+      context,
+    );
+    try {
+      const page = await harness.commit(
+        (tx) => tx.scanTasks({ kind: TASK_KIND.supervisor }, 10, undefined),
+        context,
+      );
+      return page.items.map((record) => record.state.status);
+    } finally {
+      await harness.close(context);
+    }
+  });
+}
+
 describe("session recovery", () => {
-  it("resumes an interrupted in-flight generation after eviction", async () => {
+  /**
+   * The request is never lost: the reopened Session finds the run the lost instance left and settles it, so the person's
+   * message is answered, unanswered with a reason, or queued behind a later answer — never gone. What `reason` says
+   * here is `no_model`, because the reopened Session gives the conversation the deployment's model, which a test has no
+   * credentials for; the answer a retried model call carries is proven at the harness level, in test/eviction.test.ts.
+   */
+  it("settles a generation an eviction cut off, so the message is never lost", async () => {
     const firstRequestStarted = Promise.withResolvers<void>();
     const interrupted: FauxResponseStep = async (_request, options) => {
       firstRequestStarted.resolve();
@@ -92,14 +167,18 @@ describe("session recovery", () => {
       const storage = await openStorage(state);
       const harness = await openFauxHarness(storage, [interrupted]);
       try {
-        const root = await harness.root(context, {
-          init: (tx, conversationId) =>
-            configure(tx, conversationId, {
+        // The Session opens its main conversation as it arms its next look, so this Harness configures it rather than
+        // creating it: `init` applies only to a conversation that is absent.
+        const root = await harness.root(context);
+        await harness.commit(
+          (tx) =>
+            configure(tx, root.id, {
               model: { provider: "faux", modelId: "faux-1" },
               thinkingLevel: "off",
               tools: [],
             }),
-        });
+          context,
+        );
         await root.submit(
           {
             type: "input",
@@ -115,7 +194,7 @@ describe("session recovery", () => {
     });
     await evictDurableObject(stub);
 
-    let status: string | undefined;
+    let settled: SubmissionRecord | undefined;
     const wake = await worker.fetch(
       new Request("https://example.com/api/sessions/repo", { headers: { Upgrade: "websocket" } }),
       { ...env, GITHUB_REPO: repo },
@@ -124,16 +203,20 @@ describe("session recovery", () => {
     wake.webSocket!.accept();
     wake.webSocket!.close(1000, "test setup complete");
 
-    for (let attempt = 0; attempt < 100 && status === undefined; attempt++) {
-      status = await runInDurableObject(stub, async (_instance, state) => {
+    for (let attempt = 0; attempt < 100 && settled === undefined; attempt++) {
+      settled = await runInDurableObject(stub, async (_instance, state) => {
         const submission = await (
           await openStorage(state)
         ).submissionByRequest(ROOT_CONVERSATION_ID, "recovery-turn", context);
-        return submission?.status === "placed" ? undefined : submission?.status;
+        return submission?.status === "placed" ? undefined : submission;
       });
     }
 
-    expect(status).toBe("unanswered");
+    expect(settled).toMatchObject({
+      status: "unanswered",
+      reason: "no_model",
+      entry: expect.any(Number),
+    });
   });
 
   it("re-arms a persisted scheduled instruction after eviction and submits it from the alarm", async () => {
@@ -189,79 +272,58 @@ describe("session recovery", () => {
     });
   });
 
-  it("carries the supervisor across evictions, and it looks when it said it would", async () => {
+  it("carries the supervisor across evictions, and it arms its next look after each", async () => {
     const stub = env.SESSIONS.getByName(uniqueName("supervisor-cadence"));
-    await runInDurableObject(stub, async (_instance, state) => {
-      await state.blockConcurrencyWhile(async () => {});
-    });
-    // A session that was watching work when the last instance went away leaves a supervisor asleep until its next look.
-    const everyMs = 3_000;
-    await seed(stub, (harness) =>
-      harness.commit(
-        (tx) =>
-          tx.createTask(
-            supervisor.task,
-            { everyMs },
-            {
-              ownership: { kind: "conversation" },
-              conversationId: ROOT_CONVERSATION_ID,
-              background: true,
-            },
-          ),
-        context,
-      ),
-    );
+    const opened = Date.now();
+    // A Session opens with its next look armed, whether or not anything is watched: a supervisor asleep to its first
+    // look, whose deadline the alarm carries, or an earlier heartbeat while the open still has work running.
+    const first = await heartbeatAlarm(stub);
+    expect(first).toBeGreaterThan(opened);
+    expect(first).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    expect(await supervisorStates(stub)).toEqual(["sleeping"]);
 
-    // Its sleep is the only deadline, so the alarm the session arms is the look's own time.
-    let alarm: number | null = null;
-    for (let attempt = 0; attempt < 2000 && alarm === null; attempt++) {
-      alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
-      if (alarm === null) await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    expect(alarm).not.toBeNull();
-    expect(alarm!).toBeLessThanOrEqual(Date.now() + everyMs + 1_000);
-
-    // A restart keeps that time: it does not look a whole interval after it started.
+    // A restart does not push the look a whole interval out: its deadline is the one the first instance armed.
     await evictDurableObject(stub);
-    expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
-      alarm,
-    );
+    const after = await heartbeatAlarm(stub);
+    expect(after).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    expect(await supervisorStates(stub)).toEqual(["sleeping"]);
 
-    // The look runs from the alarm; nothing was alive to watch, so the supervisor ends and the session keeps no alarm.
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, alarm! - Date.now()) + 50));
-    await runDurableObjectAlarm(stub);
-    expect(await alarmOnceSettled(stub, null)).toBeNull();
-    const states = await runInDurableObject(stub, async (_instance, state) => {
-      const registry = createRegistry();
-      registry.install(defineExtension({ name: "supervisor", tasks: [supervisor.task] }));
-      const harness = await Harness.open(
-        await openStorage(state),
-        { models: createModels(), registry },
-        context,
-      );
-      try {
-        const page = await harness.commit(
-          (tx) => tx.scanTasks({ kind: TASK_KIND.supervisor }, 10, undefined),
-          context,
-        );
-        return page.items.map((record) => record.state.status);
-      } finally {
-        await harness.close(context);
-      }
-    });
-    expect(states).toEqual(["terminal"]);
+    // An early alarm, before the look's time: the handler reports nothing to do and re-arms the look's own deadline,
+    // so the heartbeat is never left with nothing armed.
+    await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(Date.now()));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const next = await heartbeatAlarm(stub);
+    expect(next).toBeGreaterThan(Date.now());
+    expect(await supervisorStates(stub)).toEqual(["sleeping"]);
   });
 
-  it("clears an early alarm that finds an idle Session", async () => {
+  it("re-arms an early alarm to the session's next look", async () => {
     const stub = env.SESSIONS.getByName(uniqueName("early-platform-alarm"));
-    // A live, idle Session: `onWake` reports nothing to do, and does not report it again unchanged.
-    expect(await alarmOnceSettled(stub, null)).toBeNull();
-    await runInDurableObject(stub, (_instance, state) =>
-      state.storage.setAlarm(Date.now() + 30_000),
-    );
+    const opened = Date.now();
+    // A live, idle Session: its next look is armed, and `onWake` reports nothing to do.
+    expect(await heartbeatAlarm(stub)).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    const early = Date.now() + 30_000;
+    await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(early));
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    // The handler arms a heartbeat before resuming, then re-arms from the Harness, which has no work.
-    expect(await alarmOnceSettled(stub, null)).toBeNull();
+    // The handler arms a heartbeat before resuming, then re-arms from the Harness, whose next look is still ahead.
+    const rearmed = await rearmedAlarm(stub, early);
+    expect(rearmed).not.toBe(early);
+    expect(rearmed).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+  });
+
+  it("repairs a heartbeat that a fault took, when the Session opens again", async () => {
+    const stub = env.SESSIONS.getByName(uniqueName("supervisor-repair"));
+    expect(await heartbeatAlarm(stub)).toBeGreaterThan(0);
+    // A fault ends the supervisor, so nothing is armed to look at the session's work.
+    await endSupervisor(stub);
+    await evictDurableObject(stub);
+
+    // The next opportunity — the Session opening — arms a new heartbeat instead of going quiet.
+    const opened = Date.now();
+    const armed = await heartbeatAlarm(stub);
+    expect(armed).toBeGreaterThan(opened);
+    expect(armed).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    expect((await supervisorStates(stub)).sort()).toEqual(["sleeping", "terminal"]);
   });
 });

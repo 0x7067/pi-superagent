@@ -173,7 +173,16 @@ export class LinuxSandbox extends LinuxSandboxBase {
     }
     return pid;
   }
-  async running(handle: string): Promise<boolean> {
+  /** Checking an unknown PID syncs the workspace so the caller can discover it. Older sandboxes return false. */
+  async running(handle: string | null): Promise<boolean> {
+    if (handle === null) {
+      if (this.ctx.container?.running) {
+        for await (const progress of this.#workspace.pull()) {
+          if (progress.complete) break;
+        }
+      }
+      return false;
+    }
     if (!/^\d+$/.test(handle)) return false;
     const probe = await this.#core.exec(`kill -0 ${handle} 2>/dev/null`, {
       timeoutMs: DETACH_TIMEOUT_MS,
@@ -258,6 +267,9 @@ export function linuxSandboxes(
         shell: "bash",
         start: async (command, options) => stub.startDetached(command, options),
         running: async (handle) => stub.running(handle),
+        refresh: async () => {
+          await stub.running(null);
+        },
       }),
     };
   };

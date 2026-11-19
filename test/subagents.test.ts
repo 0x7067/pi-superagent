@@ -15,6 +15,7 @@ import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   type Conversation,
   Harness,
+  type HarnessSettings,
   MemoryStorage,
   type Storage,
   defineDoc,
@@ -24,6 +25,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { PROGRESS_THROTTLE_MS, Subagents } from "../src/subagents.ts";
+import { crashable, endsTask } from "./crash.ts";
 import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
 import { TASK_KIND } from "../src/protocol.ts";
 import { drain } from "./drain.ts";
@@ -33,6 +35,8 @@ import { uniqueName } from "./names.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
+/** A retry a restart needs costs no wall clock: the backoff sleeps on the harness clock, which a test must move. */
+const NO_BACKOFF: HarnessSettings = { retry: { baseDelayMs: 0 } };
 
 const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
   fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
@@ -62,6 +66,8 @@ async function open(
     /** The harness clock; the wall clock when absent. */
     now?: () => number;
     existing?: boolean;
+    /** Harness policies a test sets, such as a retry with no backoff. */
+    settings?: HarnessSettings;
   } = {},
 ) {
   const faux = fauxProvider();
@@ -87,18 +93,37 @@ async function open(
       ...agent.options,
       models,
       ...(options.now === undefined ? {} : { now: options.now }),
+      // A test that sets one policy keeps the harness's own prompt sections.
+      ...(options.settings === undefined
+        ? {}
+        : {
+            settings: {
+              ...(typeof agent.options.settings === "function"
+                ? undefined
+                : agent.options.settings),
+              ...options.settings,
+            },
+          }),
     },
     context,
   );
-  // A reopened storage already holds the main conversation: the first ownerless one.
+  // A reopened storage already holds the main conversation: the one its subagents were spawned in. A live Session's
+  // own conversation sits beside it and holds none, so the record says which one the main is.
   const main =
     options.existing === true
-      ? (await harness.conversation(
-          (await harness.commit((tx) => tx.scanConversations({}, 1), context)).items[0]!.id,
-          context,
-        ))!
+      ? await reopenedMain(harness)
       : await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
   return { harness, main, sandboxes, agent };
+}
+
+/** The conversation a reopened storage's subagents were spawned in; its first conversation when it has none. */
+async function reopenedMain(harness: Harness): Promise<Conversation> {
+  const page = await harness.commit((tx) => tx.scanConversations({}, 10), context);
+  for (const { id } of page.items) {
+    if ((await harness.snapshot(Subagents, id, context)) !== undefined)
+      return (await harness.conversation(id, context))!;
+  }
+  return (await harness.conversation(page.items[0]!.id, context))!;
 }
 
 async function ask(conversation: Conversation, content: string): Promise<void> {
@@ -794,4 +819,53 @@ describe("background subagents", () => {
       );
     },
   );
+
+  it("reports a subagent's result once when the evicted host left the report sent but unrecorded", async () => {
+    const storage = new MemoryStorage();
+    const sandboxes = new MemorySandboxes();
+    // The host dies at the commit that would have ended the subagent's run, after the report was submitted to the main
+    // agent: the report is durable and the run's record of having sent it is not.
+    const crash = crashable(storage, [(writes) => endsTask(writes, TASK_KIND.subagentRun)]);
+    const route = ({ role, text }: { role: string; text: string }) => {
+      if (text.includes("Write the report")) {
+        return call("subagent_spawn", {
+          task: "Create report.md saying hello",
+          label: "writer",
+        });
+      }
+      if (role === "toolResult" && text.startsWith("Spawned")) return say("Started the writer.");
+      if (text.includes("Create report.md saying hello")) {
+        return call("write", { path: "report.md", content: "hello\n" });
+      }
+      if (role === "toolResult") return say("Wrote report.md with the greeting.");
+      if (text.startsWith("[subagent sa1 · writer] done")) return say("The writer finished.");
+      return say("?");
+    };
+    const first = await open(route, { storage: crash.storage, sandboxes, settings: NO_BACKOFF });
+    await ask(first.main, "Write the report in the background");
+    await crash.died();
+    await first.harness.closed;
+
+    crash.revive();
+    const second = await open(route, {
+      storage: crash.storage,
+      sandboxes,
+      existing: true,
+      settings: NO_BACKOFF,
+    });
+    second.harness.resume();
+    await settle(second.harness, second.main, ["sa1"]);
+
+    // The run resumes at its report: the submission its request id already made is found, so the main agent reads the
+    // result once, and the subagent records it once.
+    expect((await agents(second.harness, second.main)).sa1).toMatchObject({
+      state: "done",
+      result: "Wrote report.md with the greeting.",
+    });
+    const reports = (await mainTranscript(second.harness, second.main)).filter((line) =>
+      line.startsWith("user: [subagent sa1 · writer] done"),
+    );
+    expect(reports).toHaveLength(1);
+    await second.harness.close(context);
+  });
 });

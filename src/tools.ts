@@ -55,15 +55,17 @@ export const SCHEDULE_TOOL_NAME = "schedule";
 const MAX_DELAY_SECONDS = 366 * 24 * 60 * 60;
 
 /**
- * How many follow-ups deep a chain of them may go. A scheduled instruction's run may create one follow-up of itself:
- * one instruction that runs once, at its own deadline, so a check that must look again can hand its next look to
- * exactly one later run instead of giving up.
- *
- * The count is bounded because a delivery that schedules freely multiplies work nobody asked for, which is what the
- * rule against free-floating schedules protects. One per run and three in a chain let a monitor look again a few
- * times — enough for "check whether the auto-merge fired, then whether the deploy landed" — and still ends, so a
- * chain reaches a person or stops rather than running forever. The numbers are fixed, not settings: a team that
- * wants a longer watch asks the agent in words, and a person's own instruction starts a new chain at depth 0.
+ * How many follow-ups one run of a scheduled instruction may create: two, so a check that must look again twice — the
+ * auto-merge, then the deploy — hands its next look to a later run instead of being refused mid-run. A run that
+ * schedules freely multiplies work nobody asked for, which is what the rule against free-floating schedules protects,
+ * so the count is bounded and fixed rather than a setting: a team that wants a longer watch asks the agent in words.
+ */
+export const MAX_FOLLOW_UPS_PER_RUN = 2;
+
+/**
+ * How many follow-ups deep a chain of them may go. Two per run and three in a chain let a monitor look again a few
+ * times and still end, so a chain reaches a person or stops rather than running forever. A person's own instruction
+ * starts a new chain at depth 0.
  */
 export const MAX_FOLLOW_UP_DEPTH = 3;
 
@@ -155,14 +157,14 @@ const scheduleResult = (scheduled: ScheduledInstruction, now: number) => {
 };
 
 /**
- * The one follow-up a scheduled instruction's run may create: a new instruction that runs once, at its own deadline,
+ * A follow-up a scheduled instruction's run may create: a new instruction that runs once, at its own deadline,
  * carrying `from` back to the instruction whose run created it so a chain reads back.
  *
  * Which run this is comes from the run's own inputs, not from the active deliveries alone: a delivery marks itself
  * active before its input is placed, so a person's turn that a scheduled input queues behind has an active delivery
  * too. A run that is not a scheduled instruction's gets `undefined` and meets the ordinary rule instead. Within one,
- * the follow-up is refused with a plain sentence once the run already created one, and once the chain is
- * {@link MAX_FOLLOW_UP_DEPTH} deep, so what a scheduled run may multiply stays fixed.
+ * the follow-up is refused with a plain sentence once the run created {@link MAX_FOLLOW_UPS_PER_RUN} of them, and once
+ * the chain is {@link MAX_FOLLOW_UP_DEPTH} deep, so what a scheduled run may multiply stays fixed.
  */
 async function scheduleFollowUp(
   args: ScheduleArguments,
@@ -193,12 +195,13 @@ async function scheduleFollowUp(
     if (source === undefined) return undefined;
     if (recurrence !== undefined) {
       throw new Error(
-        "A follow-up runs once, so it has no recurrence; to repeat a scheduled instruction, schedule its recurring successor with sourceScheduleId instead",
+        "A follow-up runs once, so it has no recurrence; a recurring instruction arms its own next occurrence when it runs",
       );
     }
-    if (source.followUp !== undefined) {
+    const made = source.followUps ?? [];
+    if (made.length >= MAX_FOLLOW_UPS_PER_RUN) {
       throw new Error(
-        "A scheduled instruction may create one follow-up in its run, and this one already did; end the check rather than scheduling another",
+        `A scheduled instruction's run may create ${MAX_FOLLOW_UPS_PER_RUN} follow-ups at most, and this one already did; end the check rather than scheduling another`,
       );
     }
     const followUpDepth = (source.followUpDepth ?? 0) + 1;
@@ -218,7 +221,7 @@ async function scheduleFollowUp(
     const intent = await tx.doc(ScheduleIntent, api.taskId);
     if (intent.scheduled !== undefined) return intent.scheduled;
     intent.scheduled = followUp;
-    source.followUp = followUp;
+    source.followUps = [...made, followUp];
     await tx.createTask(DeliverScheduledInstruction, followUp, {
       ownership: { kind: "conversation" },
       conversationId: api.conversationId,
@@ -235,8 +238,8 @@ async function scheduleFollowUp(
 export const scheduleTool: ToolRegistration = {
   name: SCHEDULE_TOOL_NAME,
   description:
-    "Schedule an instruction to be delivered to this conversation at a later time. The conversation resumes then with the instruction as its input and carries it out with its normal tools. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request. " +
-    "While carrying out a scheduled instruction you may schedule one follow-up of it instead — one instruction that runs once, with its own delaySeconds or at and no sourceScheduleId — so a check can look again later. A follow-up may schedule another, up to three follow-ups deep in a row; each run may create one follow-up, and a second one in the same run is refused.",
+    "Schedule an instruction to be delivered to this conversation at a later time. The conversation resumes then with the instruction as its input and carries it out with its normal tools. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request. A recurring instruction arms its own next occurrence when it runs, so nothing has to be scheduled to keep it going. " +
+    "While carrying out a scheduled instruction you may schedule a follow-up of it instead — one instruction that runs once, with its own delaySeconds or at and no sourceScheduleId — so a check can look again later. A run may create two follow-ups and a chain of them may go three deep; a further one is refused, because work nobody asked for must not multiply.",
   parameters: obj({
     instruction: str({
       minLength: 1,
@@ -273,7 +276,7 @@ export const scheduleTool: ToolRegistration = {
     sourceScheduleId: opt(
       str({
         description:
-          "When scheduling the next occurrence of a recurring instruction, the schedule ID given in its delivery. Omit delaySeconds, at, and recurrence because the source determines them",
+          "Not needed to keep a recurring instruction going: it arms its own next occurrence when it runs. Naming a delivery whose next occurrence is already armed returns that occurrence instead of creating another; omit delaySeconds, at and recurrence because the source determines them",
       }),
     ),
   }),
@@ -355,7 +358,7 @@ export const scheduleTool: ToolRegistration = {
         true
       ) {
         throw new Error(
-          "schedule may run during a scheduled delivery only to create its recurring successor or a follow-up of itself",
+          "schedule may run during a scheduled delivery only to create a follow-up of itself",
         );
       }
       persisted = await api.commit(async (tx) => {
@@ -679,8 +682,8 @@ export const nothingToReportTool: ToolRegistration = {
     "End the current scheduled instruction's run when its condition to speak does not hold: the check is complete, " +
     "and the person is told nothing. Call it on its own, as the whole of your reply, with no words of your own before " +
     "or after — any text you write is a message a person receives. Use it only while a scheduled instruction " +
-    "('Scheduled instruction due now: …') is being carried out, after any work it asked for — such as scheduling a " +
-    "recurring successor or one follow-up — is already done.",
+    "('Scheduled instruction due now: …') is being carried out, after any work it asked for — such as a follow-up " +
+    "that looks again — is already done.",
   parameters: obj({}),
   replay: "safe",
   execute: async (_args: Record<string, never>, api, context) => {
