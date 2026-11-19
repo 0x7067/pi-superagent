@@ -14,6 +14,7 @@ import {
   type EntryId,
   Harness,
   type TaskGraph,
+  type Tx,
   type Wake,
   type WatchHandle,
 } from "@earendil-works/pi-durable";
@@ -49,8 +50,10 @@ import type { GitHubConnection } from "./github/app.ts";
 import {
   admitPrompt,
   closeWorkItem,
+  MadeForks,
   dispatchChatPrompt,
   finishInterruptedCloses,
+  forkFromApp,
   promoteNow,
   WORK_ITEMS_KIND,
   WorkItems,
@@ -70,6 +73,7 @@ import {
   parseClientCommand,
   PERSON_INPUT_KIND,
   promptContent,
+  userInputText,
   type ClientCommand,
   type ConversationSummary,
   type ServerEvent,
@@ -370,7 +374,9 @@ export class Session extends DurableObject<SessionEnv> {
           ).find((candidate) => candidate.conversationId === conversationId);
           const pull = Number(/\/pull\/(\d+)$/.exec(item?.prUrl ?? "")?.[1]);
           if (github !== undefined && Number.isSafeInteger(pull) && item !== undefined) {
-            if (item.merge === "auto") await github.disableAutoMerge(pull);
+            // Whether the item ever prepared under an automatic rule: a request armed then is withdrawn now, whatever
+            // the file says, because the stop must leave nothing merging this item on its own.
+            if (item.mergeAccount !== undefined) await github.disableAutoMerge(pull);
             const remote = await github.pullRequest(pull);
             if (remote?.state === "merged")
               await this.#harness.commit(async (tx) => {
@@ -1047,6 +1053,38 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "fork.submit": {
+        // A work item's message forks into a correction or a new item; the main chat's into a conversation of its own.
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        const deps = this.#agent.workItemDeps;
+        if (deps === undefined) throw new Error("GitHub is not configured for this session");
+        const connection = connectionState(socket);
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        const forked = await forkFromApp(
+          this.#harness,
+          this.#agent.workItems,
+          deps,
+          {
+            conversationId: conversation.id,
+            entryId: command.entryId as EntryId,
+            direction: command.direction,
+            by: connection?.username ?? "Guest",
+            ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
+          },
+          BACKGROUND_CONTEXT,
+        );
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: forked.conversationId,
+        });
+        return;
+      }
       case "schedule.cancel": {
         // A person's cancel from Activity, the same stop the agent's cancel_schedule makes: the delivery's task ends
         // through its abort protocol, and the list a person sees loses the row as that commit publishes.
@@ -1231,6 +1269,11 @@ export class Session extends DurableObject<SessionEnv> {
     };
   }
 
+  /**
+   * Every conversation of the session. One that no work item owns — a fork of a message — is named by its first
+   * request, so a person who opens it again knows which one it is; the main chat and a work item's conversation are
+   * named by the app from their own row.
+   */
   #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
     return this.#harness.commit(async (tx) => {
       const conversations: ConversationSummary[] = [];
@@ -1240,7 +1283,12 @@ export class Session extends DurableObject<SessionEnv> {
         conversations.push(...page.items.filter(inSession).map(conversationSummary));
         cursor = page.next;
       } while (cursor !== undefined);
-      return conversations;
+      // A conversation a fork made is named by what the person who forked it asked for.
+      const made = (await tx.doc(MadeForks)).forks;
+      return conversations.map((conversation) => {
+        const fork = made[String(conversation.id)];
+        return fork === undefined ? conversation : { ...conversation, title: fork.title };
+      });
     }, BACKGROUND_CONTEXT);
   }
 
