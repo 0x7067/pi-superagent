@@ -23,6 +23,8 @@ import { stepVerb, summarizeWorkCapsule, toolTarget } from "./shared/client/work
 import {
   conversationLabel,
   holdersOf,
+  itemByReference,
+  itemHeading,
   itemsByConversation,
   proposalOrigin,
   startPrompt,
@@ -575,11 +577,11 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   dispatch(runtime, { type: "event", event: parsed });
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
     runtime.conversationOpened = true;
+    // A deep link names the item by its key; the handle the item answers to opens the same conversation.
     const wanted =
       runtime.wanted === ""
         ? undefined
-        : (parsed.session.workItems ?? []).find((item) => item.id === runtime.wanted)
-            ?.conversationId;
+        : itemByReference(parsed.session.workItems ?? [], runtime.wanted)?.conversationId;
     const desired = wanted ?? runtime.selectedConversation;
     const conversations = parsed.session.conversations;
     const conversationId = conversations.some(({ id }) => id === desired)
@@ -716,8 +718,9 @@ const clipped = (words: string, limit = 120): string => {
   return line.length > limit ? `${line.slice(0, limit).trimEnd()}…` : line;
 };
 
+/** How a waiting item reads in a sentence: its handle, or its title with the issue it belongs to. */
 const named = (item: WorkItemSummary): string =>
-  item.issue === undefined ? item.title : `${item.title} (issue #${item.issue})`;
+  item.issue === undefined ? itemHeading(item) : `${item.title} (issue #${item.issue})`;
 
 const asked = (item: WorkItemSummary): string => {
   const words = item.question ?? item.wait ?? item.summary;
@@ -1046,9 +1049,10 @@ const messagesOf = (
       const args = recordOf(execution.args);
       if (RELAY_TOOLS.has(execution.name) && execution.status !== "failed") {
         const id = typeof args.id === "string" ? args.id : "";
-        const item = workItems.find((candidate) => candidate.id === id);
+        // The agent may name the item by its handle as readily as by its key, and both reach the same item.
+        const item = itemByReference(workItems, id);
         const target = execution.name === "work_item_message" ? "worker" : "subagent";
-        relayStrings.push(item === undefined ? target : `${target}: ${item.title}`);
+        relayStrings.push(item === undefined ? target : `${target}: ${itemHeading(item)}`);
         continue;
       }
       const idx = tools.length;
@@ -1124,7 +1128,7 @@ const workOf = (
   const summary = conversations.find(({ id }) => id === unit.conversationId);
   const title =
     item !== undefined
-      ? item.title
+      ? itemHeading(item)
       : unit.conversationId === ROOT_CONVERSATION_ID
         ? "Main chat"
         : unit.role === "triage"
@@ -1306,11 +1310,13 @@ const homeOf = (
     const row: Row = {
       id: item.conversationId,
       kind: kindOf(item),
-      title: item.title,
+      // The handle is what a person says the item by; its title stays searchable, so the row is found by either.
+      title: itemHeading(item),
       phrase,
       mark: markOf(item),
       searchText: [
         item.title,
+        item.handle ?? "",
         phrase,
         item.id,
         item.issue === undefined ? "" : `#${item.issue} issue ${item.issue}`,
@@ -1377,7 +1383,7 @@ const needsOf = (
       prompt: "",
       prLabel: prPillLabel(item.prUrl),
       prUrl: isReview ? detail.prUrl : "",
-      searchText: `${sentence} ${sub} ${item.id}`.toLowerCase(),
+      searchText: `${sentence} ${sub} ${item.title} ${item.id}`.toLowerCase(),
     };
   }),
 ];
@@ -1453,7 +1459,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
         : conversationLabel(activeSummary, activeItem, items.size > 0),
     activeTitle:
       activeItem !== undefined
-        ? activeItem.title
+        ? itemHeading(activeItem)
         : activeId === ROOT_CONVERSATION_ID
           ? "Main chat"
           : activeSummary === undefined
@@ -1507,8 +1513,9 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       detail === undefined
         ? ""
         : `${origin}${runtime.instanceId === "" ? "" : `/i/${runtime.instanceId}`}${detail.href}`,
+    // As the deep link does: the item's key or the handle it answers to.
     itemConversation:
-      wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
+      wanted === "" ? 0 : (itemByReference(state.workItems, wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
     itemForkLabel: detail?.fork?.label ?? "",
     itemForkConv: detail?.fork?.conversationId ?? 0,

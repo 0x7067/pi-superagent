@@ -464,7 +464,9 @@ This is a default, not a setting: a team that wants none removes the `ensure` ca
   [Slack](#slack).
 - **From the chat.** Anyone who can open the chat, which is the repository's session, can ask the main agent for
   work. `work_item_start` works on an existing issue, or on a request of the person's own, which becomes a branch
-  and a pull request without an issue and is named `c1`, `c2`, and so on. `work_item_message` passes an instruction
+  and a pull request without an issue. Such an item carries a short handle taken from its title (`new-chat-button`),
+  which is what a person and the agent call it, while its key (`c1`, `c2`, …) stays what its address and its
+  records use; either one, or the words of its title, names it to the tools. `work_item_message` passes an instruction
   or an answer to a worker. A follow-up from the main chat or the item's own chat resumes a closed item in the same
   conversation. If its pull request merged, new changes start on a fresh branch. `work_item_drop` stops an item and
   closes its pull request with the reason; an item a person stopped does not resume.
@@ -783,7 +785,8 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
 The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older
 `/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A work item has an
 address of its own, `/w/42` for an issue and `/w/c2` for work asked for in the chat, which the conversation's Copy
-link offers and which opens that item's conversation; an address no work item of the session answers opens the main
+link offers and which opens that item's conversation; the handle an item of the chat carries opens the same one, so
+`/w/c2` and `/w/tidy-chat` are one item. An address no work item of the session answers opens the main
 chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
 `GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay

@@ -860,10 +860,12 @@ const workItems = (phase: "first" | "later", preparing = false): unknown[] => [
     status: phase === "first" ? "needs-human" : "running",
     wait: "⚠️ No check ran on pull request #43, so I did not merge it and it waits for you.",
   },
-  // Failed: the harness gave up, and automatic feedback waits until a person writes again.
+  // Failed: the harness gave up, and automatic feedback waits until a person writes again. Work asked for in the
+  // chat carries the handle a person says it by, beside the key its address and its stored record use.
   {
     id: "c6",
     conversationId: 6,
+    handle: "tidy-chat",
     title: "Tidy the chat",
     repo: "acme/web",
     ...(preparing
@@ -1017,6 +1019,7 @@ const multiItems = (): unknown[] => [
   {
     id: "c1",
     conversationId: 2,
+    handle: "answer-second-question",
     title: "Answer the second question",
     repo: "acme/web",
     status: "running",
@@ -1046,6 +1049,7 @@ const shotItems = (): unknown[] => [
   {
     id: "22",
     conversationId: 4,
+    handle: "slack-triage-rule",
     title: "Slack triage rule",
     repo: "acme/web",
     status: "queued",

@@ -44,6 +44,7 @@ import {
   finishInterruptedCloses,
   HANDBACK_TIMEOUT_MS,
   dispatchWorkItem,
+  itemKey,
   explainEnded,
   explainNotAllowed,
   type Feedback,
@@ -73,6 +74,7 @@ import {
   writeState,
   WORK_ITEMS_KIND,
   WorkItems,
+  type WorkItem,
   type WorkItemsState,
 } from "../src/workitems.ts";
 import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
@@ -1586,6 +1588,194 @@ describe("a person's request to wait", () => {
 
       expect(w.github.drafts.has(1)).toBe(false);
       expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+    } finally {
+      await harness.close(context);
+    }
+  });
+});
+
+describe("the handle a person says an item by", () => {
+  /** A person in the main chat, as the host writes their message. */
+  const words = (said: string) => `[Pedro]\n${said}`;
+  /** A work_item_start for a chat request, by a person whose login the chat already knows. */
+  const start = (title: string, request: string) =>
+    call("work_item_start", { title, request, requestedBy: "Pedro", githubLogin: "@pedro-gh" });
+
+  it("is taken from the title when the item opens, never moves, and leaves the key alone", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const { harness } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && text === words("Add a --json flag."))
+          return start("Add a --json flag", "Add a --json flag.");
+        if (role === "user" && text === words("Also document it."))
+          return start("Add a --json flag", "Also document it.");
+        if (role === "user")
+          return call("bash", { command: "cd repo && git commit -am 'feat: change'" });
+        if (/^(Started|Recorded)/.test(text)) answers.push(text);
+        return say("Done and verified.");
+      },
+      w,
+      new MemoryStorage(),
+    );
+    try {
+      const main = await harness.root(context);
+      const tell = async (requestId: string, said: string) => {
+        await (
+          await main.submit({ type: "input", content: words(said), requestId }, context)
+        ).wait(context);
+        await drain(harness);
+      };
+
+      await tell("first", "Add a --json flag.");
+      await tell("second", "Also document it.");
+      // Two items whose titles give the same handle: the second takes a short numeric suffix, not another word.
+      expect((await item(harness, "c1"))?.handle).toBe("add-json-flag");
+      expect((await item(harness, "c2"))?.handle).toBe("add-json-flag-2");
+      // The agent names them by the handle, which is what a person says out loud.
+      expect(answers).toEqual([
+        'Started add-json-flag "Add a --json flag".',
+        'Started add-json-flag-2 "Add a --json flag".',
+      ]);
+      // The pull request carries the same name: in its title, and where it says who asked.
+      const pull = w.github.pulls.get("superagent/chat-1")!;
+      expect(pull.title).toBe("[superagent] add-json-flag: Add a --json flag");
+      expect(pull.body).toContain("Requested by Pedro (@pedro-gh) in the chat for add-json-flag:");
+      expect(pull.body).toContain("> Add a --json flag.");
+
+      // A handle never moves when the item's title is refined later: a name that moved is worse than a number.
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).items["c1"]!.title = "Add a --json flag to every command";
+      }, context);
+      const stored = (await item(harness, "c1"))!;
+      expect(stored.handle).toBe("add-json-flag");
+      // And what the item is stored under, addressed by and built from stays where it was.
+      expect(itemKey(stored)).toBe("c1");
+      expect(stored.branch).toBe("superagent/chat-1");
+      expect(await listed(harness, "c1")).toMatchObject({
+        id: "c1",
+        handle: "add-json-flag",
+        title: "Add a --json flag to every command",
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("reaches an item by its handle and by the words of its title, so a person's words never come back empty", async () => {
+    const w = world();
+    const answers: string[] = [];
+    const { harness } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && text === words("Add the new chat button."))
+          return start("Add the new chat button", "Add the new chat button.");
+        if (
+          role === "user" &&
+          text === words("Tell the new chat button one to use the accent colour.")
+        )
+          return call("work_item_message", {
+            id: "the new chat button one",
+            message: "Use the accent colour.",
+            requestedBy: "Pedro",
+          });
+        if (role === "user" && text === words("And ask it about tests."))
+          return call("work_item_message", {
+            id: "add-new-chat-button",
+            message: "Add a test for it.",
+            requestedBy: "Pedro",
+          });
+        if (role === "user")
+          return call("bash", { command: "cd repo && git commit -am 'feat: change'" });
+        if (/^(Started|Passed on|Resumed)/.test(text)) answers.push(text);
+        return say("Done and verified.");
+      },
+      w,
+      new MemoryStorage(),
+    );
+    try {
+      const main = await harness.root(context);
+      const tell = async (requestId: string, said: string) => {
+        await (
+          await main.submit({ type: "input", content: words(said), requestId }, context)
+        ).wait(context);
+        await drain(harness);
+      };
+
+      await tell("start", "Add the new chat button.");
+      await tell("by-words", "Tell the new chat button one to use the accent colour.");
+      // The words a person said reached the item, and the answer names it as the agent does.
+      expect(answers.at(-1)).toBe("Passed on to the worker of add-new-chat-button.");
+      // And the same item answers to the handle a person reads in the app, which is the name it prints.
+      await tell("by-handle", "And ask it about tests.");
+      expect(answers.at(-1)).toBe("Passed on to the worker of add-new-chat-button.");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("gives an item already open the handle its title gives, once, as an earlier document is read", async () => {
+    // Version 2 of the document, as a deploy before handles wrote it: no item carries one.
+    const WorkItemsV2 = defineDoc<{ items: Record<string, Omit<WorkItem, "handle">> }>({
+      kind: WORK_ITEMS_KIND,
+      version: 2,
+      scope: "session",
+      initial: () => ({ items: {} }),
+      checkpointWhen: () => false,
+    });
+    const storedItem = (
+      fields: Partial<WorkItem> & Pick<WorkItem, "title">,
+    ): Omit<WorkItem, "handle"> =>
+      ({
+        repo: "acme/widgets",
+        baseBranch: "main",
+        branch: "superagent/chat-1",
+        sandboxId: "test-2",
+        status: "running" as const,
+        prepared: true,
+        handled: [],
+        pending: [],
+        ...fields,
+      }) as Omit<WorkItem, "handle">;
+    const { harness } = await open(() => say("Noted."), world());
+    try {
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItemsV2)).items = {
+          c48: storedItem({
+            id: "c48",
+            title: "Easier names for work items",
+            conversationId: 2 as never,
+          }),
+          c50: storedItem({
+            id: "c50",
+            title: "Say an item by its handle",
+            conversationId: 3 as never,
+          }),
+          c51: storedItem({
+            id: "c51",
+            title: "Easier names for work items",
+            conversationId: 4 as never,
+          }),
+          "7": storedItem({ issue: 7, title: "Typo in README", conversationId: 5 as never }),
+        };
+      }, context);
+
+      const state = await harness.snapshot(WorkItems, context);
+      // Oldest first, so the same document always migrates the same way, and a title twice takes a suffix.
+      expect(state?.items["c48"]?.handle).toBe("easier-names-work-items");
+      expect(state?.items["c51"]?.handle).toBe("easier-names-work-items-2");
+      expect(state?.items["c50"]?.handle).toBe("say-item-handle");
+      // An item opened for an issue keeps its number, which is already the name a person says.
+      expect(state?.items["7"]?.handle).toBeUndefined();
+      // What it was stored under is what it is still stored under, and the chat reads both the key and the handle.
+      expect(Object.keys(state?.items ?? {}).sort()).toEqual(["7", "c48", "c50", "c51"]);
+      expect(workItemSummaries(state).map(({ id, handle }) => ({ id, handle }))).toEqual([
+        { id: "7", handle: undefined },
+        { id: "c48", handle: "easier-names-work-items" },
+        { id: "c50", handle: "say-item-handle" },
+        { id: "c51", handle: "easier-names-work-items-2" },
+      ]);
     } finally {
       await harness.close(context);
     }
@@ -3779,7 +3969,7 @@ describe("GitHub work items", () => {
         "Not started. Ask Pedro for their GitHub login once, then call again with githubLogin.",
       ]);
       await tell("login", "My login is pedro-gh.");
-      expect(toolResults.at(-1)).toBe('Started c1 "Add a --json flag".');
+      expect(toolResults.at(-1)).toBe('Started add-json-flag "Add a --json flag".');
       expect(await item(harness, "c1")).toMatchObject({
         id: "c1",
         status: "done",
@@ -3801,7 +3991,7 @@ describe("GitHub work items", () => {
       );
       // The pull request names the person and quotes the request; nothing is written on an issue.
       expect(w.github.pulls.get("superagent/chat-1")?.body).toContain(
-        "Requested by Pedro (@pedro-gh) in the chat:\n\n> Add a --json flag.",
+        "Requested by Pedro (@pedro-gh) in the chat for add-json-flag:\n\n> Add a --json flag.",
       );
       // No issue holds a comment, and the pull request holds only where the item stands.
       expect(w.github.posted.get(1)).toHaveLength(1);
@@ -3810,19 +4000,19 @@ describe("GitHub work items", () => {
       expect(workerPrompts[0]).not.toContain("work_item_ack");
 
       await tell("steer", "Also document it.");
-      expect(toolResults.at(-1)).toBe("Passed on to the worker of c1.");
+      expect(toolResults.at(-1)).toBe("Passed on to the worker of add-json-flag.");
       expect(workerPrompts[1]).toContain(
         'Follow-up from Pedro (in the chat) on "Add a --json flag":',
       );
       expect(w.git.pushed).toHaveLength(2);
       expect(reports).toEqual([
-        '[work item c1 "Add a --json flag"] ready for review: https://github.com/acme/widgets/pull/1',
-        '[work item c1 "Add a --json flag"] ready for review: https://github.com/acme/widgets/pull/1',
+        '[work item add-json-flag "Add a --json flag"] ready for review: https://github.com/acme/widgets/pull/1',
+        '[work item add-json-flag "Add a --json flag"] ready for review: https://github.com/acme/widgets/pull/1',
       ]);
 
       const sandboxId = (await item(harness, "c1"))!.sandboxId;
       await tell("drop", "Drop it.");
-      expect(toolResults.at(-1)).toBe("Dropped c1 and closed pull request #1.");
+      expect(toolResults.at(-1)).toBe("Dropped add-json-flag and closed pull request #1.");
       expect(await item(harness, "c1")).toMatchObject({ status: "closed" });
       expect(w.sandboxes.destroyed).toEqual([sandboxId]);
       expect(w.github.closed).toEqual([{ number: 1 }]);
@@ -3884,7 +4074,7 @@ describe("GitHub work items", () => {
       const body = w.github.pulls.get("superagent/chat-1")!.body;
       // The notice stays first, and the person is named once: the display name the chat knows with their login.
       expect(body.startsWith(AUTOMATED_NOTICE)).toBe(true);
-      expect(body).toContain("Requested by Pedro (@pedro-gh) in the chat:");
+      expect(body).toContain("Requested by Pedro (@pedro-gh) in the chat for add-json-flag:");
       expect(body).toContain("> Add a --json flag.");
       expect(body.match(/pedro-gh/gi)).toHaveLength(1);
       expect(body).not.toContain("@Pedro");
@@ -3917,7 +4107,7 @@ describe("GitHub work items", () => {
       ).wait(context);
       await drain(harness);
       const body = w.github.pulls.get("superagent/chat-1")!.body;
-      expect(body).toContain("Requested by @0x7067 in the chat:");
+      expect(body).toContain("Requested by @0x7067 in the chat for fix-docs:");
       // No display name is invented for a person the host knows by login alone.
       expect(body).not.toContain("(@");
     } finally {
@@ -3961,7 +4151,9 @@ describe("GitHub work items", () => {
       await drain(harness);
       const body = w.github.pulls.get("superagent/chat-1")!.body;
       // The host's own line names the person; the repetition inside the quote is dropped, and the rest stays verbatim.
-      expect(body).toContain("Requested by Pedro (@pedro-gh) in the chat:");
+      expect(body).toContain(
+        "Requested by Pedro (@pedro-gh) in the chat for tell-prompt-repository:",
+      );
       expect(body).toContain(
         "> Tell the session-naming prompt which repository this deployment serves.",
       );
@@ -6337,7 +6529,7 @@ describe("a worker's question while it keeps working", () => {
         question: { to: { kind: "chat" }, sent: true },
       });
       // The main conversation asks the person; the request's end tells it nothing more.
-      expect(s.reports).toEqual([`[work item c1 "Add a button"] asks: ${QUESTION}`]);
+      expect(s.reports).toEqual([`[work item add-button "Add a button"] asks: ${QUESTION}`]);
       expect(w.github.posted.size).toBe(0);
     } finally {
       await harness.close(context);
@@ -8759,7 +8951,7 @@ describe("a message a worker hands back, and a thread it detaches", () => {
     );
     try {
       await settle(harness, "c1");
-      expect(answers).toContain('Started c1 "Dark mode" for h1.');
+      expect(answers).toContain('Started dark-mode "Dark mode" for h1.');
       expect(await item(harness, "c1")).toMatchObject({
         status: "done",
         grant: GRANT,
@@ -9551,7 +9743,7 @@ describe("a message a worker hands back, and a thread it detaches", () => {
         )
       ).wait(context);
       await drain(harness);
-      expect(answers).toEqual(["Unsubscribed c1 from slack:C1/100.1."]);
+      expect(answers).toEqual(["Unsubscribed fix-typo-readme from slack:C1/100.1."]);
       expect(await slackEvent(twin({ eventId: "Ev5", ts: "100.5", text: "and the footer" }))).toBe(
         "ignored: thread has no work item",
       );

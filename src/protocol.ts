@@ -315,11 +315,17 @@ export const queuedWords = (count: number): string =>
 
 /** What the chat shows of a GitHub work item: the issue behind one conversation. */
 export interface WorkItemSummary {
-  /** What the main agent calls the item: the issue number, or `c2` for work asked for in the chat. */
+  /** The item's key, which its address and its stored record use: the issue number, or `c2` for chat work. */
   readonly id: string;
   readonly conversationId: number;
   /** Absent for work asked for in the chat. */
   readonly issue?: number;
+  /**
+   * The short handle a person and the agent say the item by, such as `new-chat-button`: taken from its title when the
+   * item was created, and never changed since. Absent on an item with an issue, whose number is already its name, and
+   * on a title that gives no handle. It names the item; `id` stays what addresses and stored records use.
+   */
+  readonly handle?: string;
   readonly title: string;
   readonly repo: string;
   readonly status: WorkStatus;
@@ -944,6 +950,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       typeof item.id !== "string" ||
       typeof item.title !== "string" ||
       typeof item.repo !== "string" ||
+      (item.handle !== undefined && typeof item.handle !== "string") ||
       !isWorkStatus(item.status) ||
       (item.question !== undefined && typeof item.question !== "string") ||
       (item.wait !== undefined && typeof item.wait !== "string") ||
@@ -966,6 +973,7 @@ const parseWorkItems = (value: unknown): WorkItemSummary[] => {
       id: item.id,
       conversationId: requireId(item.conversationId, "workItem.conversationId"),
       ...(item.issue === undefined ? {} : { issue: requireId(item.issue, "workItem.issue") }),
+      ...(typeof item.handle === "string" ? { handle: item.handle } : {}),
       title: item.title,
       repo: item.repo,
       status: item.status,
