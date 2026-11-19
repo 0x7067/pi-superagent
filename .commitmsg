@@ -1,3 +1,0 @@
-Import the quote type the app rows use
-
-The app's own type check, run by the app build and by the app tests, names QuotedMessage in withoutQuote; the import missed it, so the app build failed on it while the Worker's checks passed.
