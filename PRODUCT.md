@@ -78,7 +78,8 @@ everything else stays quiet and legible without competing for attention.
 - **Header and menu**: The sidebar header shows the repository name (`owner/repo` on wide windows, short name on
   phones), a 44-point `New chat` compose action (the platform's own create affordance, beside the `⋯` menu on a
   phone and beside the list on a wide window; it sits on the header's own row, so the search field keeps its row
-  beneath and `Needs you` keeps its place), and a trailing `⋯` menu. The menu shows the signed-in display name, opens `Activity & Schedules`,
+  beneath and `Needs you` keeps its place), and a trailing `⋯` menu. The menu shows the signed-in display name,
+  opens `Activity & Schedules`,
   `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
 - **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
@@ -100,8 +101,8 @@ everything else stays quiet and legible without competing for attention.
   - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
     multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
 - **Stable conversations list**: `Main chat` leads, followed by the person's own chats newest first, then active
-  `Work items` ordered by waiting on a person,
-  failed, then running or queued, with completed and closed items folded under `Done · N`. Work items keep their row
+  `Work items` ordered by waiting on a person, failed, then running or queued, with completed and closed items folded
+  under `Done · N`. Work items keep their row
   in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
   `Done` keeps the room its rows take while it is folded, so opening or closing it changes only what is inside it:
   the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
