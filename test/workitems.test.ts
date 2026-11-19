@@ -2792,6 +2792,108 @@ describe("GitHub work items", () => {
     }
   });
 
+  it("finishes a verification whose run died before the checks settled, and merges the head itself", async () => {
+    // A run can die between the push and the checks settling — the harness faults it, a restart loses it. The head
+    // waits on its checks as a state of the item, so a look finishes the verification: a settled green set proves it
+    // and the delivery merges it, with no person and no nudge.
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const reports: string[] = [];
+    const { harness, dispatch, promoteWaiting } = await open(
+      ({ role, text }) => {
+        if (role === "user" && isReport(text)) {
+          reports.push(text);
+          return say("Noted.");
+        }
+        return proven({ role, text });
+      },
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+
+      // The state a run that died in the checks leaves: pushed, waiting on the head's checks, its verdict recorded,
+      // not ready, and no run of its own left.
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items["7"]!;
+        current.status = "needs-human";
+        current.prReady = false;
+        current.unsettled = { sha: "commit1", names: "its checks" };
+        delete current.merged;
+        delete current.mergedSha;
+        delete current.mergeAttempt;
+        delete current.watchTask;
+        delete current.active;
+      }, context);
+      w.github.merged.clear();
+      w.github.mergeCalls.length = 0;
+
+      // The session's own look as it opens gives the item a watch, and the look proves the head and merges it.
+      await promoteWaiting();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        merged: true,
+        mergedSha: "merge-1",
+      });
+      expect(reports.at(-1)).toContain("ready for review");
+      expect((await item(harness))!.unsettled).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("never proves a head whose worker called the change unproven, whatever its checks say", async () => {
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    const { harness, dispatch, promoteWaiting } = await open(
+      proven,
+      w,
+      new MemoryStorage(),
+      () => now,
+    );
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      w.github.merged.clear();
+      w.github.mergeCalls.length = 0;
+
+      // The same resting state, with the worker's own verdict on that head: unproven.
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items["7"]!;
+        current.status = "needs-human";
+        current.prReady = false;
+        current.unsettled = { sha: "commit1", names: "its checks" };
+        current.unproven = { sha: "commit1", missing: "no Before capture" };
+        delete current.merged;
+        delete current.mergedSha;
+        delete current.mergeAttempt;
+        delete current.watchTask;
+        delete current.active;
+      }, context);
+
+      await promoteWaiting();
+      await drain(harness);
+      // Nothing merges and nothing is proven: the item says what is missing, and waits for a person.
+      expect(w.github.mergeCalls).toEqual([]);
+      expect(w.github.merged.size).toBe(0);
+      expect(await item(harness)).toMatchObject({
+        status: "needs-human",
+        prReady: false,
+        unproven: { sha: "commit1", missing: "no Before capture" },
+        wait: expect.stringContaining("I could not prove this change"),
+      });
+      expect(stateBody((await item(harness))!)).toContain("Not proven yet: no Before capture");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("gives a ready pull request whose delivery run died its delivery again, once", async () => {
     const w = linuxWorld("merge: auto\nsandbox: linux\n");
     let now = 1_800_000_000_000;

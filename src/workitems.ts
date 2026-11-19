@@ -1855,8 +1855,15 @@ function proofWords(item: WorkItem): string | undefined {
   if (item.unproven !== undefined && item.unproven.sha === sha) {
     return `Not proven yet: ${truncate(item.unproven.missing, STATE_MAX_CHARS)}`;
   }
-  // A green pull request nobody merged is never a mystery: what the head waits for is written where a person reads it.
-  if (item.unsettled !== undefined && item.unsettled.sha === sha) {
+  // A green pull request a person might merge is never a mystery: once the item has stopped waiting for the head's
+  // checks, what it waits for is written where a person reads it. A run that is still waiting for them says so as it
+  // stands, with the request it holds.
+  if (
+    item.unsettled !== undefined &&
+    item.unsettled.sha === sha &&
+    item.status !== "running" &&
+    item.status !== "queued"
+  ) {
     return `Checks not green yet on ${sha.slice(0, 7)}: ${truncate(item.unsettled.names, STATE_MAX_CHARS)}`;
   }
   return item.prReady === true
@@ -4289,7 +4296,12 @@ export function createWorkItemExtension(
             current.pushedSha = head;
             // A new commit has a verification of its own, which answers the requests the interrupted one owed.
             delete current.paused;
-            delete current.unsettled;
+            // The head waits on its checks from here, which is a state of the item and not only of this run: a run that
+            // dies before they settle — the harness's fault, a restart that loses it — leaves an item the watch picks
+            // up, instead of a green pull request nothing revisits. The turn's verdict is recorded with it, so a head
+            // whose worker called it unproven is never proven by a look either.
+            recordProof(current, head, unverified(summary));
+            current.unsettled = { sha: head, names: "its checks" };
             owe(current);
             // Read before the new address replaces it: an item stored before `pulls` has its pull request only there.
             current.pulls = pullsOf(current);
@@ -4683,6 +4695,9 @@ export function createWorkItemExtension(
             const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
             if (current === undefined) return done;
             restore(current);
+            // The failed head is the worker's now: the item is no longer waiting on those checks, and a look at them
+            // again would find the same failure and wake nobody.
+            delete current.unsettled;
             const rounds = current.autoRounds ?? 0;
             if (rounds >= MAX_AUTO_ROUNDS) {
               return {
@@ -5046,6 +5061,9 @@ export function createWorkItemExtension(
               // A wake for this finding went out meanwhile: the run it started watches again when it rests.
               if (current.woke === change) return done;
               current.woke = change;
+              // Taken up by the worker, and no longer a head the item is waiting on: a red or conflicting head is the
+              // worker's to change, and a look at it again would find the same finding and change nothing.
+              delete current.unsettled;
               // An issue triage started has no comment that asked: its answer stays known by the request itself.
               const owed =
                 job.commentId ??
@@ -5127,7 +5145,40 @@ export function createWorkItemExtension(
           if (item.unsettled !== undefined && item.unsettled.sha === pull.head) {
             const waiting = pull.checks.filter((check) => PENDING_CHECKS.has(check.result));
             if (pull.checks.length === 0 || waiting.length > 0) return watchOn();
+            // A person's answer is outstanding: the head keeps waiting for it, and nothing is proved or said about it
+            // until the worker has answered them.
+            if (item.question !== undefined) return watchOn();
             const config = await currentConfig();
+            // Its worker called this head unproven, and nothing the checks say makes it mergeable: the item says what
+            // is missing and waits for a person, exactly as the verification says it when it reads the same.
+            if (item.unproven !== undefined && item.unproven.sha === pull.head) {
+              const missing = item.unproven.missing;
+              return runtime.commit(async (tx) => {
+                const state = await tx.doc(WorkItems);
+                const current = state.items[key];
+                if (
+                  current === undefined ||
+                  current.watchTask !== task.id ||
+                  !watchable(current) ||
+                  pullNumberOf(current) !== number
+                )
+                  return done;
+                if (current.unsettled?.sha !== pull.head) return done;
+                delete current.unsettled;
+                current.status = "needs-human";
+                current.prReady = false;
+                current.wait = `🔎 I could not prove this change, so ${prLink(current)} waits for a person. Missing: ${clipWords(missing)}`;
+                await promote(tx, state, config);
+                return {
+                  status: "running" as const,
+                  checkpoint: {
+                    phase: "report" as const,
+                    key: `unproven-${pull.head}`,
+                    report: outcomeReport(current),
+                  },
+                };
+              }, context);
+            }
             // Readiness is the item's own decision, and being out of draft is GitHub's: the checks phase takes a
             // settled green head out of draft as it proves it, so the look that proves it here does the same.
             if (pull.state === "draft") await github.markReady(number);
