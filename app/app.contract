@@ -322,6 +322,8 @@ component App
   state shownToken = ""
   state mintFailure = ""
   state stalled = false
+  // A silence the app itself measured (a probe or a submission left unanswered), not one the handshake gave up on.
+  state silent = false
   state stallMs = 0
   state offlineShown = false
   state nearEnd = true
@@ -454,7 +456,7 @@ component App
   task offlineGrace when connection == "offline" and not offlineShown key=`offline-${attempt}`
     after(1500, showOfflineNow)
   // A silence the app found itself is not a network blip: it says so at once rather than keeping the field locked.
-  task stallNotice when down and stalled and not offlineShown key=`stall-${attempt}`
+  task stallNotice when down and silent and not offlineShown key=`stall-${attempt}`
     after(1, showOfflineNow)
   task offlineClear when connection != "offline" and offlineShown key="online"
     after(1, hideOfflineNow)
@@ -621,6 +623,7 @@ component App
       attempt = attempt + 1
       waited = 0
       stalled = false
+      silent = false
   action giveUp
     send abandoned = abandon(openId, attempt)
   action afterAbandon
@@ -637,6 +640,7 @@ component App
     if match checked { case some(r) => r.stalled, case none => false }
       stallMs = match checked { case some(r) => r.retryMs, case none => 0 }
       stalled = true
+      silent = true
       waited = 0
   action reloadPage
     reload()
@@ -834,6 +838,7 @@ component App
     attempt = attempt + 1
     waited = 0
     stalled = false
+    silent = false
   action editSearch(v: string)
     searchDraft = v
   action clearSearch
