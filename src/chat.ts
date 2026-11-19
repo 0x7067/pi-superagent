@@ -3,7 +3,8 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
-import { createModels, createProvider } from "@earendil-works/pi-ai/models";
+import { createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
+import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
 import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/opencode-headers";
@@ -45,6 +46,7 @@ import {
 import {
   createRepositoryExtension,
   createWorkItemExtension,
+  workGitToken,
   type WorkItemDeps,
   type WorkItemExtension,
 } from "./workitems.ts";
@@ -74,15 +76,16 @@ function opendesignOnOpencodeGo() {
 }
 
 const models = createModels();
+models.setProvider(deepseekProvider());
 models.setProvider(openrouterProvider());
 models.setProvider(opencodeGoProvider());
 models.setProvider(opendesignOnOpencodeGo());
 
-export const DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash";
+export const DEFAULT_MODEL = "deepseek/deepseek-flash";
 export const DEFAULT_MAX_SUBAGENTS = 3;
 
 /**
- * A model named `<provider>/<model id>`, such as `opencode-go/deepseek-v4.1-flash` or
+ * A model named `<provider>/<model id>`, such as `deepseek/deepseek-flash` or
  * `openrouter/z-ai/glm-5.3-flash`; empty or absent names the default.
  */
 export function modelRef(name: string | undefined): ModelRef {
@@ -96,6 +99,7 @@ export function modelRef(name: string | undefined): ModelRef {
 
 export type AgentConfig = {
   readonly conversations?: ConversationLifecycle;
+  readonly models?: Models;
   /** Model of the main chat agent. */
   readonly mainModel: ModelRef;
   /** Model of subagents and work items. */
@@ -267,28 +271,29 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   };
 
   const options: HarnessOptions = {
-    models,
+    models: config.models ?? models,
     registry,
     settings: { extensions: [chatExtension] },
     // A conversation gets an execution environment only once it is assigned a sandbox, as subagents are.
     env: async ({ conversationId, cwd, read }, context) => {
       if (sandboxes === undefined) return undefined;
       const assignment = await read.snapshot(SandboxAssignment, conversationId, context);
-      return assignment?.id === undefined
-        ? undefined
-        : new SandboxExecutionEnv(
-            sandboxes(assignment.id, assignment.kind),
-            cwd,
-            assignment.github === true && config.workItems !== undefined
-              ? {
-                  GH_TOKEN: config.workItems.git.token,
-                  // Nimbus's git reads these; the container's git asks gh, through the credential helper.
-                  GIT_USERNAME: config.workItems.git.username,
-                  GIT_TOKEN: config.workItems.git.token,
-                  ...(config.repo === undefined ? {} : { GH_REPO: config.repo }),
-                }
-              : {},
-          );
+      if (assignment?.id === undefined) return undefined;
+      const git = assignment.github === true ? config.workItems?.git : undefined;
+      const token = git === undefined ? "" : await workGitToken(git);
+      return new SandboxExecutionEnv(
+        sandboxes(assignment.id, assignment.kind),
+        cwd,
+        git !== undefined
+          ? {
+              GH_TOKEN: token,
+              // Nimbus's git reads these; the container's git asks gh, through the credential helper.
+              GIT_USERNAME: git.username,
+              GIT_TOKEN: token,
+              ...(config.repo === undefined ? {} : { GH_REPO: config.repo }),
+            }
+          : {},
+      );
     },
     conversationCreated: (tx, conversation) =>
       conversation.owner === undefined && conversation.parent === undefined

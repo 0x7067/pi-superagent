@@ -1,7 +1,7 @@
 # Device tokens
 
-A script acts as a named person with a signed token. The local Worker and the verify copy have no Access, so the token
-is built offline, from the repository root, with their `PERSON_TOKEN_SECRET` (`.dev.vars` locally); minting through
+A script acts as a named person with a signed token. The local Worker has no Access, so the token is built offline from the repository root, with its
+`PERSON_TOKEN_SECRET` in `.dev.vars`. Minting through
 Access (`POST /api/tokens` with an Access sign-in) is checked on production.
 
 ```sh

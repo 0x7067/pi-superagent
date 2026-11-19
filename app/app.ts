@@ -88,6 +88,7 @@ const endFor = (runtime: Runtime, message: string): void => {
 };
 
 type Runtime = {
+  readonly instanceId: string;
   state: SessionState;
   views: Map<number, ConversationView>;
   windows: Map<number, TranscriptWindow>;
@@ -126,14 +127,17 @@ const redirected = (response: Response): boolean =>
 
 type ListState = "ok" | "none" | "token" | "signin" | "error";
 
-const listSessions = async (token: string): Promise<Result<"listSessions">> => {
+const instanceApi = (instance: string): string =>
+  instance === "" ? "/api" : `/api/instances/${encodeURIComponent(instance)}`;
+
+const listSessions = async (token: string, instance: string): Promise<Result<"listSessions">> => {
   const failure = (state: Exclude<ListState, "ok">): Result<"listSessions"> => ({
     state,
     sessions: [],
   });
   let response: Response;
   try {
-    response = await fetch(`${origin}/api/sessions`, {
+    response = await fetch(`${origin}${instanceApi(instance)}/sessions`, {
       headers: authorized(token),
       redirect: "manual",
     });
@@ -194,10 +198,14 @@ const createToken = async (): Promise<Result<"createToken">> => {
   }
 };
 
-const loadIdentity = async (token: string, stored: string): Promise<Result<"loadIdentity">> => {
+const loadIdentity = async (
+  token: string,
+  instance: string,
+  stored: string,
+): Promise<Result<"loadIdentity">> => {
   if (stored !== "") return { name: "" };
   try {
-    const response = await fetch(`${origin}/api/identity`, {
+    const response = await fetch(`${origin}${instanceApi(instance)}/identity`, {
       headers: authorized(token),
       redirect: "error",
     });
@@ -223,7 +231,13 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number, username: string, wanted: string): Runtime => ({
+const newRuntime = (
+  conversation: number,
+  username: string,
+  wanted: string,
+  instanceId: string,
+): Runtime => ({
+  instanceId,
   state: initialSessionState,
   views: new Map(),
   windows: new Map(),
@@ -1276,7 +1290,10 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemGrant: detail?.grant ?? "",
     itemKey: detail?.key ?? "",
     itemHref: detail?.href ?? "",
-    itemLink: detail === undefined ? "" : `${origin}${detail.href}`,
+    itemLink:
+      detail === undefined
+        ? ""
+        : `${origin}${runtime.instanceId === "" ? "" : `/i/${runtime.instanceId}`}${detail.href}`,
     itemConversation:
       wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
@@ -1332,9 +1349,10 @@ const follow = (
   wanted: string,
 ): Promise<Result<"follow">> => {
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
+  const instance = id === "repo" ? "" : id;
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, wanted);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, wanted, instance);
     runtimes.set(id, runtime);
   }
   const current = runtime;
@@ -1342,7 +1360,7 @@ const follow = (
   current.username = username;
   const query = new URLSearchParams({ username });
   if (token !== "") query.set("token", token);
-  return fetch(`${socketOrigin}/api/sessions/${encodeURIComponent(id)}?${query.toString()}`, {
+  return fetch(`${socketOrigin}${instanceApi(instance)}/sessions/repo?${query.toString()}`, {
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
         current.generation = attempt;
@@ -1392,8 +1410,8 @@ const follow = (
 };
 
 const sources: Sources = {
-  listSessions: ([token]) => listSessions(token),
-  loadIdentity: ([token, stored]) => loadIdentity(token, stored),
+  listSessions: ([token, scope]) => listSessions(token, scope),
+  loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
   retryList: () => ack(true),
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);
