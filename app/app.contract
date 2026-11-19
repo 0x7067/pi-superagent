@@ -1419,7 +1419,7 @@ component Gate
   slot
   view
     // A welcome card holds a field too: it centers in what the keys leave, not under them.
-    column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding=`calc(var(--exact-safe-area-inset-top) + 24px) 20px calc(var(--exact-safe-area-inset-bottom) + 24px + ${keys}px)` background-color="surface.sidebar" testId=ident
+    column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding-top=`calc(var(--exact-safe-area-inset-top) + 24px)` padding-right=20 padding-bottom=`calc(var(--exact-safe-area-inset-bottom) + 24px + ${keys}px)` padding-left=20 background-color="surface.sidebar" testId=ident
       column gap=14 box-sizing="border-box" width="100%" max-width="24rem" padding="28px 24px" border-radius=20 background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" box-shadow="0 10px 30px rgba(0,0,0,0.06)"
         children
 
