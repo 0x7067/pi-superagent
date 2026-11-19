@@ -42,7 +42,8 @@ export const unreachableConversations = (storage: DurableObjectStorage): number[
            AND documents.retired_at IS NULL
        ) AS chat
        FROM conversations ORDER BY conversations.id`,
-      PERSON_CHAT_KIND,
+      // pi-durable stores a document's kind as the JSON string it is, quotes included.
+      JSON.stringify(PERSON_CHAT_KIND),
     )
     .toArray()
     .filter(

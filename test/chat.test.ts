@@ -638,6 +638,34 @@ describe("chat application", () => {
     expect(items.length).toBeGreaterThan(0);
     expect(items.every(({ conversationId }) => conversationId === chat)).toBe(true);
     expect(JSON.stringify(items)).not.toContain("Hello agent");
+
+    // The sweep that removes the chats an older version left keeps this one when the session starts again: it carries
+    // the chat document, and the leftover does not.
+    socket.close(1000, "sweep test");
+    await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
+    const reopened = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "sweep-client"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const reopenedSocket = reopened.webSocket!;
+    const reopenedMessages = jsonMessages(reopenedSocket);
+    reopenedSocket.accept();
+    const swept = await reopenedMessages.nextMatching<{
+      type: string;
+      session: { conversations: Array<{ id: number }> };
+    }>(({ type }) => type === "session.snapshot");
+    expect(swept.session.conversations).toEqual([{ id: 1 }, { id: chat }]);
+    const stored = await runInDurableObject(
+      env.SESSIONS.getByName(sessionName(sessionId)),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ id: number }>("SELECT id FROM conversations ORDER BY id")
+          .toArray()
+          .map(({ id }) => id),
+    );
+    expect(stored).toEqual([1, chat]);
+    reopenedSocket.close(1000, "test complete");
   });
 
   it("lists the repository's session, moved up by use", async () => {
