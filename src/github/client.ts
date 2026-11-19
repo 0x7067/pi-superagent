@@ -48,8 +48,8 @@ export interface GitHubPort {
   /** A pull request as it stands now, with the checks of its head commit; `null` when it does not exist. */
   pullRequest(number: number): Promise<PullRequest | null>;
   /**
-   * What the pull request's review says, and which paths its change touches: the approval state a merge must not pass,
-   * and whether the change is one a person sees. Read only where a merge is decided, never on a poll.
+   * What the pull request's review says, and which files its change touches: the approval state a merge must not pass.
+   * Read only where a merge is decided, never on a poll.
    */
   pullReview(number: number): Promise<PullReview>;
   /** The pull request's changes as a unified diff. */
@@ -119,9 +119,9 @@ export type MergeResult =
   | { readonly merged: false; readonly reason: string };
 
 /**
- * A pull request's review as GitHub holds it, and the paths it changes. `reviewRequired` is a review that was asked for
- * and not given; `changesRequested` is the latest review of someone who asked for changes; `paths` are the files the
- * change touches, which say whether it is one a person sees.
+ * A pull request's review as GitHub holds it, and the files it touches. `reviewRequired` is a review that was asked
+ * for and not given; `changesRequested` is the latest review of someone who asked for changes; `paths` are the
+ * files the change touches, which a decision may weigh — the merge rule weighs them not at all.
  */
 export type PullReview = {
   readonly reviewRequired: boolean;

@@ -207,16 +207,26 @@ outcome GitHub never answered — the call was cut off — is left unresolved an
 happened is never rested on in silence.
 
 The approvals the team asked for are part of the conditions. A review that was requested and not given, or a reviewer
-who asked for changes, holds the merge as a red check does. A change to what a person sees — the web app, or the files
-that build and ship it — needs the approver the repository's instructions name, and no code reads prose: such a change
-waits for a person, who merges it. A team that wants a person on every change says `merge: person`.
+who asked for changes, holds the merge as a red check does. A team that wants a person on every change says
+`merge: person`.
+None of the conditions reads what the change touches: a proven change to what a person sees merges itself exactly as
+any other does, and the proof its worker owes for it — its interface test, its Before and After captures — is what
+decides, not the files it names. (The owner asked for this; the earlier rule held such a change for a person on the
+strength of an approver its instructions name, which no code can read, and it left green, proven app changes unmerged.)
 A head merges only when it is proven and every check on it passed. A check GitHub reports as `skipped` or `neutral`
 did not run: it never blocks a merge and never counts for one, so a head whose checks were all filtered out waits for a
 person, and one green check beside a skipped suite merges. There is no size bound: the owner removed it deliberately, so
 a large change merges itself exactly as a small one does, and what protects a large change is its proof, its checks, and
-a person's review where the team sets `merge: person`. Anything else — a check that failed or has not finished, an
-unproven change, a merge GitHub refuses — waits for a person, and the item says in one sentence why. A merge that
-happens adds no message: the person already read the result, and GitHub shows the merge.
+a person's review where the team sets `merge: person`. Anything else — a check that failed, an unproven change, a
+merge GitHub refuses — waits for a person, and the item says in one sentence why.
+
+A check that has not finished is not a verdict either, and the item does not give up on it. GitHub's runners can be
+queued for longer than the item waits: past the readiness bound the item records what is still open, says it in its
+state comment and to the person, and keeps watching that head — the watch proves it in code when the set settles green,
+and the delivery merges it then; a red check goes back to the worker as any red check does. Nothing is left as a silent
+green pull request: its state comment names what it waits for — `Checks not green yet on <commit>: <checks>`, or
+`Not proven yet: <what is missing>` — and a wait for a person says so in the same place. A merge that happens adds no
+message: the person already read the result, and GitHub shows the merge.
 
 New input and every push withdraw an auto-merge a person may have enabled, including a reviewer's credit rewrite. A
 failed withdrawal stops the push. The ready result is delivered before any merge, so a close webhook cannot lose that
@@ -237,6 +247,9 @@ On each look it acts on what it finds:
 - **A conflict with the base branch** returns the item to its worker through the normal queue. The worker merges the
   base in its sandbox, resolves the conflict, and pushes. The new head runs verification before delivery resumes.
 - **A red check** wakes the worker with the failing check and what it says of itself, bounded: never a log.
+- **A head whose checks had not settled** and the set that settles green proves it in code, and the delivery merges
+  it; while they have not settled the watch looks again, however many times that takes. This is also what brings an
+  item back after its own verification gave up on a set that GitHub's runners left queued.
 - **A review that asks for changes** reaches the worker as any review does, through the delivery the review came in.
 - **A pull request the file lets the agent merge, with no delivery turn ever decided**, is the merge it should have made:
   that turn is asked for once.
@@ -407,9 +420,8 @@ Each look, in code:
   or a stop keeps the worker from updating it, a person hears why instead, once;
 - hands a check that stayed red on a resting item back to its worker, once per head, with the checks that failed;
 - gives a ready, proven, green pull request under `merge: auto` the delivery turn the delivery policy names, once per
-  head. It arms no auto-merge itself: whether a repository instruction requires an approver is not a fact this code can
-  read, so the policy's own turn — which reads the head, the checks, the size, the required reviews and those
-  instructions — applies it, and GitHub merges once its own required reviews pass;
+  head. It arms no auto-merge itself: the policy's own turn reads the head, the proof, the checks and the review
+  state, and the item asks GitHub for the merge itself, once per head commit;
 - closes an item whose pull request merged while it rested, the repository's own way, releasing its sandbox;
 - says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen, and
   once per build and deployed version, since a deploy that did not land may have been rolled back;
