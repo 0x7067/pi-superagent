@@ -240,6 +240,13 @@ class FakeGitHub implements GitHubPort {
     this.drafts.delete(number);
     return { merged: true as const, sha: `merge-${number}` };
   };
+  /** The review state the merge decision reads, and the paths the change touches. */
+  review: { reviewRequired: boolean; changesRequested: boolean; paths: readonly string[] } = {
+    reviewRequired: false,
+    changesRequested: false,
+    paths: ["src/workitems.ts"],
+  };
+  pullReview = async () => this.review;
   /** What the checks say each time the pull request is read; once used up, they pass. */
   readonly checkResults: Array<PullRequest["checks"]> = [];
   /** The size of a pull request's change, as GitHub reports it: one added and one deleted line unless a test says more. */
@@ -2254,6 +2261,149 @@ describe("GitHub work items", () => {
         status: "needs-human",
         wait: expect.stringContaining("no check run has appeared on commit1 yet"),
       });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("merges nothing a review holds back, and nothing a person sees without their approval", async () => {
+    // A review that was requested and not given.
+    const requested = linuxWorld("merge: auto\nsandbox: linux\n");
+    requested.github.review = {
+      reviewRequired: true,
+      changesRequested: false,
+      paths: ["src/workitems.ts"],
+    };
+    const first = await open(proven, requested);
+    try {
+      await first.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(first.harness);
+      expect(requested.github.mergeCalls).toEqual([]);
+      expect(await item(first.harness)).toMatchObject({
+        status: "needs-human",
+        wait: expect.stringContaining("a review was requested"),
+      });
+    } finally {
+      await first.harness.close(context);
+    }
+
+    // A reviewer who asked for changes.
+    const changed = linuxWorld("merge: auto\nsandbox: linux\n");
+    changed.github.review = {
+      reviewRequired: false,
+      changesRequested: true,
+      paths: ["src/workitems.ts"],
+    };
+    const second = await open(proven, changed);
+    try {
+      await second.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(second.harness);
+      expect(changed.github.mergeCalls).toEqual([]);
+      expect(await item(second.harness)).toMatchObject({
+        status: "needs-human",
+        wait: expect.stringContaining("a reviewer asked for changes"),
+      });
+    } finally {
+      await second.harness.close(context);
+    }
+
+    // A change to what a person sees: the approver its instructions name is not something code can read, so a person
+    // merges it, however green and proven it is.
+    const visible = linuxWorld("merge: auto\nsandbox: linux\n");
+    visible.github.review = {
+      reviewRequired: false,
+      changesRequested: false,
+      paths: ["app/app.ts", "src/workitems.ts"],
+    };
+    const third = await open(proven, visible);
+    try {
+      await third.dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(third.harness);
+      expect(visible.github.mergeCalls).toEqual([]);
+      expect(await item(third.harness)).toMatchObject({
+        status: "needs-human",
+        wait: expect.stringContaining("it changes what a person sees"),
+      });
+    } finally {
+      await third.harness.close(context);
+    }
+  });
+
+  it("merges nothing past a hold a person set while the delivery was reading GitHub", async () => {
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    const { harness, dispatch, promoteWaiting } = await open(proven, w);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await settle(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+
+      // The item ready again with no attempt recorded, as a version before this one would have left it.
+      await harness.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items["7"]!;
+        current.status = "done";
+        current.prReady = true;
+        delete current.mergeAttempt;
+        delete current.merged;
+        delete current.mergedSha;
+      }, context);
+      w.github.merged.clear();
+      w.github.mergeCalls.length = 0;
+
+      // A person pauses the item while the delivery is reading GitHub: the decision's snapshot said merge, and the item
+      // as it stands when the attempt is authorised says wait. Nothing may merge past it.
+      const pull = w.github.pullRequest;
+      w.github.pullRequest = async (number) => {
+        const answer = await pull(number);
+        await harness.commit(async (tx) => {
+          (await tx.doc(WorkItems)).items["7"]!.holds = [
+            { by: "alice", until: "the product design is settled", to: { kind: "comment", on: 7 } },
+          ];
+        }, context);
+        return answer;
+      };
+      await promoteWaiting();
+      await drain(harness);
+
+      expect(w.github.mergeCalls).toEqual([]);
+      expect(w.github.merged.size).toBe(0);
+      expect((await item(harness))!.mergeAttempt).toBeUndefined();
+      expect((await item(harness))!.status).toBe("done");
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("asks GitHub again when the merge call's outcome was never answered, and never rests silently", async () => {
+    const w = linuxWorld("merge: auto\nsandbox: linux\n");
+    let now = 1_800_000_000_000;
+    let first = true;
+    const merge = w.github.mergePullRequest;
+    w.github.mergePullRequest = async (number, head) => {
+      if (first) {
+        first = false;
+        throw new TemporaryTransportError({ message: "HTTP Error: 503 Service Unavailable" });
+      }
+      return merge(number, head);
+    };
+    const { harness, dispatch } = await open(proven, w, new MemoryStorage(), () => now);
+    try {
+      await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+      await drain(harness);
+      // The request was cut off with nothing merged: the attempt is left unresolved rather than counted as asked.
+      expect(w.github.mergeCalls).toEqual([]);
+      expect((await item(harness))!.mergeAttempt).toMatchObject({
+        number: 1,
+        head: "commit1",
+        unresolved: true,
+      });
+      expect((await item(harness))!.status).toBe("running");
+
+      // The retry asks GitHub again, and the merge is taken.
+      now += 30_000;
+      harness.resume();
+      await drain(harness);
+      expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+      expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
     } finally {
       await harness.close(context);
     }

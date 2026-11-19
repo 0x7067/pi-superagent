@@ -197,8 +197,17 @@ gives every ready pull request the delivery its rule calls for, once, so a rule 
 reaches the pull requests already waiting for a person. A rule the file cannot give, because it cannot be read, leaves
 the rule the item opened under in force, and never turns an item into one that merges itself.
 
-The merge is decided by `mergeDecision` and performed once per head commit: the attempt is written on the item before
-GitHub is asked, so a restarted or re-run delivery never asks twice, and a merge found afterwards is the item's own.
+The merge is decided by `mergeDecision` and performed once per head commit: the attempt is written on the item, in
+the same transaction that authorises it, before GitHub is asked, so a restarted or re-run delivery never asks twice,
+and a merge found afterwards is the item's own. The authorisation re-reads the item as it stands then: a hold a person
+set, or a request they wrote, committed while the delivery was reading GitHub, stops the merge. An attempt whose
+outcome GitHub never answered — the call was cut off — is left unresolved and asked again, so a merge nobody knows
+happened is never rested on in silence.
+
+The approvals the team asked for are part of the conditions. A review that was requested and not given, or a reviewer
+who asked for changes, holds the merge as a red check does. A change to what a person sees — the web app, or the files
+that build and ship it — needs the approver the repository's instructions name, and no code reads prose: such a change
+waits for a person, who merges it. A team that wants a person on every change says `merge: person`.
 A head merges only when it is proven and every check on it passed. A check GitHub reports as `skipped` or `neutral`
 did not run: it never blocks a merge and never counts for one, so a head whose checks were all filtered out waits for a
 person, and one green check beside a skipped suite merges. There is no size bound: the owner removed it deliberately, so

@@ -41,7 +41,12 @@ import {
   type UserInput,
 } from "@earendil-works/pi-durable";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { AUTOMATED_NOTICE, type GitHubPort, type PullRequest } from "./github/client.ts";
+import {
+  AUTOMATED_NOTICE,
+  type GitHubPort,
+  type PullRequest,
+  type PullReview,
+} from "./github/client.ts";
 import { mergePolicy } from "./github/merge-policy.ts";
 import {
   inSession,
@@ -309,9 +314,10 @@ export type WorkItem = {
   mergeAccount?: string;
   /**
    * The merge this item asked GitHub for, recorded before it asked: one attempt per head commit, so a restarted or
-   * retried delivery never asks twice, and a merge found once it was asked for is this item's own.
+   * retried delivery never asks twice, and a merge found once it was asked for is this item's own. `unresolved` marks
+   * an attempt whose outcome GitHub never answered — the call was cut off — which the delivery asks for again.
    */
-  mergeAttempt?: { readonly number: number; readonly head: string };
+  mergeAttempt?: { readonly number: number; readonly head: string; unresolved?: true };
   /** The commit on the base branch the agent's own merge of this item made. A workflow that fails on it comes back. */
   mergedSha?: string;
   /** The current PR has merged, regardless of who merged it. */
@@ -1400,12 +1406,22 @@ export function mergeDecision(
   pull: PullRequest,
   number: number,
   rule: "person" | "auto",
+  review: PullReview,
 ): MergeDecision {
   const head = pull.head;
   const quiet = (why: string): MergeDecision => ({ merge: false, settle: "quiet", why });
   const wait = (why: string): MergeDecision => ({ merge: false, settle: "wait", why });
   const person = (why: string): MergeDecision => ({ merge: false, settle: "person", why });
   if (rule !== "auto") return quiet("the rule in force leaves every merge to a person");
+  // The approvals the team asked for are part of the delivery conditions: a review that was requested and not given,
+  // and a reviewer who asked for changes, hold the merge as a red check does.
+  if (review.changesRequested) return person("a reviewer asked for changes on this pull request");
+  if (review.reviewRequired)
+    return person("a review was requested on this pull request and not given");
+  // What a person sees needs the approver its repository's instructions name, and no code reads prose: an approval the
+  // instructions name is one this decision cannot establish, so such a change waits for a person, who merges it.
+  if (userVisibleChange(review.paths))
+    return person("it changes what a person sees, and a person merges those");
   if (item.prReady !== true) return quiet("the pull request is not ready for review");
   // A person's input, hold or question is decided before any merge: the delivery is stale until it is.
   if (item.pending.length > 0 || holding(item) || item.question !== undefined)
@@ -1413,7 +1429,14 @@ export function mergeDecision(
   if (head !== item.pushedSha)
     return quiet("the pull request's head moved on since it was verified");
   const attempt = item.mergeAttempt;
-  if (attempt !== undefined && attempt.number === number && attempt.head === head)
+  // An attempt whose outcome is unknown — the merge call was cut off — is asked again rather than rested on: the
+  // request may never have reached GitHub, and nothing else would tell the person it did not merge.
+  if (
+    attempt !== undefined &&
+    attempt.number === number &&
+    attempt.head === head &&
+    attempt.unresolved !== true
+  )
     return quiet("this head's merge was asked for already");
   if (item.unproven !== undefined && item.unproven.sha === head)
     return person(`the change is not proven: ${item.unproven.missing}`);
@@ -4322,12 +4345,9 @@ export function createWorkItemExtension(
             if (!own) return rest();
             return merged(pull.mergedSha);
           }
-          const decision = mergeDecision(
-            item,
-            pull,
-            number,
-            mergeRule(item, await currentConfig()),
-          );
+          const rule = mergeRule(item, await currentConfig());
+          const review = await github.pullReview(number);
+          const decision = mergeDecision(item, pull, number, rule, review);
           if (!decision.merge) {
             if (decision.settle === "quiet") return rest();
             // The checks are not a settled set yet: look again until they are, for as long as the readiness of a new
@@ -4348,19 +4368,52 @@ export function createWorkItemExtension(
               `⚠️ I did not merge ${prLink(item)}: ${decision.why}. A person merges it, or asks me to fix it.`,
             );
           }
-          // Written before GitHub is asked: an attempt a stop interrupted is not repeated, and the merge found later
-          // is this item's own.
+          // Authorised and written in one transaction, against the item as it stands now: a hold a person set, or a
+          // request they wrote, committed while the reads above ran makes this delivery stale, and nothing merges past
+          // it. The attempt is recorded before GitHub is asked, so a stop interrupted merge is not repeated, and the
+          // merge found afterwards is this item's own.
+          type Authorisation =
+            | { readonly kind: "gone" }
+            | { readonly kind: "input" }
+            | { readonly kind: "stale"; readonly why?: string }
+            | { readonly kind: "authorised"; readonly head: string };
+          let authorised!: Authorisation;
           await runtime.commit(async (tx) => {
             const current = (await tx.doc(WorkItems)).items[keyOf(task.input)];
-            if (current === undefined) return;
-            current.mergeAttempt = { number, head: decision.head };
+            if (current === undefined || current.status === "closed") {
+              authorised = { kind: "gone" };
+              return;
+            }
+            const fresh = mergeDecision(current, pull, number, mergeRule(current, config), review);
+            if (!fresh.merge) {
+              authorised =
+                current.pending.length > 0
+                  ? { kind: "input" }
+                  : { kind: "stale", ...(fresh.settle === "quiet" ? {} : { why: fresh.why }) };
+              return;
+            }
+            current.mergeAttempt = { number, head: fresh.head };
             if (current.merge === "auto" && current.mergeAccount === undefined)
               current.mergeAccount = need().git.username;
+            authorised = { kind: "authorised", head: fresh.head };
           }, context);
+          if (authorised.kind === "gone") return rest();
+          // A person's request arrived meanwhile: it is taken up, and the merge is decided again with it settled.
+          if (authorised.kind === "input")
+            return runtime.commit(
+              () => ({ status: "running" as const, checkpoint: { phase: "take" as const } }),
+              context,
+            );
+          if (authorised.kind === "stale") {
+            if (authorised.why === undefined) return rest();
+            return tell(
+              `⚠️ I did not merge ${prLink(item)}: ${authorised.why}. A person merges it, or asks me to fix it.`,
+            );
+          }
           // Readiness is the item's own decision: a draft here is one a hold left behind, and GitHub merges only a
           // ready pull request.
           if (pull.state === "draft") await github.markReady(number);
-          const result = await github.mergePullRequest(number, decision.head);
+          const result = await github.mergePullRequest(number, authorised.head);
           if (!result.merged)
             return tell(
               `⚠️ GitHub refused the merge of ${prLink(item)}: ${result.reason}. A person merges it.`,
@@ -4369,8 +4422,15 @@ export function createWorkItemExtension(
         } catch (error) {
           const step = "I could not merge the pull request";
           const next = recover(delivering, step, error, runtime.now());
-          if (next.kind === "retry")
+          if (next.kind === "retry") {
+            // The request may or may not have reached GitHub. The attempt is left unresolved, so the retry asks again
+            // rather than resting on a merge nobody knows happened, and a person is never left unspoken to.
+            await runtime.commit(async (tx) => {
+              const attempt = (await tx.doc(WorkItems)).items[keyOf(task.input)]?.mergeAttempt;
+              if (attempt !== undefined) attempt.unresolved = true;
+            }, context);
             return runtime.sleepUntil(next.until, next.checkpoint, context);
+          }
           await runtime.commit(() => failed(job, step, error, next), context);
         }
       },
@@ -5543,7 +5603,19 @@ const waitsToRun = (item: WorkItem): boolean => item.status === "queued" && item
 const mergeAsked = (item: WorkItem): boolean =>
   item.mergeAttempt !== undefined &&
   item.mergeAttempt.number === pullNumberOf(item) &&
-  item.mergeAttempt.head === item.pushedSha;
+  item.mergeAttempt.head === item.pushedSha &&
+  item.mergeAttempt.unresolved !== true;
+
+/**
+ * Whether a change is one a person sees: the web app, or the files that build and ship it. The same inputs
+ * `scripts/app-changed.mjs` gives CI, which decides the app's tests the same way.
+ */
+export const userVisibleChange = (paths: readonly string[]): boolean =>
+  paths.some((path) =>
+    /^(?:app\/|src\/client\/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|scripts\/(?:exact-|app-)[\w-]+\.mjs$|ci\/runner\/|sandbox\/EXACT_[\w-]+$|\.github\/workflows\/)/.test(
+      path,
+    ),
+  );
 
 /**
  * Whether a ready pull request's delivery is still owed: the item rests ready for review, its rule lets the item merge,

@@ -298,6 +298,92 @@ describe("GitHub transport failures", () => {
   });
 });
 
+it("reads every page of a head's check runs, so a failure past the first hundred still counts", async () => {
+  const pages: string[] = [];
+  const client = githubClient({
+    repo: "acme/widgets",
+    token: "token",
+    fetch: async (url) => {
+      const text = String(url);
+      if (!text.includes("/check-runs")) {
+        return Response.json({
+          title: "A pull request",
+          body: "",
+          state: "open",
+          draft: false,
+          additions: 1,
+          deletions: 1,
+          changed_files: 1,
+          head: { ref: "superagent/7", sha: "abc123" },
+        });
+      }
+      pages.push(text);
+      const page = new URL(text).searchParams.get("page");
+      // GitHub answers the first page whether or not the request names it, and the failing run is on the second.
+      return Response.json({
+        total_count: 101,
+        check_runs:
+          page === null || page === "1"
+            ? Array.from({ length: 100 }, (_, index) => ({
+                name: `shard-${index}`,
+                status: "completed",
+                conclusion: "success",
+              }))
+            : [{ name: "shard-100", status: "completed", conclusion: "failure" }],
+      });
+    },
+  });
+  const pull = await client.pullRequest(12);
+  expect(pull?.checks).toHaveLength(101);
+  expect(pull?.checks.at(-1)).toMatchObject({ name: "shard-100", result: "failure" });
+  expect(pages).toHaveLength(2);
+});
+
+it("keeps GitHub's answer when a merge request is rate limited, so the phase retries it", async () => {
+  const client = githubClient({
+    repo: "acme/widgets",
+    token: "token",
+    fetch: async () =>
+      new Response("You have exceeded a secondary rate limit", {
+        status: 429,
+        headers: { "Retry-After": "30" },
+      }),
+  });
+  const failure: unknown = await client
+    .mergePullRequest(12, "abc123")
+    .catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(GitHubError);
+  expect(temporaryFailure(failure)?.retryAfterMs).toBe(30_000);
+  expect((failure as Error).message).toContain("secondary rate limit");
+});
+
+it("reads the review state and the changed paths a merge decision needs", async () => {
+  const client = githubClient({
+    repo: "acme/widgets",
+    token: "token",
+    fetch: async (url) => {
+      const text = String(url);
+      if (text.endsWith("/pulls/12"))
+        return Response.json({
+          requested_reviewers: [{ login: "ada" }],
+          requested_teams: [],
+        });
+      if (text.includes("/reviews"))
+        return Response.json([
+          { user: { login: "ada" }, state: "CHANGES_REQUESTED" },
+          { user: { login: "kim" }, state: "APPROVED" },
+          // The latest review of the same person is the one GitHub counts.
+          { user: { login: "ada" }, state: "APPROVED" },
+        ]);
+      return Response.json([{ filename: "app/app.ts" }, { filename: "src/workitems.ts" }]);
+    },
+  });
+  expect(await client.pullReview(12)).toEqual({
+    reviewRequired: true,
+    changesRequested: false,
+    paths: ["app/app.ts", "src/workitems.ts"],
+  });
+});
 describe("review threads and pull request descriptions", () => {
   const threadsPage = (nodes: unknown[], endCursor: string | null) => ({
     data: {

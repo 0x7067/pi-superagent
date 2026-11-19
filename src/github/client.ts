@@ -47,6 +47,11 @@ export interface GitHubPort {
   reopenPullRequest(number: number): Promise<boolean>;
   /** A pull request as it stands now, with the checks of its head commit; `null` when it does not exist. */
   pullRequest(number: number): Promise<PullRequest | null>;
+  /**
+   * What the pull request's review says, and which paths its change touches: the approval state a merge must not pass,
+   * and whether the change is one a person sees. Read only where a merge is decided, never on a poll.
+   */
+  pullReview(number: number): Promise<PullReview>;
   /** The pull request's changes as a unified diff. */
   pullRequestDiff(number: number): Promise<string>;
   /**
@@ -112,6 +117,17 @@ export type IssueInfo = {
 export type MergeResult =
   | { readonly merged: true; readonly sha?: string }
   | { readonly merged: false; readonly reason: string };
+
+/**
+ * A pull request's review as GitHub holds it, and the paths it changes. `reviewRequired` is a review that was asked for
+ * and not given; `changesRequested` is the latest review of someone who asked for changes; `paths` are the files the
+ * change touches, which say whether it is one a person sees.
+ */
+export type PullReview = {
+  readonly reviewRequired: boolean;
+  readonly changesRequested: boolean;
+  readonly paths: readonly string[];
+};
 
 export type PullRequest = {
   readonly title: string;
@@ -435,19 +451,28 @@ export function githubClient(options: {
         changed_files: number;
         head: { ref: string; sha: string };
       };
-      const runs = (await (
-        await ok(
-          await call(`/commits/${pull.head.sha}/check-runs?per_page=100`),
-          `read checks of pull request #${number}`,
-        )
-      ).json()) as {
-        check_runs: Array<{
-          name: string;
-          status: string;
-          conclusion: string | null;
-          output?: { title?: string | null; summary?: string | null };
-        }>;
-      };
+      // Every check run of the head, page by page: the first hundred are not the whole evidence, and a failure past
+      // them must still block a merge.
+      const runs: Array<{
+        name: string;
+        status: string;
+        conclusion: string | null;
+        output?: { title?: string | null; summary?: string | null };
+      }> = [];
+      for (let page = 1; ; page++) {
+        const listed = (await (
+          await ok(
+            await call(`/commits/${pull.head.sha}/check-runs?per_page=100&page=${page}`),
+            `read checks of pull request #${number}`,
+          )
+        ).json()) as {
+          total_count?: number;
+          check_runs: typeof runs;
+        };
+        runs.push(...listed.check_runs);
+        // A page that is not full, or a count that is met, ends it: GitHub caps the page at a hundred.
+        if (listed.check_runs.length < 100 || runs.length >= (listed.total_count ?? 0)) break;
+      }
       return {
         title: pull.title,
         body: pull.body ?? "",
@@ -465,7 +490,7 @@ export function githubClient(options: {
         additions: pull.additions,
         deletions: pull.deletions,
         files: pull.changed_files,
-        checks: runs.check_runs.map((run) => {
+        checks: runs.map((run) => {
           const detail = [run.output?.title, run.output?.summary]
             .filter((part): part is string => typeof part === "string" && part !== "")
             .join(": ");
@@ -475,6 +500,53 @@ export function githubClient(options: {
             ...(detail === "" ? {} : { detail }),
           };
         }),
+      };
+    },
+    pullReview: async (number) => {
+      const found = await ok(
+        await call(`/pulls/${number}`),
+        `read the review state of pull request #${number}`,
+      );
+      const pull = (await found.json()) as {
+        requested_reviewers?: unknown[] | null;
+        requested_teams?: unknown[] | null;
+      };
+      // Every page of the reviews: the latest of each person is the one GitHub counts.
+      const reviews: Array<{ login?: string; state?: string }> = [];
+      for (let page = 1; ; page++) {
+        const listed = (await (
+          await ok(
+            await call(`/pulls/${number}/reviews?per_page=100&page=${page}`),
+            `read the reviews of pull request #${number}`,
+          )
+        ).json()) as Array<{ user?: { login?: string } | null; state?: string }>;
+        reviews.push(
+          ...listed.map((review) => ({ login: review.user?.login, state: review.state })),
+        );
+        if (listed.length < 100) break;
+      }
+      const latest = new Map<string, string>();
+      for (const review of reviews)
+        if (review.login !== undefined && review.state !== undefined)
+          latest.set(review.login, review.state);
+      const files: string[] = [];
+      for (let page = 1; ; page++) {
+        const listed = (await (
+          await ok(
+            await call(`/pulls/${number}/files?per_page=100&page=${page}`),
+            `read the files of pull request #${number}`,
+          )
+        ).json()) as Array<{ filename?: string }>;
+        files.push(
+          ...listed.flatMap((file) => (file.filename === undefined ? [] : [file.filename])),
+        );
+        if (listed.length < 100) break;
+      }
+      return {
+        reviewRequired:
+          (pull.requested_reviewers?.length ?? 0) > 0 || (pull.requested_teams?.length ?? 0) > 0,
+        changesRequested: [...latest.values()].includes("CHANGES_REQUESTED"),
+        paths: files,
       };
     },
     compareCommits: async (base, head) => {
@@ -616,7 +688,11 @@ export function githubClient(options: {
         method: "PUT",
         body: JSON.stringify({ sha: head, merge_method: "merge" }),
       });
-      const answer = (await response.json().catch(() => ({}))) as {
+      // Read through a copy: `ok` reads the body again to classify a temporary failure and keep GitHub's words.
+      const answer = (await response
+        .clone()
+        .json()
+        .catch(() => ({}))) as {
         merged?: boolean;
         sha?: string;
         message?: string;
