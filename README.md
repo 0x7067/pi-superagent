@@ -77,11 +77,46 @@ request. Where requests come from, and the kinds without an issue, are under [St
   conversation's tools stay direct. For text files, `tools.read` returns `text` and `diagnostics` separately,
   including any continuation notice. Image results still go straight to `image()`.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its
-  SQLite storage and continues; request IDs keep each task and each report delivered once.
+  SQLite storage and continues; request IDs keep each task and each report delivered once. The detail, and what a
+  repeat costs, is under [What survives an eviction](#what-survives-an-eviction).
 - **Temporary failures.** Sandbox setup, publishing and verification wait and retry the same authorized request
   on a rate limit, a temporary service failure or a sandbox reset. A phase gets up to three retries, respects the
   service's retry deadline within a 15-minute window, and resumes after a restart. Publishing checks what already
   reached GitHub before writing again. The agent reports an unrecoverable failure instead of asking permission to retry.
+
+## What survives an eviction
+
+The session is one Cloudflare Durable Object whose storage is SQLite, and every model call and tool call is a
+pi-durable task with a checkpoint. While work can run the object keeps its alarm armed, so an instance the platform
+evicts is started again and resumes from the last checkpoint rather than from the request. This is what the eviction
+tests establish: `test/eviction.test.ts` and the "when the host dies" tests in `test/workitems.test.ts` and
+`test/subagents.test.ts`, which die at each phase boundary; `test/recovery.test.ts`, which evicts a real Durable
+Object and lets the alarm start it again. `docs/durability.md` is the audit behind this section.
+
+- **Work continues where it stopped.** A work item's run resumes in the phase it was in: the clone is marked ready in
+  the sandbox, so a resumed run does not clone or prepare again; a turn whose answer is already committed is not asked
+  of the model again; a subagent resumes at its report; a scheduled delivery resumes at its instruction; a watch sleeps
+  and looks again. A model request the host died during is retried by the object itself, and only the answer reaches
+  the transcript.
+- **What repeats is found again.** A step that writes outside the host is asked for again, and each repeat reads first
+  what is already there: the branch head (pushing a pushed branch changes nothing), the pull request of the branch (one
+  pull request), a comment's marker in the thread (one result, one acknowledgement, one question), the settled
+  submission of a request id (one answer to a person's message, one report to the main agent, one delivery, one
+  evidence turn per pushed commit), and the merge GitHub already made (one merge). The merge attempt is recorded
+  before GitHub is asked, so a host that dies between the decision and the merge reads back which of the two happened.
+- **What is not exactly once.** A push, a comment and a merge request may already have landed when the host died, so
+  each is asked for again; the read-back above is the dedupe, and GitHub refusing to merge a merged pull request is
+  the last one. A `bash` call the eviction cut off is reattached to the command the sandbox is still running, keyed
+  by the call, so its output is read instead of the command running twice; a sandbox that cannot reattach means the
+  model is told the call was interrupted. A command a worker runs through its own `gh` is outside this: the worker's
+  merge is refused by the guard, but the harness does not dedupe what a worker writes by hand.
+- **A host that keeps dying is not silence.** After `settings.restartLimit` cut-offs in a row a task ends instead of
+  running again: the person's message settles `unanswered` with its reason, the work item holds a failure for a
+  person, and the main conversation is told. A scheduled delivery and a Slack reply retry with a growing wait and say
+  so when they give up.
+
+What these tests do not prove: GitHub and the sandboxes are fakes here, so the read-back dedupe is proven against a
+fake's state, and no test here pushes to a real repository or merges a real pull request.
 
 ## How the agent behaves
 
