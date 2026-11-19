@@ -387,10 +387,14 @@ cancelled, and a stopped turn stops reading as running. `work_items` carries the
 
 The session's supervision is harness code, not a prompt: one durable supervisor task per session
 ([`src/supervisor.ts`](src/supervisor.ts)), asleep between the looks it takes and carried across an eviction by the
-one alarm the session arms. The session starts it when it has work to watch — as it opens, and from its alarm while
-work is alive — and a session with nothing to watch runs none, so an idle one costs no look, no GitHub read and no
-model turn. It looks every five minutes for as long as anything it watches is alive: no cap ends it, and only a merge,
-a close, a drop or a person's stop ends a watched item's part of it.
+one alarm the session arms. Its next look is always armed — as the session opens, from its alarm, and whenever the
+harness reports nothing armed, such as after a fault — and it stays armed whether or not anything is watched. A
+session that finds nothing armed repairs that itself at the next opportunity and, if it cannot, says once in one
+sentence that it has stopped watching: a session that watches nothing never looks healthy. It looks every five
+minutes, the session's own default rather than a setting: a look reads about 18 pieces of the session's own state
+and stores nothing, and arming the next one reads about 4 more, so an idle session costs 288 wakes and about 6,300
+storage reads a day, with no GitHub request and no model turn. No cap ends it, and only a merge, a close, a drop or a
+person's stop ends a watched item's part of it.
 
 Each look, in code:
 
@@ -419,7 +423,13 @@ Each look, in code:
 - cancels a recurring scheduled instruction that asks a turn to read `work_items` and the pull requests those items
   opened, which is the work this task does in code, and the later of two instructions that would do the same thing:
   the same words, in the same conversation, on the same cadence in the same timezone, or due at the same instant when
-  one-off reminders. Two reminders with the same words at different hours are two jobs, and both wait.
+  one-off reminders. Two reminders with the same words at different hours are two jobs, and both wait. A chain's own
+  next occurrence is a job of its own, so the routine it belongs to keeps running. A cancellation the session makes
+  itself says once, in one sentence, which instruction stopped and why; one a person asked for is answered where they
+  asked;
+- says once, to the main conversation, when a recurring instruction's chain cannot continue — its delivery failed or a
+  deploy no longer carries its kind of task and nothing is armed for it — naming the instruction and why. A chain that
+  carried on through a failed run says nothing.
 
 Everything it decides comes from state the session already stores and the pull requests it reads, and everything it
 did is recorded in session storage: a look that finds the same condition again, and an instance restarted in the
@@ -433,7 +443,8 @@ the session's own instructions. It never re-runs a verification and never waits 
 for.
 
 This is a default, not a setting: a team that wants none removes the `ensure` call from
-[`src/session.ts`](src/session.ts), which nothing else depends on.
+[`src/session.ts`](src/session.ts), which nothing else depends on, and the cadence is `SUPERVISOR_INTERVAL_MS` in
+[`src/supervisor.ts`](src/supervisor.ts).
 
 ## Starting work
 
@@ -815,14 +826,17 @@ waiting to be delivered, each with its `title`, `nextAt` and, for a recurring on
 
 A scheduled instruction is the session's own reminder: at its deadline the conversation resumes with the instruction as
 its input, carries it out, and either answers in the conversation or, by calling `nothing_to_report` on its own, ends
-without a word — so a check that finds nothing costs a person nothing. A recurring instruction schedules its next
-occurrence as it runs, with the same text and cadence. A check that must look again — whether the auto-merge fired,
-then whether the deploy landed — may instead schedule one follow-up of itself: one instruction that runs once, at its
-own deadline, carrying `from`, the id of the instruction whose run created it, so a chain reads back. The bound is
-small and fixed: one follow-up per run, and three follow-ups in a chain, after which `schedule` refuses in a sentence
-that names the limit. A scheduled run may start no other work. In everything else a follow-up is an ordinary
-instruction: `session.scheduled` lists it while it waits, and it is cancelled with its conversation like any other
-waiting task.
+without a word — so a check that finds nothing costs a person nothing. A recurring instruction arms its own next
+occurrence when it starts, in code and with the same text and cadence, so neither a person nor a model turn has to
+remember to keep it going; its next occurrence is cancelled with it. A check that must look again — whether the
+auto-merge fired, then whether the deploy landed — may instead schedule a follow-up of itself: an instruction that
+runs once, at its own deadline, carrying `from`, the id of the instruction whose run created it, so a chain reads
+back. The bound is small and fixed and stated in the instruction's own text: two follow-ups per run and three in a
+chain, because work nobody asked for must not multiply. A scheduled run may start no other work. In everything else a
+follow-up is an ordinary instruction: `session.scheduled` lists it while it waits, and it is cancelled with its
+conversation like any other waiting task. When a chain cannot continue — a cancelled instruction, or a delivery that
+failed or was orphaned before it armed its next occurrence — the session says once, in one sentence, which
+instruction stopped and why.
 
 ### A message with an image
 
