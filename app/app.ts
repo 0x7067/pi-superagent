@@ -5,6 +5,7 @@ import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
+import { parseQuotedReply, quotedReply, type QuotedMessage } from "./shared/client/quote.ts";
 import {
   initialSessionState,
   sessionReducer,
@@ -877,6 +878,19 @@ const foundOf = (
   };
 };
 
+/** A person's words without the quote they answer: the quote a message opens with, and its remaining paragraphs. */
+const withoutQuote = (
+  paragraphs: readonly string[],
+): { quote: QuotedMessage | undefined; paragraphs: string[] } => {
+  const quote = parseQuotedReply(paragraphs[0] ?? "");
+  return quote === undefined
+    ? { quote, paragraphs: [...paragraphs] }
+    : {
+        quote,
+        paragraphs: paragraphs.slice(1).filter((paragraph) => paragraph !== ""),
+      };
+};
+
 const queuedOf = (
   active: ConversationSnapshot | undefined,
   item: WorkItemSummary | undefined,
@@ -886,25 +900,31 @@ const queuedOf = (
     const speaker = SPEAKER.exec(text);
     const author = speaker?.[1] ?? who;
     const key = String(submissionId);
-    const paragraphs = splitParagraphs(speaker === null ? text : text.slice(speaker[0].length));
+    const spoken = withoutQuote(
+      splitParagraphs(speaker === null ? text : text.slice(speaker[0].length)),
+    );
     return {
       key,
       author,
       initial: initialChar(author),
       mine: author === who,
-      lines: linesOf(`q-${key}`, paragraphs),
+      quoteAuthor: spoken.quote?.author ?? "",
+      quoteText: spoken.quote?.text ?? "",
+      lines: linesOf(`q-${key}`, spoken.paragraphs),
       photos: photosOf(`q-${key}`, images),
     };
   }),
   ...(item?.waiting ?? []).map(({ author, text, images }, index) => {
     const key = `w${index + 1}`;
-    const paragraphs = splitParagraphs(text);
+    const spoken = withoutQuote(splitParagraphs(text));
     return {
       key,
       author,
       initial: initialChar(author),
       mine: author !== "" && author === who,
-      lines: linesOf(`q-${key}`, paragraphs),
+      quoteAuthor: spoken.quote?.author ?? "",
+      quoteText: spoken.quote?.text ?? "",
+      lines: linesOf(`q-${key}`, spoken.paragraphs),
       photos: photosOf(`q-${key}`, images ?? []),
     };
   }),
@@ -936,6 +956,8 @@ const messagesOf = (
     if (gapBefore !== 0) next += 1;
     let paragraphs = [...row.paragraphs];
     let author = "";
+    let quoteAuthor = "";
+    let quoteText = "";
     let role: string = row.role;
     let label = row.label;
     let detail = row.detail;
@@ -958,6 +980,14 @@ const messagesOf = (
         detail = event.tone;
         url = event.url;
         paragraphs = [event.text, ...paragraphs.slice(1)].filter((paragraph) => paragraph !== "");
+      }
+    }
+    if (role === "user") {
+      const spoken = withoutQuote(paragraphs);
+      if (spoken.quote !== undefined) {
+        quoteAuthor = spoken.quote.author;
+        quoteText = spoken.quote.text;
+        paragraphs = spoken.paragraphs;
       }
     }
     const relayStrings: string[] = [];
@@ -1003,6 +1033,8 @@ const messagesOf = (
       label,
       detail,
       text: row.text,
+      quoteAuthor,
+      quoteText,
       lines: linesOf(`m-${row.id}`, paragraphs),
       photos: photosOf(`m-${row.id}`, row.images),
       author,
@@ -1555,7 +1587,11 @@ const sources: Sources = {
     follow(id, token, username, attempt, deepLink, wanted),
   prepareShot: preparePicked,
   prepareFiles,
-  submitPrompt: async ([id, conversationId, content, shots], _store, storage) => {
+  submitPrompt: async (
+    [id, conversationId, content, shots, quoteAuthor, quoteText],
+    _store,
+    storage,
+  ) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
     const refuse = (message: string): Result<"submitPrompt"> => {
@@ -1564,7 +1600,13 @@ const sources: Sources = {
     };
     if (content.trim().length === 0 && shots.length === 0)
       return refuse("A message must contain text or an image");
-    if (content.length > MAX_PROMPT_CHARACTERS)
+    // A quoted reply is one message: the marked quote opens the person's words, so the entry, its queue and the agent's
+    // turn carry it with them and it needs no store of its own.
+    const prompt =
+      quoteAuthor === "" || quoteText === ""
+        ? content
+        : quotedReply({ author: quoteAuthor, text: quoteText }, content);
+    if (prompt.length > MAX_PROMPT_CHARACTERS)
       return refuse(`A prompt cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`);
     if (shots.length > MAX_IMAGES_PER_MESSAGE) return refuse(IMAGE_REFUSALS.count);
     const images: PromptImage[] = [];
@@ -1594,7 +1636,7 @@ const sources: Sources = {
           type: "prompt.submit",
           requestId: crypto.randomUUID(),
           conversationId,
-          content,
+          content: prompt,
           ...(images.length === 0 ? {} : { images }),
         },
         accepted,

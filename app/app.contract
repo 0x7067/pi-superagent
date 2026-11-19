@@ -96,6 +96,8 @@ shape Queued
   author: string
   initial: string
   mine: bool
+  quoteAuthor: string
+  quoteText: string
   lines: Line[]
   photos: Photo[]
 
@@ -106,6 +108,8 @@ shape Message
   label: string
   detail: string
   text: string
+  quoteAuthor: string
+  quoteText: string
   lines: Line[]
   photos: Photo[]
   author: string
@@ -272,6 +276,13 @@ keyframes drain
 fn callsNoun(n: number): string = n == 1 ? "1 call" : `${n} calls`
 fn moreNoun(n: number): string = `Show ${n} more`
 fn initialOf(name: string): string = name.trim() == "" ? "•" : name.trim().slice(0, 1).toUpperCase()
+// A quoted reply carries the message it answers, shortened to its first two lines and one bounded line, so both the
+// person and the agent see the excerpt that was sent and the cut is never silent.
+fn quoteLines(body: string): string[] = body.split("\n").map(l => l.trim()).filter(l => l != "")
+fn quoteHead(body: string): string = quoteLines(body).slice(0, 2).join(" ")
+fn quoteHard(body: string): string = quoteHead(body).length > 200 ? quoteHead(body).slice(0, 201).split(" ").slice(0, -1).join(" ") : quoteHead(body)
+fn quoteCut(body: string): string = quoteHard(body) == "" ? quoteHead(body).slice(0, 200) : quoteHard(body)
+fn quoteExcerpt(body: string): string = quoteCut(body) + ((quoteHard(body) != quoteHead(body) or quoteLines(body).length > 2) ? "…" : "")
 
 fn routeView(name: string): string = name.startsWith("instance") ? name.slice(8).toLowerCase() : name
 fn instancePath(scope: string, route: string): string = scope == "" ? route : `/i/${scope}${route == "/" ? "" : route}`
@@ -303,6 +314,8 @@ component App
   state renameDraft = ""
   state renameError = ""
   state message = ""
+  state quoteAuthor = ""
+  state quoteText = ""
   state sending = ""
   state sendingAnswer = ""
   state shots: Shot[] = []
@@ -621,6 +634,14 @@ component App
       haptic("success")
   action clearCopiedReply
     copiedReply = 0
+  action quoteReply(author: string, body: string)
+    quoteAuthor = author
+    quoteText = quoteExcerpt(body)
+    focus("composer")
+    haptic("selection")
+  action clearQuote
+    quoteAuthor = ""
+    quoteText = ""
   action copyDeviceToken
     if shownToken != ""
       copyText(shownToken)
@@ -859,13 +880,15 @@ component App
       sending = message
       sendingAnswer = answerKind and not isPassed ? pinIdentity : ""
       haptic("impact-light")
-      send submitted = submitPrompt(openId, live.active, message.trim(), shots)
+      send submitted = submitPrompt(openId, live.active, message.trim(), shots, quoteAuthor, quoteText)
   action afterSubmit
     if match submitted { case some(r) => r.ok, case none => false }
       if message == sending
         message = ""
         shots = []
         shotError = ""
+        quoteAuthor = ""
+        quoteText = ""
       if sendingAnswer != ""
         answered = answered.concat([sendingAnswer])
         sendingAnswer = ""
@@ -979,7 +1002,7 @@ component App
         nav = onDetail ? replace(nav, instancePath(instanceId, "/chat/1")) : go(nav, instancePath(instanceId, "/chat/1"))
       sending = ""
       sendingAnswer = ""
-      send submitted = submitPrompt(openId, 1, prompt, noShots)
+      send submitted = submitPrompt(openId, 1, prompt, noShots, "", "")
   action putOff(key: string)
     passed = `${passed}${key}|`
     haptic("selection")
@@ -1329,6 +1352,11 @@ component App
                               if m.at != 0
                                 row font-size=12 color="text.tertiary"
                                   Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
+                            // The quote a reply answers: quiet type on a hairline, above the person's own words.
+                            if m.quoteAuthor != ""
+                              column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair" testId=`quote-${m.id}`
+                                text `Quoted from ${m.quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId=`quote-author-${m.id}`
+                                text m.quoteText font-size=13 line-height="19px" color="text.secondary" overflow-wrap="break-word" testId=`quote-text-${m.id}`
                             if m.photos.length > 0
                               row gap=8 flex-wrap="wrap"
                                 for ph in m.photos key=ph.key
@@ -1336,6 +1364,14 @@ component App
                                     image ph.src max-width=320 max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
                             for p in m.lines key=p.key
                               text p.text line-height="23px" color="text.primary" overflow-wrap="break-word" testId=`text-${m.id}-${p.idx}`
+                            if m.lines.length > 0
+                              row align-self=(m.mine ? "flex-end" : "flex-start") gap=2 align-items="center" margin="0 0 -2px 0" testId=`reply-actions-${m.id}`
+                                button press=quoteReply((m.mine ? who : m.author), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius=6 background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.72 transition="opacity 120ms ease, background-color 120ms ease" aria-label="Quote reply" testId=`quote-reply-${m.id}`
+                                  :hover
+                                    opacity=1
+                                    background-color="surface.well"
+                                  Icon(kind="reply", size=12)
+                                  text "Quote reply"
                         if m.role == "note"
                           // Background work milestone: compact callout line aligned on the reading spine.
                           row gap=8 align-self="flex-start" max-width="100%" box-sizing="border-box" align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius=10 background-color=(m.detail == "failed" ? "signal.fail-soft" : "surface.well") border-width=1 border-style="solid" border-color=(m.detail == "failed" ? "signal.fail" : "line.hair") font-size=13 color=(m.detail == "failed" ? "signal.fail" : "text.secondary")
@@ -1363,12 +1399,19 @@ component App
                             for d in m.diagnostics key=d.key
                               text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" testId=`diag-${m.id}-${d.key}`
                             if m.role == "assistant" and m.text != ""
-                              button press=copyReply(m.id, m.text) appearance="none" align-self="flex-start" display="flex" align-items="center" gap=5 min-height=24 padding="0 7px" margin-left=-7 border-radius=6 background-color="transparent" font-size=12 font-weight=500 color=(copiedReply == m.id ? "fill.accent" : "text.tertiary") opacity=(copiedReply == m.id ? 1 : 0.72) transition="opacity 120ms ease, background-color 120ms ease, color 120ms ease" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
-                                :hover
-                                  opacity=1
-                                  background-color="surface.well"
-                                Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
-                                text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
+                              row align-self="flex-start" margin-left=-7 gap=2 align-items="center"
+                                button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius=6 background-color="transparent" font-size=12 font-weight=500 color=(copiedReply == m.id ? "fill.accent" : "text.tertiary") opacity=(copiedReply == m.id ? 1 : 0.72) transition="opacity 120ms ease, background-color 120ms ease, color 120ms ease" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
+                                  :hover
+                                    opacity=1
+                                    background-color="surface.well"
+                                  Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
+                                  text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
+                                button press=quoteReply("Agent", m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius=6 background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.72 transition="opacity 120ms ease, background-color 120ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
+                                  :hover
+                                    opacity=1
+                                    background-color="surface.well"
+                                  Icon(kind="reply", size=12)
+                                  text "Quote reply"
                         if m.tools.length > 0
                           WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                         for r in m.relays key=r.key
@@ -1391,6 +1434,10 @@ component App
                           else
                             text "Automated feedback" font-size=13 font-weight=500 color="text.secondary" flex=1 min-width=0
                           text "Queued" font-size=11 font-weight=600 color="text.secondary" padding="2px 8px" border-radius=999 background-color="surface.chip"
+                        if q.quoteAuthor != ""
+                          column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair" testId=`queued-quote-${q.key}`
+                            text `Quoted from ${q.quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId=`queued-quote-author-${q.key}`
+                            text q.quoteText font-size=13 line-height="19px" color="text.secondary" overflow-wrap="break-word" testId=`queued-quote-text-${q.key}`
                         if q.photos.length > 0
                           row gap=8 flex-wrap="wrap"
                             for ph in q.photos key=ph.key
@@ -1479,6 +1526,17 @@ component App
                                       text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
                     // Sleek single-row Messages Pill Composer (zero footer chrome).
                     column pointer-events="auto" border-radius=24 border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 120ms ease" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
+                      // The quote this reply answers, in the composer's one glass surface, above the person's draft.
+                      if quoteAuthor != ""
+                        row gap=8 align-items="flex-start" padding="4px 6px 0" testId="quote-draft"
+                          column flex=1 min-width=0 gap=1 padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair"
+                            text `Quoted from ${quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId="quote-draft-author"
+                            text quoteText font-size=12 line-height="17px" color="text.secondary" overflow-wrap="break-word" testId="quote-draft-text"
+                          button press=clearQuote appearance="none" retainFocus=true flex-shrink=0 min-width=(phone ? 44 : 28) min-height=(phone ? 44 : 28) border-radius=999 display="flex" align-items="center" justify-content="center" color="text.tertiary" transition="background-color 120ms ease, color 120ms ease" aria-label="Dismiss the quote" testId="quote-dismiss"
+                            :hover
+                              background-color="surface.hover"
+                              color="text.primary"
+                            Icon(kind="x", size=12)
                       if live.typing != ""
                         text live.typing font-size=12 color="text.secondary" padding="2px 8px 0" testId="typing"
                       if shots.length > 0
@@ -1926,6 +1984,9 @@ component Icon
         path d="M8 5v3.2l2 1.3"
       if kind == "arrow"
         path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5"
+      if kind == "reply"
+        path d="M6.5 4.5L3 8l3.5 3.5"
+        path d="M3 8h5.5a4 4 0 0 1 4 4v0.5"
       if kind == "external"
         path d="M6 4h6v6M12 4L4.5 11.5"
       if kind == "pause"
