@@ -24,9 +24,9 @@ person may. The worker acknowledges with one sentence where the request was writ
 repository into a sandbox and runs the worker on the branch `superagent/<issue>`. When the branch first reaches
 GitHub the harness opens a draft pull request, and the item waits for that commit's checks before the pull
 request is ready for review (see Nothing unproven). The worker ends its answer with a verdict, `VERIFIED` or
-`UNVERIFIED`, and people merge, unless the repository opted into the agent
-merging its own proven pull requests. Closing the issue or the pull request ends the work item and releases its
-sandbox.
+`UNVERIFIED`; the item's rule decides the merge and nothing in the worker's answer does — a repository that sets
+`merge: auto` merges its own proven, green pull request, and one that leaves the default waits for a person.
+Closing the issue or the pull request ends the work item and releases its sandbox.
 
 One issue is one work item: a later mention reaches the same worker, sandbox and branch, and updates the same pull
 request. Where requests come from, and the kinds without an issue, are under [Starting work](#starting-work).
@@ -187,7 +187,9 @@ and After from the change: CI cannot look at a screen, so the worker runs that t
 Linux sandbox it has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull
 request exists it attaches screenshots and video to the description itself, the one place `gh` uploads a file without
 posting a comment; what each file shows goes into the summary, which the pull request's state comment carries. An
-unproven change stays a draft and waits for a person.
+unproven change stays a draft and waits for a person. That proof, not the files a change touches, is what decides
+whether it merges itself, and no sentence of the worker's answer does: a proven, green change to what a person sees
+merges exactly as any other does (see [Feedback and merging](#feedback-and-merging)).
 
 ### One state comment per work item
 

@@ -28,7 +28,9 @@ itself and rolls back when its version does not answer.
   contract file of the screen or flow you changed, `pnpm app:test <screen>.test.contract` (a path inside `app/`),
   against the fixed backend `app/server/fixture.ts`, and the screenshot pair below. CI runs all of the app's tests in
   three shards. A new screen state gets a test in `app/*.test.contract` and, when the fixture lacks it, a scenario
-  there.
+  there. That proof, not the files you touch, decides whether the change merges itself: what merges is the item's own
+  rule in the file with the proof it recorded and the checks of the head, so a proven, green app change merges exactly
+  as any other does and no sentence of your answer hands it to a person.
 - The screenshot command is `pnpm app:shot <scenario> <file>.png ["<operation>"...]`, for example
   `pnpm app:shot s-work work.png` or `pnpm app:shot s-alpha chat.png "tap row-title-1"`. It starts the fixture on
   that scenario, opens the app, runs the operations (Exact's agent ones: `tap`, `type`, `resize`) and writes the

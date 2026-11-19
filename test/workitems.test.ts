@@ -3003,6 +3003,241 @@ describe("GitHub work items", () => {
     }
   });
 
+  /**
+   * What a worker's closing words decide about the merge: nothing. The item's lifecycle decides from the rule in the
+   * file, the proof the item recorded for its head commit and the checks GitHub reports for it. These tests drive the
+   * worker's real turn with the sentence three pull requests in this repository were handed over with — "it changes
+   * what a person sees, and a person merges those" — and with a give-up line, and assert what the item does.
+   */
+  describe("what a worker's closing words decide about the merge", () => {
+    /** The report a worker left on PRs #170, #179 and #168, handing the merge to a person. */
+    const handingItOver =
+      "Fixed.\nOUTCOME: The New chat action is findable.\nI did not merge it: it changes what a person sees, and a person merges those. A person merges it, or asks me to fix it.\nVERIFIED";
+
+    it("leaves a proven head for a person under merge: person, with nothing in the answer changing the item", async () => {
+      const w = linuxWorld("sandbox: linux\n");
+      const { harness, dispatch, promoteWaiting } = await open(({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && text.startsWith("Your commits are pushed"))
+          return say("The app test passes.\nVERIFIED");
+        if (role === "user")
+          return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+        return say(handingItOver);
+      }, w);
+      try {
+        await dispatch(trigger(), config("sandbox: linux\n"));
+        await settle(harness);
+
+        // A person merges it, and the worker's words changed nothing: no give-up, no wait, no merge refused, and the
+        // pull request is ready for review exactly as it would be from a worker that said nothing about merging.
+        const resting = (await item(harness))!;
+        expect(w.github.mergeCalls).toEqual([]);
+        expect(resting).toMatchObject({ status: "done", prReady: true });
+        expect(resting.held).toBeUndefined();
+        expect(resting.wait).toBeUndefined();
+        expect(resting.mergeWait).toBeUndefined();
+        expect(resting.status).not.toBe("needs-human");
+        expect(stateBody(resting)).toContain("ready for review");
+        expect(stateBody(resting)).toContain("Checks pass on commit1");
+        expect((await listed(harness))!.wait).toBeUndefined();
+
+        // The team's file lets the item merge now, and the session's own look applies it: the merge is the item's,
+        // whatever its worker said about who merges it.
+        wroteConfig(w, "merge: auto\nsandbox: linux\n");
+        await promoteWaiting();
+        await settle(harness);
+        expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+        expect(await item(harness)).toMatchObject({
+          status: "closed",
+          merged: true,
+          mergedSha: "merge-1",
+        });
+      } finally {
+        await harness.close(context);
+      }
+    });
+
+    it("merges a proven head under auto whose worker handed the merge to a person", async () => {
+      // The same answer on the rule this repository runs: a proven, green change to what a person sees merges itself,
+      // and the sentence it ends with decides nothing.
+      const w = linuxWorld("merge: auto\nsandbox: linux\n");
+      w.github.review = {
+        reviewRequired: false,
+        changesRequested: false,
+        paths: ["app/app.ts", "src/client/work-items.ts"],
+      };
+      const { harness, dispatch } = await open(({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && text.startsWith("Your commits are pushed"))
+          return say("The app test passes.\nVERIFIED");
+        if (role === "user")
+          return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+        return say(handingItOver);
+      }, w);
+      try {
+        await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+        await settle(harness);
+        expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+        expect(await item(harness)).toMatchObject({
+          status: "closed",
+          merged: true,
+          mergedSha: "merge-1",
+        });
+        expect(stateBody((await item(harness))!)).toContain("merged.");
+      } finally {
+        await harness.close(context);
+      }
+    });
+
+    it("merges a proven head whose worker later gave up, once the file lets the item merge", async () => {
+      // A give-up is the worker's own sentence about its turn, and it leaves the item waiting for a person — but it
+      // does not unprove a head the item proved, nor stop the merge the rule in the file now allows.
+      const w = linuxWorld("sandbox: linux\n");
+      let gaveUp = false;
+      const { harness, dispatch, promoteWaiting } = await open(({ role, text }) => {
+        if (role === "user" && isReport(text)) return say("Noted.");
+        if (role === "user" && gaveUp)
+          return say("I could not answer that.\nBLOCKED: the design doc is unreachable.");
+        if (role === "user" && text.startsWith("Your commits are pushed"))
+          return say("The test passes.\nVERIFIED");
+        if (role === "user")
+          return call("bash", { command: "cd repo && git add -A && git commit -m 'fix'" });
+        return say("Fixed.\nOUTCOME: The typo is fixed.\nVERIFIED");
+      }, w);
+      try {
+        await dispatch(trigger(), config("sandbox: linux\n"));
+        await settle(harness);
+        expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
+
+        // A person asks something else and the worker gives up on it: the item waits for them, and the proven head's
+        // pull request is still open and unmerged.
+        gaveUp = true;
+        await dispatch(
+          trigger({ commentId: 101, body: "@widget-bot also explain the design" }),
+          config("sandbox: linux\n"),
+        );
+        await settle(harness);
+        expect(w.github.mergeCalls).toEqual([]);
+        expect(await item(harness)).toMatchObject({ status: "needs-human", held: true });
+
+        // The file says auto now: the session's own look reads the head the item proved, and merges it.
+        wroteConfig(w, "merge: auto\nsandbox: linux\n");
+        await promoteWaiting();
+        await settle(harness);
+        expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+        expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
+      } finally {
+        await harness.close(context);
+      }
+    });
+
+    it("decides a green pull request an earlier version left waiting for a person", async () => {
+      // PR #179 as the version that refused the merge left it: proven, green, out of draft, and waiting on a sentence
+      // about a person merging it. The session's own look reads that head again, finishes its verification in code,
+      // and the item's rule decides from the proof and the checks — no person, and no nudge.
+      const w = linuxWorld("sandbox: linux\n");
+      const { harness, dispatch, promoteWaiting } = await open(proven, w);
+      try {
+        // Proven and green under a person's rule, so the pull request is open and unmerged.
+        await dispatch(trigger(), config("sandbox: linux\n"));
+        await settle(harness);
+        expect(w.github.mergeCalls).toEqual([]);
+        // The version that refused the merge left the item waiting for a person on that head.
+        await harness.commit(async (tx) => {
+          const current = (await tx.doc(WorkItems)).items["7"]!;
+          current.status = "needs-human";
+          delete current.prReady;
+          delete current.watchTask;
+          delete current.active;
+          current.wait =
+            "⚠️ I did not merge it: it changes what a person sees, and a person merges those. A person merges it, or asks me to fix it.";
+        }, context);
+        const left = (await item(harness))!;
+        expect(left.prReady).not.toBe(true);
+        expect(stateBody(left)).toContain("waiting on you");
+
+        wroteConfig(w, "merge: auto\nsandbox: linux\n");
+        await promoteWaiting();
+        await settle(harness);
+        expect(w.github.mergeCalls).toEqual([{ number: 1, head: "commit1" }]);
+        expect(await item(harness)).toMatchObject({
+          status: "closed",
+          merged: true,
+          mergedSha: "merge-1",
+        });
+      } finally {
+        await harness.close(context);
+      }
+    });
+
+    it("never infers a proof the worker did not give, and says what is missing", async () => {
+      // The same waiting record, with the worker's own verdict on that head: unproven. Nothing proves it in code, and
+      // the item's line says what is missing, in one line, where a person reads it.
+      const w = linuxWorld("sandbox: linux\n");
+      const { harness, dispatch, promoteWaiting } = await open(proven, w);
+      try {
+        await dispatch(trigger(), config("sandbox: linux\n"));
+        await settle(harness);
+        await harness.commit(async (tx) => {
+          const current = (await tx.doc(WorkItems)).items["7"]!;
+          current.status = "needs-human";
+          delete current.prReady;
+          delete current.watchTask;
+          delete current.active;
+          current.unproven = { sha: "commit1", missing: "no Before capture" };
+          current.wait =
+            "🔎 I could not prove this change, so it stays a draft. Missing: no Before capture";
+        }, context);
+        wroteConfig(w, "merge: auto\nsandbox: linux\n");
+
+        await promoteWaiting();
+        await drain(harness);
+        expect(w.github.mergeCalls).toEqual([]);
+        expect(w.github.merged.size).toBe(0);
+        expect(await item(harness)).toMatchObject({ status: "needs-human" });
+        expect(stateBody((await item(harness))!)).toContain("Not proven yet: no Before capture");
+        expect((await listed(harness))!.wait).toContain("I could not prove this change");
+      } finally {
+        await harness.close(context);
+      }
+    });
+
+    it("says in the item's own line why a green pull request has not merged", async () => {
+      // Green and proven, with a review the team asked for and nobody has given: the merge is a person's, and the
+      // item's state comment and its row both say why, in one line, from the record the decision wrote.
+      const w = linuxWorld("merge: auto\nsandbox: linux\n");
+      w.github.review = {
+        reviewRequired: true,
+        changesRequested: false,
+        paths: ["src/workitems.ts"],
+      };
+      const { harness, dispatch, promoteWaiting } = await open(proven, w);
+      try {
+        await dispatch(trigger(), config("merge: auto\nsandbox: linux\n"));
+        await settle(harness);
+        const waiting = (await item(harness))!;
+        expect(w.github.mergeCalls).toEqual([]);
+        expect(waiting.status).toBe("needs-human");
+        expect(waiting.prReady).not.toBe(true);
+        expect(waiting.mergeWait).toMatchObject({
+          sha: "commit1",
+          why: expect.stringContaining("a review was requested"),
+        });
+        expect(waiting.wait).toContain("a review was requested");
+        expect(stateBody(waiting)).toContain("a review was requested");
+        expect((await listed(harness))!.wait).toContain("a review was requested");
+
+        // A look that finds the same reason decides nothing again and asks GitHub for nothing.
+        await promoteWaiting();
+        await drain(harness);
+        expect(w.github.mergeCalls).toEqual([]);
+        expect((await item(harness))!.mergeWait).toEqual(waiting.mergeWait);
+      } finally {
+        await harness.close(context);
+      }
+    });
+  });
+
   it("names a head the pull request shows that this item never verified, and merges nothing on it", async () => {
     // A person can push to the item's branch. The merge rule's precondition is that the head it merges is the commit
     // its checks ran on, so with such a head in place nothing could merge — and nothing was said either: the item
