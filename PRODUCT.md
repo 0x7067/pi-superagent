@@ -64,7 +64,8 @@ everything else stays quiet and legible without competing for attention.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
   person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
   conversation and one per work item, and the app offers no way to start or fork another. A fork of a work item's
-  message is work asked for in the main conversation and carried out by the worker.
+  message is work asked for in the main conversation and carried out by the worker, and it carries that item's work
+  so far onto its own branch rather than starting the same work again.
 - A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
   Copy link control places on the clipboard with a 2-second `Copied` confirmation. An address no work item answers
   opens the main chat, as does an unknown `/chat/<id>`.

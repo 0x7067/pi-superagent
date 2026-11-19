@@ -388,12 +388,24 @@ does not remove copies of messages already sent elsewhere.
 ### A second try
 
 A person who wants the work done differently at a point in an item's conversation forks that message: there is one
-kind of fork, and it starts a work item of its own with its own conversation, sandbox, branch off the base branch and
-draft pull request, keeping the history up to the message. A fork of an issue's item is a chat-style item (`c…`)
-named "A second try at #7", so one item per issue still holds; its grant records who forked and from which item and
-message, and the item says "From #7". The item it came from is untouched, keeping its own conversation, branch and
-pull request. Both items may be alive at once, with two branches from the same base that will probably conflict, and
-the fork's pull request says so.
+kind of fork, and it starts a work item of its own with its own conversation, sandbox, branch and draft pull request,
+keeping the history up to the message. A fork of an issue's item is a chat-style item (`c…`) named "A second try at
+#7", so one item per issue still holds; its grant records who forked and from which item and message, and the item
+says "From #7".
+
+A fork carries the work in progress onto its new branch, so it does not start the same work again from the base: the
+branch begins at the item's pushed commit when it has one, and whatever that item's sandbox holds beyond GitHub —
+edited files, untracked files, commits it has not pushed — is read there through an index of its own and committed on
+the fork's branch as its first commit. The item it came from is only read, never written: its sandbox, its branch and
+its pull request keep exactly what they had, and nothing of the fork is ever pushed to its branch. The fork's pull
+request still targets the repository's base branch, and says in one line that it builds on that item's work, so a diff
+that includes it is no surprise.
+
+What a fork can carry has limits, and it falls back rather than refusing. An item that has never pushed anything has
+no commit of its own to start from, so the fork starts at the base branch with the history and the uncommitted work.
+A released sandbox has no working tree left to read, so the fork starts at that item's pushed commit alone. When the
+working tree cannot be read or the patch does not apply, the fork starts cleanly from the base branch and its worker is
+told in one sentence that the work in progress could not be carried.
 
 A fork is asked for in words: a person says in the main conversation that the work should go another way, and the
 main agent forks with `conversation_fork`. A fork with no direction runs nothing until the person writes in its

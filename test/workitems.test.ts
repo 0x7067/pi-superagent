@@ -379,6 +379,14 @@ class FakeGit {
   readonly tips = new Map<string, { head: string; commits: number }>();
   /** The tip of each branch a checkout left, by `<sandbox id>:<branch>`. */
   readonly left = new Map<string, string>();
+  /** The ref each sandbox last fetched, which `git checkout -B … FETCH_HEAD` starts from. */
+  readonly fetched = new Map<string, string>();
+  /** The work in progress each sandbox's clone holds, as the patch a fork's carry reads from it. */
+  readonly worktrees = new Map<string, string>();
+  /** Sandboxes whose working tree cannot be read, as a sandbox that answers halfway would. */
+  readonly carryFails = new Set<string>();
+  /** The patch each fork applied to its branch, by the fork's sandbox id. */
+  readonly carried = new Map<string, string>();
   constructor(sandboxes: MemorySandboxes, remote = new Set<string>()) {
     this.sandboxes = sandboxes;
     this.remote = remote;
@@ -398,6 +406,36 @@ class FakeGit {
       return out("");
     }
     if (repo === undefined) return { exitCode: 128, stdout: "", stderr: "not a git repository" };
+    // A fork reads the working tree of the item it came from, through a temporary index of its own.
+    if (call.command.includes("git diff --cached --binary")) {
+      if (this.carryFails.has(call.sandboxId))
+        return { exitCode: 128, stdout: "", stderr: "fatal: bad object" };
+      return out(this.worktrees.get(call.sandboxId) ?? "");
+    }
+    const apply = /^git apply --binary --whitespace=nowarn (\S+)$/.exec(call.command);
+    if (apply !== null) {
+      const patch = this.sandboxes.text(call.sandboxId, apply[1]!);
+      if (patch === undefined || patch === "")
+        return { exitCode: 128, stdout: "", stderr: "error: no valid patches in input" };
+      this.carried.set(call.sandboxId, patch);
+      return out("");
+    }
+    const fetched = /^git fetch origin (\S+)$/.exec(call.command)?.[1];
+    if (fetched !== undefined) {
+      this.fetched.set(call.sandboxId, fetched);
+      return out("");
+    }
+    // A fork that could not carry the work in progress starts cleanly from the base branch instead.
+    const reset = /^git fetch origin (\S+) && git reset --hard FETCH_HEAD/.exec(call.command);
+    if (reset !== null) {
+      const tip = this.tips.get(reset[1]!);
+      this.fetched.set(call.sandboxId, reset[1]!);
+      const branch = /git checkout -B (\S+) FETCH_HEAD$/.exec(call.command)?.[1];
+      repo.branch = branch ?? repo.branch;
+      repo.head = tip?.head ?? "base000";
+      repo.commits = tip?.commits ?? 0;
+      return out("");
+    }
     // A git a reset killed leaves its lock behind, and the next checkout refuses to start.
     const locked = [...(this.sandboxes.files.get(call.sandboxId)?.keys() ?? [])].some((path) =>
       path.endsWith("/repo/.git/index.lock"),
@@ -426,10 +464,17 @@ class FakeGit {
     }
     const continued = /^git checkout -B (\S+) FETCH_HEAD$/.exec(call.command)?.[1];
     if (continued !== undefined) {
-      const tip = this.tips.get(continued);
+      // The fetched ref is what FETCH_HEAD holds: the branch itself, or the item a fork came from.
+      const source = this.fetched.get(call.sandboxId) ?? continued;
+      const tip = this.tips.get(source);
       repo.branch = continued;
       repo.head = tip?.head ?? "remote00";
       repo.commits = tip?.commits ?? 0;
+      return out("");
+    }
+    const resetTo = /^git checkout -B (\S+)$/.exec(call.command)?.[1];
+    if (resetTo !== undefined) {
+      repo.branch = resetTo;
       return out("");
     }
     const branch = /^(?:cd repo && )?git checkout -b (\S+)$/.exec(call.command)?.[1];
@@ -1708,7 +1753,7 @@ describe("GitHub work items", () => {
       await settle(harness);
 
       const commands = w.sandboxes.calls.map((entry) => entry.command);
-      expect(commands).toContain("git checkout -b superagent/7");
+      expect(commands).toContain("git checkout -B superagent/7");
       expect(commands.some((command) => command.includes("FETCH_HEAD"))).toBe(false);
       expect((await item(harness))!.baseSha).toBe("base000");
     } finally {
@@ -3787,7 +3832,7 @@ describe("GitHub work items", () => {
           await w.sandboxes.provider(entry.sandboxId).write("/home/user/repo/.git/HEAD", "ref");
           cut("clone");
         }
-        if (entry.command.startsWith("git checkout -b") && resets.has("checkout")) {
+        if (/^git checkout -[bB] /.test(entry.command) && resets.has("checkout")) {
           const lock = `${entry.cwd}/.git/index.lock`;
           w.sandboxes.files.get(entry.sandboxId)!.set(lock, new Uint8Array());
           cut("checkout");
@@ -9019,15 +9064,163 @@ describe("forking a work item's message", () => {
       });
       await settle(harness, "c1");
       expect((await item(harness, "c1"))!.prUrl).toBe("https://github.com/acme/widgets/pull/2");
-      // The pull request says where the try came from, and that the two branches may conflict.
+      // The pull request says where the try came from, and that it builds on that item's work.
       expect(w.github.pulls.get("superagent/chat-1")?.body).toContain(
-        `A second try at #7 from message ${entryId}: both branches start from main and may conflict.`,
+        `A second try at #7 from message ${entryId}: it builds on that item's work, whose branch this one starts at, so this diff includes it.`,
       );
       // The parent item is still open, on its own branch and pull request.
       expect(await item(harness, 7)).toMatchObject({
         branch: "superagent/7",
         prUrl: "https://github.com/acme/widgets/pull/1",
       });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  /** A patch the parent's sandbox holds as uncommitted work, as `git diff --binary` prints it. */
+  const CARRY = [
+    "diff --git a/src/charge.ts b/src/charge.ts",
+    "--- a/src/charge.ts",
+    "+++ b/src/charge.ts",
+    "@@ -1 +1,2 @@",
+    "+export const retried = true;",
+    "",
+  ].join("\n");
+
+  it("starts a fork's branch at the parent's pushed commit", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      expect(parent.pushedSha).toBeDefined();
+      await fork(parent.conversationId, await latest(harness, parent.conversationId), "Try again.");
+      await settle(harness, "c1");
+      const forked = (await item(harness, "c1"))!;
+      // The branch begins at that item's pushed commit, and nothing was uncommitted to bring along.
+      expect(forked.carried).toEqual({ from: parent.pushedSha, work: "none" });
+      expect(forked.baseSha).toBe(parent.pushedSha);
+      expect(w.sandboxes.calls).toContainEqual(
+        expect.objectContaining({ command: "git fetch origin superagent/7" }),
+      );
+      // One commit of its own on top of that start, not one from the base branch.
+      expect(w.git.tips.get("superagent/chat-1")).toMatchObject({ head: "commit2", commits: 2 });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("carries the parent's uncommitted work onto the fork's branch and commits it there", async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const direction = "Try the charge path instead.";
+    const { harness, dispatch, fork } = await open((last) => {
+      if (last.role === "user" && last.text.includes(direction)) prompts.push(last.text);
+      return fixer(last);
+    }, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      // The parent's sandbox holds work it never committed: an edited file and a new one.
+      w.git.worktrees.set(parent.sandboxId, CARRY);
+      await fork(parent.conversationId, await latest(harness, parent.conversationId), direction);
+      await settle(harness, "c1");
+      const forked = (await item(harness, "c1"))!;
+      expect(forked.carried).toEqual({ from: parent.pushedSha, work: "carried" });
+      // The patch reached the fork's own sandbox and is committed there, and only there.
+      expect(w.git.carried.get(forked.sandboxId)).toBe(CARRY);
+      expect(w.git.carried.has(parent.sandboxId)).toBe(false);
+      expect(prompts.at(-1)).toContain(
+        "with the work in progress in that item's sandbox committed on top",
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("starts a fork from the base branch when the parent has never pushed anything", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      // What an item whose worker has not pushed yet looks like: nothing of its own on GitHub.
+      await harness.commit(async (tx) => {
+        delete (await tx.doc(WorkItems)).items[7]!.pushedSha;
+      }, context);
+      await fork(parent.conversationId, await latest(harness, parent.conversationId), "Try again.");
+      await settle(harness, "c1");
+      const forked = (await item(harness, "c1"))!;
+      expect(forked.carried).toEqual({ work: "none" });
+      expect(forked.baseSha).toBe("base000");
+      expect(w.sandboxes.calls).not.toContainEqual(
+        expect.objectContaining({ command: "git fetch origin superagent/7" }),
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("starts from the base branch and says so when the work in progress cannot be carried", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      w.git.worktrees.set(parent.sandboxId, CARRY);
+      // A sandbox that fails its read: the patch never arrives.
+      w.git.carryFails.add(parent.sandboxId);
+      await fork(parent.conversationId, await latest(harness, parent.conversationId), "Try again.");
+      await settle(harness, "c1");
+      const forked = (await item(harness, "c1"))!;
+      expect(forked.carried).toEqual({ work: "failed" });
+      expect(forked.baseSha).toBe("base000");
+      expect(w.github.pulls.get("superagent/chat-1")?.body).toContain(
+        "the work in progress in its sandbox could not be carried",
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("leaves the parent's branch and sandbox exactly as they were", async () => {
+    const w = world();
+    const { harness, dispatch, fork } = await open(fixer, w);
+    try {
+      await dispatch(trigger());
+      await settle(harness);
+      const parent = (await item(harness, 7))!;
+      w.git.worktrees.set(parent.sandboxId, CARRY);
+      const pushes = w.git.pushed.length;
+      const tip = w.git.tips.get("superagent/7");
+      const before = w.sandboxes.calls.filter(({ sandboxId }) => sandboxId === parent.sandboxId);
+      await fork(parent.conversationId, await latest(harness, parent.conversationId), "Try again.");
+      await settle(harness, "c1");
+      // Its branch, its tip and its pull request are untouched: the fork copies, never moves.
+      expect(w.git.tips.get("superagent/7")).toEqual(tip);
+      expect(w.git.pushed.slice(pushes).map(({ branch }) => branch)).not.toContain("superagent/7");
+      expect(await item(harness, 7)).toMatchObject({
+        conversationId: parent.conversationId,
+        branch: "superagent/7",
+        prUrl: "https://github.com/acme/widgets/pull/1",
+        pushedSha: parent.pushedSha,
+        sandboxId: parent.sandboxId,
+      });
+      // Its sandbox is only read, through an index of its own: no command of the fork stages, commits or pushes there,
+      // and its work in progress is still there.
+      const written = w.sandboxes.calls
+        .filter(({ sandboxId }) => sandboxId === parent.sandboxId)
+        .slice(before.length)
+        .map(({ command }) => command);
+      expect(written).toHaveLength(1);
+      expect(written[0]).toContain("export GIT_INDEX_FILE=/tmp/pi-fork-carry.index;");
+      expect(written[0]).toContain(`git diff --cached --binary --no-color ${parent.pushedSha}`);
+      expect(w.git.worktrees.get(parent.sandboxId)).toBe(CARRY);
     } finally {
       await harness.close(context);
     }
