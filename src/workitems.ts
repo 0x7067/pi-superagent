@@ -36,6 +36,7 @@ import {
   type ToolRegistration,
   type TaskDefinition,
   type PhaseHandler,
+  type TaskRuntime,
   type Tx,
   type UserInput,
 } from "@earendil-works/pi-durable";
@@ -296,9 +297,15 @@ export type WorkItem = {
   sandboxId: string;
   /** Absent on items opened before sandboxes had kinds: those run on Nimbus. */
   sandbox?: SandboxKind;
-  /** The worker may enable head-matched auto-merge under the delivery conditions. */
+  /**
+   * The rule the item opened under, when it let the worker enable head-matched auto-merge. The file read at the merge
+   * decision decides now, and this stands only while the file cannot be read.
+   */
   merge?: "auto";
-  /** The account allowed to merge this item's work automatically. */
+  /**
+   * The account that may merge this item's work automatically, recorded by the first turn that prepared under an
+   * automatic rule: a merge it finds is the agent's own, and an item without one has had no turn under that rule yet.
+   */
   mergeAccount?: string;
   /** The commit on the base branch the agent's own merge of this item made. A workflow that fails on it comes back. */
   mergedSha?: string;
@@ -325,6 +332,15 @@ export type WorkItem = {
   /** Review comments whose threads the worker settled (fixed or declined): resolved once the pull request is proven. */
   settledThreads?: number[];
   prUrl?: string;
+  /**
+   * The item's one state comment on its pull request, as it was written: the id a rewrite of it goes to, the pull
+   * request it is on, and the words written last, so a replay rewrites that comment instead of posting another one and a
+   * state that has not changed writes nothing. Absent until the item first has a pull request, and moved to the new pull
+   * request when a merged item's work goes on to another.
+   */
+  stateComment?: { id: number; pull: number; body: string };
+  /** Why a person closed the item, as its state comment says. Cleared when the item goes on. */
+  closedBecause?: string;
   error?: string;
   /** What the worker said last: its summary of the change, or its question. */
   summary?: string;
@@ -850,6 +866,28 @@ const proposalIssue = ({ from }: Proposal): number =>
 export const stageOf = (item: WorkItem): WorkStage =>
   workStage({ status: item.status, prReady: item.prReady ?? item.prUrl !== undefined });
 
+/**
+ * Who merges an item's work, read at this decision: the rule the file sets now, and, only when the file cannot be read,
+ * the rule the item opened under. A failed read never makes an item mergeable that was not, and never takes the rule
+ * away from work the team already let merge itself.
+ */
+const mergeRule = (item: WorkItem, config: SuperagentConfig | undefined): "person" | "auto" =>
+  config?.merge ?? item.merge ?? "person";
+
+/** What a worker hears about merging, from that rule: a container's worker may merge, and no other kind's does. */
+const mergePolicyFor = (item: WorkItem, merge: "person" | "auto"): string =>
+  mergePolicy(merge === "auto" && item.sandbox === "linux");
+
+/**
+ * Whether what the item stores as a failure or a hold still explains where it stands. A merged, closed or proven item
+ * reports neither, in the chat, the app or its state comment: a person reads one statement of the present. Both stay in
+ * its conversation, where they were written, and on the item itself, which a later message resumes.
+ */
+const stillStands = (item: WorkItem): boolean => {
+  const stage = stageOf(item);
+  return stage !== "closed" && stage !== "review" && stage !== "finished";
+};
+
 /** What the item's worker has not picked up: each request as it was sent, oldest first. */
 const waitingOf = (item: WorkItem): WaitingRequest[] =>
   item.pending.map((job) => ({
@@ -878,8 +916,9 @@ export const workItemSummaries = (
       ...(item.question === undefined ? {} : { question: item.question.text }),
       ...(item.status !== "needs-human" || item.wait === undefined ? {} : { wait: item.wait }),
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
-      ...(item.held === true ? { held: true as const } : {}),
-      ...((item.holds?.length ?? 0) > 0
+      // Only what still stands: a merged or proven item waits for nothing and has failed at nothing.
+      ...(item.held === true && stillStands(item) ? { held: true as const } : {}),
+      ...((item.holds?.length ?? 0) > 0 && item.status !== "closed"
         ? { holds: item.holds!.map(({ by, until }) => ({ by, until })) }
         : {}),
       // Only a finished item: a later request starts the worker again, and the pull request waits no more.
@@ -890,7 +929,7 @@ export const workItemSummaries = (
       (item.status !== "needs-human" || item.waitingOn === undefined)
         ? {}
         : { questionKey: item.question?.key ?? item.waitingOn! }),
-      ...(item.error === undefined ? {} : { error: item.error }),
+      ...(item.error === undefined || !stillStands(item) ? {} : { error: item.error }),
       ...(item.grant === undefined ? {} : { grant: item.grant }),
       ...(item.correctedFrom === undefined ? {} : { correctedFrom: item.correctedFrom }),
     }))
@@ -933,6 +972,11 @@ export type WorkItemDeps = {
    * the worker's own `git` and `gh`, as in dsh-superagent. A default, not a security boundary.
    */
   readonly git: { readonly username: string; readonly token: string | (() => Promise<string>) };
+  /**
+   * The configuration a decision reads: `.pi/superagent.yml` with the session's override merged over it, read at the
+   * decision that depends on it; `undefined` when it gives no keys. Without it the file alone decides, as before.
+   */
+  readonly readConfig?: (ref?: string) => Promise<SuperagentConfig | undefined>;
 };
 
 export const workGitToken = (git: WorkItemDeps["git"]): string | Promise<string> =>
@@ -981,8 +1025,8 @@ async function commentOnce(
   mark: string,
   body: string,
 ): Promise<void> {
-  const existing = await github.commentBodies(issue);
-  if (existing.some((comment) => comment.includes(mark))) return;
+  const existing = await github.comments(issue);
+  if (existing.some((comment) => comment.body.includes(mark))) return;
   await github.comment(issue, `${AUTOMATED_NOTICE}\n\n${body}\n\n${mark}`);
 }
 
@@ -1078,7 +1122,7 @@ const trailersLine = (item: WorkItem): string => {
  * messages, and push the branch leased against the head the harness read from GitHub, the one push the guard lets
  * through. A rejected push stops the work and is reported.
  */
-const creditPrompt = (item: WorkItem, crediting: Crediting): string => {
+const creditPrompt = (item: WorkItem, crediting: Crediting, merge: "person" | "auto"): string => {
   const { pull, old } = crediting;
   const branch = item.branch;
   const trailers = [
@@ -1088,7 +1132,7 @@ const creditPrompt = (item: WorkItem, crediting: Crediting): string => {
   const people = crediting.credits.map((credit) => credit.login).join(", ");
   return [
     `Credit ${people} for reviewing pull request #${pull}, before anything else: rewrite the branch so each of its commits carries one Co-authored-by trailer per person credited so far. In ./${REPO_DIR}:`,
-    mergePolicy(item.merge === "auto" && item.sandbox === "linux"),
+    mergePolicyFor(item, merge),
     `1. Run \`git fetch origin +refs/heads/${item.baseBranch}:refs/remotes/origin/${item.baseBranch} +refs/heads/${branch}:refs/remotes/origin/${branch}\`, adding \`--unshallow\` after \`fetch\` when \`git rev-parse --is-shallow-repository\` prints true. \`git rev-parse origin/${branch}\` must print ${old}; if it does not, stop and end with \`BLOCKED: the branch moved before the credit rewrite\`. Your checkout may be behind it, as when a person pushed to the branch: with \`git status --porcelain\` printing nothing, run \`git merge --ff-only ${old}\`, and go on only when \`git rev-parse HEAD\` prints ${old}. When the worktree has changes, or HEAD has commits ${old} lacks, rewrite nothing: stop and end with \`BLOCKED: <why>\`. Then run \`base=$(git merge-base HEAD origin/${item.baseBranch})\`.`,
     `2. Run \`FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f --msg-filter 'git interpret-trailers --if-exists addIfDifferent ${trailerOptions(trailers)}' $base..HEAD\`, which changes only commit messages.`,
     `3. Run \`git push --force-with-lease=${branch}:${old} origin ${branch}\`, exactly so: it is the one forced push the guard lets through, and only in this turn. If the push is rejected, stop and end with \`BLOCKED: <the rejection>\`.`,
@@ -1283,7 +1327,8 @@ export const evidencePrompt = (item: WorkItem, number: number): string =>
     "Put the proof of your change on it now. Change no code in this turn.",
     `- Gather what ${EVIDENCE_DIR} holds: the cheap checks you ran, and for a change to what a person sees its interface test and the capture below. Do not run the suites again here when the pull request's checks already cover them; the work item watches those checks. Run any required suite that CI does not cover locally and record its result.`,
     "- For a change to what a user sees, you need its passing interface test and a Before and After pair of real captures of the same scenario, viewport and theme, labelled Before and After, each naming its revision (the base commit and your head commit); a short video of each for a flow. After-only evidence is incomplete.",
-    `- Attach it yourself with gh, which is signed in as the agent: \`gh pr comment ${number} --body-file <notes>.md --attach <file> --attach <file>\`. Images and video go in --attach. The notes start with the line "${AUTOMATED_NOTICE}", say in a sentence what each file shows, and carry short log excerpts in code blocks.`,
+    `- Attach the files to the pull request's description with gh, which is signed in as the agent: \`gh pr edit ${number} --attach <file> --attach <file>\`. Images and video go in --attach. A description is the only place GitHub lets gh upload a file without posting a new comment, and the pull request carries exactly one state comment that the work item keeps current; add no comment of your own.`,
+    "- Say in your summary, in a sentence, what each file shows, and keep short log excerpts there in code blocks: that summary is the evidence the state comment shows.",
     "- For a change with nothing to run, attach nothing: your written check is the proof.",
     `End with your verdict line: \`${VERIFIED}\`, or \`${UNVERIFIED}: <what is missing>\`. A user-visible change without a real Before capture is \`${UNVERIFIED}\`: say which capture is missing.`,
   ].join("\n");
@@ -1350,12 +1395,12 @@ const reviewPrompt = (item: WorkItem, job: Job): string => {
 };
 
 /** Feedback nobody typed: a failing check is fixed, an automated reviewer's findings are assessed. */
-export const autoPrompt = (item: WorkItem, job: Job): string =>
+export const autoPrompt = (item: WorkItem, job: Job, merge: "person" | "auto"): string =>
   [
     job.review === true ? reviewPrompt(item, job) : checksPrompt(item, job),
     ...(trailersLine(item) === "" ? [] : [trailersLine(item)]),
     TAKEOVER_RULE,
-    mergePolicy(item.merge === "auto" && item.sandbox === "linux"),
+    mergePolicyFor(item, merge),
   ].join("\n");
 
 const checkoutOf = (item: WorkItem): string =>
@@ -1368,7 +1413,7 @@ const correctionBrief = (item: WorkItem, entry: number): string =>
     CHEAP_CHECKS_RULE,
   ].join("\n");
 
-export function workerPrompt(item: WorkItem, job: Job): string {
+export function workerPrompt(item: WorkItem, job: Job, merge: "person" | "auto"): string {
   const triaged = job.grant?.allowedBy === "rule" && job.run === undefined;
   return [
     `You are pi-superagent, working unattended on GitHub repository ${item.repo}.`,
@@ -1393,7 +1438,7 @@ export function workerPrompt(item: WorkItem, job: Job): string {
     "Rules:",
     `- ${checkoutOf(item)}`,
     `- ${DATA_RULE}`,
-    `- ${mergePolicy(item.merge === "auto" && item.sandbox === "linux")}`,
+    `- ${mergePolicyFor(item, merge)}`,
     `- ${TAKEOVER_RULE}`,
     ...(ackTarget(item, job) === undefined ? [] : [`- ${ACK_RULE}`]),
     "- Carry an authorized small, local change through implementation, checks and self-review to a reviewable pull request. A few hundred lines inside one module is an example, not an allowance; adding optional fields, passing data through an existing chain and updating a few consumers can stay one focused change. File counts, failing tests and layout defects are not reasons to stop: fix and verify them. Choose reasonable defaults for routine steps instead of asking.",
@@ -1468,6 +1513,134 @@ const pullsOf = (item: WorkItem): number[] => {
   const pulls = item.pulls ?? [];
   return current === undefined || pulls.includes(current) ? [...pulls] : [...pulls, current];
 };
+
+/** The item's one state comment on its pull request: the id it is written under, and the words it says. */
+export type StateComment = { readonly id: number; readonly pull: number; readonly body: string };
+
+/** Says a comment is the item's state comment, so a run that stopped before recording its id finds it again. */
+export const STATE_MARK = "<!-- superagent:state -->";
+/** How much of a failure or a question the state comment repeats: the present in a sentence, not a report. */
+const STATE_MAX_CHARS = 400;
+
+/**
+ * Where the item stands, as one sentence a reader takes as the present: what it is doing, what it waits for, or how it
+ * ended. It never counts rounds and never says when it was written, so a rewrite of the comment reads as freshly posted.
+ */
+function standing(item: WorkItem): string {
+  if (item.status === "closed") {
+    if (item.merged === true) return "merged.";
+    return item.stopped === true
+      ? `closed${item.closedBecause === undefined ? "" : `: ${item.closedBecause.replace(/\.$/, "")}`}.`
+      : "closed.";
+  }
+  const holds = (item.holds ?? []).map((hold) => `${hold.by} until ${hold.until}`);
+  if (holds.length > 0) return `waiting on ${holds.join(" and ")}.`;
+  if (item.question !== undefined)
+    return `waiting on you: ${truncate(item.question.text, STATE_MAX_CHARS)}`;
+  if (item.held === true && item.error !== undefined && stillStands(item)) {
+    return `stopped: ${truncate(item.error, STATE_MAX_CHARS)}`;
+  }
+  const asked = item.active?.job.request.split("\n")[0]?.trim();
+  switch (stageOf(item)) {
+    case "queued":
+      return item.pending.length === 0 ? "queued." : `queued, ${queuedWords(item.pending.length)}.`;
+    case "running":
+      return `running${asked === undefined || asked === "" ? "" : `: ${truncate(asked, STATE_MAX_CHARS)}`}.`;
+    case "review":
+      return "ready for review.";
+    case "finished":
+      return "finished; its pull request is no longer open.";
+    case "answer":
+      return `waiting on you${item.wait === undefined ? "" : `: ${truncate(item.wait, STATE_MAX_CHARS)}`}.`;
+    case "failed":
+      return `stopped${item.error === undefined ? "" : `: ${truncate(item.error, STATE_MAX_CHARS)}`}.`;
+    default:
+      return "closed.";
+  }
+}
+
+/** What proves the pull request's head now: the commit its checks ran on, or what the worker says is still missing. */
+function proofWords(item: WorkItem): string | undefined {
+  const sha = item.pushedSha;
+  if (sha === undefined) return undefined;
+  if (item.unproven !== undefined && item.unproven.sha === sha) {
+    return `Not proven yet: ${truncate(item.unproven.missing, STATE_MAX_CHARS)}`;
+  }
+  return item.prReady === true
+    ? `Checks pass on ${sha.slice(0, 7)}.`
+    : `Checks run on ${sha.slice(0, 7)}.`;
+}
+
+/**
+ * What the item's state comment says: what the work is for and where it stands, then the last round's outcome and what
+ * proves it. It is a statement of the present, so nothing in it records that it was rewritten: no marker, no time, no
+ * count of rounds.
+ */
+export function stateBody(item: WorkItem): string {
+  const ended = item.status === "closed";
+  const outcome = ended ? undefined : outcomeOf(item.summary ?? "");
+  const proof = ended ? undefined : proofWords(item);
+  return [
+    AUTOMATED_NOTICE,
+    `**${item.title}** — ${standing(item)}`,
+    ...(outcome === undefined ? [] : [outcome]),
+    ...(proof === undefined ? [] : [proof]),
+    STATE_MARK,
+  ].join("\n\n");
+}
+
+/**
+ * Writes the item's state comment now and keeps the id it was written under, for a caller that changes where the item
+ * stands outside a run task's phase, such as a tool.
+ */
+export async function recordState(
+  github: GitHubPort,
+  item: WorkItem,
+  record: (written: StateComment) => Promise<void>,
+): Promise<void> {
+  let written: StateComment | undefined;
+  try {
+    written = await writeState(github, item);
+  } catch {
+    // GitHub left unreachable keeps the last state standing: the next write replaces it.
+    return;
+  }
+  if (written !== undefined) await record(written);
+}
+
+/**
+ * Writes the item's one state comment on its pull request, and returns the id it is written under. It is created the
+ * first time the item has a pull request, and rewritten in place from then on: a state whose words have not changed
+ * writes nothing, a comment a person deleted is posted again, and one a run wrote before it stopped is found by its mark
+ * instead of posting a second. GitHub's own "edited" badge is GitHub's; the body carries no trace.
+ */
+export async function writeState(
+  github: GitHubPort,
+  item: WorkItem,
+): Promise<StateComment | undefined> {
+  const pull = pullNumberOf(item);
+  if (pull === undefined) return undefined;
+  // A pull request the item has left keeps the state it ended with: an item that ended and resumes works on a pull
+  // request it has not made yet, and that one gets a state comment of its own as soon as it opens.
+  if (item.status !== "closed" && (item.merged === true || item.resting?.status === "closed")) {
+    return item.stateComment?.pull === pull ? item.stateComment : undefined;
+  }
+  const body = stateBody(item);
+  const known = item.stateComment?.pull === pull ? item.stateComment : undefined;
+  if (known !== undefined) {
+    if (known.body === body) return known;
+    if (await github.editComment(known.id, body)) return { id: known.id, pull, body };
+  }
+  const found =
+    known === undefined
+      ? (await github.comments(pull)).find((comment) => comment.body.includes(STATE_MARK))
+      : undefined;
+  if (found !== undefined) {
+    if (found.body === body) return { id: found.id, pull, body };
+    if (await github.editComment(found.id, body)) return { id: found.id, pull, body };
+  }
+  return { id: found === undefined ? await github.comment(pull, body) : found.id, pull, body };
+}
 
 /**
  * Whether an item subscribes to a thread, as DeepSeek's tickets do: the threads of the messages that started or joined
@@ -1774,7 +1947,7 @@ const handbackReport = (item: WorkItem, handback: Handback): string =>
 /** How a worker leaves ordinary discussion unanswered, as DeepSeek's workers do. */
 const NOTHING_RULE = `A person's message on this work item's threads reaches you whether or not it asks for anything. If it is ordinary discussion that asks nothing of this work item, such as thanks, a remark or a question already answered, leave it unanswered: commit nothing, do not acknowledge it, and make the last line of your answer \`${NOTHING_TO_DO}: <why>\`. The harness then posts nothing, and the work item goes back to where it stood. Never use it for a request within this work item's scope, nor for a message that reports a problem or asks for work beyond it, even one that asks nothing of this pull request: hand that back.`;
 
-export const followUpPrompt = (item: WorkItem, job: Job): string =>
+export const followUpPrompt = (item: WorkItem, job: Job, merge: "person" | "auto"): string =>
   [
     `Follow-up from ${asker(job)} on ${item.issue === undefined ? `"${item.title}"` : `issue #${item.issue}`}:`,
     "",
@@ -1786,7 +1959,7 @@ export const followUpPrompt = (item: WorkItem, job: Job): string =>
     ...(trailersLine(item) === "" ? [] : [trailersLine(item)]),
     `${openQuestionLine(item)}Same rules as before: ${DATA_RULE} ${NOTHING_RULE} ${HANDBACK_RULE} ${ackTarget(item, job) === undefined ? "" : `${ACK_RULE} `}${ASK_RULE} ${HOLD_RULE} Work in the same branch, commit your work and push it yourself with \`git push origin <branch>\` (fix a rejected push yourself). ${PULL_REQUEST_RULE} ${CLOSING_RULE} ${GIVE_UP_RULE} ${DROPPED_RULE}`,
     TAKEOVER_RULE,
-    mergePolicy(item.merge === "auto" && item.sandbox === "linux"),
+    mergePolicyFor(item, merge),
   ].join("\n");
 
 /** The most messages an item keeps as context for its worker's next prompt; the newest stay. */
@@ -1910,6 +2083,11 @@ type RunState =
       occasion?: string;
     }
   | { phase: "report"; commentId?: number; key?: string; report: string }
+  /**
+   * The item came to rest, and its state comment says where: the one write that follows a turn which changed the item
+   * without answering anyone.
+   */
+  | { phase: "state" }
   /** Work the worker dropped while its pull request was open: the pull request becomes an incomplete draft first. */
   | { phase: "incomplete"; job: Job; summary: string; reason: string }
   /** An item that went back to ended releases the sandbox its resume made. */
@@ -1986,6 +2164,12 @@ export type WorkItemExtension = {
    */
   restartStalledRuns(tx: Tx, at: number, config?: Promotion): Promise<ReadonlySet<string>>;
   /**
+   * Applies the merge rule read at this decision to the work already open: an item resting ready for review whose rule
+   * lets the agent merge gets the delivery turn that decides it. Called as the session opens, so a rule the team changed
+   * reaches the pull requests opened before it.
+   */
+  deliverReady(tx: Tx, state: WorkItemState, config?: SuperagentConfig): Promise<void>;
+  /**
    * `.pi/superagent.yml` on the base branch as it is now. `undefined` when there is no file or it cannot be read or
    * parsed, which keeps the rules in force rather than starting everything.
    */
@@ -2031,8 +2215,51 @@ export function createWorkItemExtension(
     if (deps === undefined) throw new Error("GitHub is not configured for this session");
     return deps;
   };
+  /** What a run task's phases are handed: enough of it to read the item and to record what was written for it. */
+  type RunRuntime = TaskRuntime<RunInput, RunState, null, {}>;
+  /**
+   * Rewrites the item's one state comment as the present, and records the id it is written under. A phase that leaves
+   * the item somewhere else calls it, so no round adds a comment of its own. It is written outside the commit that
+   * changed the item, because it is GitHub's; a GitHub left unreachable keeps the last state standing, and the next
+   * phase that passes writes it again.
+   */
+  const syncState = async (runtime: RunRuntime, key: string, context: Context): Promise<void> => {
+    const item = (await runtime.snapshot(WorkItems, context))?.items[key];
+    if (item === undefined) return;
+    let written: StateComment | undefined;
+    try {
+      written = await writeState(need().github, item);
+    } catch (error) {
+      runtime.report(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    if (
+      written === undefined ||
+      (item.stateComment?.id === written.id && item.stateComment.body === written.body)
+    ) {
+      return;
+    }
+    await runtime.commit(async (tx) => {
+      const current = (await tx.doc(WorkItems)).items[key];
+      if (current !== undefined) current.stateComment = { ...written };
+    }, context);
+  };
+  /**
+   * Writes the item's state comment at once, for a tool that changed where the item stands between two phases of its
+   * run, such as a question asked while its worker goes on.
+   */
+  const syncStateOf = async (api: ToolApi, context: Context, item: WorkItem): Promise<void> =>
+    recordState(need().github, item, async (written) => {
+      await api.commit(async (tx) => {
+        const current = (await tx.doc(WorkItems)).items[itemKey(item)];
+        if (current !== undefined) current.stateComment = { ...written };
+      }, context);
+    });
   const withdraw = async (item: WorkItem, number = pullNumberOf(item)): Promise<void> => {
-    if (item.merge === "auto" && number !== undefined) await need().github.disableAutoMerge(number);
+    // Whether the item ever prepared under an automatic rule, which is the only way an auto-merge came to be armed: a
+    // rule the file changed since then does not disarm the request that rule already made on GitHub.
+    if (item.mergeAccount !== undefined && number !== undefined)
+      await need().github.disableAutoMerge(number);
   };
   const redact = (text: string, supplied?: string): string => {
     const current = typeof deps?.git.token === "string" ? deps.git.token : supplied;
@@ -2433,6 +2660,13 @@ export function createWorkItemExtension(
             : `no person's message "${forMessage}" on this work item: name one of ${outcome.known.join(", ")}, or leave for_message out for the message you are on`,
         );
       }
+      // A question asked mid-run, or one answered, is where the item stands: the state comment says it now.
+      if (outcome.kind === "queued" || outcome.kind === "cleared") {
+        const owner = Object.values((await api.snapshot(WorkItems, context))?.items ?? {}).find(
+          (candidate) => candidate.conversationId === api.conversationId,
+        );
+        if (owner !== undefined) await syncStateOf(api, context, owner);
+      }
       return text(
         outcome.kind === "queued"
           ? "Accepted for delivery: the harness posts your question where it goes, and retries until it is posted. Do not post it another way. Go on with the work that is unambiguous and authorized; the question stays open until you clear it."
@@ -2827,7 +3061,7 @@ export function createWorkItemExtension(
       take: async (task, runtime, context) => {
         // Read before the commit: a slot this task leaves starts waiting work at the limit the file sets now.
         const config = await currentConfig();
-        return runtime.commit(async (tx) => {
+        await runtime.commit(async (tx) => {
           const state = await tx.doc(WorkItems);
           const item = state.items[keyOf(task.input)];
           if (task.input.sandboxId !== undefined && item?.sandboxId !== task.input.sandboxId)
@@ -2886,6 +3120,8 @@ export function createWorkItemExtension(
             checkpoint: { phase: "prepare", job, requestRecorded: true },
           };
         }, context);
+        // The request this run took is what the item's state comment now says it is doing.
+        await syncState(runtime, keyOf(task.input), context);
       },
 
       ack: (task, runtime, context) => {
@@ -2907,6 +3143,8 @@ export function createWorkItemExtension(
             ? runtime.sleepUntil(next.until, next.checkpoint, context)
             : runtime.commit(() => failed(job, step, error, next), context);
         };
+        // Read before the commit: who may merge this turn's work is the file's rule now, not the one it opened under.
+        const config = await currentConfig();
         try {
           await withdraw(item);
         } catch (error) {
@@ -3004,7 +3242,9 @@ export function createWorkItemExtension(
           if (current?.sandboxId !== item.sandboxId) return done;
           if (current !== undefined) {
             current.prepared = true;
-            if (current.merge === "auto") current.mergeAccount = need().git.username;
+            // The account this turn may merge with, recorded once the rule in force lets it: a merge that account makes
+            // afterwards is the agent's own, and an item without one has had no turn under an automatic rule.
+            if (mergeRule(current, config) === "auto") current.mergeAccount = need().git.username;
             // Setting the repository up took time that was not the worker's: its own turn starts now.
             if (current.active !== undefined) current.active.since = runtime.now();
             delete current.crediting;
@@ -3066,6 +3306,9 @@ export function createWorkItemExtension(
         const worker =
           item === undefined ? undefined : await runtime.conversation(item.conversationId, context);
         if (item === undefined || worker === undefined) return runtime.commit(() => done, context);
+        // Read before the turn: what the worker hears about merging is the rule the file sets now, so a rule the team
+        // changed reaches the work already open, and a merge decision that has not been taken yet follows it.
+        const merge = mergeRule(item, await currentConfig());
         // Items opened before `briefed` existed are briefed by the comment that opened them.
         const first =
           item.briefed === false ||
@@ -3082,17 +3325,19 @@ export function createWorkItemExtension(
                 ...(job.context === undefined || job.context.length === 0
                   ? []
                   : [contextBlock(job.context)]),
-                ...(item.crediting === undefined ? [] : [creditPrompt(item, item.crediting)]),
+                ...(item.crediting === undefined
+                  ? []
+                  : [creditPrompt(item, item.crediting, merge)]),
                 ...(!first && job.delivery !== true && correction?.needsBrief === true
                   ? [correctionBrief(item, correction.entry)]
                   : []),
                 job.delivery === true
-                  ? `Delivery turn: the verified ready result for ${item.prUrl} has reached the person. Change no code, acknowledge nothing and post no other message. Read the current head, checks, required reviews and repository instructions, then apply this delivery policy. End with a short internal account saying whether auto-merge was enabled or a person merges.\n${mergePolicy(true)}`
+                  ? `Delivery turn: the verified ready result for ${item.prUrl} has reached the person. Change no code, acknowledge nothing and post no other message. Read the current head, checks, required reviews and repository instructions, then apply this delivery policy. End with a short internal account saying whether auto-merge was enabled or a person merges.\n${mergePolicyFor(item, merge)}`
                   : first
-                    ? workerPrompt(item, job)
+                    ? workerPrompt(item, job, merge)
                     : job.auto === true
-                      ? autoPrompt(item, job)
-                      : followUpPrompt(item, job),
+                      ? autoPrompt(item, job, merge)
+                      : followUpPrompt(item, job, merge),
               ].join("\n\n"),
               job.images,
             ),
@@ -3302,6 +3547,8 @@ export function createWorkItemExtension(
         const baseSha = fresh?.baseSha ?? item.baseSha;
         let head: string;
         let prUrl: string | undefined;
+        // Read before the pull request is described: whether its merge finishes the issue is the file's rule now.
+        const merge = mergeRule(item, await currentConfig());
         // A declined finding is answered in its thread now; settled threads are resolved once the change is proven.
         const settled = await answerThread(job, summary, (error) => runtime.report(error));
         const noteSettled = (current: WorkItem | undefined) => {
@@ -3510,9 +3757,7 @@ export function createWorkItemExtension(
                   ? ""
                   : `A second try at ${item.grant.fork.item} from message ${item.grant.fork.entry}: both branches start from ${item.baseBranch} and may conflict.\n\n`) +
                 // The agent's own merge finishes the issue, so GitHub closes it with the merge.
-                (item.merge === "auto" && item.issue !== undefined
-                  ? `Closes #${item.issue}.\n\n`
-                  : "") +
+                (merge === "auto" && item.issue !== undefined ? `Closes #${item.issue}.\n\n` : "") +
                 "---\n" +
                 "_Opened by pi-superagent._",
             }));
@@ -3577,6 +3822,9 @@ export function createWorkItemExtension(
             },
           };
         }, context);
+        // The pull request holds this head now: its state comment says so, and it is the first one if this is the
+        // item's first pull request.
+        await syncState(runtime, keyOf(task.input), context);
       },
 
       evidence: async (task, runtime, context) => {
@@ -4135,7 +4383,9 @@ export function createWorkItemExtension(
             if (reply.job.delivery !== true)
               await scheduleDelivery(tx, state, current, `quiet-${jobKey(reply.job)}`, config);
             await promote(tx, state, config);
-            if (resting.status !== "closed") return done;
+            if (resting.status !== "closed") {
+              return { status: "running", checkpoint: { phase: "state" } };
+            }
             // Ended again as it was: the branch its resume would have started is forgotten with the sandbox.
             delete current.newBranch;
             current.prepared = false;
@@ -4204,7 +4454,9 @@ export function createWorkItemExtension(
           delete current.resting;
           await promote(tx, state, config);
           // A question for the chat reached the main conversation when it was asked.
-          if (reply.asked === true && current.question?.to.kind === "chat") return done;
+          if (reply.asked === true && current.question?.to.kind === "chat") {
+            return { status: "running", checkpoint: { phase: "state" } };
+          }
           return {
             status: "running",
             checkpoint: {
@@ -4261,6 +4513,8 @@ export function createWorkItemExtension(
           RunState,
           { phase: "release" }
         >;
+        // The item ended, by its own merge or as it came to rest before: its state comment says so once, and stays.
+        await syncState(runtime, keyOf(task.input), context);
         try {
           await need().sandboxes(sandboxId, sandbox).destroy(`work item ${name} ended again`);
         } catch (error) {
@@ -4278,12 +4532,20 @@ export function createWorkItemExtension(
         );
       },
 
+      state: async (task, runtime, context) => {
+        // Where the item rests is what its state comment says from now on, and no message of a round stands in for it.
+        await syncState(runtime, keyOf(task.input), context);
+        await runtime.commit(() => done, context);
+      },
+
       // The main conversation hears of an outcome once: a person can use the result or must act.
       report: async (task, runtime, context) => {
         const { commentId, key, report } = task.state.checkpoint as Extract<
           RunState,
           { phase: "report" }
         >;
+        // The item came to rest: its state comment says where, and no round's message stands in for it.
+        await syncState(runtime, keyOf(task.input), context);
         await wake(
           runtime,
           ROOT_CONVERSATION_ID,
@@ -4572,17 +4834,21 @@ export function createWorkItemExtension(
     );
   }
 
+  /**
+   * Gives a resting item the turn that applies the merge rule, when the rule read now lets the agent merge its work:
+   * `config` is the file as this decision read it, never a copy taken when the item opened.
+   */
   async function scheduleDelivery(
     tx: Tx,
     state: WorkItemsState,
     item: WorkItem,
     key: string,
-    config: Promotion | undefined,
+    config: SuperagentConfig | undefined,
   ): Promise<void> {
     if (
       item.status !== "done" ||
       item.prReady !== true ||
-      item.merge !== "auto" ||
+      mergeRule(item, config) !== "auto" ||
       item.sandbox !== "linux" ||
       item.pending.length > 0 ||
       holding(item) ||
@@ -4599,11 +4865,29 @@ export function createWorkItemExtension(
   }
 
   /**
+   * Applies the merge rule read now to the work already open: every item resting ready for review whose rule lets the
+   * agent merge gets the delivery turn that decides it, as it does the moment its result first becomes ready. An item
+   * that prepared under an automatic rule already had that turn, so a rule the team changed reaches the items opened
+   * before it once, and never re-decides one it already decided.
+   */
+  async function deliverReady(
+    tx: Tx,
+    state: WorkItemsState,
+    config: SuperagentConfig | undefined,
+  ): Promise<void> {
+    for (const item of Object.values(state.items)) {
+      if (item.mergeAccount !== undefined || mergeRule(item, config) !== "auto") continue;
+      await scheduleDelivery(tx, state, item, `open-${itemKey(item)}`, config);
+    }
+  }
+
+  /**
    * The file as it is now, read outside a commit so that every promotion that decides which queued items run compares
    * them against the rules in force, not the ones the last request saw.
    */
   async function currentConfig(): Promise<SuperagentConfig | undefined> {
     if (deps === undefined) return undefined;
+    if (deps.readConfig !== undefined) return deps.readConfig();
     try {
       const file = await deps.github.readFile(CONFIG_PATH);
       return file === null ? undefined : parseConfig(file);
@@ -4847,6 +5131,7 @@ export function createWorkItemExtension(
     worker,
     promote,
     restartStalledRuns,
+    deliverReady,
     currentConfig,
     triage,
     triageSlack,
@@ -4859,8 +5144,10 @@ export type DispatchResult = "opened" | "continued" | "resumed" | "duplicate" | 
 
 /**
  * Where and how a new work item runs: the part of `.pi/superagent.yml` an item keeps as its own, written once as it
- * opens. Its repository, base branch, sandbox kind and merge rule are then facts of that item, so an edit to the file
- * changes the items that open next and never the work already running; everything else is read at each decision.
+ * opens. Its repository, base branch and sandbox kind are then facts of that item, so an edit to the file changes the
+ * items that open next and never the work already running. Who merges is no such fact: like the file's other rules it
+ * is read at the moment it decides something, so a changed rule reaches the work already open, and the merge rule
+ * written here stands only while the file cannot be read.
  */
 export type Placement = Pick<SuperagentConfig, "repo" | "baseBranch" | "sandbox" | "merge">;
 
@@ -4883,6 +5170,8 @@ async function reopen(tx: Tx, item: WorkItem): Promise<void> {
   item.prepared = false;
   item.resting = { status: "closed" };
   item.status = "queued";
+  // It is open again, so it no longer stands where it ended.
+  delete item.closedBecause;
 }
 
 /**
@@ -5023,8 +5312,19 @@ async function followUpFromChat(
 const waitsToRun = (item: WorkItem): boolean => item.status === "queued" && item.pending.length > 0;
 
 /**
- * Starts the work waiting in the slots that are free now, against the file as it is today. The session calls this as it
- * opens, so a raised `maxConcurrent` on the base branch starts the items already queued then, without another request.
+ * Whether the file's merge rule can still decide an item resting ready for review: it is ready, and no turn has yet
+ * prepared under an automatic rule that would have given it the delivery turn.
+ */
+const awaitsMergeDecision = (item: WorkItem): boolean =>
+  item.status === "done" &&
+  item.prReady === true &&
+  item.sandbox === "linux" &&
+  item.mergeAccount === undefined;
+
+/**
+ * Applies the file as it is today to the work already open. The session calls this as it opens, so a raised
+ * `maxConcurrent` on the base branch starts the items already queued then, without another request, and a merge rule
+ * that now lets the agent merge reaches the pull requests opened before it.
  */
 export async function promoteNow(
   harness: Harness,
@@ -5032,13 +5332,18 @@ export async function promoteNow(
   context: Context,
 ): Promise<void> {
   const state = await harness.snapshot(WorkItems, context);
-  // Nothing waits: no read of the file, which a start pays for only when it can start something.
-  if (!Object.values(state?.items ?? {}).some(waitsToRun)) return;
+  // Nothing waits: no read of the file, which a start pays for only when it can act on something.
+  if (
+    !Object.values(state?.items ?? {}).some((item) => waitsToRun(item) || awaitsMergeDecision(item))
+  )
+    return;
   // As a delivery does before its commit: a commit alone starts nothing until scheduling is on.
   harness.resume();
   const config = await workItems.currentConfig();
   await harness.commit(async (tx) => {
-    await workItems.promote(tx, await tx.doc(WorkItems), config);
+    const items = await tx.doc(WorkItems);
+    await workItems.promote(tx, items, config);
+    await workItems.deliverReady(tx, items, config);
   }, context);
 }
 
@@ -5863,7 +6168,9 @@ export async function explainNotAllowed(
     input.thread,
     input.author,
     "not-allowed",
-    () => github.comment(input.thread, `${AUTOMATED_NOTICE}\n\n${body}`),
+    async () => {
+      await github.comment(input.thread, `${AUTOMATED_NOTICE}\n\n${body}`);
+    },
     context,
   );
 }
@@ -6071,7 +6378,9 @@ export async function explainEnded(
     input.pull,
     input.author,
     "ended",
-    () => github.comment(input.pull, `${AUTOMATED_NOTICE}\n\n${body}`),
+    async () => {
+      await github.comment(input.pull, `${AUTOMATED_NOTICE}\n\n${body}`);
+    },
     context,
   );
 }
@@ -6114,7 +6423,7 @@ const closeQueue = new KeyedSerialQueue<Harness>();
  */
 async function markClosed(
   tx: Tx,
-  closed: Closed | { readonly key: string },
+  closed: Closed | { readonly key: string; readonly reason?: string },
   stopped?: true,
 ): Promise<WorkItem | undefined> {
   const state = await tx.doc(WorkItems);
@@ -6158,6 +6467,11 @@ async function markClosed(
   delete current.prReady;
   delete current.wait;
   if (stopped === true) current.stopped = true;
+  if ("reason" in closed && closed.reason !== undefined) current.closedBecause = closed.reason;
+  // An ended item is not failed and waits for nothing: what it reports says where it ended, and nothing else. The
+  // failure and the hold stay in its conversation, where they were written, and in this record for a resume.
+  delete current.error;
+  delete current.held;
   current.pending = [];
   delete current.active;
   delete current.owedAck;
@@ -6301,7 +6615,8 @@ const text = (value: string) => ({ output: [{ type: "text" as const, text: value
 type ToolApi = Parameters<ToolRegistration["execute"]>[1];
 type CallContext = Parameters<ToolRegistration["execute"]>[2];
 
-const describeItem = (item: WorkItem): string =>
+/** One item as the main conversation reads it; `merge` is the rule the file sets now, not the one it opened under. */
+const describeItem = (item: WorkItem, merge: "person" | "auto"): string =>
   [
     `${itemName(item)} "${item.title}": ${STAGE_WORDS[stageOf(item)]}`,
     ...(item.status === "closed" && item.stopped === true ? ["stopped by a person"] : []),
@@ -6312,7 +6627,8 @@ const describeItem = (item: WorkItem): string =>
     // What the item was opened with: an edit to the file changes the items that open next, not this one.
     `branch ${item.branch} from ${item.baseBranch}`,
     `sandbox ${item.sandbox}`,
-    `merge ${item.merge ?? "person"}`,
+    // Who merges is not one of those: it is the rule in force now, which a finished item's merge follows.
+    `merge ${merge}`,
     ...(item.prUrl === undefined ? [] : [`PR ${item.prUrl}`]),
     ...(item.pending.length === 0 ? [] : [queuedWords(item.pending.length)]),
     // Where the item stands in the queue, when the main agent moved it to the front.
@@ -6324,12 +6640,17 @@ const describeItem = (item: WorkItem): string =>
     ...(item.correctedFrom === undefined
       ? []
       : [`corrected from message ${item.correctedFrom.entry}`]),
-    ...(item.error === undefined ? [] : [`error: ${truncate(item.error, 200)}`]),
-    ...(item.holds ?? []).map((hold) =>
-      hold.agent === true
-        ? `held for ${hold.by} until ${hold.until} (nothing starts until you lift it)`
-        : `on hold for ${hold.by} until ${hold.until}`,
-    ),
+    // What still stands, so an ended item reports where it ended and nothing stale.
+    ...(item.error === undefined || !stillStands(item)
+      ? []
+      : [`error: ${truncate(item.error, 200)}`]),
+    ...(item.status === "closed"
+      ? []
+      : (item.holds ?? []).map((hold) =>
+          hold.agent === true
+            ? `held for ${hold.by} until ${hold.until} (nothing starts until you lift it)`
+            : `on hold for ${hold.by} until ${hold.until}`,
+        )),
   ].join(" · ");
 
 const ITEM_ID = str({
@@ -6399,6 +6720,8 @@ export function createRepositoryExtension(options: {
   readonly deps: WorkItemDeps | undefined;
   readonly promote: WorkItemExtension["promote"];
   readonly currentConfig: WorkItemExtension["currentConfig"];
+  /** The session's configuration read, override included; without it the file alone decides. */
+  readonly readConfig?: WorkItemDeps["readConfig"];
   readonly worker: WorkerAgent;
   readonly decideAdmission: WorkItemExtension["decideAdmission"];
   readonly reconcileMerged?: (
@@ -6414,6 +6737,15 @@ export function createRepositoryExtension(options: {
   const hub = (): GitHubPort => {
     if (options.github === undefined) throw new Error("GitHub is not configured for this session");
     return options.github;
+  };
+  /**
+   * The configuration a decision reads: the session's override over `.pi/superagent.yml`, or the file alone in a
+   * session that keeps no override.
+   */
+  const readConfig = async (ref?: string): Promise<SuperagentConfig | undefined> => {
+    if (options.readConfig !== undefined) return options.readConfig(ref);
+    const file = await hub().readFile(CONFIG_PATH, ref);
+    return file === null ? undefined : parseConfig(file);
   };
   const need = (): WorkItemDeps => {
     if (options.deps === undefined)
@@ -6606,9 +6938,8 @@ export function createRepositoryExtension(options: {
       const { trigger_id: id, ...decision } = args as AdmissionDecision & { trigger_id: string };
       const candidate = await candidateOf(api, id, context);
       if (candidate.decision !== undefined) return text("Judgment already recorded.");
-      const raw = await hub().readFile(CONFIG_PATH, candidate.baseBranch);
-      if (raw === null) throw new Error("Admission configuration no longer exists.");
-      const config = parseConfig(raw);
+      const config = await readConfig(candidate.baseBranch);
+      if (config === undefined) throw new Error("Admission configuration no longer exists.");
       if (
         candidate.source.kind === "github" &&
         (await hub().issue(candidate.source.issue))?.closed === true
@@ -6644,12 +6975,19 @@ export function createRepositoryExtension(options: {
   const listTool: ToolRegistration = {
     name: "work_items",
     description:
-      "List this repository's work items: name, title, stage (queued, running, needs an answer, ready for review, failed, finished, closed), branch, pull request and waiting requests; then proposals, and messages workers handed back that are still undecided.",
+      "List this repository's work items: name, title, stage (queued, running, needs an answer, ready for " +
+      "review, failed, finished, closed), branch, pull request and waiting requests; then proposals, and messages " +
+      "workers handed back that are still undecided. Each call is the state at that moment: a list of what is " +
+      "waiting comes from this call, never from an earlier one.",
     parameters: obj({}),
     replay: "safe",
     execute: async (_args, api, context) => {
       const state = await api.snapshot(WorkItems, context);
-      const items = Object.values(state?.items ?? {}).map(describeItem);
+      // Read once for the list: who merges each of these is the file's answer now.
+      const config = await options.currentConfig();
+      const items = Object.values(state?.items ?? {}).map((item) =>
+        describeItem(item, mergeRule(item, config)),
+      );
       const proposed = Object.values(state?.proposals ?? {}).map(
         (proposal) =>
           `${proposal.from.kind === "issue" ? `#${proposal.from.issue}` : `proposal ${proposalRef(proposal)}`} "${proposal.title}": proposed, not started · would: ${proposal.plan}`,
@@ -6683,9 +7021,10 @@ export function createRepositoryExtension(options: {
         return item.transcriptDeleted === true
           ? text("This work item's transcript was deleted.")
           : text(await transcriptTail(api, item.conversationId, max, context));
+      const config = await options.currentConfig();
       return text(
         [
-          describeItem(item),
+          describeItem(item, mergeRule(item, config)),
           truncate(item.summary ?? "(the worker has reported nothing yet)", max),
         ].join("\n\n"),
       );
@@ -6707,10 +7046,11 @@ export function createRepositoryExtension(options: {
     execute: async (args, api, context) => {
       const { id, maxChars } = args as { id: string; maxChars?: number };
       const item = await itemOf(api, id, context);
+      const said = describeItem(item, mergeRule(item, await options.currentConfig()));
       const number = pullNumber(item);
-      if (number === undefined) return text(`${describeItem(item)}\n\nIt has no pull request.`);
+      if (number === undefined) return text(`${said}\n\nIt has no pull request.`);
       const pull = await hub().pullRequest(number);
-      if (pull === null) return text(`${describeItem(item)}\n\nIts pull request no longer exists.`);
+      if (pull === null) return text(`${said}\n\nIts pull request no longer exists.`);
       if (pull.state === "merged")
         await options.reconcileMerged?.(number, pull.branch, pull.mergedSha, context);
       const max = Math.min(LOG_MAX_CHARS, maxChars ?? LOG_DEFAULT_CHARS);
@@ -6835,9 +7175,8 @@ export function createRepositoryExtension(options: {
         throw new Error("give the request and who asked, or a handed-back message");
       }
       const deps = need();
-      const file = await hub().readFile(CONFIG_PATH);
-      if (file === null) throw new Error(`the repository has no ${CONFIG_PATH}`);
-      const config = parseConfig(file);
+      const config = await readConfig();
+      if (config === undefined) throw new Error(`the repository has no ${CONFIG_PATH}`);
       const issueTitle = issue === undefined ? undefined : await hub().issueTitle(issue);
       if (issue !== undefined && issueTitle === null) throw new Error(`no issue #${issue}`);
       const heading = issueTitle ?? title?.trim();
@@ -7286,7 +7625,7 @@ export function createRepositoryExtension(options: {
       // Read before the commit: the work waiting starts in the slot the dropped item frees, at today's limit.
       const config = await options.currentConfig();
       const item = await api.commit(async (tx) => {
-        const marked = await markClosed(tx, { key: keyFrom(id) }, true);
+        const marked = await markClosed(tx, { key: keyFrom(id), reason: clipWords(reason) }, true);
         if (marked !== undefined) await options.promote(tx, await tx.doc(WorkItems), config);
         return marked;
       }, context);
@@ -7297,7 +7636,7 @@ export function createRepositoryExtension(options: {
         .destroy(`work item ${itemName(item)} dropped`);
       const number = pullNumber(item);
       if (number !== undefined) {
-        const remote = await hub().closePullRequest(number, reason);
+        const remote = await hub().closePullRequest(number);
         if (remote === "merged") {
           await api.commit(async (tx) => {
             const current = (await tx.doc(WorkItems)).items[keyFrom(id)];
@@ -7305,6 +7644,18 @@ export function createRepositoryExtension(options: {
           }, context);
           return text(`Stopped ${itemName(item)}. Pull request #${number} was already merged.`);
         }
+      }
+      // The pull request says why it was closed in its one state comment, which says where the item stands.
+      const closedItem = (await api.snapshot(WorkItems, context))?.items[keyFrom(id)];
+      if (closedItem !== undefined) {
+        await recordState(hub(), closedItem, async (written) => {
+          await api.commit(async (tx) => {
+            const current = (await tx.doc(WorkItems)).items[keyFrom(id)];
+            if (current?.conversationId === closedItem.conversationId) {
+              current.stateComment = { ...written };
+            }
+          }, context);
+        });
       }
       return text(
         `Dropped ${itemName(item)}${number === undefined ? "" : ` and closed pull request #${number}`}.`,
@@ -7704,10 +8055,15 @@ export function createRepositoryExtension(options: {
           "- Ground every claim about where work stands in a current read of it. A pull request's state is what " +
           "work_item_changes says now: read it before you tell a person to merge, review or wait on one, and let a " +
           "newer tool result win over an older report or your own memory, reconciling the two before you assign " +
-          "anyone work. What the session runs is the commit deployed_version reports; what that code can do is read " +
-          "from the repository at that commit, never inferred from a version label. When the current state and a " +
-          "report disagree, the item's worker owns sorting it out: pass the discrepancy on with work_item_message " +
-          "instead of asking the person to check or redo a step.\n" +
+          "anyone work. An earlier read in this conversation is not evidence, however recent: never carry a list of " +
+          "what is waiting forward — rebuild it from a fresh work_items read each time you say it, and say about " +
+          "your own work only what a read at that moment supports. When a source contradicts itself — an item whose " +
+          "stage says merged while its own line still reports a failure or a hold — say plainly which parts " +
+          "disagree, and check further or report it as a defect; never repeat the stale half, quietly pick one, or " +
+          "present the contradiction as fact. What the session runs is the commit deployed_version reports; what " +
+          "that code can do is read from the repository at that commit, never inferred from a version label. When " +
+          "the current state and a report disagree, the item's worker owns sorting it out: pass the discrepancy on " +
+          "with work_item_message instead of asking the person to check or redo a step.\n" +
           "- An item listed as proposed is an issue or a Slack message you could take; nobody has asked for it. Mention " +
           "proposals only when a person asks what could be done, and start one only when a person says so. A Slack " +
           "proposal is started with work_item_start's proposal argument, the reference work_items shows.\n" +

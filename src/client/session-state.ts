@@ -144,6 +144,12 @@ export interface SessionState {
   readonly workItems: readonly WorkItemSummary[];
   readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
+  /** The config override in force over `.pi/superagent.yml`; absent while the file decides alone. */
+  readonly config?: {
+    readonly keys: readonly string[];
+    readonly by: string;
+    readonly at: number;
+  };
   readonly error?: string;
 }
 
@@ -202,6 +208,8 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         workItems: event.session.workItems ?? [],
         proposals: event.session.proposals ?? [],
         scheduled: event.session.scheduled ?? [],
+        // One line an override sets, one line clearing it clears: every snapshot says what is in force.
+        config: event.session.config,
       };
     }
     case "session.scheduled":
