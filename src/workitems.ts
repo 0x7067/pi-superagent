@@ -4554,9 +4554,19 @@ export function createWorkItemExtension(
               )
                 return done;
               // A pull request's own close delivery usually ends its item first: this ends it when that was missed.
-              const closed = await markClosed(tx, { key });
+              const closed = await markClosed(
+                tx,
+                pull.state === "merged"
+                  ? {
+                      key,
+                      merged: {
+                        ...(pull.mergedSha === undefined ? {} : { sha: pull.mergedSha }),
+                        ...(pull.mergedBy === undefined ? {} : { by: pull.mergedBy }),
+                      },
+                    }
+                  : { key },
+              );
               if (closed === undefined) return done;
-              if (pull.state === "merged") current.merged = true;
               await promote(tx, state, config);
               return {
                 status: "running",
@@ -7028,7 +7038,13 @@ const closeQueue = new KeyedSerialQueue<Harness>();
  */
 async function markClosed(
   tx: Tx,
-  closed: Closed | { readonly key: string; readonly reason?: string },
+  closed:
+    | Closed
+    | {
+        readonly key: string;
+        readonly reason?: string;
+        readonly merged?: Extract<Closed, { branch: string }>["merged"];
+      },
   stopped?: true,
 ): Promise<WorkItem | undefined> {
   const state = await tx.doc(WorkItems);
@@ -7056,9 +7072,9 @@ async function markClosed(
             );
   if (current === undefined) return undefined;
   const knownMerge = current.merged === true;
-  if ("branch" in closed && closed.merged !== undefined) current.merged = true;
+  if ("merged" in closed && closed.merged !== undefined) current.merged = true;
   if (
-    "branch" in closed &&
+    "merged" in closed &&
     closed.merged !== undefined &&
     closed.merged.sha !== undefined &&
     closed.merged.by !== undefined &&
@@ -7067,7 +7083,7 @@ async function markClosed(
   )
     current.mergedSha = closed.merged.sha;
   // A second observation of the old merge is not authority to end work that resumed afterwards.
-  if (knownMerge && "branch" in closed && closed.merged !== undefined) return undefined;
+  if (knownMerge && "merged" in closed && closed.merged !== undefined) return undefined;
   current.status = "closed";
   delete current.prReady;
   delete current.wait;

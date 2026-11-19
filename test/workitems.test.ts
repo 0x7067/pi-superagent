@@ -11929,10 +11929,26 @@ describe("a work item that keeps watching its pull request", () => {
       await dispatch(trigger());
       await drain(harness);
       const said = w.github.visible(7);
-      // A person merges the pull request and its close delivery is lost.
+      // The agent merges the pull request and its close delivery is lost.
+      await harness.commit(async (tx) => {
+        (await tx.doc(WorkItems)).items["7"]!.mergeAccount = "widget-bot";
+      }, context);
+      const read = w.github.pullRequest;
+      w.github.pullRequest = async (number) => {
+        const found = await read(number);
+        return found?.state === "merged"
+          ? { ...found, mergedSha: "merged-head", mergedBy: "widget-bot" }
+          : found;
+      };
       w.github.merged.add(1);
-      await look(harness, (at) => (now = at));
-      expect(await item(harness)).toMatchObject({ status: "closed", merged: true });
+      // The supervisor may have an earlier timer. Advance until the watch itself has read the merge.
+      for (let tick = 0; tick < 4 && (await item(harness))?.status !== "closed"; tick++)
+        await look(harness, (at) => (now = at));
+      expect(await item(harness)).toMatchObject({
+        status: "closed",
+        merged: true,
+        mergedSha: "merged-head",
+      });
       expect(w.sandboxes.destroyed).toHaveLength(1);
       expect(reports.some((report) => report.includes("is merged:"))).toBe(true);
       // Nobody is told on the pull request, and the watch writes nothing more.
