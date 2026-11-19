@@ -124,16 +124,12 @@ the checks: when it asks for nothing, or only asks something the worker answers,
 stopped, and otherwise the request it interrupted gets its result with the next result that finds the pull request
 ready, just before that one.
 
-A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
-missing>`. The repository's CI is what runs the suites, so the worker pushes early: a draft pull request from its
-first push is expected, not a failure, and the checks of its head commit are the run that counts. In its sandbox it
-runs only the cheap checks that catch a mistake before it costs a CI round — the formatter, the linter, the
-type-checker and the tests covering the files it touched where those are quick — and what CI cannot do. A red check
-returns to it as feedback, and it fixes and pushes again; the three automatic rounds bound that loop, so a worker
-cannot spin. The worker finishes its first turn after pushing so the harness can open the pull request; it reads
-those checks in later turns. It skips a local suite only after confirming the repository's CI definition covers it
-for this change. When CI is absent or filters out a required suite, the worker runs it locally and records its result;
-missing checks prove nothing.
+A worker chooses how to deliver the requested outcome within scope, follows the repository's required checks, and
+uses the smallest local proof that can catch a defect. It runs and records required checks CI does not cover. It
+pushes a reviewable result and ends the turn so the harness can open the draft. In the evidence turn it attaches
+its proof, with a verdict line `VERIFIED` or `UNVERIFIED: <what is missing>`. The harness waits for the checks of
+that commit and brings a failure back to the worker; the worker does not wait for the check in a model turn.
+Missing checks prove nothing.
 
 A change that touches behaviour only a device reports — the keyboard's inset, a rotation, a safe-area edge, focus
 after the keyboard closes, a connection that goes silent — is proven in two named halves, never as a whole, and the
