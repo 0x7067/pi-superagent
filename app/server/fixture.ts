@@ -105,7 +105,7 @@ const connections = new Map<string, number>();
 const cors = {
   "access-control-allow-origin": "*",
   "access-control-allow-headers": "authorization, content-type",
-  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
 };
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
