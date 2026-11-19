@@ -1416,8 +1416,8 @@ const handle = (socket: Socket, raw: string): void => {
     for (const each of sockets)
       send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
   } else if (command.type === "conversation.create") {
-    // The Worker makes an ownerless conversation the session lists: session s-chats is where a test drives it.
-    if (socket.data.id !== "s-chats") {
+    // The Worker makes an ownerless conversation the session lists: s-chats and s-long-repo are where a test drives it.
+    if (socket.data.id !== "s-chats" && socket.data.id !== "s-long-repo") {
       send(socket, {
         ...result,
         ok: false,

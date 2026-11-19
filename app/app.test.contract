@@ -1298,8 +1298,7 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
   expect text "row-title-1" == "Main chat"
-  // A press on the action's own middle reaches it: the name's box stops short of it, so a person can press New chat
-  // with the longest name in the view (with the name over it, the press lands on the name and no chat is made).
+  // The action stays usable with the longest name in the view: pressing it starts a chat of its own, as on any row.
   tap "new-chat"
   clock until state live.active == 40 within 15000
   clock settle
