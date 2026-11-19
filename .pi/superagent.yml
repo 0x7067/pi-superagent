@@ -3,6 +3,8 @@ repo: 0x7067/pi-superagent
 mention: "@0x7067-superagent"
 allow:
   - 0x7067
+# Anyone with write access to the repository may ask for work too, besides the logins listed.
+allowWriters: true
 baseBranch: main
 # Five sandboxes at a time bound what the agent spends on work it started itself.
 maxConcurrent: 5

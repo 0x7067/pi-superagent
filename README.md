@@ -292,13 +292,13 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
 - **On GitHub.** A signed `issue_comment` webhook reaches the session of the served repository, and the repo's own
   `.pi/superagent.yml` (allow list, label rules) decides whether the comment opens work. The worker replies with
   the pull request's link, or with its answer when the comment only asked something. A teammate with write access
-  who mentions the agent without being on the allow list is told once why nothing happened; anyone else gets
-  nothing.
+  who mentions the agent without being on the allow list is told once why nothing happened, unless the file
+  lets writers ask; anyone else gets nothing.
 - **From written rules.** `triage: true` (or `propose`) is the record-only mode the philosophy asks a team to
   begin with: the main conversation records judgments about unaddressed GitHub issues, comments and Slack
   discussion. With `triage: start`, an accepted candidate starts work when its author may ask for it, as this
-  repository's own rule does, so an allowed person's issue is a request; `dryRun: true` always observes. No enabled
-  written rules means no proactive work.
+  repository's own rule does, so an issue from someone who may ask is a request; `dryRun: true` always observes,
+  and no enabled written rules means no proactive work.
   The main agent reads the thread, assesses every enabled rule once and quotes three independent facts: this project,
   intent to implement a concrete change, and a settled target. Active acceptance posts one specific acknowledgement
   at the source and opens one work item with an English branch name. Observe, ignore and unavailable judgments post
