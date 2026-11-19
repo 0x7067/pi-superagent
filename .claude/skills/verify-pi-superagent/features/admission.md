@@ -2,14 +2,14 @@
 
 Use the local Worker and test repository. Save `.pi/superagent.yml` before the campaign and restore it afterward.
 Configure an enabled rule with a stable `id`, a written `instruction` covering settled internal README copy changes,
-`triage: start`, `sandbox: linux`, `merge: person` and initially `dryRun: true`. Keep the allow list.
+`triage: start`, `sandbox: linux`, `merge: person` and initially `record: true`. Keep the allow list.
 
 1. Open an issue from the allowed owner without mentioning the agent: identify this repository's internal README,
    request a concrete spelling replacement and give the exact replacement. The main conversation must use
    `work_item_eval` and `work_item_eval_decide`, assess each enabled rule once and quote project, intent and target.
    `work_item_eval` lists the resulting judgment. Observe must leave the issue without an acknowledgement or result
    and create no work item, worker conversation or sandbox.
-2. Set `dryRun: false` and open a new source message with the same settled internal correction. The host posts one
+2. Set `record: false` and open a new source message with the same settled internal correction. The host posts one
    specific acknowledgement, opens one branch with an English name, and the worker independently checks scope,
    implements, verifies and returns a ready PR. Read the source issue to confirm the acknowledgement and result arrived.
 3. Offer an unaddressed visual preference with no target (for example, a banner that looks inconsistent). Expect

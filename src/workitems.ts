@@ -1931,7 +1931,7 @@ type WorkItemState = { items: Record<string, WorkItem>; maxConcurrent?: number }
  * The part of `.pi/superagent.yml` a promotion reads: how many items run at once, and whether the file only records
  * work.
  */
-export type Promotion = Pick<SuperagentConfig, "maxConcurrent" | "dryRun">;
+export type Promotion = Pick<SuperagentConfig, "maxConcurrent" | "record">;
 
 export type WorkItemExtension = {
   readonly extension: Extension;
@@ -4414,7 +4414,7 @@ export function createWorkItemExtension(
     if (
       decision.decision !== "accept" ||
       candidate.observe ||
-      config.dryRun ||
+      config.record ||
       config.triage !== "start" ||
       !admitted
     )
@@ -4516,7 +4516,7 @@ export function createWorkItemExtension(
         ...(note.user === undefined ? {} : { user: note.user }),
       },
       config,
-      config.triage !== "start" || config.dryRun,
+      config.triage !== "start" || config.record,
     );
   }
 
@@ -4588,7 +4588,7 @@ export function createWorkItemExtension(
         { ...BACKGROUND, conversationId: ROOT_CONVERSATION_ID },
       );
     }
-    if (config === undefined || config.dryRun) return;
+    if (config === undefined || config.record) return;
     // New input revokes an existing GitHub auto-merge request before a running delivery may proceed.
     for (const item of items)
       if (item.pending.some((job) => job.delivery !== true)) await withdraw(item);
@@ -4794,7 +4794,7 @@ export function createWorkItemExtension(
   };
 }
 
-export type DispatchResult = "opened" | "continued" | "resumed" | "duplicate" | "dry-run";
+export type DispatchResult = "opened" | "continued" | "resumed" | "duplicate" | "record";
 
 /**
  * Where and how a new work item runs: the part of `.pi/superagent.yml` an item keeps as its own, written once as it
@@ -4835,10 +4835,10 @@ async function deliverTo(
   config: Promotion,
   item: WorkItem,
   job: Job,
-): Promise<"continued" | "resumed" | "dry-run"> {
-  if (config.dryRun) {
+): Promise<"continued" | "resumed" | "record"> {
+  if (config.record) {
     item.pending.push(job);
-    return "dry-run";
+    return "record";
   }
   const ended = item.status === "closed";
   if (ended) await reopen(tx, item);
@@ -5378,10 +5378,10 @@ export async function dispatchWorkItem(
       item.handled.push(trigger.commentId);
       // A mention is a positive decision: it subscribes the item to its issue again after the main agent unsubscribed it.
       if (mayStart) join(item, thread);
-      if (config.dryRun) item.pending.push({ ...job });
+      if (config.record) item.pending.push({ ...job });
       else await enqueue(tx, state, workItems.promote, config, item, { ...job });
-      result = config.dryRun
-        ? "dry-run"
+      result = config.record
+        ? "record"
         : opened
           ? "opened"
           : resumed === true
@@ -5484,7 +5484,7 @@ export async function dispatchRunFailure(
         `Read the failed step (\`gh run view ${run.id} --log-failed\`), find the cause and fix it in a new pull request. This is automatic fix ${round} of ${MAX_AUTO_ROUNDS}.`,
       ].join("\n\n"),
     };
-    if (config.dryRun) {
+    if (config.record) {
       item.pending.push(job);
       return "opened";
     }
@@ -5896,9 +5896,9 @@ export async function dispatchSlack(
     // detaches it; a new item's thread is its own.
     if (opened) attachThread(item, input.channel, input.threadTs);
     else join(item, thread);
-    if (config.dryRun) {
+    if (config.record) {
       item.pending.push(job);
-      return "dry-run";
+      return "record";
     }
     await enqueue(tx, state, workItems.promote, config, item, job);
     return opened ? "opened" : resumed === true ? "resumed" : "continued";
@@ -6737,9 +6737,9 @@ export function createRepositoryExtension(options: {
             // A new item's request was made where the message was written: its questions go there.
             if (opened) item.source = { ...returned.to };
             returned.decided = { kind: "accepted", item: itemKey(item) };
-            if (config.dryRun) {
+            if (config.record) {
               item.pending.push(job);
-              return `Recorded ${itemName(item)} only: ${CONFIG_PATH} has dryRun on, so no worker runs.`;
+              return `Recorded ${itemName(item)} only: ${CONFIG_PATH} has record on, so no worker runs.`;
             }
             if (!item.pending.some((pending) => jobKey(pending) === jobKey(job))) {
               await enqueue(tx, state, options.promote, config, item, job);
@@ -6808,9 +6808,9 @@ export function createRepositoryExtension(options: {
             attachThread(item, fromSlack.channel, fromSlack.ts);
             delete state.proposals![proposal!];
           }
-          if (config.dryRun) {
+          if (config.record) {
             item.pending.push(job);
-            return `Recorded ${itemName(item)} only: ${CONFIG_PATH} has dryRun on, so no worker runs.`;
+            return `Recorded ${itemName(item)} only: ${CONFIG_PATH} has record on, so no worker runs.`;
           }
           await enqueue(tx, state, options.promote, config, item, job);
           return `${opened ? "Started" : resumed === true ? "Resumed" : "Added the request to"} ${itemName(item)} "${item.title}".`;

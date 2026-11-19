@@ -295,11 +295,11 @@ keeps no look at all. It is a default, not a setting: a team that wants none rem
   the pull request's link, or with its answer when the comment only asked something. A teammate with write access
   who mentions the agent without being on the allow list is told once why nothing happened, unless the file
   lets writers ask; anyone else gets nothing.
-- **From written rules.** `triage: true` (or `propose`) is the record-only mode the philosophy asks a team to
-  begin with: the main conversation records judgments about unaddressed GitHub issues, comments and Slack
-  discussion. With `triage: start`, an accepted candidate starts work when its author may ask for it, as this
-  repository's own rule does, so an issue from someone who may ask is a request; `dryRun: true` always observes,
-  and no enabled written rules means no proactive work.
+- **From written rules.** `triage: ask` judges written-rule candidates and offers them to a person first; the main
+  conversation records judgments about unaddressed GitHub issues, comments and Slack discussion. With
+  `triage: start`, an accepted candidate starts work when its author may ask for it, as this repository's own rule
+  does, so an issue from someone who may ask is a request; `record: true` always observes, and no enabled written
+  rules means no proactive work.
   The main agent reads the thread, assesses every enabled rule once and quotes three independent facts: this project,
   intent to implement a concrete change, and a settled target. Active acceptance posts one specific acknowledgement
   at the source and opens one work item with an English branch name. Observe, ignore and unavailable judgments post
@@ -512,26 +512,28 @@ Put Cloudflare Access in front of the agent Worker:
    ```yaml
    repo: your-org/your-repo
    mention: "@your-agent-bot"
-   allow: [your-github-login] # who may dispatch work
-   allowWriters: false # true: anyone with write access may dispatch work too
+   # Who may ask for work: the GitHub logins listed, and anyone with write access when `allowWriters` is true.
+   allow: [your-github-login]
+   allowWriters: false # true: anyone with write access may ask for work too
    baseBranch: main
    maxConcurrent: 1 # work items running at once; raising it starts the waiting ones without a restart
-   dryRun: true # record work items only; set false when you trust it
-   sandbox: nimbus # or linux: a container for runtimes Nimbus cannot run (Go, Rust, node --test, native modules)
-   triage: false # true/propose: observe written-rule judgments; start: execute accepted work
-   merge: person # auto: the Linux worker may enable head-matched auto-merge under the delivery policy
+   # What the mute does: when true, record what the agent would do and act on nothing.
+   record: true
+   sandbox: nimbus # or linux: any runtime and test runner, in a container
+   # What a new issue does: ask offers it to a person first, start starts it, and off ignores it.
+   triage: off
+   merge: person # auto: the Linux worker may auto-merge a ready pull request under its delivery policy
    rules:
      - id: internal-copy
        instruction: Fix settled small internal copy defects in this repository.
-       action: work
-       enabled: true # false excludes the rule from assessment
-     - { label: agent-ok, action: work } # legacy written label condition
-     - { label: no-agent, action: ignore } # never act on these
+       enabled: true # false leaves this rule out
+     - { label: agent-ok, action: work } # a label that opens work without a mention
+     - { label: no-agent, action: ignore } # a label that never acts
    ```
 
-   Every value in this file is read again at the moment a decision depends on it: a GitHub or Slack delivery, starting
-   an issue's work, promoting the items waiting behind the ones running, a tool call from the chat, a closed or dropped
-   item, and the session as it opens. A change merged to the base branch takes effect at the next such decision, with
+   Every value in this file is read again at the moment a decision depends on it: a GitHub or Slack delivery,
+   starting an issue's work, promoting the items waiting behind the ones running, a tool call from the chat, a
+   closed or dropped item, and the session as it opens. A change merged to the base branch takes effect at the next such decision, with
    no restart, no redeploy and no new request needed to shake the old value loose, and it costs one read of the file
    per decision. Raising `maxConcurrent` starts the waiting items at once; lowering it only means fewer new ones
    start, since work already running is never stopped. A file that cannot be read or parsed starts nothing new and
@@ -540,7 +542,7 @@ Put Cloudflare Access in front of the agent Worker:
    An item keeps four values as its own, written once as it opens, because an edit never changes running work: the
    repository it belongs to, its `baseBranch`, its `sandbox` and its `merge` rule. `work_items` names each item's
    branch and base branch, its sandbox kind and its merge rule, so a person can read what an item runs with.
-   Everything else — `allow`, `allowWriters`, `mention`, `rules`, `dryRun`, `triage`, `maxConcurrent` and the `slack`
+   Everything else — `allow`, `allowWriters`, `mention`, `rules`, `record`, `triage`, `maxConcurrent` and the `slack`
    mapping — is read at every decision and kept nowhere: no stored work item carries a copy of it.
 
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
@@ -636,7 +638,7 @@ thread from someone who may not ask reaches its worker as context only, and a re
 ended item's thread resumes it.
 
 Written-rule admission also reads unowned Slack threads, including a short reply confirming an earlier proposal.
-The author must be mapped and allowed. `triage: true` records the judgment; `triage: start` and `dryRun: false`
+The author must be mapped and allowed. `triage: ask` records the judgment; `triage: start` and `record: false`
 allow accepted work to start and post its acknowledgement in the source thread. Existing work items, including
 ended ones, receive their thread's discussion through their subscriptions instead of becoming duplicate candidates.
 

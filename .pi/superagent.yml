@@ -1,18 +1,19 @@
-# pi-superagent works on itself: production serves this repository (GITHUB_REPO in wrangler.jsonc).
-repo: 0x7067/pi-superagent
-mention: "@0x7067-superagent"
+# This repository is the one production serves (GITHUB_REPO in wrangler.jsonc).
+repo: ***
+mention: "@***"
+# Who may ask for work: the GitHub logins listed, and anyone with write access when `allowWriters` is true.
 allow:
   - 0x7067
 # Anyone with write access to the repository may ask for work too, besides the logins listed.
 allowWriters: true
 baseBranch: main
-# Five sandboxes at a time bound what the agent spends on work it started itself.
+# Five work items may run at once.
 maxConcurrent: 5
-dryRun: false
+# What the mute does: when true, record what the agent would do and act on nothing.
+record: false
 sandbox: linux
-# An issue one small pull request settles starts itself for whoever may ask for work or the agent filed it; anyone else's is only proposed.
+# What a new issue does: ask offers it to a person first, start starts it, and off ignores it.
 triage: start
-# The agent merges a work item's pull request itself once its checks pass and its worker did not call the change
-# unproven; a merge GitHub refuses waits for a person, and a deploy that fails its own check rolls back
-# (.github/workflows/deploy.yml).
+# The agent merges its own work once its checks pass and its worker proved the change; a merge GitHub refuses waits
+# for a person, and a failed deploy rolls back (.github/workflows/deploy.yml).
 merge: auto
