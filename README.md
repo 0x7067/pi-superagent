@@ -216,11 +216,8 @@ tab, as a healthy state takes none. An eviction loses nothing, because the sched
 
 On each look it acts on what it finds:
 
-- **A conflict with the base branch** is settled in code when the harness can. It merges the base in and keeps the
-  base's side of every file this work did not change — both sides' intent, since this work has none in that file, as
-  for a lockfile or a version bump — commits the merge and pushes it, and the checks prove the new head as they prove
-  any other. Only a conflict in a file this work changed wakes the worker, with the conflicting hunks and the two
-  branches' commits, bounded, and with nothing else.
+- **A conflict with the base branch** returns the item to its worker through the normal queue. The worker merges the
+  base in its sandbox, resolves the conflict, and pushes. The new head runs verification before delivery resumes.
 - **A red check** wakes the worker with the failing check and what it says of itself, bounded: never a log.
 - **A review that asks for changes** reaches the worker as any review does, through the delivery the review came in.
 - **A pull request the file lets the agent merge, with no delivery turn ever decided**, is the merge it should have made:

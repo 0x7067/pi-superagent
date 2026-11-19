@@ -11669,50 +11669,13 @@ describe("a work item that keeps watching its pull request", () => {
       // A wake of the watch names no round: nothing is counted.
       expect(finding).toContain("Automatic feedback on your pull request:");
       expect(finding).toContain("resolve every conflict keeping both sides' intent");
-      expect(finding).toContain("The conflicting hunks:");
+      expect(finding).toContain("GitHub reports a conflict on head commit1");
       // Its merge commit is the pull request's new head, which the harness pushes.
       expect(w.git.pushed.map((push) => push.head)).toEqual(["commit1", "commit2"]);
       // The watch counts no rounds: the finding itself is what bounds it.
       expect((await item(harness))!.autoRounds).toBe(0);
       expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
       // Nothing reached a person: the same request is answered once, and its fix is the agent's own work.
-      expect(w.github.visible(7)).toEqual(said);
-    } finally {
-      await harness.close(context);
-    }
-  });
-
-  it("settles a conflict in code, with no model call and no message", async () => {
-    const w = world();
-    const { route, prompts, calls } = workerOf(w);
-    let now = 1_800_000_000_000;
-    const run = w.sandboxes.run;
-    w.sandboxes.run = async (call) => {
-      const result = await run(call);
-      // A push makes the branch mergeable again, as GitHub recomputes it.
-      if (call.command.includes("git push ") && result.exitCode === 0)
-        w.github.conflicting.delete(1);
-      return result;
-    };
-    const { harness, dispatch } = await open(route, w, new MemoryStorage(), () => now);
-    try {
-      await dispatch(trigger());
-      await drain(harness);
-      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
-      const said = w.github.visible(7);
-      const model = calls.length;
-      // The base moved in a file this work did not change: merging the base in keeps both sides' intent.
-      w.github.conflicting.add(1);
-      w.git.mergeConflict = { paths: ["package-lock.json"], ours: [] };
-      await look(harness, (at) => (now = at));
-      // No model turn, no message: the merge is the harness's own work, and the checks of its head prove it.
-      expect(calls).toHaveLength(model);
-      expect(prompts).toHaveLength(1);
-      expect(w.git.pushed.map((push) => push.head)).toEqual(["commit1", "commit2"]);
-      // No automatic round was spent: the harness settled it, not the worker.
-      expect((await item(harness))!.autoRounds).toBe(0);
-      expect(await item(harness)).toMatchObject({ status: "done", prReady: true });
-      expect((await item(harness))!.pushedSha).toBe("commit2");
       expect(w.github.visible(7)).toEqual(said);
     } finally {
       await harness.close(context);

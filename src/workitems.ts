@@ -363,6 +363,8 @@ export type WorkItem = {
    * is stored here, so a restart repeats no wake. Cleared when a look finds nothing wrong.
    */
   woke?: string;
+  /** The only lifecycle task allowed to poll this item while it is resting. */
+  watchTask?: TaskId;
   /**
    * The worker or the harness gave up (blocked or failed). Automatic feedback is recorded but not delivered until a
    * person writes again; stored on the item, so a restart keeps it.
@@ -1431,38 +1433,15 @@ const conflictPrompt = (item: WorkItem, job: Job): string =>
   [
     feedbackLine(item, job),
     "",
-    `${prLink(item)} conflicts with ${item.baseBranch}, which moved since your last push, in code this work itself changed, so the harness left it for you.`,
+    `${prLink(item)} conflicts with ${item.baseBranch}, which moved since your last push, so the watch returned it to your run.`,
     "",
-    // What it needs to decide: the conflicting hunks and the two intents, bounded. No history, no restatement.
+    // The branch and head identify the change. The worker inspects it within its normal run.
     job.request,
     "",
     `In your sandbox, on branch ${item.branch}: fetch and merge origin/${item.baseBranch} into it, resolve every conflict keeping both sides' intent, commit the merge and push it. The checks run again on the new head, and the pull request merges once they pass.`,
     "",
     `${CHEAP_CHECKS_RULE} ${CLOSING_RULE} ${GIVE_UP_RULE}`,
   ].join("\n");
-
-/**
- * What the worker is told about a conflict the harness will not settle itself: the files, the base branch's new
- * commits and its own, and a bounded excerpt of the conflicting hunks. It carries no history and no restatement of the
- * task, so the one turn it wakes costs the least a turn can.
- */
-async function conflictDetail(
-  box: SandboxPort,
-  cwd: string,
-  common: string,
-  base: string,
-  paths: readonly string[],
-): Promise<string> {
-  const run = async (command: string): Promise<string> =>
-    (await box.exec(command, { cwd, timeoutMs: 120_000 })).stdout.trim();
-  return [
-    `Conflicting files: ${paths.join(", ")}`,
-    `The base branch's commits: ${truncate(await run(`git log --oneline --no-decorate ${common}..${base}`), 400)}`,
-    `Your branch's commits: ${truncate(await run(`git log --oneline --no-decorate ${common}..HEAD`), 400)}`,
-    "The conflicting hunks:",
-    truncate(await run("git diff --diff-filter=U --unified=0"), 900),
-  ].join("\n");
-}
 
 /** What a worker is told about an automated reviewer's feedback: assess it, as DeepSeek's workers do. */
 const reviewPrompt = (item: WorkItem, job: Job): string => {
@@ -2403,19 +2382,21 @@ export function createWorkItemExtension(
    */
   const watchAfter = (
     item: WorkItem,
+    taskId: TaskId,
     at: number,
     job?: Job,
     summary?: string,
-  ): RunState | undefined =>
-    watchable(item)
-      ? {
-          phase: "watch",
-          since: at,
-          looks: 0,
-          ...(job === undefined ? {} : { job }),
-          ...(summary === undefined ? {} : { summary }),
-        }
-      : undefined;
+  ): RunState | undefined => {
+    if (!watchable(item)) return undefined;
+    item.watchTask = taskId;
+    return {
+      phase: "watch",
+      since: at,
+      looks: 0,
+      ...(job === undefined ? {} : { job }),
+      ...(summary === undefined ? {} : { summary }),
+    };
+  };
   /**
    * The request a watch speaks for when no request opened it, as for an item that rested before the session watching
    * it: a message it has to send is posted on the pull request, once, as a request's own result would be.
@@ -2428,109 +2409,6 @@ export function createWorkItemExtension(
     replyOn: pull,
     replyTo: `watch-${itemKey(item)}`,
   });
-  /**
-   * Merges the base branch into the item's branch in its sandbox, and settles what can be settled without a model: a
-   * conflicting file this work did not change takes the base's side, which is both sides' intent, and the merge commits
-   * itself and is pushed. A conflict in a file this work changed is the worker's: its hunks and the two intents are
-   * captured, bounded, before the merge is abandoned.
-   */
-  const settleConflict = async (
-    item: WorkItem,
-    report: (error: unknown) => void,
-  ): Promise<
-    | { readonly kind: "resolved"; readonly head: string }
-    | { readonly kind: "clean" }
-    | { readonly kind: "conflict"; readonly detail: string }
-  > => {
-    const { sandboxes, github } = need();
-    const box = sandboxes(item.sandboxId, item.sandbox);
-    const cwd = `${box.root}/${REPO_DIR}`;
-    const base = `origin/${item.baseBranch}`;
-    /** The worker's: the harness will not settle this one itself. */
-    const theirs = (detail: string): { readonly kind: "conflict"; readonly detail: string } => ({
-      kind: "conflict",
-      detail,
-    });
-    try {
-      // A merge an eviction left open is abandoned first: it would make every later look find the tree dirty.
-      await box.exec("git merge --abort", { cwd, timeoutMs: 60_000 });
-      const start = (await must(box, "git rev-parse HEAD", { cwd })).trim();
-      if (item.pushedSha === undefined || start !== item.pushedSha)
-        return theirs(
-          `${prLink(item)} conflicts with ${item.baseBranch}, and the sandbox is not at the head the pull request holds, so the harness did not merge it.`,
-        );
-      const dirty = (await must(box, "git status --porcelain", { cwd })).trim();
-      if (dirty !== "")
-        return theirs(
-          `${prLink(item)} conflicts with ${item.baseBranch}, and the sandbox holds uncommitted changes, so the harness did not merge it.`,
-        );
-      await must(box, `git fetch origin ${item.baseBranch}`, {
-        cwd,
-        credentials: true,
-        timeoutMs: 300_000,
-      });
-      const merge = await box.exec(`git merge --no-commit --no-ff ${base}`, {
-        cwd,
-        timeoutMs: 120_000,
-      });
-      if (merge.exitCode === 0) {
-        // GitHub's flag was stale: the base already merges in, and nothing is pushed for a look.
-        await must(box, "git merge --abort", { cwd });
-        return { kind: "clean" };
-      }
-      const unmerged = (await must(box, "git diff --name-only --diff-filter=U", { cwd }))
-        .split("\n")
-        .filter((path) => path !== "");
-      if (unmerged.length === 0) {
-        await must(box, "git merge --abort", { cwd });
-        return { kind: "clean" };
-      }
-      const common = (await must(box, `git merge-base HEAD ${base}`, { cwd })).trim();
-      const ours: string[] = [];
-      for (const path of unmerged) {
-        const changed = (
-          await must(box, `git diff --name-only ${common} HEAD -- ${path}`, { cwd })
-        ).trim();
-        if (changed !== "") ours.push(path);
-      }
-      if (ours.length > 0) {
-        const detail = await conflictDetail(box, cwd, common, base, ours);
-        await must(box, "git merge --abort", { cwd });
-        return theirs(detail);
-      }
-      for (const path of unmerged) {
-        await must(box, `git checkout --theirs -- ${path}`, { cwd });
-        await must(box, `git add -- ${path}`, { cwd });
-      }
-      await must(box, "git commit --no-edit", { cwd });
-      const head = (await must(box, "git rev-parse HEAD", { cwd })).trim();
-      // The checks prove this head as they prove any other: the merge is only the start of that.
-      if ((await github.branchHead(item.branch)) !== head) {
-        if (box.git === undefined) {
-          await must(box, `git push origin ${item.branch}`, {
-            cwd,
-            credentials: true,
-            timeoutMs: 300_000,
-          });
-        } else {
-          await box.git.push({ dir: cwd, branch: item.branch });
-        }
-      }
-      return { kind: "resolved", head };
-    } catch (error) {
-      report(error);
-      // The branch goes back to the head the pull request holds, so the next look starts from what GitHub has.
-      if (item.pushedSha !== undefined) {
-        await box
-          .exec(`git reset --hard ${item.pushedSha}`, { cwd, timeoutMs: 120_000 })
-          .catch(() => undefined);
-      }
-      return theirs(
-        `${prLink(item)} conflicts with ${item.baseBranch}, and the harness could not merge it in.`,
-      );
-    }
-  };
-
   /**
    * Writes the item's state comment at once, for a tool that changed where the item stands between two phases of its
    * run, such as a question asked while its worker goes on.
@@ -3358,10 +3236,16 @@ export function createWorkItemExtension(
             // A run starts without a request only to watch an item that rests with its pull request ready, as the
             // session opens on the items that rested before it: the watch reads the pull request and holds no slot.
             if (item !== undefined && watchable(item)) {
-              return {
-                status: "running",
-                checkpoint: { phase: "watch", since: runtime.now(), looks: 0 },
-              };
+              const previous =
+                item.watchTask === undefined ? undefined : await tx.task(item.watchTask);
+              if (
+                previous === undefined ||
+                previous.state.status === "terminal" ||
+                previous.abortRequested
+              ) {
+                const checkpoint = watchAfter(item, task.id, runtime.now());
+                if (checkpoint !== undefined) return { status: "running", checkpoint };
+              }
             }
             // Only automatic feedback waits, for a person who asked to wait: the item waits for them, silently.
             if (item?.status === "running" && item.pending.length > 0) {
@@ -4255,7 +4139,7 @@ export function createWorkItemExtension(
           // settles it.
           delete current.question;
           await promote(tx, state, config);
-          const watching = watchAfter(current, runtime.now(), job, summary);
+          const watching = watchAfter(current, task.id, runtime.now(), job, summary);
           return {
             status: "running" as const,
             checkpoint: {
@@ -4544,7 +4428,8 @@ export function createWorkItemExtension(
         if (item === undefined) return runtime.commit(() => done, context);
         // A request, a hold, a merge decision, a stop or a close takes the item, and the run that follows watches
         // again when it rests ready: a look at anything else costs reads and changes nothing.
-        if (!watchable(item)) return runtime.commit(() => done, context);
+        if (item.watchTask !== task.id || !watchable(item))
+          return runtime.commit(() => done, context);
         const number = pullNumberOf(item);
         if (number === undefined) return runtime.commit(() => done, context);
         const job = watched.job ?? watchJobOf(item, number);
@@ -4567,6 +4452,7 @@ export function createWorkItemExtension(
               if (
                 current === undefined ||
                 current.status === "closed" ||
+                current.watchTask !== task.id ||
                 pullNumberOf(current) !== number ||
                 !watchable(current)
               )
@@ -4622,7 +4508,12 @@ export function createWorkItemExtension(
             return runtime.commit(async (tx) => {
               const state = await tx.doc(WorkItems);
               const current = state.items[key];
-              if (current === undefined || !watchable(current) || pullNumberOf(current) !== number)
+              if (
+                current === undefined ||
+                current.watchTask !== task.id ||
+                !watchable(current) ||
+                pullNumberOf(current) !== number
+              )
                 return done;
               // A wake for this finding went out meanwhile: the run it started watches again when it rests.
               if (current.woke === change) return done;
@@ -4636,7 +4527,7 @@ export function createWorkItemExtension(
                   : undefined);
               // The fix owes the answer its request already had: the run that starts takes a slot like any other turn.
               await enqueue(tx, state, promote, config, current, {
-                id: `watch-${finding.conflict ? "conflict" : "checks"}-${change}`,
+                id: `watch-${task.id}-${watched.looks}-${change}`,
                 auto: true,
                 watch: true,
                 author: job.author,
@@ -4655,44 +4546,8 @@ export function createWorkItemExtension(
           /** Keeps watching, silently: this look found nothing a person can act on. */
           const watchOn = () =>
             runtime.sleepUntil(now + watchWait(watched.looks + 1), again(), context);
-          // A conflict is settled in code when the harness can settle it: merging the base in, keeping the base's side
-          // of a file this work did not change, and pushing, so the checks prove the new head as they prove any other.
-          // Only a conflict in a file this work changed wakes the worker, once, with its hunks.
           if (pull.conflicts === true) {
             await withdraw(item);
-            const settled =
-              item.prepared === true
-                ? await settleConflict(item, (error) =>
-                    runtime.report(error instanceof Error ? error : new Error(String(error))),
-                  )
-                : ({
-                    kind: "conflict",
-                    detail: `${prLink(item)} conflicts with ${item.baseBranch}, which moved since the last push. Merge it in, resolve every conflict keeping both sides' intent, and push; the checks run again on the new head.`,
-                  } as const);
-            if (settled.kind === "resolved") {
-              return runtime.commit(async (tx) => {
-                const current = (await tx.doc(WorkItems)).items[key];
-                if (current === undefined || !watchable(current)) return done;
-                // The merge is pushed, and the run goes on with what publishing a head does: its proof, its state
-                // comment, and the checks of the new head.
-                current.status = "running";
-                delete current.active;
-                return {
-                  status: "running",
-                  checkpoint: {
-                    phase: "publish",
-                    job,
-                    summary: watched.summary ?? current.summary ?? "",
-                    quiet: true,
-                    ...(current.pushedSha === undefined ? {} : { proofOf: current.pushedSha }),
-                  },
-                };
-              }, context);
-            }
-            if (settled.kind === "clean") {
-              // Nothing was pushed and nothing is said: GitHub's flag was stale, and the base already merges in.
-              return watchOn();
-            }
             const conflictKey = findingKey(pull.head, "conflict");
             if (item.woke === conflictKey) return watchOn();
             return handBack(
@@ -4700,7 +4555,7 @@ export function createWorkItemExtension(
                 conflict: true,
                 what: "conflicts with its base branch",
                 names: item.baseBranch,
-                request: settled.detail,
+                request: `GitHub reports a conflict on head ${pull.head.slice(0, 12)}.`,
               },
               conflictKey,
             );
@@ -5021,7 +4876,7 @@ export function createWorkItemExtension(
             await promote(tx, state, config);
             if (resting.status !== "closed") {
               // A rested ready item is watched from here: the run hands on rather than ending.
-              const then = watchAfter(current, runtime.now(), reply.job, reply.summary);
+              const then = watchAfter(current, task.id, runtime.now(), reply.job, reply.summary);
               return {
                 status: "running",
                 checkpoint: { phase: "state", ...(then === undefined ? {} : { then }) },
@@ -5095,7 +4950,7 @@ export function createWorkItemExtension(
           delete current.resting;
           await promote(tx, state, config);
           // A ready item stays watched until its pull request merges: the run goes on watching once the answer is out.
-          const watching = watchAfter(current, runtime.now(), reply.job, reply.summary);
+          const watching = watchAfter(current, task.id, runtime.now(), reply.job, reply.summary);
           // A question for the chat reached the main conversation when it was asked.
           if (reply.asked === true && current.question?.to.kind === "chat") {
             return {
@@ -5963,6 +5818,7 @@ async function enqueue(
   // New input invalidates a queued delivery decision. Its own verification schedules delivery for the current head.
   if (job.delivery !== true)
     item.pending = item.pending.filter((pending) => pending.delivery !== true);
+  delete item.watchTask;
   item.pending.push(job);
   // A running item takes the new request when its current one is answered.
   if (item.status !== "running") {
