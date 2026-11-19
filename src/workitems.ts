@@ -5429,6 +5429,30 @@ async function entryBefore(
   return newest?.id === at ? earlier?.id : undefined;
 }
 
+/** A conversation a fork made: where it came from, and what its first request names it. */
+export type MadeFork = { readonly parent: number; readonly entry: number; readonly title: string };
+
+/**
+ * The conversations a fork made, by id. Kept for the app, which lists them beside the main chat and the work items,
+ * and names each one so a person who left it can find it again; a conversation no fork made carries no entry.
+ */
+export const MadeForks = defineDoc<{ readonly forks: Record<string, MadeFork> }>({
+  kind: "app.made-forks",
+  version: 1,
+  scope: "session",
+  initial: () => ({ forks: {} }),
+  checkpointWhen: () => false,
+});
+
+/**
+ * How a fork's first request names it: the first line of what the person asked for, as dated labels in the app read
+ * it, cut to a line.
+ */
+export const forkTitle = (direction: string): string => {
+  const said = direction.split("\n")[0]!.trim();
+  return said.length > 80 ? `${said.slice(0, 79)}…` : said;
+};
+
 /**
  * Forks a conversation that is no work item's: the fork keeps the history up to the entry and is a conversation of the
  * session of its own, listed and opened like any other, with the same agent as the conversation it came from.
@@ -5439,6 +5463,8 @@ async function forkConversationInTx(
     readonly parentConversationId: ConversationId;
     readonly entryId: EntryId;
     readonly byTask: string;
+    /** What the person asked for, which names the fork in the app; "" leaves it unnamed. */
+    readonly direction?: string;
   },
 ): Promise<ConversationId> {
   const anchor = await tx.createTask(Anchor, null, {
@@ -5452,6 +5478,14 @@ async function forkConversationInTx(
   made.conversationId = fork.id;
   made.parent = input.parentConversationId;
   made.entry = input.entryId;
+  const title = forkTitle(input.direction ?? "");
+  if (title !== "") {
+    (await tx.doc(MadeForks)).forks[String(fork.id)] = {
+      parent: input.parentConversationId,
+      entry: input.entryId,
+      title,
+    };
+  }
   return fork.id;
 }
 
@@ -5493,7 +5527,11 @@ export async function forkWorkItemInTx(
       "This work item was stopped by a person. Start separate work only if the person asks.",
     );
   const atEntry = await tx.entry(input.entryId);
-  const request = atEntry?.model === undefined ? personInput(atEntry) : undefined;
+  if (atEntry === undefined) throw new Error("That message is not in this conversation.");
+  // A result stands for no message of its own: a fork from it would end the history on a call nobody answered.
+  if (atEntry.kind === "pi.tool-result")
+    throw new Error("A tool result is not a message: fork the message it answers.");
+  const request = atEntry.model === undefined ? personInput(atEntry) : undefined;
   const stopping: TaskId[] = [];
   for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
     let cursor: Cursor | undefined;
@@ -5702,6 +5740,100 @@ export async function forkWorkItem(
   }, context);
   if (result.cleanup !== undefined) await harness.waitForTask(result.cleanup, context);
   return result;
+}
+
+/**
+ * Forks a message a person picked in the app, which has one kind: a work item's message opens a work item of its own,
+ * and a message of a conversation no work item owns, the main chat's included, becomes a conversation of its own, both
+ * with the history up to the message, and the direction is the person's first request there. A direction is required:
+ * nothing is forked without one.
+ */
+export async function forkFromApp(
+  harness: Harness,
+  workItems: WorkItemExtension,
+  deps: Pick<WorkItemDeps, "workerModel" | "sessionKey" | "github">,
+  input: {
+    readonly conversationId: ConversationId;
+    readonly entryId: EntryId;
+    readonly direction: string;
+    readonly by: string;
+    readonly identity?: string;
+  },
+  context: Context,
+): Promise<ForkedAt> {
+  const said = input.direction.trim();
+  if (said === "") throw new Error("Say what should be different before forking.");
+  await harness.root(context);
+  harness.resume();
+  const config = await workItems.currentConfig();
+  // One fork per message and direction, so a reply that arrives twice forks once.
+  const byTask = `app-fork-${input.conversationId}-${input.entryId}`;
+  const forked = await harness.commit(async (tx): Promise<ForkedAt> => {
+    const state = await tx.doc(WorkItems);
+    const at = await tx.entry(input.entryId);
+    if (at === undefined || at.conversationId !== input.conversationId) {
+      throw new Error("That message is not in this conversation.");
+    }
+    // A result stands for no message of its own: a fork from it would end the history on a call nobody answered.
+    if (at.kind === "pi.tool-result") {
+      throw new Error("A tool result is not a message: fork the message it answers.");
+    }
+    const parent = Object.values(state.items).find(
+      (candidate) => candidate.conversationId === input.conversationId,
+    );
+    if (parent === undefined) {
+      // No item owns this conversation, so the fork is a conversation of its own.
+      return {
+        conversationId: await forkConversationInTx(tx, {
+          parentConversationId: input.conversationId,
+          entryId: input.entryId,
+          byTask,
+          direction: said,
+        }),
+        kind: "conversation",
+      };
+    }
+    const grant: Grant =
+      input.identity === undefined
+        ? { source: "chat", by: input.by, strength: "explicit", allowedBy: "access" }
+        : {
+            source: "chat",
+            by: input.identity,
+            strength: "explicit",
+            allowedBy: "access",
+          };
+    return forkWorkItemInTx(
+      tx,
+      state,
+      deps,
+      workItems.promote,
+      {
+        parentConversationId: input.conversationId,
+        entryId: input.entryId,
+        kind: "new",
+        direction: said,
+        by: input.by,
+        grant,
+        byTask,
+      },
+      config,
+    );
+  }, context);
+  if (forked.cleanup !== undefined) await harness.waitForTask(forked.cleanup, context);
+  if (forked.kind === "conversation") {
+    // A conversation runs the person's direction as their message there, as one typed in the chat would.
+    const fork = await harness.conversation(forked.conversationId, context);
+    await fork?.submit(
+      {
+        type: "input",
+        content: `[${input.by}]\n${said}`,
+        whenBusy: "followUp",
+        requestId: byTask,
+      },
+      context,
+    );
+  }
+  return forked;
 }
 
 /**
@@ -7497,6 +7629,7 @@ export function createRepositoryExtension(options: {
             parentConversationId: conversationId,
             entryId: forkEntry,
             byTask,
+            ...(direction === undefined ? {} : { direction }),
           });
           return { entry: forkEntry, result: { conversationId: fork, kind: "conversation" } };
         }
