@@ -48,8 +48,6 @@ class FakeGitHub implements GitHubPort {
   };
   /** The diffs read: the supervisor never reads one, because the delivery policy's turn judges the change. */
   diffs = 0;
-  pullReview = unused;
-  mergePullRequest = unused;
   pullRequestDiff: GitHubPort["pullRequestDiff"] = async () => {
     this.reads++;
     this.diffs++;
