@@ -243,11 +243,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   });
   const supervisor = createSupervisorExtension({
     workItems,
-    // The deploy watch reads through the same gh path as the tools; without GitHub or a repository it has neither,
-    // and then it claims nothing rather than calling a path that refuses.
-    ...(config.workItems?.github === undefined || config.repo === undefined
-      ? {}
-      : { github: config.workItems.github, gh, repo: config.repo }),
+    // The session's GitHub side is what reading a pull request needs, and it is the port, not the repository's name,
+    // that says whether the session has one. The deploy watch reads through the gh path as the tools do, and without
+    // a repository name it claims nothing rather than calling a path that refuses.
+    ...(config.workItems?.github === undefined ? {} : { github: config.workItems.github }),
+    ...(config.repo === undefined ? {} : { gh, repo: config.repo }),
     ...(sandboxes === undefined ? {} : { sandboxes }),
     deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
     ...(config.harness === undefined ? {} : { harness: config.harness }),
