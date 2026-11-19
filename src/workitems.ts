@@ -709,8 +709,6 @@ export const itemKey = (item: WorkItem): string => item.id ?? String(item.issue)
 export const itemName = (item: WorkItem): string =>
   item.issue === undefined ? itemKey(item) : `#${item.issue}`;
 
-
-
 export const WORK_ITEMS_KIND = "app.work-items";
 
 /** A proposal as version 1 stored it: an issue, or a Slack message, told apart by which optional fields were set. */
@@ -5127,6 +5125,30 @@ async function entryBefore(
   return newest?.id === at ? earlier?.id : undefined;
 }
 
+/** A conversation a fork made: where it came from, and what its first request names it. */
+export type MadeFork = { readonly parent: number; readonly entry: number; readonly title: string };
+
+/**
+ * The conversations a fork made, by id. Kept for the app, which lists them beside the main chat and the work items,
+ * and names each one so a person who left it can find it again; a conversation no fork made carries no entry.
+ */
+export const MadeForks = defineDoc<{ readonly forks: Record<string, MadeFork> }>({
+  kind: "app.made-forks",
+  version: 1,
+  scope: "session",
+  initial: () => ({ forks: {} }),
+  checkpointWhen: () => false,
+});
+
+/**
+ * How a fork's first request names it: the first line of what the person asked for, as dated labels in the app read
+ * it, cut to a line.
+ */
+export const forkTitle = (direction: string): string => {
+  const said = direction.split("\n")[0]!.trim();
+  return said.length > 80 ? `${said.slice(0, 79)}…` : said;
+};
+
 /**
  * Forks a conversation that is no work item's: the fork keeps the history up to the entry and is a conversation of the
  * session of its own, listed and opened like any other, with the same agent as the conversation it came from.
@@ -5137,6 +5159,8 @@ async function forkConversationInTx(
     readonly parentConversationId: ConversationId;
     readonly entryId: EntryId;
     readonly byTask: string;
+    /** What the person asked for, which names the fork in the app; "" leaves it unnamed. */
+    readonly direction?: string;
   },
 ): Promise<ConversationId> {
   const anchor = await tx.createTask(Anchor, null, {
@@ -5150,6 +5174,14 @@ async function forkConversationInTx(
   made.conversationId = fork.id;
   made.parent = input.parentConversationId;
   made.entry = input.entryId;
+  const title = forkTitle(input.direction ?? "");
+  if (title !== "") {
+    (await tx.doc(MadeForks)).forks[String(fork.id)] = {
+      parent: input.parentConversationId,
+      entry: input.entryId,
+      title,
+    };
+  }
   return fork.id;
 }
 
@@ -5456,6 +5488,7 @@ export async function forkFromApp(
           parentConversationId: input.conversationId,
           entryId: input.entryId,
           byTask,
+          direction: said,
         }),
         kind: "conversation",
       };
@@ -7262,6 +7295,7 @@ export function createRepositoryExtension(options: {
             parentConversationId: conversationId,
             entryId: forkEntry,
             byTask,
+            ...(direction === undefined ? {} : { direction }),
           });
           return { entry: forkEntry, result: { conversationId: fork, kind: "conversation" } };
         }

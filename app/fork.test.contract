@@ -63,19 +63,24 @@ test "the main chat forks a message into a conversation of its own"
   clock settle
   clock until state live.status == "live" within 15000
   tap "message-actions-3"
-  // The main chat has no work item to correct: it offers the one kind it has.
+  // The main chat has no work item to correct: it offers the one kind it has, a conversation of its own.
   expect tree missing "fork-correct-3"
-  expect text "fork-new-3" == "New item from here"
+  expect text "fork-new-3" == "New conversation from here"
   tap "fork-new-3"
   clock until state forkAt == 3 within 15000
   expect tree missing "fork-kinds"
-  expect text "fork-go" == "New item from here"
+  expect text "fork-go" == "New conversation from here"
   type "fork-direction" "Try the retry in the deploy job."
   tap "fork-go"
   request GET "/test/forked/1/3/new/Try%20the%20retry%20in%20the%20deploy%20job."
   clock until state live.active == 901 within 15000
-  expect state live.itemKey == "c1"
-  expect text "item-fork" == "From the main chat"
+  clock until state live.loaded == true within 15000
+  // A conversation of its own, named by its first request, kept in the sidebar under Forks; no work item at all.
+  expect state live.itemKey == ""
+  expect text "conversation-heading" == "Try the retry in the deploy job."
+  expect tree has "forks"
+  expect tree has "conversation-901"
+  expect tree missing "item-fork"
   expect text "text-2-0" == "Hello agent"
   expect text "text-4-0" == "Try the retry in the deploy job."
 
@@ -126,4 +131,4 @@ test "a message with no role of its own offers no fork action"
   expect tree has "message-actions-2"
   tap "message-actions-2"
   expect tree has "message-more-2"
-  expect text "fork-new-2" == "New item from here"
+  expect text "fork-new-2" == "New conversation from here"

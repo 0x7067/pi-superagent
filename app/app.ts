@@ -551,6 +551,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   rows: [],
   doneRows: [],
   doneCount: 0,
+  forks: [],
   decisions: [],
   itemIssue: "",
   itemIssueUrl: "",
@@ -1149,11 +1150,11 @@ const homeOf = (
     };
     (RANK[workStage(item)] === DONE_RANK ? done : rows).push(row);
   }
-  // A conversation a person forked from a message is neither the main chat nor a work item's: it keeps its own row,
-  // named by its first request, so a person can open it again after leaving it.
+  // A conversation a person forked from a message keeps a row of its own, named by the request that opened it, so a
+  // person can open it again after leaving it. A subagent's conversation carries no such name and stays in Activity.
   for (const conversation of state.conversations) {
-    if (conversation.id === ROOT_CONVERSATION_ID || items.has(conversation.id)) continue;
-    const title = conversationLabel(conversation, undefined, true);
+    if (conversation.title === undefined || conversation.id === ROOT_CONVERSATION_ID) continue;
+    const title = conversationLabel(conversation, items.get(conversation.id), true);
     const phrase = lastSaid(state.snapshots[conversation.id]) || "Forked conversation";
     forks.push({
       id: conversation.id,
@@ -1164,7 +1165,7 @@ const homeOf = (
       searchText: `${title} ${phrase}`.toLowerCase(),
     });
   }
-  return { rows, doneRows: done };
+  return { rows, doneRows: done, forks };
 };
 
 const needsOf = (

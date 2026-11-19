@@ -267,8 +267,9 @@ export interface ConversationSummary {
     readonly conversationId: number;
   };
   /**
-   * What a conversation no work item owns is called, from its first request: the main chat and a work item's
-   * conversation take their names from their own row, so they carry none.
+   * What a conversation a fork made is called, from the request that opened it. A conversation no fork made carries
+   * none: the main chat and a work item's conversation take their names from their own row, and a subagent's from its
+   * work.
    */
   readonly title?: string;
 }
@@ -867,6 +868,7 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
       conversationId: requireId(value.owner.conversationId, "conversation.owner.conversationId"),
     };
   }
+  if (typeof value.title === "string" && value.title !== "") summary.title = value.title;
   return summary;
 };
 

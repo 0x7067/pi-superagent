@@ -48,6 +48,7 @@ import {
   admitPrompt,
   forkFromApp,
   forkWorkItem,
+  MadeForks,
   promoteNow,
   proposedPlan,
   proposeWorkItem,
@@ -9240,12 +9241,26 @@ describe("forking a work item's message", () => {
         )
       ).wait(context);
       const entry = await latest(harness, ROOT_CONVERSATION_ID);
-      const forked = await forkApp(ROOT_CONVERSATION_ID, entry, "new", "Retry the charge with a queue.");
+      const forked = await forkApp(
+        ROOT_CONVERSATION_ID,
+        entry,
+        "new",
+        "Retry the charge with a queue.",
+      );
       // No item owns the main chat, so its message forks into a conversation of its own, and no work item appears.
       expect(forked.kind).toBe("conversation");
       expect(forked.conversationId).not.toBe(ROOT_CONVERSATION_ID);
       expect(await item(harness, "c1")).toBeUndefined();
-      expect(Object.values((await harness.snapshot(WorkItems, context))?.items ?? {})).toHaveLength(1);
+      expect(Object.values((await harness.snapshot(WorkItems, context))?.items ?? {})).toHaveLength(
+        1,
+      );
+      // The app lists it under its own name: the first line of what the person asked for.
+      const made = (await harness.snapshot(MadeForks, context))?.forks;
+      expect(made?.[String(forked.conversationId)]).toEqual({
+        parent: ROOT_CONVERSATION_ID,
+        entry,
+        title: "Retry the charge with a queue.",
+      });
       const until = await main.entries(
         { order: "ascending", maxEntryId: entry },
         100,
@@ -9291,9 +9306,9 @@ describe("forking a work item's message", () => {
       const worker = (await harness.conversation(parent.conversationId, context))!;
       const page = await worker.entries({ order: "ascending" }, 100, undefined, context);
       const result = page.items.find((each) => each.kind === "pi.tool-result")!;
-      await expect(fork(parent.conversationId, result.id, "Again.", "kim", "correct")).rejects.toThrow(
-        "A tool result is not a message",
-      );
+      await expect(
+        fork(parent.conversationId, result.id, "Again.", "kim", "correct"),
+      ).rejects.toThrow("A tool result is not a message");
       await expect(forkApp(parent.conversationId, result.id, "correct", "Again.")).rejects.toThrow(
         "A tool result is not a message",
       );

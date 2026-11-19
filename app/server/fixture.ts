@@ -1230,9 +1230,7 @@ const connect = (socket: Socket): void => {
       ...(socket.data.id === "s-activity"
         ? { activity: activityGraph(), scheduled: scheduledTwo() }
         : {}),
-      ...(socket.data.id === "s-busy"
-        ? { activity: busyGraph(1), scheduled: scheduledTwo() }
-        : {}),
+      ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
       ...(itemsOf(socket).length === 0 ? {} : { workItems: itemsOf(socket) }),
     },
   });

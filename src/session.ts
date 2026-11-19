@@ -43,6 +43,7 @@ import type { GitHubConnection } from "./github/app.ts";
 import {
   admitPrompt,
   closeWorkItem,
+  MadeForks,
   dispatchChatPrompt,
   finishInterruptedCloses,
   forkFromApp,
@@ -194,36 +195,6 @@ const conversationSummary = (conversation: ConversationRecord): ConversationSumm
     ? {}
     : { owner: { conversationId: conversation.owner.conversationId } }),
 });
-
-/** How long the title a conversation's first request gives it is, in characters. */
-const CONVERSATION_TITLE_CHARS = 80;
-/** Entries a title reads before it settles for none: a fork's first request is at its start. */
-const CONVERSATION_TITLE_ENTRIES = 100;
-
-/**
- * A conversation's title, as its first request names it: the first line of its oldest person's message, without the
- * speaker's name the chat writes in front of it, cut to one line. "" when it holds no such message yet.
- */
-async function conversationTitle(tx: Tx, conversationId: ConversationId): Promise<string> {
-  const page = await tx.scanEntries(
-    { conversationId, order: "ascending" },
-    CONVERSATION_TITLE_ENTRIES,
-  );
-  for (const entry of page.items) {
-    for (const message of entry.model ?? []) {
-      if (message.role !== "user") continue;
-      const said = userInputText(message.content)
-        .replace(/^\[[^\]\n]{1,40}\]\n/u, "")
-        .split("\n")[0]!
-        .trim();
-      if (said === "") continue;
-      return said.length > CONVERSATION_TITLE_CHARS
-        ? `${said.slice(0, CONVERSATION_TITLE_CHARS - 1)}…`
-        : said;
-    }
-  }
-  return "";
-}
 
 /**
  * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
@@ -1130,18 +1101,12 @@ export class Session extends DurableObject<SessionEnv> {
         conversations.push(...page.items.filter(inSession).map(conversationSummary));
         cursor = page.next;
       } while (cursor !== undefined);
-      const owned = new Set(
-        workItemSummaries(await tx.doc(WorkItems)).map((item) => item.conversationId),
-      );
-      const named: ConversationSummary[] = [];
-      for (const conversation of conversations) {
-        const title =
-          conversation.id === ROOT_CONVERSATION_ID || owned.has(conversation.id)
-            ? ""
-            : await conversationTitle(tx, conversation.id as ConversationId);
-        named.push(title === "" ? conversation : { ...conversation, title });
-      }
-      return named;
+      // A conversation a fork made is named by what the person who forked it asked for.
+      const made = (await tx.doc(MadeForks)).forks;
+      return conversations.map((conversation) => {
+        const fork = made[String(conversation.id)];
+        return fork === undefined ? conversation : { ...conversation, title: fork.title };
+      });
     }, BACKGROUND_CONTEXT);
   }
 
