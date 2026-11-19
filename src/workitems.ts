@@ -880,14 +880,17 @@ export const mergeRule = (
 const mergePolicyFor = (item: WorkItem, merge: "person" | "auto"): string =>
   mergePolicy(merge === "auto" && item.sandbox === "linux");
 
+/** The current terminal state. A resting snapshot may still describe the previous run of a resumed item. */
+const hasEnded = (item: WorkItem): boolean => item.status === "closed";
+
 /**
- * Whether what the item stores as a failure or a hold still explains where it stands. A merged, closed or proven item
- * reports neither, in the chat, the app or its state comment: a person reads one statement of the present. Both stay in
- * its conversation, where they were written, and on the item itself, which a later message resumes.
+ * Whether what the item stores as a failure still explains where it stands. A merged, closed or proven item reports
+ * none, in the chat, the app or its state comment: a person reads one statement of the present. What it holds stays in
+ * its conversation, where it was written, and on the item itself, which a later message resumes.
  */
 const stillStands = (item: WorkItem): boolean => {
   const stage = stageOf(item);
-  return stage !== "closed" && stage !== "review" && stage !== "finished";
+  return !hasEnded(item) && stage !== "closed" && stage !== "review" && stage !== "finished";
 };
 
 /** What the item's worker has not picked up: each request as it was sent, oldest first. */
@@ -920,7 +923,7 @@ export const workItemSummaries = (
       ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
       // Only what still stands: a merged or proven item waits for nothing and has failed at nothing.
       ...(item.held === true && stillStands(item) ? { held: true as const } : {}),
-      ...((item.holds?.length ?? 0) > 0 && item.status !== "closed"
+      ...((item.holds?.length ?? 0) > 0 && !hasEnded(item)
         ? { holds: item.holds!.map(({ by, until }) => ({ by, until })) }
         : {}),
       // Only a finished item: a later request starts the worker again, and the pull request waits no more.
@@ -1535,7 +1538,7 @@ const STATE_MAX_CHARS = 400;
  * ended. It never counts rounds and never says when it was written, so a rewrite of the comment reads as freshly posted.
  */
 function standing(item: WorkItem): string {
-  if (item.status === "closed") {
+  if (hasEnded(item)) {
     if (item.merged === true) return "merged.";
     return item.stopped === true
       ? `closed${item.closedBecause === undefined ? "" : `: ${item.closedBecause.replace(/\.$/, "")}`}.`
@@ -1585,9 +1588,8 @@ function proofWords(item: WorkItem): string | undefined {
  * count of rounds.
  */
 export function stateBody(item: WorkItem): string {
-  const ended = item.status === "closed";
-  const outcome = ended ? undefined : outcomeOf(item.summary ?? "");
-  const proof = ended ? undefined : proofWords(item);
+  const outcome = hasEnded(item) ? undefined : outcomeOf(item.summary ?? "");
+  const proof = hasEnded(item) ? undefined : proofWords(item);
   return [
     AUTOMATED_NOTICE,
     `**${item.title}** — ${standing(item)}`,
@@ -6804,11 +6806,12 @@ const describeItem = (item: WorkItem, merge: "person" | "auto"): string =>
     ...(item.correctedFrom === undefined
       ? []
       : [`corrected from message ${item.correctedFrom.entry}`]),
-    // What still stands, so an ended item reports where it ended and nothing stale.
+    // What still stands, so an ended item reports where it ended and nothing stale: a hold someone set for work that
+    // has since merged holds nothing, whatever the record still carries.
     ...(item.error === undefined || !stillStands(item)
       ? []
       : [`error: ${truncate(item.error, 200)}`]),
-    ...(item.status === "closed"
+    ...(hasEnded(item)
       ? []
       : (item.holds ?? []).map((hold) =>
           hold.agent === true
