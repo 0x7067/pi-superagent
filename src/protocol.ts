@@ -258,25 +258,21 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
 }
 
 /**
- * One of the session's conversations: the main one, or one a task owns (a work item's worker, a subagent, triage or
- * a search). `owner` is set for the owned ones.
+ * One of the session's conversations: the main one, a chat a person started in this repository, or one a task owns
+ * (a work item's worker, a subagent, triage or a search). `owner` is set for the owned ones, and `title` for a chat
+ * the agent named after its first message.
  */
 export interface ConversationSummary {
   readonly id: number;
   readonly owner?: {
     readonly conversationId: number;
   };
-  /**
-   * What a conversation a fork made is called, from the request that opened it. A conversation no fork made carries
-   * none: the main chat and a work item's conversation take their names from their own row, and a subagent's from its
-   * work.
-   */
   readonly title?: string;
 }
 
 /**
- * Whether a conversation is one of the session's: the main one, or one a task owns. Any other is a chat an older
- * version let a person start or fork; it stays stored, and nothing lists, opens or prompts it.
+ * Whether a conversation belongs to the session by its record alone: the main one, or one a task owns. A chat a
+ * person started is the session's too, which its record cannot say; see `chat` in src/person-chat.ts.
  */
 export const inSession = ({
   id,
@@ -476,6 +472,11 @@ export type ClientCommand =
       readonly type: "conversation.open";
       readonly requestId: string;
       readonly conversationId: number;
+    }
+  | {
+      /** A chat of the person's own in this repository's session: a fresh transcript, no work item behind it. */
+      readonly type: "conversation.create";
+      readonly requestId: string;
     }
   | {
       /** A page of a conversation's transcript, for entries outside the view's window. */
@@ -748,6 +749,7 @@ const optionalCommandId = (value: unknown, name: string): number | undefined => 
 
 const commandTypes = new Set<ClientCommandType>([
   "conversation.open",
+  "conversation.create",
   "conversation.entries",
   "prompt.submit",
   "fork.submit",
@@ -882,7 +884,10 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
       conversationId: requireId(value.owner.conversationId, "conversation.owner.conversationId"),
     };
   }
-  if (typeof value.title === "string" && value.title !== "") summary.title = value.title;
+  if (value.title !== undefined) {
+    if (typeof value.title !== "string") throw new Error("Conversation title is invalid");
+    if (value.title !== "") summary.title = value.title;
+  }
   return summary;
 };
 
@@ -1082,6 +1087,8 @@ export function parseClientCommand(message: string): ClientCommand {
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
       };
+    case "conversation.create":
+      return { type: value.type, requestId };
     case "prompt.submit": {
       const images = parsePromptImages(value.images);
       if (typeof value.content !== "string") {

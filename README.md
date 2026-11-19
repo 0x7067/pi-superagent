@@ -690,12 +690,17 @@ link offers and which opens that item's conversation; an address no work item of
 chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
 `GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
-stored and are not listed. The session holds the main conversation and one conversation per work item, each with
-its transcript, and an Activity & schedules sheet; subagents and history search run in conversations their tasks own,
-reached from Activity & schedules. Nothing makes another conversation a person talks in. Chats an earlier version let a person
-start or fork are deleted, with what they own, when the session starts
-([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks included; one that a conversation
-the session holds was forked from stays and is not listed, opened, prompted or searched.
+stored and are not listed. The session holds the main conversation, a chat a person starts of their own, and one
+conversation per work item, each with its transcript, and an Activity & schedules sheet; subagents and history search
+run in conversations their tasks own, reached from Activity & schedules. A chat is made by the `conversation.create`
+command the app's `New chat` control sends ([`src/person-chat.ts`](src/person-chat.ts)): an ownerless conversation,
+which no task and no work item reports to, marked by a document of its own so the session lists, opens, prompts and
+searches it. It runs the same main agent as the main conversation, so work asked for in it becomes a work item with its
+own branch and pull request, and its first prompt names it as the main chat names the session
+(`app.name-chat`). Chats an earlier version let a person start or fork carry no such document: they are deleted, with
+what they own, when the session starts ([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks
+included; one that a conversation the session holds was forked from stays and is not listed, opened, prompted or
+searched.
 
 The first prompt in its chat titles it: a task of its own asks the session's model for at most six words about the
 work (`app.name-session`), told the repository the session serves so the title names the work and not another
@@ -704,7 +709,8 @@ waits for it. A stored title the agent did not name, which a naming before this 
 another repository: one word of it is `owner/name` in GitHub's characters, it is neither a file name nor the served
 repository's, so the list leaves it out and the session's next prompt names the session again, replacing it once. Until
 the session has a title of its own, the list shows the repository's name,
-which `repo` carries whatever the title says. Search finds messages across the main conversation and every work item's conversation.
+which `repo` carries whatever the title says. Search finds messages across the main conversation, the person's own
+chats and every work item's conversation.
 
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
 failed, so automatic feedback waits for a person), its `holds` (each person who asked to wait, with what lifts it)

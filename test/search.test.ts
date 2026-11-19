@@ -15,6 +15,7 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { createChat } from "../src/person-chat.ts";
 import { PERSON_INPUT_KIND } from "../src/protocol.ts";
 import {
   SEARCH_HISTORY_TOOL_NAME,
@@ -53,12 +54,7 @@ async function ask(conversation: Conversation, content: string) {
   return settled;
 }
 
-const searchFrom = (harness: Harness, term: string) =>
-  searchConversations(
-    { commit: (change, commitContext) => harness.commit(change, commitContext) },
-    term,
-    context,
-  );
+const searchFrom = (harness: Harness, term: string) => searchConversations(harness, term, context);
 
 describe("conversation search", () => {
   it("finds user and assistant messages across the main conversation and work items, skipping ownerless forks", async () => {
@@ -261,4 +257,47 @@ describe("history search subagent", () => {
       await harness.close(context);
     }
   });
+});
+
+it("finds what was said in a chat a person started, and still skips an ownerless chat a task never owned", async () => {
+  const harness = await openHarness([
+    fauxAssistantMessage([fauxText("The quokka runs the deploy.")]),
+    fauxAssistantMessage([fauxText("The wombat does not.")]),
+  ]);
+  try {
+    const root = await harness.root(context);
+    await root.configure({ model }, context);
+    const chat = await harness.commit((tx) => createChat(tx), context);
+    const conversation = await harness.conversation(chat.id, context);
+    if (conversation === undefined) throw new Error("Chat is missing");
+    await conversation.configure({ model }, context);
+    const answered = await ask(conversation, "What runs the deploy?");
+
+    // A leftover of an older version is ownerless too, and carries no chat document: it stays unsearched.
+    const leftover = await harness.createConversation(
+      { ownership: { kind: "ownerless" } },
+      context,
+    );
+    await leftover.configure({ model }, context);
+    await ask(leftover, "What does the wombat do?");
+
+    await expect(searchFrom(harness, "quokka")).resolves.toEqual({
+      truncated: false,
+      matches: [
+        {
+          conversationId: chat.id,
+          entryId: answered.answer,
+          role: "assistant",
+          snippet: "The quokka runs the deploy.",
+          at: expect.any(Number),
+        },
+      ],
+    });
+    await expect(searchFrom(harness, "wombat")).resolves.toEqual({
+      truncated: false,
+      matches: [],
+    });
+  } finally {
+    await harness.close(context);
+  }
 });

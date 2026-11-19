@@ -14,9 +14,11 @@ import {
   UserEntry,
   type ConversationId,
   type EntryRecord,
+  type Harness,
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { isChat } from "./person-chat.ts";
 import {
   inSession,
   parseScheduledInstruction,
@@ -227,7 +229,9 @@ function describeUnreadable(entry: EntryRecord, error: unknown): string {
 
 /** What a conversation holds, as one bounded window of its entries, or plain words for one that does not exist. */
 export async function readEntries(
-  api: { commit: <T>(run: (tx: Tx) => T | Promise<T>, context: Context) => Promise<T> },
+  api: Pick<Harness, "snapshot"> & {
+    commit: <T>(run: (tx: Tx) => T | Promise<T>, context: Context) => Promise<T>;
+  },
   input: {
     readonly conversation: number;
     readonly limit?: number;
@@ -240,9 +244,10 @@ export async function readEntries(
   const limit = Math.min(MAX_WINDOW, Math.max(1, input.limit ?? DEFAULT_WINDOW));
   const newestFirst = input.order !== "oldest";
   const max = Math.min(MAX_CHARS, Math.max(1, input.maxChars ?? DEFAULT_CHARS));
+  const personChat = await isChat(api, id, context);
   const page = await api.commit(async (tx) => {
     const record = await tx.conversation(id);
-    if (record === undefined || !inSession(record)) return undefined;
+    if (record === undefined || (!inSession(record) && !personChat)) return undefined;
     const entries = await tx.scanEntries(
       { conversationId: id, order: newestFirst ? "descending" : "ascending" },
       limit,

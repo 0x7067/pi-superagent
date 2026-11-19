@@ -1,3 +1,4 @@
+import { PERSON_CHAT_KIND } from "./person-chat.ts";
 import { ROOT_CONVERSATION_ID, inSession } from "./protocol.ts";
 
 /**
@@ -26,12 +27,29 @@ export interface ConversationDeletion {
   readonly kept: readonly { readonly id: number; readonly reason: string }[];
 }
 
-/** The stored conversations that are not the session's (see `inSession`): chats an older version let a person start or fork. */
+/**
+ * The stored conversations that are not the session's (see `inSession`): chats an older version let a person start or
+ * fork, which carry neither an owner nor the document that marks a chat a person started today.
+ */
 export const unreachableConversations = (storage: DurableObjectStorage): number[] =>
   storage.sql
-    .exec<{ id: number; record: string }>("SELECT id, record FROM conversations ORDER BY id")
+    .exec<{ id: number; record: string; chat: number }>(
+      `SELECT conversations.id AS id, record, EXISTS (
+         SELECT 1 FROM documents
+         WHERE documents.scope_kind = 'conversation'
+           AND documents.owner_id = conversations.id
+           AND documents.kind = ?
+           AND documents.retired_at IS NULL
+       ) AS chat
+       FROM conversations ORDER BY conversations.id`,
+      // pi-durable stores a document's kind as the JSON string it is, quotes included.
+      JSON.stringify(PERSON_CHAT_KIND),
+    )
     .toArray()
-    .filter(({ record }) => !inSession(JSON.parse(record) as { id: number; owner?: unknown }))
+    .filter(
+      ({ record, chat }) =>
+        chat === 0 && !inSession(JSON.parse(record) as { id: number; owner?: unknown }),
+    )
     .map(({ id }) => id);
 
 /**

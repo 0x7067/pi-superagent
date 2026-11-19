@@ -21,10 +21,10 @@ export const conversationLabel = (
   }
   if (id === ROOT_CONVERSATION_ID && inRepository) return "Chat";
   if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
+  // A chat a person started is named after its first message; one the agent has not named yet reads "New chat".
   if (title !== undefined && title !== "") return title;
-  return owner === undefined
-    ? `Conversation (id: ${id})`
-    : `Subagent (id: ${id}, owner: ${owner.conversationId})`;
+  if (owner === undefined) return inRepository ? "New chat" : `Conversation (id: ${id})`;
+  return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
 };
 
 /** The work items that have a conversation, by that conversation. */

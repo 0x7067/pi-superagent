@@ -19,6 +19,7 @@ import {
   section,
   type HarnessOptions,
   type Tx,
+  type ConversationId,
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
 import { imageGuardHooks } from "./image-guard.ts";
@@ -39,6 +40,7 @@ import {
   type SessionTitles,
   type SessionTitlePort,
 } from "./session-title.ts";
+import { createPersonChatTitles, type PersonChatTitles } from "./person-chat.ts";
 import {
   createCancelScheduleTool,
   createChangeScheduleTool,
@@ -148,9 +150,11 @@ export type Agent = {
   readonly mainThinking: string;
   readonly upgradeIdleWorker: WorkerCoding["upgradeIdle"];
   /** Gives the main conversation the agent this session's new conversations start with. */
-  configureMain(tx: Tx): Promise<void>;
+  configureMain(tx: Tx, conversationId?: ConversationId): Promise<void>;
   /** Names the session after its first request, once. */
   readonly sessionTitles: SessionTitles;
+  /** Names a chat a person started after its first message, once. */
+  readonly personChats: PersonChatTitles;
 };
 
 export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): HarnessOptions {
@@ -173,6 +177,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     // The repository the deployment serves, so a session's title never names one it does not serve.
     config.repo,
   );
+  const personChats = createPersonChatTitles(config.repo);
   const subagents = createSubagentExtensions(
     {
       workerModel,
@@ -246,6 +251,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const registry = createRegistry();
   registry.install(chatExtension);
   registry.install(sessionTitles.extension);
+  registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
   registry.install(conversationSearchExtension);
   registry.install(subagents.parent);
@@ -279,6 +285,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     extensions: [
       chatExtension,
       sessionTitles.extension,
+      personChats.extension,
       deployedVersionExtension,
       subagents.parent,
       ...(lifecycle === undefined ? [] : [lifecycle.extension]),
@@ -333,12 +340,13 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     options,
     workItems,
     sessionTitles,
+    personChats,
     workItemDeps,
     mainModel: defaultAgent.model,
     workerModel,
     mainTools: defaultAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     upgradeIdleWorker: coding.upgradeIdle,
-    configureMain: (tx) => configure(tx, ROOT_CONVERSATION_ID, defaultAgent),
+    configureMain: (tx, id = ROOT_CONVERSATION_ID) => configure(tx, id, defaultAgent),
   };
 }
