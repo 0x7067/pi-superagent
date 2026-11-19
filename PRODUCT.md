@@ -63,12 +63,13 @@ everything else stays quiet and legible without competing for attention.
 - Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
   person may also write to the worker directly. Nothing else is a chat: as in dsh-superagent there is one main
-  conversation and one per work item. A message carries its own fork instead, wherever it is read, and the one
-  `Fork` action makes what that place allows: a work item's message continues the item from there, on the same branch
-  and pull request, and a message of any other conversation carries the history up to it into a conversation of its
-  own, so a direction can be tried without disturbing the chat it came from. The fork asks for what should be
-  different before anything runs. A work item's correction is still its worker's work, not a new chat, and says
-  `Corrected from message …`.
+  conversation and one per work item. A message carries its own fork instead, wherever it is read: one `Fork` action
+  opens a conversation of its own carrying the history up to that message — a work item of its own from a work item's
+  message, and a conversation of its own from the main chat — so a direction can be tried without disturbing the chat
+  it came from, and the first thing the person sends there is what it is to do differently. The fork asks for that
+  direction before anything runs. Correcting a work item from one of its messages — continuing the same item on its
+  branch and pull request — is the agent's own tool, not the app's. A work item's work is still its worker's work,
+  not a new chat.
 - A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
   Copy link control places on the clipboard with a 2-second `Copied` confirmation. An address no work item answers
   opens the main chat, as does an unknown `/chat/<id>`.

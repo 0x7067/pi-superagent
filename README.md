@@ -404,12 +404,12 @@ and one is the default because it is the smaller change and the common retry:
 
 Either way it is asked for the same: a person taps the quiet `⋯` on a message, which reveals its exact time and one
 `Fork` action; or they say in the main conversation that the work should go another way, and the main agent forks
-with `conversation_fork`. What the app's one action makes is what the place allows, and it is the fork the tool
-itself defaults to: a work item's message continues that item, and a message of any other conversation — the main
-chat's included — carries the history up to it into a conversation of its own, so a direction can be tried without
-disturbing the chat it came from. That conversation is listed under `Forks` in the sidebar and named by its first
-request, so a person can open it again after leaving it. The tool keeps both kinds for the agent: `kind=new` opens a
-work item of its own, which the app does not offer.
+with `conversation_fork`. The app's one action opens a conversation carrying the history up to that message: from a
+work item's message a work item of its own, with its own sandbox, branch and draft pull request, and from the main
+chat a conversation of its own, so a direction can be tried without disturbing the chat it came from. That
+conversation is listed under `Forks` in the sidebar and named by its first request, so a person can open it again
+after leaving it. Correcting a work item from one of its messages — `conversation_fork` with `kind=correct`, which
+continues the same item on its branch and pull request — stays the agent's tool; the app does not offer it.
 
 Either way the fork opens a field for what to do differently, in the place the composer sits, with `Cancel` beside
 the primary action; the primary action stays disabled until the direction has words, so a fork with no direction

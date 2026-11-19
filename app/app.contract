@@ -917,9 +917,10 @@ component App
   action submitFork
     if forkSendable
       haptic("impact-light")
-      // One Fork action: a work item's message continues that item, the shape the tool itself defaults to, and any
-      // other message opens a conversation of its own.
-      send forked = forkMessage(openId, live.active, forkAt, live.itemKey == "" ? "new" : "correct", forkDirection.trim())
+      // One Fork action, and what it makes is what the place allows: a work item's message opens a work item of its
+      // own, and a message of any other conversation opens a conversation of its own. The direction is the first
+      // request there.
+      send forked = forkMessage(openId, live.active, forkAt, "new", forkDirection.trim())
   action afterForked
     if forkedOk
       forkAt = 0

@@ -1,5 +1,5 @@
-// Forking a message where a person reads it: one action on the message, and the direction names the work.
-test "a work item's message is forked from here and the fork carries the history up to it"
+// Forking a message where a person reads it: one Fork action on the message, and the direction is the first request.
+test "a work item's message is forked from here into a work item of its own, keeping the history up to it"
   at "/chat/4"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-fork"}
@@ -25,13 +25,14 @@ test "a work item's message is forked from here and the fork carries the history
   type "fork-direction" "Retry the charge from the queue worker instead."
   expect enabled "fork-go"
   tap "fork-go"
-  request GET "/test/forked/4/3/correct/Retry%20the%20charge%20from%20the%20queue%20worker%20instead."
+  request GET "/test/forked/4/3/new/Retry%20the%20charge%20from%20the%20queue%20worker%20instead."
   clock until state live.active == 901 within 15000
   clock until state live.loaded == true within 15000
   expect tree missing "fork-box"
-  // A work item's message continues that item: same item, same branch and pull request, history up to the message.
-  expect text "item-corrected" == "Corrected from message 3"
-  expect state live.itemKey == "7"
+  // A work item of its own, saying where it came from, with the history up to the message and the direction as its
+  // first request there.
+  expect state live.itemKey == "c1"
+  expect text "item-fork" == "From #7"
   expect text "text-2-0" == "Fix the billing bug by retrying the charge."
   expect text "text-3-0" == "I retried the charge in the webhook handler."
   expect text "text-4-0" == "Retry the charge from the queue worker instead."
