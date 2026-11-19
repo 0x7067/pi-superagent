@@ -500,6 +500,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   active: 0,
   activeTitle: "",
   activeLabel: "Conversation",
+  chat: false,
   loaded: false,
   model: "",
   thinking: "",
@@ -1271,6 +1272,11 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
           : activeSummary === undefined
             ? "Conversation"
             : conversationLabel(activeSummary, undefined, true),
+    // A chat a person started: a conversation of the session that no task owns and no work item reports to.
+    chat:
+      activeSummary !== undefined &&
+      activeId !== ROOT_CONVERSATION_ID &&
+      activeSummary.owner === undefined,
     ...detailsOf(active),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),

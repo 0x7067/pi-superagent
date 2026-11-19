@@ -207,6 +207,7 @@ shape Live
   active: number
   activeTitle: string
   activeLabel: string
+  chat: bool
   loaded: bool
   model: string
   thinking: string
@@ -406,7 +407,7 @@ component App
   derive isPassed = pinKey != "" and passed.includes(`|${pinKey}|`)
   derive isGone = pinKey == ""
   derive answerKind = match pinned.at(0) { case some(d) => d.kind == "answer", case none => false }
-  derive composerPlaceholder = answerKind ? `Answer ${live.activeTitle}…` : (live.active == 1 ? "Message the agent…" : `Message ${live.activeTitle}…`)
+  derive composerPlaceholder = answerKind ? `Answer ${live.activeTitle}…` : (live.active == 1 or live.chat ? "Message the agent…" : `Message ${live.activeTitle}…`)
   derive headerPillsOn = live.itemKey != ""
   derive statusStripOn = live.itemHold != "" or live.itemCorrected != "" or live.itemForkLabel != ""
   derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
