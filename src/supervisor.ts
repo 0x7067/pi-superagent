@@ -209,7 +209,7 @@ const conflictReport = (item: WorkItem): string =>
 const ENDED_LINE = /^[\s*_]*(BLOCKED|FAILED|UNVERIFIED)\b/i;
 
 /** A summary that still reports a wait which no longer stands. */
-const WAIT_LINE = /\b(waits? for you|waiting for (a person|you)|on hold|hold stands|paused)/i;
+const WAIT_LINE = /\b(waits? for you|waiting for (a person|you)|on hold|hold stands|paused)\b/i;
 
 /**
  * Whether the item's own record still reports a failure or a hold it no longer has: it ended, no hold stands, and what

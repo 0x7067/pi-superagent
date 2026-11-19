@@ -387,6 +387,29 @@ describe("the session's supervisor", () => {
 
       // The corrected record is no stale condition, so the next look corrects nothing.
       expect((await session.superviseAgain(NOW + MINUTE)).acted).toEqual([]);
+
+      // A dropped item keeps no wait either: the person who stopped it is the one who ends it.
+      await session.put(
+        seeded(
+          { items: {} },
+          {
+            status: "closed",
+            stopped: true,
+            closedBecause: "the redesign replaced it",
+            summary: "Waiting for you: the hold stands until Tuesday.",
+          },
+        ),
+      );
+      expect((await session.read()).items["7"]).toMatchObject({
+        status: "closed",
+        stopped: true,
+        summary: "Waiting for you: the hold stands until Tuesday.",
+      });
+      expect(staleRecord((await session.read()).items["7"]!)).toBe(true);
+      expect((await session.supervise(NOW + 2 * MINUTE)).acted).toEqual([
+        "corrected the record of #7",
+      ]);
+      expect((await session.read()).items["7"]!.summary).toBe("Dropped by a person.");
     } finally {
       await session.close();
     }
