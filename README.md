@@ -164,7 +164,8 @@ ready result reaches the person. It may then run `gh pr merge --auto --merge --m
 ready PR only when it changes fewer than 200 lines and every approval required by the assignment, rules and repository
 instructions covers that head. A user-visible change also needs the approver those instructions name. Otherwise a
 person merges. Readiness is reported without waiting for approvals. The owner approved using the existing agent
-account; no separate merge token is needed. Production stays on `merge: person`.
+account; no separate merge token is needed. Production runs `merge: auto`, so a work item that stays under
+those bounds lands without a person; anything else still waits for one.
 
 New input and every push withdraw auto-merge first, including a reviewer's credit rewrite. A failed withdrawal stops
 the push. The worker reassesses the new head before enabling it again. The ready result is delivered before any

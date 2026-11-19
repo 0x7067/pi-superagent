@@ -12,6 +12,7 @@ dryRun: false
 sandbox: linux
 # An issue one small pull request settles starts itself for whoever may ask for work or the agent filed it; anyone else's is only proposed.
 triage: start
-# As in dsh-superagent, the agent never merges its own work: a person merges, the merge deploys, and a deploy that
-# fails its own check rolls back (.github/workflows/deploy.yml).
-merge: person
+# The agent merges a work item's pull request itself once its checks pass and its worker did not call the change
+# unproven; a merge GitHub refuses waits for a person, and a deploy that fails its own check rolls back
+# (.github/workflows/deploy.yml).
+merge: auto
