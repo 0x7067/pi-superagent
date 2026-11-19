@@ -2,6 +2,9 @@
 // the session protocol (src/protocol.ts), no real network. The app opens only that session, so a test picks what it holds:
 // the scenario names a set of entries and work items below (s-alpha, s-work, ...), and a socket opened after the test set
 // it holds that one. The tests steer the fixture through /test/*:
+//   GET | PUT | DELETE /api/config  the session's config override: the file's keys and the override in force ("s-config"
+//                                    opens with one), written by PUT {"text": "record: false"} and cleared by DELETE. A text
+//                                    the Worker would refuse answers 400 with its message.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
@@ -60,6 +63,18 @@
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
+/** The session's config override, as the Worker keeps it; `s-config` starts with one in force. */
+type FixtureOverride = { readonly text: string; readonly by: string; readonly at: number };
+const configFile = { keys: ["repo", "mention", "allow", "record"] as string[], problem: "" };
+let configOverride: FixtureOverride | null = null;
+
+/** The keys a document names, as the Worker's own parse reads them: one per line, before its colon. */
+const overrideKeys = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((line) => /^([\w]+)\s*:/.exec(line)?.[1] ?? "")
+    .filter((key) => key !== "");
+
 const mode = {
   auth: false,
   cookie: false,
@@ -90,7 +105,7 @@ const connections = new Map<string, number>();
 const cors = {
   "access-control-allow-origin": "*",
   "access-control-allow-headers": "authorization, content-type",
-  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
 };
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -116,6 +131,11 @@ let personReplyCommitted = false;
 function selectScenario(scenario: string) {
   personReplyCommitted = scenario === "s-person-committed";
   mode.scenario = personReplyCommitted ? "s-waiting-many" : scenario;
+  // s-config opens with a repair in force, as a person leaves one while the file is fixed: the line says so.
+  configOverride =
+    mode.scenario === "s-config"
+      ? { text: "record: true", by: "kim", at: 1_700_000_000_000 }
+      : null;
 }
 selectScenario(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
 const personReplyEntry = () => ({
@@ -1088,6 +1108,16 @@ const connect = (socket: Socket): void => {
       ...(socket.data.id === "s-waiting" ? { workItems: waitingItems() } : {}),
       ...(socket.data.id === "s-blocked" ? { workItems: blockedItems() } : {}),
       ...(socket.data.id === "s-waiting-many" ? { workItems: manyWaitingItems() } : {}),
+      // The repair in force, as the Worker's snapshot carries it: one line wherever a person looks.
+      ...(configOverride === null
+        ? {}
+        : {
+            config: {
+              keys: overrideKeys(configOverride.text),
+              by: configOverride.by,
+              at: configOverride.at,
+            },
+          }),
       ...(socket.data.id === "s-activity"
         ? { activity: activityGraph(), scheduled: scheduledTwo(), workItems: activityItems() }
         : {}),
@@ -1397,6 +1427,72 @@ const server = Bun.serve<Data>({
         return json({ error: "Only a signed-in person can create a device token" }, 403);
       minted += 1;
       return json({ token: `pst_minted_${minted}`, expiresAt: 1_900_000_000 });
+    }
+    if (url.pathname === "/api/config") {
+      // The Worker's own answers: the file's keys, and the override a person set, refused when it cannot be read.
+      if (request.method === "GET") {
+        return json({
+          file:
+            configFile.problem === ""
+              ? { keys: configFile.keys }
+              : { keys: [], problem: configFile.problem },
+          ...(configOverride === null
+            ? {}
+            : {
+                override: {
+                  text: configOverride.text,
+                  by: configOverride.by,
+                  at: configOverride.at,
+                  keys: overrideKeys(configOverride.text),
+                },
+              }),
+        });
+      }
+      if (request.method === "DELETE") {
+        configOverride = null;
+        for (const socket of sockets)
+          send(socket, {
+            type: "session.snapshot",
+            session: { conversations: conversationsOf(socket.data.id) },
+          });
+        return json({ ok: true });
+      }
+      if (request.method === "PUT") {
+        return request.json().then((body: { text?: string }) => {
+          const text = typeof body.text === "string" ? body.text : "";
+          if (text.includes("record: [")) {
+            return json(
+              {
+                ok: false,
+                error:
+                  "superagent.yml: Flow sequence in block collection must be inside brackets (in the override)",
+              },
+              400,
+            );
+          }
+          if (text.includes("merge:")) {
+            return json(
+              {
+                ok: false,
+                error:
+                  "superagent.yml: an override may not name \`merge\`, which this file does not define",
+              },
+              400,
+            );
+          }
+          configOverride = { text, by: "kim", at: 1_700_000_100_000 };
+          for (const socket of sockets)
+            send(socket, {
+              type: "session.snapshot",
+              session: {
+                conversations: conversationsOf(socket.data.id),
+                config: { keys: overrideKeys(text), by: configOverride.by, at: configOverride.at },
+              },
+            });
+          return json({ ok: true, keys: overrideKeys(text) });
+        });
+      }
+      return json({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
     }
     if (url.pathname === "/api/identity") {
       received.set("identity", (received.get("identity") ?? 0) + 1);

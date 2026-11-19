@@ -539,6 +539,26 @@ Put Cloudflare Access in front of the agent Worker:
    start, since work already running is never stopped. A file that cannot be read or parsed starts nothing new and
    stops nothing already running, and no decision is taken on a default in its place.
 
+   **When the file cannot be read: the session's override.** A bad edit to this file stops every decision that
+   depends on it, and a fix reaches the agent only once it is committed and merged. The session therefore keeps one
+   config override: a document of the file's own keys, written through the chat API (`GET`, `PUT` and `DELETE` on
+   `/api/config`, with the admin token or a device token of an admitted person) and edited in the app's **Session
+   config** sheet. It is merged over the file at every decision, and the file stays the source of truth for every key
+   the override does not name.
+
+   It works when the file does not: an override is still read and still applied over a file that cannot be read or
+   parsed, so a person can put back `repo`, `mention` and `allow` — or turn `record` off — without waiting for a
+   commit. It may name only keys the file already defines, and it may not add one; while the file cannot be parsed its
+   keys are unknown, so the keys this document can hold bound the override instead, and what it says must be enough
+   for a decision to read. An override the Worker cannot read is refused when it is written, with the message a broken
+   file gets, so it never becomes a second silent failure. Clearing it gives the file back exactly, and it is not a
+   setting: it replaces values of keys the repository states, and the app shows it, with who set it and since when,
+   until it is cleared.
+
+   A file that cannot be parsed is no longer silent either: one line in the session's conversation names the file and
+   its parse error, once however many decisions meet it, and `pnpm check`, which CI runs, refuses a broken file, so
+   one cannot reach the base branch in the first place.
+
    An item keeps four values as its own, written once as it opens, because an edit never changes running work: the
    repository it belongs to, its `baseBranch`, its `sandbox` and its `merge` rule. `work_items` names each item's
    branch and base branch, its sandbox kind and its merge rule, so a person can read what an item runs with.

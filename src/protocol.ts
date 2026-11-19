@@ -1061,6 +1061,20 @@ const isSearchMatches = (value: unknown): value is SearchMatch[] =>
   );
 
 /** Validate the application envelope. View payloads remain owned by pi-durable's typed protocol. */
+/** The config override a snapshot states, or `undefined` when it states none. */
+function parseConfigOverride(
+  value: unknown,
+): { keys: readonly string[]; by: string; at: number } | undefined {
+  if (!isRecord(value) || !Array.isArray(value.keys) || typeof value.by !== "string") {
+    return undefined;
+  }
+  return {
+    keys: value.keys.filter((key): key is string => typeof key === "string"),
+    by: value.by,
+    at: typeof value.at === "number" ? value.at : 0,
+  };
+}
+
 export function parseServerEventEnvelope(message: string): ServerEvent {
   const value: unknown = JSON.parse(message);
   if (!isRecord(value) || typeof value.type !== "string") {
@@ -1073,6 +1087,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         throw new Error("Session snapshot payload is invalid");
       }
       const conversations = value.session.conversations.map(parseConversationSummary);
+      const config = parseConfigOverride(value.session.config);
       return {
         type: value.type,
         session: {
@@ -1090,6 +1105,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
+          ...(config === undefined ? {} : { config }),
         },
       };
     }
