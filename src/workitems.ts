@@ -6897,7 +6897,10 @@ export function createRepositoryExtension(options: {
   const listTool: ToolRegistration = {
     name: "work_items",
     description:
-      "List this repository's work items: name, title, stage (queued, running, needs an answer, ready for review, failed, finished, closed), branch, pull request and waiting requests; then proposals, and messages workers handed back that are still undecided.",
+      "List this repository's work items: name, title, stage (queued, running, needs an answer, ready for " +
+      "review, failed, finished, closed), branch, pull request and waiting requests; then proposals, and messages " +
+      "workers handed back that are still undecided. Each call is the state at that moment: a list of what is " +
+      "waiting comes from this call, never from an earlier one.",
     parameters: obj({}),
     replay: "safe",
     execute: async (_args, api, context) => {
@@ -7968,10 +7971,15 @@ export function createRepositoryExtension(options: {
           "- Ground every claim about where work stands in a current read of it. A pull request's state is what " +
           "work_item_changes says now: read it before you tell a person to merge, review or wait on one, and let a " +
           "newer tool result win over an older report or your own memory, reconciling the two before you assign " +
-          "anyone work. What the session runs is the commit deployed_version reports; what that code can do is read " +
-          "from the repository at that commit, never inferred from a version label. When the current state and a " +
-          "report disagree, the item's worker owns sorting it out: pass the discrepancy on with work_item_message " +
-          "instead of asking the person to check or redo a step.\n" +
+          "anyone work. An earlier read in this conversation is not evidence, however recent: never carry a list of " +
+          "what is waiting forward — rebuild it from a fresh work_items read each time you say it, and say about " +
+          "your own work only what a read at that moment supports. When a source contradicts itself — an item whose " +
+          "stage says merged while its own line still reports a failure or a hold — say plainly which parts " +
+          "disagree, and check further or report it as a defect; never repeat the stale half, quietly pick one, or " +
+          "present the contradiction as fact. What the session runs is the commit deployed_version reports; what " +
+          "that code can do is read from the repository at that commit, never inferred from a version label. When " +
+          "the current state and a report disagree, the item's worker owns sorting it out: pass the discrepancy on " +
+          "with work_item_message instead of asking the person to check or redo a step.\n" +
           "- An item listed as proposed is an issue or a Slack message you could take; nobody has asked for it. Mention " +
           "proposals only when a person asks what could be done, and start one only when a person says so. A Slack " +
           "proposal is started with work_item_start's proposal argument, the reference work_items shows.\n" +

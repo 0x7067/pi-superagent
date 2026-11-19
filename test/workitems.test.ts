@@ -2916,6 +2916,71 @@ describe("GitHub work items", () => {
     );
   });
 
+  it("tells the main agent to rebuild what it says about work from a read taken now", async () => {
+    // The rule lives in the repository section of the main agent's prompt, and in the work_items description it reads.
+    const w = world();
+    const faux = fauxProvider();
+    const sent: Message[][] = [];
+    const step: FauxResponseStep = (request) => {
+      sent.push([...request.messages]);
+      return say("No work items.");
+    };
+    faux.setResponses(Array.from({ length: 4 }, () => step));
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const agent = createAgent({
+      mainModel: model,
+      workerModel: model,
+      sessionKey: "test",
+      sandboxes: w.sandboxes.provider,
+      workItems: { github: w.github, git: { username: "bot", token: TOKEN } },
+    });
+    const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
+    try {
+      const main = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
+      await (
+        await main.submit({ type: "input", content: "Is anything waiting?" }, context)
+      ).wait(context);
+      const prompt = (sent.at(-1) ?? [])
+        .flatMap((message) => {
+          if ((message.role as string) !== "system") return [];
+          const system = message as Extract<Message, { role: "system" }>;
+          return [
+            textOf(system),
+            ...Object.values(system.sections ?? {}).filter((text): text is string => text !== null),
+          ];
+        })
+        .join("\n");
+      // An earlier read is not evidence, and a list of what is waiting is rebuilt each time it is said.
+      expect(prompt).toContain(
+        "An earlier read in this conversation is not evidence, however recent",
+      );
+      expect(prompt).toContain("never carry a list of what is waiting forward");
+      expect(prompt).toContain("rebuild it from a fresh work_items read each time you say it");
+      // The same for its account of its own work: only what a read at that moment supports.
+      expect(prompt).toContain("say about your own work only what a read at that moment supports");
+      // A source that contradicts itself is named as disagreeing, not repeated and not quietly resolved.
+      expect(prompt).toContain("When a source contradicts itself");
+      expect(prompt).toContain(
+        "stage says merged while its own line still reports a failure or a hold",
+      );
+      expect(prompt).toContain("say plainly which parts disagree");
+      expect(prompt).toContain(
+        "never repeat the stale half, quietly pick one, or present the contradiction as fact",
+      );
+      // The tool that lists the items says the same, so a call cannot be mistaken for a remembered list.
+      const list = agent.options.registry
+        ?.snapshot()
+        .tools()
+        .find((entry) => entry.tool.name === "work_items");
+      expect(list?.tool.description).toContain(
+        "a list of what is waiting comes from this call, never from an earlier one",
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("starts work asked for in the chat without an issue, steers it and drops it", async () => {
     const w = world();
     w.github.files.set(
