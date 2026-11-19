@@ -86,6 +86,25 @@ const moved = (record: SubagentRecord, outcome: SubagentOutcome): SubagentRecord
   ...outcome,
 });
 
+/**
+ * Stops every subagent a conversation started that is still queued or running, and names their conversations so the
+ * caller can abort them: what removing a chat needs, and what `subagent_stop` does one id at a time from the chat
+ * itself. The records are marked here; the caller aborting each conversation is what frees its slot and its sandbox.
+ */
+export async function stopRunningSubagents(
+  tx: Tx,
+  parent: ConversationId,
+): Promise<ConversationId[]> {
+  const { agents } = await tx.doc(Subagents, parent);
+  const stopped: ConversationId[] = [];
+  for (const [id, record] of Object.entries(agents)) {
+    if (record.state !== "queued" && record.state !== "running") continue;
+    agents[id] = moved(record, { state: "stopped" });
+    stopped.push(record.conversationId);
+  }
+  return stopped;
+}
+
 /** A record as version 1 stored it: the state, with a result, an error and the flush in optional fields. */
 type StoredSubagentV1 = SubagentBase & {
   state: SubagentState;

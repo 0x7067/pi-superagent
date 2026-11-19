@@ -1,0 +1,399 @@
+// The four things a person may do to a chat they started: rename it, archive it, pin it, delete it. Each lives in
+// the row's own menu — the platform's own pull-down — and each is the platform's own alert where it asks: the name in
+// a field, and the deletion behind a confirmation that names what goes. None of them reaches the main chat or a work
+// item's conversation, which belong to the session and to the item.
+
+test "a phone's chat row asks for its four actions in the platform's own menu, at a finger's target"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  // The main chat and a work item's conversation are not the person's chat: neither carries the row's actions.
+  expect tree missing "row-actions-1"
+  expect tree missing "row-actions-2"
+  expect tree missing "row-actions-3"
+  tap "new-chat"
+  clock until state live.active == 40 within 15000
+  clock settle
+  type "composer" "Retry the deploy after the rollback"
+  tap "send"
+  clock until state live.rows.1.title == "Retry the deploy" within 15000
+  clock settle
+  back
+  clock settle
+  // A finger gets the platform's 44-point target, and the four verbs wait in the row's own menu.
+  expect layout "row-actions-40" width == 44
+  expect layout "row-actions-40" height == 44
+  tap "row-actions-40"
+  clock settle
+  expect text "chat-rename-40" == "Rename"
+  expect text "chat-pin-40" == "Pin"
+  expect text "chat-archive-40" == "Archive"
+  expect text "chat-delete-40" == "Delete"
+  expect layout "chat-delete-40" height == 44
+  // The platform's own confirmation names the chat and its transcript, and cancelling leaves it alone.
+  tap "chat-delete-40"
+  clock settle
+  expect text "chat-delete-message" == "“Retry the deploy” and its whole transcript are removed for good, and anything still running for this chat stops first."
+  tap "chat-delete-cancel"
+  clock settle
+  expect tree has "row-title-40"
+  request GET "/test/received/conversation.manage/0"
+  // The same four at a wide window's quieter 26 points.
+  resize 1280x840
+  clock settle
+  expect layout "row-actions-40" width == 26
+  expect layout "row-actions-40" height == 26
+  tap "row-actions-40"
+  clock settle
+  expect text "chat-rename-40" == "Rename"
+  expect text "chat-pin-40" == "Pin"
+  expect text "chat-archive-40" == "Archive"
+  expect text "chat-delete-40" == "Delete"
+
+test "a chat is renamed where its row is, and the person's name wins over the agent's"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  tap "new-chat"
+  clock until state live.active == 40 within 15000
+  clock settle
+  type "composer" "Retry the deploy after the rollback"
+  tap "send"
+  clock until state live.rows.1.title == "Retry the deploy" within 15000
+  clock settle
+  expect text "conversation-heading" == "Retry the deploy"
+  back
+  clock settle
+  // The platform's own prompt, holding the name the row shows now.
+  tap "row-actions-40"
+  clock settle
+  tap "chat-rename-40"
+  clock settle
+  expect text "chat-name-input" == "Retry the deploy"
+  expect text "chat-name-hint" == "Leave it empty and the agent names this chat again from your next message."
+  type "chat-name-input" "Deploys"
+  tap "chat-name-save"
+  clock until state live.rows.1.title == "Deploys" within 15000
+  clock settle
+  expect text "row-title-40" == "Deploys"
+  // The same chat: its heading and its transcript carry the new name.
+  tap "conversation-40"
+  clock until state live.active == 40 within 15000
+  clock settle
+  expect text "conversation-heading" == "Deploys"
+  // The agent's name never comes back over the person's: another message leaves the name where the person put it.
+  type "composer" "And keep the old logs"
+  tap "send"
+  clock until state live.entries.length == 3 within 15000
+  clock settle
+  expect text "text-102-0" == "And keep the old logs"
+  expect state live.rows.1.title == "Deploys"
+  back
+  clock settle
+  expect text "row-title-40" == "Deploys"
+  // Cancelling the prompt changes nothing.
+  tap "row-actions-40"
+  clock settle
+  tap "chat-rename-40"
+  clock settle
+  type "chat-name-input" "Nope"
+  tap "chat-name-cancel"
+  clock settle
+  expect state live.rows.1.title == "Deploys"
+  // Empty words clear the person's name, and the chat is the agent's to name again from the next message.
+  tap "row-actions-40"
+  clock settle
+  tap "chat-rename-40"
+  clock settle
+  type "chat-name-input" ""
+  tap "chat-name-save"
+  clock until state live.rows.1.title == "New chat" within 15000
+  clock settle
+  expect text "row-title-40" == "New chat"
+  tap "conversation-40"
+  clock until state live.active == 40 within 15000
+  clock settle
+  type "composer" "Tidy the deploy"
+  tap "send"
+  clock until state live.rows.1.title == "Tidy the deploy" within 15000
+  clock settle
+  expect text "conversation-heading" == "Tidy the deploy"
+  back
+  clock settle
+  expect text "row-title-40" == "Tidy the deploy"
+  // A wide window renames the same way, in the row's own menu.
+  resize 1280x840
+  clock settle
+  tap "row-actions-40"
+  clock settle
+  tap "chat-rename-40"
+  clock settle
+  type "chat-name-input" "Deploys again"
+  tap "chat-name-save"
+  clock until state live.rows.1.title == "Deploys again" within 15000
+  clock settle
+  expect text "row-title-40" == "Deploys again"
+  tap "conversation-40"
+  clock settle
+  clock +10
+  clock until state live.active == 40 within 15000
+  clock settle
+  expect text "conversation-heading" == "Deploys again"
+
+test "archiving a chat takes its row into the Archived fold, and it still opens and answers at its address"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  tap "new-chat"
+  clock until state live.active == 40 within 15000
+  clock settle
+  type "composer" "Tidy the deploy"
+  tap "send"
+  clock until state live.rows.1.title == "Tidy the deploy" within 15000
+  clock settle
+  back
+  clock settle
+  tap "row-actions-40"
+  clock settle
+  tap "chat-archive-40"
+  clock until state live.archivedCount == 1 within 15000
+  clock settle
+  // Out of the active list, into a section of its own, folded like Done and keeping its rows' room.
+  expect state live.rows.length == 3
+  expect tree has "archived"
+  expect text "archived-toggle" == "Archived (1)"
+  expect state archivedRoom == 47
+  expect tree missing "row-title-40"
+  expect tree has "archived-room"
+  tap "archived-toggle"
+  clock settle
+  expect tree missing "archived-room"
+  expect text "row-title-40" == "Tidy the deploy"
+  // The chat is the same chat: its address opens it, and it still answers.
+  tap "conversation-40"
+  clock until state live.active == 40 within 15000
+  clock settle
+  expect text "conversation-heading" == "Tidy the deploy"
+  expect enabled "composer"
+  type "composer" "Are you still there?"
+  tap "send"
+  request GET "/test/prompt/40/Are%20you%20still%20there%3F"
+  clock until state live.entries.length == 3 within 15000
+  clock settle
+  expect text "text-102-0" == "Are you still there?"
+  back
+  clock settle
+  expect text "archived-toggle" == "Archived (1)"
+  // Unarchiving restores the row to the active list, and the fold goes with its last row.
+  tap "row-actions-40"
+  clock settle
+  tap "chat-unarchive-40"
+  clock until state live.archivedCount == 0 within 15000
+  clock settle
+  expect tree missing "archived"
+  expect text "row-title-40" == "Tidy the deploy"
+  expect state live.rows.length == 4
+  // A wide window archives and unarchives the same way. The fold is still open, so the row it holds is on screen.
+  resize 1280x840
+  clock settle
+  tap "row-actions-40"
+  clock settle
+  tap "chat-archive-40"
+  clock until state live.archivedCount == 1 within 15000
+  clock settle
+  expect state archivedRoom == 47
+  expect text "row-title-40" == "Tidy the deploy"
+  tap "row-actions-40"
+  clock settle
+  tap "chat-unarchive-40"
+  clock until state live.archivedCount == 0 within 15000
+  clock settle
+  expect tree missing "archived"
+  expect text "row-title-40" == "Tidy the deploy"
+
+test "pinning sorts a chat above the rest, in the order pinned, and unpinning puts it back"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  tap "new-chat"
+  clock until state live.active == 40 within 15000
+  clock settle
+  type "composer" "Tidy the deploy"
+  tap "send"
+  clock until state live.rows.1.title == "Tidy the deploy" within 15000
+  clock settle
+  back
+  clock settle
+  tap "new-chat"
+  clock until state live.active == 41 within 15000
+  clock settle
+  type "composer" "Trim the image layers"
+  tap "send"
+  clock until state live.rows.1.title == "Trim the image" within 15000
+  clock settle
+  back
+  clock settle
+  // Newest first among the chats that are not pinned, below the main chat.
+  expect state live.rows.0.id == 1
+  expect state live.rows.1.id == 41
+  expect state live.rows.2.id == 40
+  tap "row-actions-40"
+  clock settle
+  tap "chat-pin-40"
+  clock until state live.rows.1.id == 40 within 15000
+  clock settle
+  expect state live.rows.2.id == 41
+  // The main chat still leads, and the rows below the chats stay where they were: a pin moves only the chats.
+  expect text "row-title-1" == "Main chat"
+  expect state live.rows.3.id == 2
+  // Pinning the other chat puts it after the first: the order pinned, not the order of the ids.
+  tap "row-actions-41"
+  clock settle
+  tap "chat-pin-41"
+  clock until state live.rows.2.id == 41 within 15000
+  clock settle
+  expect state live.rows.1.id == 40
+  // The menu says Unpin for a chat that is pinned, and unpinning restores the place its id gives it: newest first,
+  // below the one that is still pinned.
+  tap "row-actions-40"
+  clock settle
+  expect text "chat-unpin-40" == "Unpin"
+  tap "chat-unpin-40"
+  clock until state live.rows.1.id == 41 within 15000
+  clock settle
+  expect state live.rows.2.id == 40
+  // A wide window pins the same way: 41 was pinned first, so it leads the pinned pair.
+  resize 1280x840
+  clock settle
+  tap "row-actions-40"
+  clock settle
+  tap "chat-pin-40"
+  clock settle
+  clock until state live.rows.2.id == 40 within 15000
+  clock settle
+  expect state live.rows.1.id == 41
+  expect tree has "row-actions-40"
+
+test "deleting a chat asks first, names what goes, and takes the row away for good"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  tap "new-chat"
+  clock until state live.active == 40 within 15000
+  clock settle
+  type "composer" "Tidy the deploy"
+  tap "send"
+  clock until state live.rows.1.title == "Tidy the deploy" within 15000
+  clock settle
+  back
+  clock settle
+  // Nothing is deleted without the person's own confirmation.
+  tap "row-actions-40"
+  clock settle
+  tap "chat-delete-40"
+  clock settle
+  tap "chat-delete-cancel"
+  clock settle
+  expect tree has "row-title-40"
+  request GET "/test/received/conversation.manage/0"
+  // The confirmation deletes it: the row goes, and nothing lists it again.
+  tap "row-actions-40"
+  clock settle
+  tap "chat-delete-40"
+  clock settle
+  tap "chat-delete-confirm"
+  clock until state live.rows.length == 3 within 15000
+  clock settle
+  expect tree missing "row-title-40"
+  expect tree missing "row-actions-40"
+  request GET "/test/received/conversation.manage/1"
+  // The chat stays gone when the app opens again.
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  expect tree missing "row-title-40"
+  expect state live.rows.length == 3
+  // A wide window deletes the same way: the confirmation first, then the row gone.
+  resize 1280x840
+  clock settle
+  tap "new-chat"
+  clock until state live.active == 41 within 15000
+  clock settle
+  type "composer" "Trim the image layers"
+  tap "send"
+  clock until state live.rows.1.title == "Trim the image" within 15000
+  clock settle
+  tap "row-actions-41"
+  clock settle
+  tap "chat-delete-41"
+  clock settle
+  expect text "chat-delete-message" == "“Trim the image” and its whole transcript are removed for good, and anything still running for this chat stops first."
+  tap "chat-delete-confirm"
+  clock until state live.rows.length == 3 within 15000
+  clock settle
+  expect tree missing "row-actions-41"
+
+test "a chat a fork still reads cannot be removed, and the platform's own alert says why"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  tap "new-chat"
+  clock until state live.active == 40 within 15000
+  clock settle
+  type "composer" "Tidy the deploy"
+  tap "send"
+  clock until state live.rows.1.title == "Tidy the deploy" within 15000
+  clock settle
+  // A conversation forked from one of this chat's messages reads the chat's history: the chat cannot go.
+  tap "message-actions-200"
+  clock settle
+  tap "fork-message-200"
+  clock until state forkAt == 200 within 15000
+  type "fork-direction" "Try the tidy in the deploy job."
+  tap "fork-go"
+  clock until state live.active == 901 within 15000
+  clock settle
+  back
+  clock settle
+  tap "row-actions-40"
+  clock settle
+  tap "chat-delete-40"
+  clock settle
+  tap "chat-delete-confirm"
+  clock data
+  clock settle
+  clock until state chatError == "A conversation forked from this chat (chat 901) keeps reading its history, so this chat cannot be removed." within 15000
+  clock settle
+  // The platform's own alert that only tells.
+  expect text "chat-error-message" == "A conversation forked from this chat (chat 901) keeps reading its history, so this chat cannot be removed."
+  tap "chat-error-close"
+  clock settle
+  expect state chatError == ""
+  // The chat is still there, still the person's own.
+  expect text "row-title-40" == "Tidy the deploy"
+  expect tree has "row-actions-40"

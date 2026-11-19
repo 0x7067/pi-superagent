@@ -22,8 +22,16 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
-import { Subagents } from "./subagents.ts";
-import { createChat, isChat, PersonChat, PERSON_CHAT_KIND } from "./person-chat.ts";
+import { stopRunningSubagents, Subagents } from "./subagents.ts";
+import {
+  applyChatChange,
+  chatName,
+  createChat,
+  isChat,
+  PersonChat,
+  PERSON_CHAT_KIND,
+  type PersonChatValue,
+} from "./person-chat.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
 import { handleSlack } from "./slack/handle.ts";
@@ -67,6 +75,7 @@ import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
+  type ChatManageAction,
   InvalidClientCommand,
   inSession,
   MAX_CLIENT_FRAME_CHARACTERS,
@@ -107,6 +116,14 @@ const reportError = (
 const HEARTBEAT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
 const CONVERSATION_DELETIONS = "pending-conversation-deletions";
+
+/**
+ * One conversation waiting to be removed while the session can restart without interrupting work. A deletion a person
+ * asked for in the app (`fromApp`) takes the conversations its chat owns — the subagents it started — with it, and is
+ * not announced in the main chat, because the person who asked watched it happen; one the agent's own tool queued
+ * keeps anything another conversation needs and reports its result. An id alone is how an earlier version stored one.
+ */
+type PendingDeletion = number | { readonly id: number; readonly fromApp: true };
 /** The repair in force, as a person set it: a document of the file's own keys. */
 const CONFIG_OVERRIDE = "config-override";
 /** The last config problem told to the conversation, so a decision that keeps failing says it once. */
@@ -212,15 +229,27 @@ const configOverrideSetLine = (by: string, keys: readonly string[]): string =>
 const configOverrideClearedLine = (by: string): string =>
   `${CONFIG_PATH} override cleared by ${by}: the file decides alone again.`;
 
+/** What a chat's own document adds to its row: the name it shows and the two attributes of the list. */
+const chatSummary = (
+  chat: PersonChatValue,
+): { readonly title: string; readonly archived?: true; readonly pinnedAt?: number } => ({
+  title: chatName(chat),
+  ...(chat.archived === true ? { archived: true as const } : {}),
+  ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
+});
+
+/** One row of the session's list: what the record says, and what the conversation's own document adds to it. */
 const conversationSummary = (
   conversation: ConversationRecord,
-  title = "",
+  row: { readonly title?: string; readonly archived?: true; readonly pinnedAt?: number } = {},
 ): ConversationSummary => ({
   id: conversation.id,
   ...(conversation.owner === undefined
     ? {}
     : { owner: { conversationId: conversation.owner.conversationId } }),
-  ...(title === "" ? {} : { title }),
+  ...(row.title === undefined || row.title === "" ? {} : { title: row.title }),
+  ...(row.archived === true ? { archived: true as const } : {}),
+  ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
 });
 
 /**
@@ -245,6 +274,11 @@ export class Session extends DurableObject<SessionEnv> {
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   #alarmWrites: Promise<void> = Promise.resolve();
   #pendingDeletion = false;
+  /**
+   * The conversations a person removed in this object's life: their rows go at once, and every read of them — the
+   * list, a deep link, a prompt — is refused until the restart that removes their rows from storage.
+   */
+  readonly #deleting = new Set<ConversationId>();
 
   #instance: InstanceId | undefined;
   #instanceGitHub: GitHubConnection | undefined;
@@ -301,9 +335,20 @@ export class Session extends DurableObject<SessionEnv> {
     if (current === null || current > fallback) await this.ctx.storage.setAlarm(fallback);
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
-    const requested = (await this.ctx.storage.get<number[]>(CONVERSATION_DELETIONS)) ?? [];
+    const pending = (await this.ctx.storage.get<PendingDeletion[]>(CONVERSATION_DELETIONS)) ?? [];
+    // Two kinds of pending deletion, and the difference is what each may take with it. One a person asked for in the
+    // app goes with the conversations its chat owns — the subagents it started — and is not announced: the person who
+    // asked watched it happen. One the agent's own tool queued keeps whatever another conversation still reads.
+    const fromApp = pending.flatMap((entry) =>
+      typeof entry === "number" ? [] : [entry.id as ConversationId],
+    );
+    const requested = pending.flatMap((entry) => (typeof entry === "number" ? [entry] : []));
     const explicit = deleteConversations(this.ctx.storage, requested, { onlyRequested: true });
-    const gone = new Set(requested.filter((id) => !explicit.kept.some((keep) => keep.id === id)));
+    const own = deleteConversations(this.ctx.storage, fromApp);
+    const gone = new Set([
+      ...requested.filter((id) => !explicit.kept.some((keep) => keep.id === id)),
+      ...own.deleted,
+    ]);
     // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
     // the Harness opens.
     const removed = deleteConversations(
@@ -401,14 +446,7 @@ export class Session extends DurableObject<SessionEnv> {
             this.#agent.workItems,
           );
         },
-        queueDeletion: async (id) => {
-          await this.ctx.storage.transaction(async (tx) => {
-            const waiting = (await tx.get<number[]>(CONVERSATION_DELETIONS)) ?? [];
-            if (!waiting.includes(id)) await tx.put(CONVERSATION_DELETIONS, [...waiting, id]);
-          });
-          this.#pendingDeletion = true;
-          await this.#arm(this.#harness.wake());
-        },
+        queueDeletion: (id, options) => this.#queueDeletion(id, options),
       },
       codemodeSandbox: new RemoteCodemodeSandbox({
         // One stateless isolate per script, so a worker doing JS computation does not stall another worker.
@@ -570,15 +608,16 @@ export class Session extends DurableObject<SessionEnv> {
             // naming task titled is a change of the list too.
             if (change.type === "document") {
               if (change.kind !== "change") continue;
-              // A chat a person started, named by its first message: the row and the open heading take the title.
+              // A chat a person started, named by its first message or by the person: the row and the open heading
+              // take the name, and the row takes the attributes the person set on it.
               if (change.record.kind === PERSON_CHAT_KIND) {
-                const chat = change.value as unknown as { chat?: true; title?: string };
+                const chat = change.value as unknown as PersonChatValue;
                 if (change.conversationId !== undefined && chat.chat === true) {
                   this.#broadcast({
                     type: "conversation.created",
                     conversation: conversationSummary(
                       { id: change.conversationId },
-                      (chat.title ?? "").trim(),
+                      chatSummary(chat),
                     ),
                   });
                 }
@@ -902,6 +941,25 @@ export class Session extends DurableObject<SessionEnv> {
     return { result };
   }
 
+  /**
+   * Asks for a conversation's rows to be removed by the next open of the session, when nothing is running to
+   * interrupt. The removal itself is `deleteConversations`; this only records the request and wakes the object.
+   */
+  async #queueDeletion(
+    id: ConversationId,
+    options: { readonly fromApp?: true } = {},
+  ): Promise<void> {
+    const entry: PendingDeletion = options.fromApp === true ? { id, fromApp: true } : id;
+    await this.ctx.storage.transaction(async (tx) => {
+      const waiting = (await tx.get<PendingDeletion[]>(CONVERSATION_DELETIONS)) ?? [];
+      if (!waiting.some((each) => (typeof each === "number" ? each : each.id) === id))
+        await tx.put(CONVERSATION_DELETIONS, [...waiting, entry]);
+    });
+    if (options.fromApp === true) this.#deleting.add(id);
+    this.#pendingDeletion = true;
+    await this.#arm(this.#harness.wake());
+  }
+
   override async alarm(): Promise<void> {
     if (this.#pendingDeletion && !this.#harness.wake().active) {
       // Raw conversation removal runs only before opening a Harness. Do not interrupt unrelated running work.
@@ -1059,6 +1117,15 @@ export class Session extends DurableObject<SessionEnv> {
           ok: true,
           conversationId: chat.id,
         });
+        return;
+      }
+      case "conversation.manage": {
+        await this.#manageChat(
+          socket,
+          command.requestId,
+          command.conversationId as ConversationId,
+          command.action,
+        );
         return;
       }
       case "conversation.entries": {
@@ -1227,6 +1294,101 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /**
+   * A person manages a chat they started: the name it shows, the two attributes of its row in the list, or its
+   * removal. Only a chat of their own answers — the main chat, a work item's conversation, a subagent's conversation
+   * and a fork all belong to something else, and none of the four verbs reaches them. A rename, an archive and a pin
+   * change only this document; a delete stops what runs for the chat and asks for its rows to go.
+   */
+  async #manageChat(
+    socket: WebSocket,
+    requestId: string,
+    id: ConversationId,
+    action: ChatManageAction,
+  ): Promise<void> {
+    const answer = (ok: boolean, message = ""): void => {
+      this.#send(
+        socket,
+        ok
+          ? { type: "command.result", command: "conversation.manage", requestId, ok: true }
+          : {
+              type: "command.result",
+              command: "conversation.manage",
+              requestId,
+              ok: false,
+              error: { code: "refused", message },
+            },
+      );
+    };
+    const refuse = (message: string): void => answer(false, message);
+    if (id === ROOT_CONVERSATION_ID) {
+      refuse("The main chat cannot be renamed, archived, pinned or deleted.");
+      return;
+    }
+    if (this.#deleting.has(id)) {
+      refuse("This chat is being deleted.");
+      return;
+    }
+    const record = await this.#harness.commit((tx) => tx.conversation(id), BACKGROUND_CONTEXT);
+    // A chat of the person's own is an ownerless conversation this document marks as theirs. Everything else — a work
+    // item's worker, a subagent, a fork, a search — is owned by the task that runs it, and stays out of reach.
+    if (
+      record === undefined ||
+      record.owner !== undefined ||
+      record.parent !== undefined ||
+      !(await isChat(this.#harness, id, BACKGROUND_CONTEXT))
+    ) {
+      refuse("Only a chat you started in this session can be managed.");
+      return;
+    }
+    if (action.kind !== "delete") {
+      await this.#harness.commit(async (tx) => {
+        applyChatChange(await tx.doc(PersonChat, id), action, Date.now());
+      }, BACKGROUND_CONTEXT);
+      answer(true);
+      return;
+    }
+    // Deletion is permanent, so it is refused where it cannot be done rather than promised: a conversation forked
+    // from this chat reads the history it would take away.
+    const fork = await this.#forkedFrom(id);
+    if (fork !== undefined) {
+      refuse(
+        `A conversation forked from this chat (chat ${fork}) keeps reading its history, so this chat cannot be removed.`,
+      );
+      return;
+    }
+    // Everything still running for the chat stops first: its own turn and queued messages, then the subagents it
+    // started. What a person asked for in a chat does not outlive the chat.
+    const children = await this.#harness.commit(
+      (tx) => stopRunningSubagents(tx, id),
+      BACKGROUND_CONTEXT,
+    );
+    await (await this.#harness.conversation(id, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
+    for (const child of children)
+      await (
+        await this.#harness.conversation(child, BACKGROUND_CONTEXT)
+      )?.abort(BACKGROUND_CONTEXT);
+    await this.#queueDeletion(id, { fromApp: true });
+    // The row goes at once: its transcript is unreachable from here on, and the restart that removes it from storage
+    // comes as soon as nothing else is running.
+    await this.#broadcastSessionSnapshot();
+    answer(true);
+    return;
+  }
+
+  /** A conversation that was forked from `id`: what a chat's removal cannot take with it. */
+  async #forkedFrom(id: ConversationId): Promise<number | undefined> {
+    return this.#harness.commit(async (tx) => {
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
+        for (const record of page.items) if (record.parent?.conversationId === id) return record.id;
+        cursor = page.next;
+      } while (cursor !== undefined);
+      return undefined;
+    }, BACKGROUND_CONTEXT);
+  }
+
+  /**
    * Keeps the session list current: this session was used now, and its first request gives it its title. The first
    * message in a chat a person started names that chat.
    */
@@ -1254,6 +1416,8 @@ export class Session extends DurableObject<SessionEnv> {
    * chat a person started, or one a task owns.
    */
   async #sessionConversation(id: ConversationId): Promise<Conversation | undefined> {
+    // A chat a person removed is no longer part of the session, though its rows go a moment later: nothing opens it.
+    if (this.#deleting.has(id)) return undefined;
     const record = await this.#harness.commit((tx) => tx.conversation(id), BACKGROUND_CONTEXT);
     if (record === undefined) return undefined;
     return inSession(record) || (await isChat(this.#harness, id, BACKGROUND_CONTEXT))
@@ -1352,12 +1516,13 @@ export class Session extends DurableObject<SessionEnv> {
     for (const record of records) {
       // A chat a person started is the session's as well, which its record cannot say: its document does. The document
       // is read, never drafted: a draft would write an empty one on a conversation that is no chat.
+      if (this.#deleting.has(record.id)) continue;
       const chat = await this.#harness.snapshot(PersonChat, record.id, BACKGROUND_CONTEXT);
       if (!inSession(record) && chat?.chat !== true) continue;
       conversations.push(
         conversationSummary(
           record,
-          chat?.chat === true ? chat.title : forkTitles[String(record.id)],
+          chat?.chat === true ? chatSummary(chat) : { title: forkTitles[String(record.id)] },
         ),
       );
     }

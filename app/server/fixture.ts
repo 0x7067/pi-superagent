@@ -117,11 +117,22 @@ let lastFork: { conversationId: number; entryId: number; direction: string } | u
 // The conversations forked from a message in this run, and the work items a fork left behind: what every socket of a
 // scenario sees, as the session's real store would.
 const forkedViews = new Map<number, unknown[]>();
-/** The conversations a fork made, with the name their first request gave them. */
-const forkedConversations = new Map<number, string>();
+/** The conversations a fork made, with the name their first request gave them and the chat they were forked from. */
+const forkedConversations = new Map<number, { title: string; parent: number }>();
+/** The chats a person removed for good here: their rows are gone, and nothing opens them. */
+const deletedChats = new Set<number>();
 let forkedItems: unknown[] | undefined;
 let forkSeq = 0;
-const personChats: { id: number; title: string }[] = [];
+// The chats a person started in this run, as the Worker's own chat document keeps them: the name the agent gave, the
+// name the person gave (which wins while it is set), and the two attributes of the row. A chat a person removed for
+// good leaves this list, and nothing opens it again.
+const personChats: {
+  id: number;
+  title: string;
+  rename?: string;
+  archived?: boolean;
+  pinnedAt?: number;
+}[] = [];
 const received = new Map<string, number>();
 let credentials = 0;
 // Each mint returns a distinct token so a test can tell an old one from a new one.
@@ -170,6 +181,7 @@ function selectScenario(scenario: string) {
   forkedItems = undefined;
   forkSeq = 0;
   personChats.length = 0;
+  deletedChats.clear();
   // s-config opens with a repair in force, as a person leaves one while the file is fixed: the line says so.
   configOverride =
     mode.scenario === "s-config"
@@ -780,25 +792,25 @@ const conversationsOf = (id: string): ConversationRow[] => {
         ? [1, 5, 6, 7, 8, 9]
         : id === "s-fork"
           ? [1, 2, 4]
-          : [
-                "s-multi",
-                "s-quiet",
-                "s-people",
-                "s-waiting",
-                "s-waiting-many",
-                "s-blocked",
-                "s-chats",
-                "s-long-repo",
-              ].includes(id)
-            ? [1, 2]
-            : [1];
+          : id === "s-chats" || id === "s-long-repo"
+            ? [1, 2, 3]
+            : [
+                  "s-multi",
+                  "s-quiet",
+                  "s-people",
+                  "s-waiting",
+                  "s-waiting-many",
+                  "s-blocked",
+                ].includes(id)
+              ? [1, 2]
+              : [1];
   // A conversation a fork made is listed with the name its first request gave it, as the Worker lists one.
   return [
     ...owned(ids),
-    ...[...forkedConversations].map(([forked, title]) => ({
+    ...[...forkedConversations].map(([forked, fork]) => ({
       id: forked,
       owner: { conversationId: 1 },
-      title,
+      title: fork.title,
     })),
   ];
 };
@@ -1010,6 +1022,23 @@ const blockedItems = (): unknown[] => [
     held: true,
     questionKey: `22.${blockedQuestion}`,
     summary: "Should the retry apply to the deploy step only, or to every step in the workflow?",
+    grant,
+  },
+];
+
+/**
+ * s-chats and s-long-repo: the repository's list where a person starts chats of their own. One work item waits for an
+ * answer, and one runs, so a pinned or archived chat is seen beside rows that are moving.
+ */
+const chatItems = (): unknown[] => [
+  ...blockedItems(),
+  {
+    id: "23",
+    conversationId: 3,
+    issue: 23,
+    title: "Trim the image layers",
+    repo: "acme/web",
+    status: "running",
     grant,
   },
 ];
@@ -1263,13 +1292,15 @@ const scenarioItems = (id: string): unknown[] =>
             ? multiItems()
             : id === "s-waiting"
               ? waitingItems()
-              : id === "s-blocked" || id === "s-chats" || id === "s-long-repo"
+              : id === "s-blocked"
                 ? blockedItems()
-                : id === "s-waiting-many"
-                  ? manyWaitingItems()
-                  : id === "s-activity" || id === "s-busy"
-                    ? activityItems()
-                    : [];
+                : id === "s-chats" || id === "s-long-repo"
+                  ? chatItems()
+                  : id === "s-waiting-many"
+                    ? manyWaitingItems()
+                    : id === "s-activity" || id === "s-busy"
+                      ? activityItems()
+                      : [];
 
 /** The session's work items now: what a fork in this run left, or the scenario's own. */
 const itemsOf = (socket: Socket): unknown[] => forkedItems ?? scenarioItems(socket.data.id);
@@ -1287,7 +1318,19 @@ const sessionOf = (socket: Socket): unknown => {
   return {
     conversations: [
       ...conversationsOf(socket.data.id),
-      ...personChats.map(({ id, title }) => (title === "" ? { id } : { id, title })),
+      // A chat the person removed for good is gone; the rest carry the name they show and the attributes of their row.
+      ...personChats
+        .filter(({ id }) => !deletedChats.has(id))
+        .map((chat) => {
+          // The person's own name wins while it is set; an unnamed chat carries no title at all.
+          const name = chat.rename ?? chat.title;
+          return {
+            id: chat.id,
+            ...(name === "" ? {} : { title: name }),
+            ...(chat.archived === true ? { archived: true } : {}),
+            ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
+          };
+        }),
     ],
     ...(socket.data.id === "s-work" || isWorkHistory(socket.data.id)
       ? { proposals: workProposals("first") }
@@ -1435,7 +1478,66 @@ const handle = (socket: Socket, raw: string): void => {
       if (each.data.id === socket.data.id)
         send(each, { type: "session.snapshot", session: sessionOf(each) });
     send(socket, { ...result, ok: true, conversationId: id });
+  } else if (command.type === "conversation.manage") {
+    // The four things a person may do to a chat of their own, as the Worker does them: the name the person's wins,
+    // archive and pin are attributes of the row, and a delete is refused for a chat a fork still reads and removes the
+    // chat otherwise. The Worker answers in words of its own when it refuses.
+    const chat = personChats.find(({ id }) => id === command.conversationId);
+    const refused = (message: string): void =>
+      send(socket, { ...result, ok: false, error: { code: "refused", message } });
+    if (chat === undefined || deletedChats.has(chat.id)) {
+      refused("Only a chat you started in this session can be managed.");
+      return;
+    }
+    const action = command.action as {
+      kind: string;
+      title?: string;
+      archived?: boolean;
+      pinned?: boolean;
+    };
+    if (action.kind === "rename") {
+      const name = String(action.title ?? "")
+        .trim()
+        .slice(0, 80);
+      if (name === "") {
+        // Clearing the person's name hands the chat back to the agent, which names it again from the next message.
+        delete chat.rename;
+        chat.title = "";
+      } else chat.rename = name;
+    } else if (action.kind === "archive") {
+      if (action.archived === true) chat.archived = true;
+      else delete chat.archived;
+    } else if (action.kind === "pin") {
+      if (action.pinned === true) chat.pinnedAt = Date.now();
+      else delete chat.pinnedAt;
+    } else if (action.kind === "delete") {
+      const fork = [...forkedConversations].find(([, each]) => each.parent === chat.id);
+      if (fork !== undefined) {
+        refused(
+          `A conversation forked from this chat (chat ${fork[0]}) keeps reading its history, so this chat cannot be removed.`,
+        );
+        return;
+      }
+      deletedChats.add(chat.id);
+    } else {
+      refused("Only a chat you started in this session can be managed.");
+      return;
+    }
+    for (const each of sockets) send(each, { type: "session.snapshot", session: sessionOf(each) });
+    send(socket, { ...result, ok: true });
   } else if (command.type === "conversation.open") {
+    if (deletedChats.has(command.conversationId)) {
+      // A chat a person removed is gone: its transcript is unreachable, as the Worker's own removal leaves it.
+      send(socket, {
+        ...result,
+        ok: false,
+        error: {
+          code: "command_failed",
+          message: `Conversation ${command.conversationId} does not exist`,
+        },
+      });
+      return;
+    }
     lastOpened = command.conversationId;
     send(socket, {
       type: "conversation.view",
@@ -1449,6 +1551,18 @@ const handle = (socket: Socket, raw: string): void => {
         ...result,
         ok: false,
         error: { code: "busy", message: "The agent is busy." },
+      });
+      return;
+    }
+    if (deletedChats.has(command.conversationId)) {
+      // A chat a person removed takes no message: the session no longer holds it.
+      send(socket, {
+        ...result,
+        ok: false,
+        error: {
+          code: "command_failed",
+          message: `Conversation ${command.conversationId} does not exist`,
+        },
       });
       return;
     }
@@ -1475,10 +1589,12 @@ const handle = (socket: Socket, raw: string): void => {
       command.conversationId,
       user(100 + socket.data.next, command.conversationId, content),
     );
-    // A chat a person started is named after its first message, as the Worker's naming task titles it.
+    // A chat a person started is named after its first message, as the Worker's naming task titles it; a chat the
+    // person named with words of their own keeps that name.
     const chat = personChats.find(({ id }) => id === command.conversationId);
-    if (chat !== undefined && chat.title === "") {
-      chat.title = "Retry the deploy";
+    if (chat !== undefined && chat.title === "" && chat.rename === undefined) {
+      // The first words of the message, as the Worker's naming task answers with a handful of them.
+      chat.title = command.content.trim().split(/\s+/).slice(0, 3).join(" ");
       for (const each of sockets)
         if (each.data.id === socket.data.id)
           send(each, { type: "session.snapshot", session: sessionOf(each) });
@@ -1551,9 +1667,10 @@ const handle = (socket: Socket, raw: string): void => {
       send(socket, { ...result, ok: true, conversationId: forkedId });
       return;
     }
-    // The main chat's message forks into a conversation of its own, named by the direction that opened it.
+    // The main chat's message, or a chat's own, forks into a conversation of its own, named by the direction that
+    // opened it. The chat it was forked from keeps it: the fork reads that chat's history, so the chat cannot go.
     const title = command.direction.split("\n")[0]!.trim() || "Forked conversation";
-    forkedConversations.set(forkedId, title);
+    forkedConversations.set(forkedId, { title, parent: command.conversationId });
     send(socket, {
       type: "conversation.created",
       conversation: { id: forkedId, owner: { conversationId: 1 }, title },
