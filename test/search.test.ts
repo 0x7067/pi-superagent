@@ -5,6 +5,7 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxText,
+  fauxThinking,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import {
@@ -15,6 +16,7 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { isEmptyAnswerNudge } from "../src/empty-answer.ts";
 import { createChat } from "../src/person-chat.ts";
 import { PERSON_INPUT_KIND } from "../src/protocol.ts";
 import {
@@ -29,18 +31,18 @@ import { WorkItems } from "../src/workitems.ts";
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
 
+const historySearchExtension = defineExtension({
+  name: "history-search",
+  tools: [searchHistoryTool, searchConversationsTool],
+});
+
 async function openHarness(responses: readonly FauxResponseStep[]): Promise<Harness> {
   const faux = fauxProvider();
   faux.setResponses([...responses]);
   const models = createModels();
   models.setProvider(faux.provider);
   const registry = createRegistry();
-  registry.install(
-    defineExtension({
-      name: "history-search",
-      tools: [searchHistoryTool, searchConversationsTool],
-    }),
-  );
+  registry.install(historySearchExtension);
   registry.install(conversationSearchExtension);
   return Harness.open(new MemoryStorage(), { models, registry }, context);
 }
@@ -252,6 +254,58 @@ describe("history search subagent", () => {
       await expect(searchFrom(harness, "postgres")).resolves.toEqual({
         truncated: false,
         matches,
+      });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("keeps an answer recovered by the empty-answer nudge inside the search turn it answers", async () => {
+    const harness = await openHarness([
+      // An ordinary turn, nudged once: its answer stays searchable, and the nudge's own words are never a match.
+      fauxAssistantMessage([fauxThinking("Postgres, probably.")]),
+      fauxAssistantMessage([fauxText("Decision: Postgres, one database per tenant.")]),
+      fauxAssistantMessage(
+        [fauxToolCall(SEARCH_HISTORY_TOOL_NAME, { question: "Did we pick postgres?" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxToolCall("search_conversations", { term: "postgres" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Yes, Postgres, per the earlier conversation.")]),
+      // The root reports nothing, is nudged, and answers from the search.
+      fauxAssistantMessage([fauxThinking("I have the answer.")]),
+      fauxAssistantMessage([fauxText("Yes, you picked Postgres.")]),
+    ]);
+    try {
+      const root = await harness.root(context);
+      await root.configure(
+        {
+          model,
+          tools: [searchHistoryTool],
+          extensions: [historySearchExtension, conversationSearchExtension],
+        },
+        context,
+      );
+      const decision = await ask(root, "Let's decide on the database.");
+      const recovered = await ask(root, "Did we pick postgres?");
+      const [answer, nudge] = (
+        await harness.commit((tx) => tx.scanEntries({ conversationId: root.id }, 2), context)
+      ).items;
+      expect(answer?.id).toBe(recovered.answer);
+      expect(nudge !== undefined && isEmptyAnswerNudge(nudge)).toBe(true);
+
+      await expect(searchFrom(harness, "carry on")).resolves.toEqual({
+        truncated: false,
+        matches: [],
+      });
+      await expect(searchFrom(harness, "picked")).resolves.toEqual({
+        truncated: false,
+        matches: [],
+      });
+      await expect(searchFrom(harness, "postgres")).resolves.toEqual({
+        truncated: false,
+        matches: [expect.objectContaining({ entryId: decision.answer, role: "assistant" })],
       });
     } finally {
       await harness.close(context);

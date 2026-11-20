@@ -13,6 +13,7 @@ import {
   type ToolRegistration,
   UserEntry,
 } from "@earendil-works/pi-durable";
+import { emptyAnswerHooks, isEmptyAnswerNudge } from "./empty-answer.ts";
 import { outputCapHooks } from "./output-cap.ts";
 import { isChat } from "./person-chat.ts";
 import { personInput, type SearchMatch } from "./protocol.ts";
@@ -59,8 +60,9 @@ function invokesHistorySearch(entry: EntryRecord): boolean {
   );
 }
 
+/** A person's message starts a turn; the empty-answer nudge continues the turn it follows, so it starts none. */
 const startsTurn = (entry: EntryRecord): boolean =>
-  UserEntry.is(entry) || personInput(entry) !== undefined;
+  (UserEntry.is(entry) && !isEmptyAnswerNudge(entry)) || personInput(entry) !== undefined;
 
 function match(entry: EntryRecord, term: string): ConversationMatch | undefined {
   const person = personInput(entry);
@@ -77,7 +79,8 @@ function match(entry: EntryRecord, term: string): ConversationMatch | undefined 
     };
   }
   const role = UserEntry.is(entry) ? "user" : AssistantEntry.is(entry) ? "assistant" : undefined;
-  if (role === undefined) return undefined;
+  // The nudge carries the harness's words rather than a person's.
+  if (role === undefined || isEmptyAnswerNudge(entry)) return undefined;
   const whole = messageText(entry.model?.[0]);
   if (role === "user" && INTERNAL_DELIVERY.test(whole)) return undefined;
   // A person's prompt is stored under their name; the name is told apart, so a snippet from deep in the message keeps it.
@@ -206,7 +209,7 @@ export const conversationSearchExtension = defineExtension({
   name: "conversation-search",
   tools: [searchConversationsTool],
   // The history search runs in a child that selects only this extension: its answers need the bound too.
-  hooks: outputCapHooks,
+  hooks: [...outputCapHooks, ...emptyAnswerHooks],
 });
 
 /**
