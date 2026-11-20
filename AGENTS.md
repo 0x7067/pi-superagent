@@ -15,7 +15,8 @@ possible, and give as much value as possible_, decides every design question her
   in place of Feishu and the web UI in place of their panel. A change that departs from theirs needs the owner's
   approval and its reason in the pull request.
 - Approved departure: auto-merge may use the agent's existing GitHub account, with no separate merge token.
-  Production runs `merge: auto`, which the owner asked for; the delivery policy still bounds it.
+  Production runs `merge: person` and `triage: off` since the owner retired the coding agent (ADR 0001): it acts on
+  a mention only, and a person merges.
 
 [README.md](README.md) explains how the system works and how to run, test and deploy it.
 
