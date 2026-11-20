@@ -760,6 +760,9 @@ Put Cloudflare Access in front of the agent Worker:
    `<hostname>/api/sessions` and `<hostname>/api/identity`, each with a bypass policy for everyone. Slack cannot
    sign in and the Worker verifies its signature. On the chat API paths the Worker is the gate: it accepts a
    device token, the admin token, or the sign-in cookie Access gave the browser, and refuses everything else with 401. Creating a device token (`/api/tokens`) and the app's pages stay behind the first application.
+   Add `<hostname>/api/hooks` to the bypassed paths too: an event trigger's sender presents the trigger's bearer key,
+   which the Worker checks (see [Event triggers](#event-triggers)). Managing triggers (`/api/triggers`) stays behind
+   the first application.
 4. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
    audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
 
@@ -1012,6 +1015,53 @@ through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, 
 `message.groups`, and give the bot the scopes `app_mentions:read`, `channels:history`, `groups:history` and
 `chat:write` and `files:read` (for screenshots used as admission evidence).
 
+## Event triggers
+
+A trigger starts a bot's work when something outside calls it, as Grok Bot's webhook triggers do
+([Grok Bot: Webhooks](https://docs.x.ai/grok-bot/skills-routines-and-automations#webhooks)). It belongs to one bot
+(the main conversation or a chat a person keeps) and carries an instruction: what to do each time it fires. It has a
+URL, `https://<worker>/api/hooks/<id>` (with `?instance=<uuid>` on a shared instance), and a bearer key. The key is
+shown once, when the trigger is made; the bot's document stores only its SHA-256, so a lost key means deleting the
+trigger and making another. A trigger lives in its bot's own document and goes with the bot.
+
+- **Make one** by asking the bot ("when Sentry reports a new issue, triage it here"): its `create_trigger` tool
+  answers the URL and the key, and `list_triggers` and `delete_trigger` manage the bot's own. The key is in that tool
+  result, so it stays in the conversation's transcript; a person who wants it nowhere but on their screen makes the
+  trigger through the API instead. A person signed in through Access manages a workspace's triggers at
+  `/api/triggers` (`/api/instances/<uuid>/triggers` on a shared instance): `GET` lists them, `POST
+  {"instruction": "...", "conversationId": 2}` makes one on that bot (the main conversation when none is named) and
+  answers `{trigger, key, url}` once, `DELETE /api/triggers/<id>` deletes one.
+- **Call it** with an HTTP `POST` and `Authorization: Bearer <key>`; a sender that cannot set a header adds
+  `?key=<key>` to the URL instead (a key in a URL reaches the sender's logs, so prefer the header where it is
+  offered). The body, up to 64 KiB, reaches the bot as its next input after the work it is doing (a follow-up), with
+  the instruction and the body between markers, named as untrusted data the bot reads and never obeys. `200` means
+  the event was admitted (the run is not awaited; the bot's chat shows the result), `401` a missing or wrong key,
+  `404` no such trigger, `413` a body over 64 KiB. A failure before admission answers `500`, so the sender retries.
+- **A retry lands once.** The request id is the sender's own delivery id, read from the first of `Idempotency-Key`,
+  `X-GitHub-Delivery`, `Linear-Delivery`, `X-Webhook-Id` (PagerDuty) and `Request-ID` (Sentry), or the body's
+  SHA-256 when none is sent; a second call with the same id answers `{"result": "duplicate"}` and starts nothing.
+  Two identical bodies without a delivery id are one event: send an `Idempotency-Key` to make each count.
+
+Linear, Sentry and PagerDuty are each pointed at a trigger's URL; nothing is installed for them:
+
+- **Linear:** Settings → API → New webhook, the trigger's URL with `?key=<key>` (Linear sends no custom headers),
+  and the resource types to listen to. Linear retries a failed delivery three times with the same `Linear-Delivery`
+  UUID ([Linear: Webhooks](https://linear.app/developers/webhooks#webhook-payload)).
+- **Sentry:** an internal integration (Settings → Developer Settings → Custom Integrations) with the trigger's URL and
+  `?key=<key>` as its Webhook URL, and the resources to send (issues, errors, comments) and alert rules that use it.
+  Sentry names each request in `Request-ID` and expects an answer within a second, which the admission meets
+  ([Sentry: Webhooks](https://docs.sentry.io/integrations/integration-platform/webhooks/)).
+- **PagerDuty:** a v3 webhook subscription whose HTTP delivery method has the trigger's URL and a custom header
+  `Authorization: Bearer <key>` ([PagerDuty: Webhooks Overview](https://docs.pagerduty.com/developer/webhooks-overview#custom-headers)).
+  Its `X-Webhook-Id` repeats on every delivery attempt
+  ([PagerDuty: Behaviour](https://docs.pagerduty.com/developer/webhook-behavior)).
+- **GitHub** events about the served repository already arrive at `/api/github/webhook`; a webhook of another
+  repository can point at a trigger with `?key=<key>`, and its `X-GitHub-Delivery` keeps a redelivery to one event.
+
+Email triggers are not built yet. `submitEvent` in [`src/triggers.ts`](src/triggers.ts) is their seam: an email
+handler that has checked the address it was sent to submits `{source: "email", deliveryId: <Message-ID>, body}` to a
+trigger, and the bot receives it framed the same way.
+
 ## Configuration
 
 | Name                               | Kind   | Purpose                                                                                                         |
@@ -1069,6 +1119,7 @@ records no person.
 - [`src/monitor.ts`](src/monitor.ts): the look at the session's live work: a run that ended, a worker that shows nothing new, a subagent nothing runs.
 - [`src/supervisor.ts`](src/supervisor.ts): the session's one durable supervisor task: the looks it takes in code, the conditions it records, what it does without a model and what it wakes a model for.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
+- [`src/triggers.ts`](src/triggers.ts), [`trigger-routes.ts`](src/trigger-routes.ts): event triggers: the bot's document of them, the `*_trigger` tools, the call that submits an event, and the routes a sender and a person use.
 - [`src/fetch.ts`](src/fetch.ts): the `fetch_url` tool: one public URL over HTTPS, read as data, never acted on.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.

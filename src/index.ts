@@ -11,6 +11,7 @@ import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
 import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
+import { hookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -20,10 +21,16 @@ const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
 
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
+const triggersRoute = /^\/api\/triggers(?:\/([^/]+))?\/?$/;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    // A trigger's caller presents its bearer key, never an Access sign-in: Access must let this path through, as it
+    // does the webhooks below. It serves the repository's workspace and, with `?instance=`, a shared instance's.
+    const hook = hookRoute.exec(url.pathname);
+    if (hook !== null) return triggerCall(request, env, hook[1]!);
 
     if (env.SHARED_INSTANCES === "true") {
       if (url.pathname === "/" && request.method === "GET")
@@ -205,6 +212,19 @@ export default {
         return json(result, result.ok ? 200 : 400);
       }
       return json({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
+    }
+
+    // The workspace's event triggers, as a person manages them: list, make (the key is answered once) and delete.
+    const triggers = triggersRoute.exec(url.pathname);
+    if (triggers !== null) {
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
+      return triggerApi(
+        verified,
+        env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
+        by,
+        triggers[1],
+      );
     }
 
     const sessionMatch = sessionSocketRoute.exec(url.pathname);

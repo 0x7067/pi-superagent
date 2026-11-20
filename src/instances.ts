@@ -15,6 +15,7 @@ import {
 } from "./github/webhook.ts";
 import { instanceDirectoryPage, instanceSetupPage } from "./onboarding-view.ts";
 import { normalizeUsername } from "./identity.ts";
+import { triggerApi } from "./trigger-routes.ts";
 
 export type InstanceId = string & { readonly __brand: "InstanceId" };
 export type InstanceOwner = string & { readonly __brand: "InstanceOwner" };
@@ -249,6 +250,15 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
       return reply({ error: "the override needs a text document" }, 400);
     const result = await session.setConfigOverride({ text: input.text, by });
     return reply(result, result.ok ? 200 : 400);
+  }
+  // The instance's event triggers, managed as the single-repository Worker's are.
+  const triggers = /^triggers(?:\/([^/]+))?$/u.exec(operation ?? "");
+  if (triggers !== null) {
+    const github = await store.instanceGitHub();
+    if (github === undefined || (await store.setupResult()) === undefined)
+      return reply({ error: "Finish setup to open chat" }, 404);
+    const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
+    return triggerApi(request, env.SESSIONS.getByName(sessionName(id)), by, triggers[1]);
   }
   if (
     request.method === "GET" &&
