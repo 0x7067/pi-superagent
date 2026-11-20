@@ -48,15 +48,25 @@ test "a work item's own address opens the item's conversation"
   expect state live.itemHref == "/w/14"
   expect state routed == "4"
 
-test "work asked for in the chat has an address by its own key"
+test "work asked for in the chat keeps its key address, and answers to its handle too"
   at "/w/c6"
   request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock settle
   clock until state live.active == 6 within 15000
-  expect text "conversation-heading" == "Tidy the chat"
+  // The item's name is its handle; its address stays the key, which is what it is stored and shared by.
+  expect text "conversation-heading" == "tidy-chat"
   expect state live.itemKey == "c6"
   expect state live.itemHref == "/w/c6"
+
+test "a work item's handle opens the same item as its key"
+  at "/w/tidy-chat"
+  request POST "/test/mode" {"scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.active == 6 within 15000
+  expect text "conversation-heading" == "tidy-chat"
+  expect state live.itemKey == "c6"
 
 test "an address no work item of the session answers opens the main chat, as any conversation the app has not opens it"
   at "/w/99"

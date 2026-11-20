@@ -181,12 +181,13 @@ describe("scheduled instructions", () => {
     }
   });
 
-  it("refuses a second follow-up in the same run", async () => {
+  it("allows two follow-ups in a run and refuses the third", async () => {
     const world = await openScheduledSession([
       fauxAssistantMessage(
         [
           fauxToolCall("schedule", { instruction: "Look again soon", delaySeconds: 600 }),
           fauxToolCall("schedule", { instruction: "And once more", delaySeconds: 1200 }),
+          fauxToolCall("schedule", { instruction: "And a third time", delaySeconds: 1800 }),
         ],
         { stopReason: "toolUse" },
       ),
@@ -199,16 +200,17 @@ describe("scheduled instructions", () => {
       });
       await world.harness.waitForTask(delivery, context);
 
-      // One follow-up, whichever call won; the other is refused in a sentence that names the bound.
+      // Two follow-ups in one run, so a check that must look again twice — the auto-merge, then the deploy — is not
+      // refused mid-run; the third is refused in a sentence that names the bound.
       const followUps = (await world.harness.inspect(context)).tasks.filter(
         ({ record }) => (record.input as ScheduledInstruction).from === "schedule:due",
       );
-      expect(followUps).toHaveLength(1);
+      expect(followUps).toHaveLength(2);
       const results = toolResults(await world.root.context(context));
-      expect(results).toHaveLength(2);
+      expect(results).toHaveLength(3);
       const refused = results.filter((result) => result.isError === true).map(wordsIn);
       expect(refused).toHaveLength(1);
-      expect(refused[0]).toContain("one follow-up in its run");
+      expect(refused[0]).toContain("may create 2 follow-ups at most");
     } finally {
       await world.harness.close(context);
     }
@@ -320,12 +322,12 @@ describe("scheduled instructions", () => {
         .map(wordsIn);
       expect(refused).toHaveLength(3);
       expect(refused[0]).toContain("does not identify an active scheduled delivery");
-      expect(refused.some((text) => text.includes("A follow-up runs once"))).toBe(true);
       expect(
-        refused.some((text) =>
-          text.includes("only to create its recurring successor or a follow-up of itself"),
-        ),
+        refused.some((text) => text.includes("arms its own next occurrence when it runs")),
       ).toBe(true);
+      expect(refused.some((text) => text.includes("only to create a follow-up of itself"))).toBe(
+        true,
+      );
       // Nothing was scheduled behind the delivery's back: no follow-up, and nothing from the person's turn.
       const scheduled = (
         await world.root.commit(
@@ -712,6 +714,38 @@ describe("scheduled instructions", () => {
     }
   });
 
+  it("arms a recurring instruction's next occurrence without a model turn", async () => {
+    const world = await openScheduledSession([
+      // The check answers and schedules nothing: its next occurrence is already armed, in code.
+      fauxAssistantMessage([fauxText("The oven is cold; nothing to report.")]),
+    ]);
+    try {
+      const delivery = await world.deliver({
+        id: "schedule:oven",
+        instruction: "Check the oven",
+        recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+      });
+      await world.harness.waitForTask(delivery, context);
+
+      // The next occurrence waits, armed when this one started rather than by the run's own call.
+      const next = await world.followUpOf("schedule:oven");
+      expect(next.record.input).toMatchObject({
+        conversationId: world.root.id,
+        instruction: "Check the oven",
+        recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+        from: "schedule:oven",
+      });
+      expect(next.state.kind).toBe("sleeping");
+      // A day after the deadline it follows, not after the moment it ran.
+      expect((next.record.input as ScheduledInstruction).runAt).toBe(NOW - 1 + 24 * 60 * 60 * 1000);
+      // The run itself scheduled nothing: no tool call, so no model turn keeps the chain alive.
+      expect(toolResults(await world.root.context(context))).toHaveLength(0);
+      expect(await world.harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
   it("stores recurrence policy and atomically creates one successor", async () => {
     const now = NOW;
     const faux = fauxProvider();
@@ -794,6 +828,8 @@ describe("scheduled instructions", () => {
         instruction: "Check the oven",
         runAt: expect.any(Number),
         recurrence,
+        // The next occurrence is armed by the delivery itself, so a chain reads back to the instruction it follows.
+        from: "schedule:recurring",
       });
       // One minute after the deadline it follows, not after the moment it ran.
       expect(next.runAt).toBe(now - 1 + 60_000);

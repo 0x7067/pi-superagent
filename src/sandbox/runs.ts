@@ -5,6 +5,8 @@ export interface DetachedProcesses {
   /** Starts `command` and returns at once, with a handle naming the process for `running`. */
   start(command: string, options: SandboxExecOptions): Promise<string>;
   running(handle: string): Promise<boolean>;
+  /** Publishes files written asynchronously by a detached process, for a replicated workspace view. */
+  refresh?(): Promise<void>;
   /** Interpreter for command files (Linux uses Bash; Nimbus provides sh). */
   shell?: string;
 }
@@ -37,6 +39,11 @@ export function fileRuns(
       const at = dir(key);
       // Recorded once its process started; until then a start may not have reached the sandbox, and runs again.
       if ((await port.stat(`${at}/pid`)) !== null) return false;
+      const started = (await port.stat(`${at}/started`)) !== null;
+      if (started && processes.refresh !== undefined) {
+        await processes.refresh();
+        if ((await port.stat(`${at}/pid`)) !== null) return false;
+      }
       await port.write(`${at}/cmd`, command);
       await port.write(
         `${at}/run`,
@@ -49,7 +56,7 @@ export function fileRuns(
           "",
         ].join("\n"),
       );
-      if ((await port.stat(`${at}/started`)) === null) {
+      if (!started) {
         await port.write(`${at}/started`, String(now()));
       }
       await port.write(`${at}/launching`, String(now()));
@@ -73,7 +80,14 @@ export function fileRuns(
       const started = await read(`${at}/started`);
       if (started === undefined) return { status: "unknown" };
       const startedAt = Number(started);
-      const handle = await read(`${at}/pid`);
+      let handle = await read(`${at}/pid`);
+      // The launcher's last sync may precede the detached process writing its own PID and result.
+      if (handle === undefined && processes.refresh !== undefined) {
+        await processes.refresh();
+        const result = await done();
+        if (result !== undefined) return result;
+        handle = await read(`${at}/pid`);
+      }
       const launchingAt = Number(await read(`${at}/launching`));
       // Startup grace belongs to this attempt; the original command deadline stays unchanged.
       if (

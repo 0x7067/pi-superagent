@@ -496,6 +496,22 @@ describe("turns", () => {
     });
   });
 
+  it("does not time a turn across a gap before its correlated tool result", () => {
+    const rows = transcriptRows(
+      [
+        entry(2, { timestamp: clock(2) }),
+        { ...request(3, "Checking.", "a"), timestamp: clock(3) },
+        result(6, "a", { timestamp: clock(6) }),
+      ],
+      [],
+      false,
+      { ...options, gaps: [{ after: 3, upTo: 6 }] },
+    );
+    expect(rows.at(-1)?.entryIds).toContain(6);
+    expect(rows.at(-1)?.turn).toBeDefined();
+    expect(rows.at(-1)?.turn?.durationMs).toBeUndefined();
+  });
+
   it("claims no duration for a turn whose middle is unloaded, and still sums what it knows", () => {
     const rows = transcriptRows(
       [

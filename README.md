@@ -24,9 +24,9 @@ person may. The worker acknowledges with one sentence where the request was writ
 repository into a sandbox and runs the worker on the branch `superagent/<issue>`. When the branch first reaches
 GitHub the harness opens a draft pull request, and the item waits for that commit's checks before the pull
 request is ready for review (see Nothing unproven). The worker ends its answer with a verdict, `VERIFIED` or
-`UNVERIFIED`, and people merge, unless the repository opted into the agent
-merging its own proven pull requests. Closing the issue or the pull request ends the work item and releases its
-sandbox.
+`UNVERIFIED`; the item's rule decides the merge and nothing in the worker's answer does — a repository that sets
+`merge: auto` merges its own proven, green pull request, and one that leaves the default waits for a person.
+Closing the issue or the pull request ends the work item and releases its sandbox.
 
 One issue is one work item: a later mention reaches the same worker, sandbox and branch, and updates the same pull
 request. Where requests come from, and the kinds without an issue, are under [Starting work](#starting-work).
@@ -39,6 +39,19 @@ request. Where requests come from, and the kinds without an issue, are under [St
   branch, and `work_item_result` gives the worker's own account. It can also hold an item, cancel a queued
   request, stop a turn and move a waiting item to the front (see Holding, stopping and moving an item). It changes
   nothing in the repository; workers do.
+  It reads CI and deployment state from GitHub itself, never from a work item's report or a version label, through
+  **one generic read-only `gh` path**: `gh` runs one allowed command line with the bot's own account already
+  signed in — `gh api` (any GET of GitHub's API, which is every question and the next ones too), `gh run list`,
+  `gh run view [--log-failed]`, `gh pr view` and `gh issue view` — and answers with the command, its output cut
+  to a bounded size with the cut visible, and GitHub's own words and exit code when it fails. A command that would
+  write, authenticate as another account, read another repository or fall outside that list is refused in plain
+  words, and nothing is run. Three questions people actually ask are wrapped thinly over the same path, never over
+  a method of their own: `ci_runs` (a commit's or branch's workflow runs, and for a failed run the job and step
+  that failed with a bounded end of its log, where a queued run is not a failure), `base_checks` (whether the base
+  branch's own checks are green, and the failing test its log names) and `deploy_state` (the commit the deployed
+  Worker reports placed against the base branch's head, or a commit named, by ancestry — which contains which, and
+  how many commits apart — never by comparing two strings, with the workflow runs covering it). Nothing is polled
+  and nothing is written, and a refusal or a rate limit is reported as one rather than as no CI.
   Its tools, its extensions and its prompt are the served repository's own files, and the Worker it runs in is that
   repository's deployment, at the commit `deployed_version` reports: asked what it can do, it reads those files
   before calling a capability unavailable.
@@ -66,6 +79,12 @@ request. Where requests come from, and the kinds without an issue, are under [St
   through a credential helper); the guard refuses commands that name the token, and output that repeats it is
   masked. That is a default, not a security boundary: the worker acts as the agent's account. Nimbus has no `gh`.
 
+  The agent's own `gh` reads do not run in a sandbox: [`src/github/gh.ts`](src/github/gh.ts) is a read-only command
+  path in the Worker that speaks GitHub's API with the same bot token, so one look costs one request rather than a
+  container. A `linux` sandbox is where the real `gh` binary lives, for a command the API cannot answer; it starts
+  on demand as a `standard-4` instance and stops after ten idle minutes, and the session's deploy watch looks every
+  fifteen minutes, which would keep one warm around the clock for reads the API answers in milliseconds.
+
 - **Guard.** Subagents run without approval prompts, so a denylist blocks dangerous `bash` calls (sudo, `rm -rf /`,
   force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the boundary. A work item's
   worker may force-push once, only in the turn that credits a reviewer, and only as
@@ -77,11 +96,47 @@ request. Where requests come from, and the kinds without an issue, are under [St
   conversation's tools stay direct. For text files, `tools.read` returns `text` and `diagnostics` separately,
   including any continuation notice. Image results still go straight to `image()`.
 - **Durability.** Every step is a pi-durable task with a checkpoint. After an eviction the object reopens its
-  SQLite storage and continues; request IDs keep each task and each report delivered once.
+  SQLite storage and continues; request IDs keep each task and each report delivered once. The detail, and what a
+  repeat costs, is under [What survives an eviction](#what-survives-an-eviction).
 - **Temporary failures.** Sandbox setup, publishing and verification wait and retry the same authorized request
   on a rate limit, a temporary service failure or a sandbox reset. A phase gets up to three retries, respects the
   service's retry deadline within a 15-minute window, and resumes after a restart. Publishing checks what already
   reached GitHub before writing again. The agent reports an unrecoverable failure instead of asking permission to retry.
+
+## What survives an eviction
+
+The session is one Cloudflare Durable Object whose storage is SQLite, and every model call and tool call is a
+pi-durable task with a checkpoint. While work can run the object keeps its alarm armed, so an instance the platform
+evicts is started again and resumes from the last checkpoint rather than from the request. This is what the eviction
+tests establish: `test/eviction.test.ts` and the "when the host dies" tests in `test/workitems.test.ts` and
+`test/subagents.test.ts`, which die at each phase boundary; `test/recovery.test.ts`, which evicts a real Durable
+Object and lets the alarm start it again. `docs/durability.md` is the audit behind this section.
+
+- **Work continues where it stopped.** A work item's run resumes in the phase it was in: the clone is marked ready in
+  the sandbox, so a resumed run does not clone or prepare again; a turn whose answer is already committed is not asked
+  of the model again; a subagent resumes at its report; a scheduled delivery resumes at its instruction; a watch sleeps
+  and looks again. A model request the host died during is retried by the object itself, so a provider may be asked
+  twice; the answer the run keeps is the one that landed, and a partial answer a cut-off request streamed is kept as an
+  aborted entry rather than as a second answer.
+- **What repeats is found again.** A step that writes outside the host is asked for again, and each repeat reads first
+  what is already there: the branch head (pushing a pushed branch changes nothing), the pull request of the branch (one
+  pull request), a comment's marker in the thread (one result, one acknowledgement, one question), the settled
+  submission of a request id (one answer to a person's message, one report to the main agent, one delivery, one
+  evidence turn per pushed commit), and the merge GitHub already made (one merge). The merge attempt is recorded
+  before GitHub is asked, so a host that dies between the decision and the merge reads back which of the two happened.
+- **What is not exactly once.** A push, a comment and a merge request may already have landed when the host died, so
+  each is asked for again; the read-back above is the dedupe, and GitHub refusing to merge a merged pull request is
+  the last one. A `bash` call the eviction cut off is reattached to the command the sandbox is still running, keyed
+  by the call, so its output is read instead of the command running twice; a sandbox that cannot reattach means the
+  model is told the call was interrupted. A command a worker runs through its own `gh` is outside this: the worker's
+  merge is refused by the guard, but the harness does not dedupe what a worker writes by hand.
+- **A host that keeps dying is not silence.** After `settings.restartLimit` cut-offs in a row a task ends instead of
+  running again: the person's message settles `unanswered` with its reason, the work item holds a failure for a
+  person, and the main conversation is told. A scheduled delivery and a Slack reply retry with a growing wait and say
+  so when they give up.
+
+What these tests do not prove: GitHub and the sandboxes are fakes here, so the read-back dedupe is proven against a
+fake's state, and no test here pushes to a real repository or merges a real pull request.
 
 ## How the agent behaves
 
@@ -124,16 +179,12 @@ the checks: when it asks for nothing, or only asks something the worker answers,
 stopped, and otherwise the request it interrupted gets its result with the next result that finds the pull request
 ready, just before that one.
 
-A worker proves its own change and ends its answer with a verdict line, `VERIFIED` or `UNVERIFIED: <what is
-missing>`. The repository's CI is what runs the suites, so the worker pushes early: a draft pull request from its
-first push is expected, not a failure, and the checks of its head commit are the run that counts. In its sandbox it
-runs only the cheap checks that catch a mistake before it costs a CI round — the formatter, the linter, the
-type-checker and the tests covering the files it touched where those are quick — and what CI cannot do. A red check
-returns to it as feedback, and it fixes and pushes again; the three automatic rounds bound that loop, so a worker
-cannot spin. The worker finishes its first turn after pushing so the harness can open the pull request; it reads
-those checks in later turns. It skips a local suite only after confirming the repository's CI definition covers it
-for this change. When CI is absent or filters out a required suite, the worker runs it locally and records its result;
-missing checks prove nothing.
+A worker chooses how to deliver the requested outcome within scope, follows the repository's required checks, and
+uses the smallest local proof that can catch a defect. It runs and records required checks CI does not cover. It
+pushes a reviewable result and ends the turn so the harness can open the draft. In the evidence turn it attaches
+its proof, with a verdict line `VERIFIED` or `UNVERIFIED: <what is missing>`. The harness waits for the checks of
+that commit and brings a failure back to the worker; the worker does not wait for the check in a model turn.
+Missing checks prove nothing.
 
 A change that touches behaviour only a device reports — the keyboard's inset, a rotation, a safe-area edge, focus
 after the keyboard closes, a connection that goes silent — is proven in two named halves, never as a whole, and the
@@ -155,7 +206,9 @@ and After from the change: CI cannot look at a screen, so the worker runs that t
 Linux sandbox it has Chromium, `agent-browser` to drive it, ffmpeg and `gh` signed in as the agent, and once its pull
 request exists it attaches screenshots and video to the description itself, the one place `gh` uploads a file without
 posting a comment; what each file shows goes into the summary, which the pull request's state comment carries. An
-unproven change stays a draft and waits for a person.
+unproven change stays a draft and waits for a person. That proof, not the files a change touches, is what decides
+whether it merges itself, and no sentence of the worker's answer does: a proven, green change to what a person sees
+merges exactly as any other does (see [Feedback and merging](#feedback-and-merging)).
 
 ### One state comment per work item
 
@@ -207,16 +260,26 @@ outcome GitHub never answered — the call was cut off — is left unresolved an
 happened is never rested on in silence.
 
 The approvals the team asked for are part of the conditions. A review that was requested and not given, or a reviewer
-who asked for changes, holds the merge as a red check does. A change to what a person sees — the web app, or the files
-that build and ship it — needs the approver the repository's instructions name, and no code reads prose: such a change
-waits for a person, who merges it. A team that wants a person on every change says `merge: person`.
+who asked for changes, holds the merge as a red check does. A team that wants a person on every change says
+`merge: person`.
+None of the conditions reads what the change touches: a proven change to what a person sees merges itself exactly as
+any other does, and the proof its worker owes for it — its interface test, its Before and After captures — is what
+decides, not the files it names. (The owner asked for this; the earlier rule held such a change for a person on the
+strength of an approver its instructions name, which no code can read, and it left green, proven app changes unmerged.)
 A head merges only when it is proven and every check on it passed. A check GitHub reports as `skipped` or `neutral`
 did not run: it never blocks a merge and never counts for one, so a head whose checks were all filtered out waits for a
 person, and one green check beside a skipped suite merges. There is no size bound: the owner removed it deliberately, so
 a large change merges itself exactly as a small one does, and what protects a large change is its proof, its checks, and
-a person's review where the team sets `merge: person`. Anything else — a check that failed or has not finished, an
-unproven change, a merge GitHub refuses — waits for a person, and the item says in one sentence why. A merge that
-happens adds no message: the person already read the result, and GitHub shows the merge.
+a person's review where the team sets `merge: person`. Anything else — a check that failed, an unproven change, a
+merge GitHub refuses — waits for a person, and the item says in one sentence why.
+
+A check that has not finished is not a verdict either, and the item does not give up on it. GitHub's runners can be
+queued for longer than the item waits: past the readiness bound the item records what is still open, says it in its
+state comment and to the person, and keeps watching that head — the watch proves it in code when the set settles green,
+and the delivery merges it then; a red check goes back to the worker as any red check does. Nothing is left as a silent
+green pull request: its state comment names what it waits for — `Checks not green yet on <commit>: <checks>`, or
+`Not proven yet: <what is missing>` — and a wait for a person says so in the same place. A merge that happens adds no
+message: the person already read the result, and GitHub shows the merge.
 
 New input and every push withdraw an auto-merge a person may have enabled, including a reviewer's credit rewrite. A
 failed withdrawal stops the push. The ready result is delivered before any merge, so a close webhook cannot lose that
@@ -237,6 +300,9 @@ On each look it acts on what it finds:
 - **A conflict with the base branch** returns the item to its worker through the normal queue. The worker merges the
   base in its sandbox, resolves the conflict, and pushes. The new head runs verification before delivery resumes.
 - **A red check** wakes the worker with the failing check and what it says of itself, bounded: never a log.
+- **A head whose checks had not settled** and the set that settles green proves it in code, and the delivery merges
+  it; while they have not settled the watch looks again, however many times that takes. This is also what brings an
+  item back after its own verification gave up on a set that GitHub's runners left queued.
 - **A review that asks for changes** reaches the worker as any review does, through the delivery the review came in.
 - **A pull request the file lets the agent merge, with no delivery turn ever decided**, is the merge it should have made:
   that turn is asked for once.
@@ -391,34 +457,53 @@ cancelled, and a stopped turn stops reading as running. `work_items` carries the
 
 The session's supervision is harness code, not a prompt: one durable supervisor task per session
 ([`src/supervisor.ts`](src/supervisor.ts)), asleep between the looks it takes and carried across an eviction by the
-one alarm the session arms. The session starts it when it has work to watch — as it opens, and from its alarm while
-work is alive — and a session with nothing to watch runs none, so an idle one costs no look, no GitHub read and no
-model turn. It looks every five minutes for as long as anything it watches is alive: no cap ends it, and only a merge,
-a close, a drop or a person's stop ends a watched item's part of it.
+one alarm the session arms. Its next look is always armed — as the session opens, from its alarm, and whenever the
+harness reports nothing armed, such as after a fault — and it stays armed whether or not anything is watched. A
+session that finds nothing armed repairs that itself at the next opportunity and, if it cannot, says once in one
+sentence that it has stopped watching: a session that watches nothing never looks healthy. It looks every five
+minutes, the session's own default rather than a setting: a look reads about 18 pieces of the session's own state
+and writes the one commit that sleeps it to the next, and arming the next look reads about 4 more, so an idle session
+costs 288 wakes and about 6,300 storage reads a day, with no GitHub request and no model turn. No cap ends it, and only a merge, a close, a drop or a
+person's stop ends a watched item's part of it.
 
 Each look, in code:
 
 - finishes a close a person asked for that an earlier instance did not, gives a work item whose run ended without
   finishing it the run the work item gives it anyway, asks a worker that has shown nothing new for twenty minutes
-  where it stands (once per unchanged piece of work, and a person hears of it once after an hour), and reports a
-  subagent nothing runs any more. An item on hold is left alone;
-- reads each open or draft pull request of the watched items, and what is deployed;
+  where it stands, and reports a subagent nothing runs any more. One nudge stands at a time, and it carries the
+  change it expects and by when: the look that follows decides in code whether the work changed, so no model turn
+  reads a nudge. A nudge that changed nothing inside its window is not repeated — the item keeps it, marked spent, so
+  this piece of work is never nudged again — and one person hears it once, in one line, with what was asked, what came
+  back and how many of the session's nudges were followed by a change. A nudge the work moved past while it still
+  waited in the worker's conversation is withdrawn instead of answered later. An item on hold is left alone, and so is
+  a worker that already has requests waiting: another question would only join that backlog;
+- reads each open or draft pull request of the watched items, what production's build is, and — for a merge it has
+  left to confirm — how that build stands to the merge;
 - hands a branch that conflicts with its base back to its worker as its next step, once per head; when a person's hold
   or a stop keeps the worker from updating it, a person hears why instead, once;
 - hands a check that stayed red on a resting item back to its worker, once per head, with the checks that failed;
 - gives a ready, proven, green pull request under `merge: auto` the delivery turn the delivery policy names, once per
-  head. It arms no auto-merge itself: whether a repository instruction requires an approver is not a fact this code can
-  read, so the policy's own turn — which reads the head, the checks, the size, the required reviews and those
-  instructions — applies it, and GitHub merges once its own required reviews pass;
+  head. It arms no auto-merge itself: the policy's own turn reads the head, the proof, the checks and the review
+  state, and the item asks GitHub for the merge itself, once per head commit;
 - closes an item whose pull request merged while it rested, the repository's own way, releasing its sandbox;
-- says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen, and
-  once per build and deployed version, since a deploy that did not land may have been rolled back;
+- says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen,
+  and once per build and deployed version. It asks GitHub how the build serving now stands to the merge first, and speaks
+  only where that build is older than the merge — the one state a deploy that did not land, or one that was rolled back,
+  leaves behind. A build on top of the merge is the deploy that landed, since the merge after this one replaces it
+  minutes later; a commit GitHub cannot read, and one on a line that contains neither, say nothing. A merge the build
+  serving now contains takes an earlier report of it back in one line;
 - corrects an ended item whose own record still reports a failure, a wait or a hold it no longer has, clearing the
   flags and the summary with it;
 - cancels a recurring scheduled instruction that asks a turn to read `work_items` and the pull requests those items
   opened, which is the work this task does in code, and the later of two instructions that would do the same thing:
   the same words, in the same conversation, on the same cadence in the same timezone, or due at the same instant when
-  one-off reminders. Two reminders with the same words at different hours are two jobs, and both wait.
+  one-off reminders. Two reminders with the same words at different hours are two jobs, and both wait. A chain's own
+  next occurrence is a job of its own, so the routine it belongs to keeps running. A cancellation the session makes
+  itself says once, in one sentence, which instruction stopped and why; one a person asked for is answered where they
+  asked;
+- says once, to the main conversation, when a recurring instruction's chain cannot continue — its delivery failed or a
+  deploy no longer carries its kind of task and nothing is armed for it — naming the instruction and why. A chain that
+  carried on through a failed run says nothing.
 
 Everything it decides comes from state the session already stores and the pull requests it reads, and everything it
 did is recorded in session storage: a look that finds the same condition again, and an instance restarted in the
@@ -432,7 +517,8 @@ the session's own instructions. It never re-runs a verification and never waits 
 for.
 
 This is a default, not a setting: a team that wants none removes the `ensure` call from
-[`src/session.ts`](src/session.ts), which nothing else depends on.
+[`src/session.ts`](src/session.ts), which nothing else depends on, and the cadence is `SUPERVISOR_INTERVAL_MS` in
+[`src/supervisor.ts`](src/supervisor.ts).
 
 ## Starting work
 
@@ -459,7 +545,9 @@ This is a default, not a setting: a team that wants none removes the `ensure` ca
   [Slack](#slack).
 - **From the chat.** Anyone who can open the chat, which is the repository's session, can ask the main agent for
   work. `work_item_start` works on an existing issue, or on a request of the person's own, which becomes a branch
-  and a pull request without an issue and is named `c1`, `c2`, and so on. `work_item_message` passes an instruction
+  and a pull request without an issue. Such an item carries a short handle taken from its title (`new-chat-button`),
+  which is what a person and the agent call it, while its key (`c1`, `c2`, …) stays what its address and its
+  records use; either one, or the words of its title, names it to the tools. `work_item_message` passes an instruction
   or an answer to a worker. A follow-up from the main chat or the item's own chat resumes a closed item in the same
   conversation. If its pull request merged, new changes start on a fresh branch. `work_item_drop` stops an item and
   closes its pull request with the reason; an item a person stopped does not resume.
@@ -721,6 +809,8 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
    # What a new issue does: ask offers it to a person first, start starts it, and off ignores it.
    triage: off
    merge: person # auto: the item merges its own ready pull request under the delivery conditions
+   # The most the session's own work may spend on models in one UTC day, in US dollars; absent is no ceiling.
+   maxDailySpend: 25
    rules:
      - id: internal-copy
        instruction: Fix settled small internal copy defects in this repository.
@@ -757,11 +847,31 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
    its parse error, once however many decisions meet it, and `pnpm check`, which CI runs, refuses a broken file, so
    one cannot reach the base branch in the first place.
 
+   **When the provider refuses, or the day spends through the ceiling.** A provider that will not spend — an account
+   out of balance, a plan's quota or a key's cap, or a throttle — is a condition of the provider, not a fault of the
+   request, and so is the session's own `maxDailySpend`. Both stop the session's own work for a short, self-expiring
+   window: no work item's turn starts, no subagent's turn starts, no nudge and no report is delivered, and a request
+   already in flight goes back to its item's queue where it waits. Everything that needs no model goes on: reading a
+   pull request, closing a merged one, cancelling a duplicate instruction, correcting an item's record, and a
+   work item's own delivery, which merges the head it already proved. A paused item keeps its sandbox, its branch and
+   its pull request, and its request starts again by itself — a provider refusal waits fifteen minutes, the ceiling
+   waits for the day to turn over in UTC (or for the ceiling to be raised) — with nothing said when it does. One line
+   in the session's conversation names which provider refused, the message it sent and the link it carries, once per
+   condition however many items and turns meet it, and not again until the provider answers or the message changes.
+   **`record: true` is the stop a person throws**: it has always been the mute, and it now also stops a work turn
+   that is already under way, so a person who sets it in the app's config sheet spends no more from that moment; the
+   work waits and starts again when they turn the mute off. The check itself is one place — `models()` in
+   [`src/model-spend.ts`](src/model-spend.ts), which wraps the `Models` every conversation of the session runs on,
+   so no caller has to know about any of it. What it distinguishes from a real model error is in
+   `providerRefusalOf`: a context that does not fit, a request the model rejected or an aborted turn is the work's or
+   the session's to answer, and is reported as the failure it is.
+
    An item keeps three values as its own, written once as it opens, because an edit never changes running work: the
    repository it belongs to, its `baseBranch` and its `sandbox`. `work_items` names each item's branch and base
    branch, its sandbox kind and the merge rule in force, so a person can read what an item runs with. Everything
-   else — `allow`, `allowWriters`, `mention`, `rules`, `record`, `triage`, `maxConcurrent`, `merge` and the `slack`
-   mapping — is read at the decision it decides and kept nowhere: no stored work item carries a copy of it. An item
+   else — `allow`, `allowWriters`, `mention`, `rules`, `record`, `triage`, `maxConcurrent`, `merge`,
+   `maxDailySpend` and the `slack` mapping — is read at the decision it decides and kept nowhere: no stored work item
+   carries a copy of it. An item
    does record the `merge` rule it opened under, which stands only while neither the file nor the override gives one.
 
 3. Add a repository webhook to `https://<agent-worker>/api/github/webhook`, content type `application/json`, the
@@ -778,7 +888,8 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
 The Worker serves one session: the repository's, published as `/chat/1` (the app also accepts the older
 `/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). A work item has an
 address of its own, `/w/42` for an issue and `/w/c2` for work asked for in the chat, which the conversation's Copy
-link offers and which opens that item's conversation; an address no work item of the session answers opens the main
+link offers and which opens that item's conversation; the handle an item of the chat carries opens the same one, so
+`/w/c2` and `/w/tidy-chat` are one item. An address no work item of the session answers opens the main
 chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
 `GET /api/sessions` lists that one session and nothing else, any other session id
 answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
@@ -811,14 +922,17 @@ waiting to be delivered, each with its `title`, `nextAt` and, for a recurring on
 
 A scheduled instruction is the session's own reminder: at its deadline the conversation resumes with the instruction as
 its input, carries it out, and either answers in the conversation or, by calling `nothing_to_report` on its own, ends
-without a word — so a check that finds nothing costs a person nothing. A recurring instruction schedules its next
-occurrence as it runs, with the same text and cadence. A check that must look again — whether the auto-merge fired,
-then whether the deploy landed — may instead schedule one follow-up of itself: one instruction that runs once, at its
-own deadline, carrying `from`, the id of the instruction whose run created it, so a chain reads back. The bound is
-small and fixed: one follow-up per run, and three follow-ups in a chain, after which `schedule` refuses in a sentence
-that names the limit. A scheduled run may start no other work. In everything else a follow-up is an ordinary
-instruction: `session.scheduled` lists it while it waits, and it is cancelled with its conversation like any other
-waiting task.
+without a word — so a check that finds nothing costs a person nothing. A recurring instruction arms its own next
+occurrence when it starts, in code and with the same text and cadence, so neither a person nor a model turn has to
+remember to keep it going; its next occurrence is cancelled with it. A check that must look again — whether the
+auto-merge fired, then whether the deploy landed — may instead schedule a follow-up of itself: an instruction that
+runs once, at its own deadline, carrying `from`, the id of the instruction whose run created it, so a chain reads
+back. The bound is small and fixed and stated in the instruction's own text: two follow-ups per run and three in a
+chain, because work nobody asked for must not multiply. A scheduled run may start no other work. In everything else a
+follow-up is an ordinary instruction: `session.scheduled` lists it while it waits, and it is cancelled with its
+conversation like any other waiting task. When a chain cannot continue — a cancelled instruction, or a delivery that
+failed or was orphaned before it armed its next occurrence — the session says once, in one sentence, which
+instruction stopped and why.
 
 ### A message with an image
 
@@ -945,9 +1059,12 @@ records no person.
 - [`src/sandbox/`](src/sandbox): the sandbox port, the pi-durable execution environment over it, and the Nimbus client.
 - [`src/workitems.ts`](src/workitems.ts): GitHub work items: dispatch, the durable run task, close.
 - [`src/github/`](src/github): the config file, dispatch rules, webhook verification and the REST client.
+- [`src/github/gh.ts`](src/github/gh.ts): the one read-only `gh` path: the command allowlist and its refusals, the bounded answers, and the `gh` tool.
+- [`src/github/state.ts`](src/github/state.ts): the thin `ci_runs`, `base_checks` and `deploy_state` wrappers over that path, and `deployStanding`, the commit comparison the supervisor's deploy alarm and the `deploy_state` tool share.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
+- [`src/model-spend.ts`](src/model-spend.ts): the one place every model call passes: what the day has cost, whether a provider refused, and whether the session may spend now.
 - [`src/monitor.ts`](src/monitor.ts): the look at the session's live work: a run that ended, a worker that shows nothing new, a subagent nothing runs.
 - [`src/supervisor.ts`](src/supervisor.ts): the session's one durable supervisor task: the looks it takes in code, the conditions it records, what it does without a model and what it wakes a model for.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.

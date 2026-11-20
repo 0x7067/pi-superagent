@@ -13,7 +13,13 @@ import {
   type SessionAction,
   type SessionState,
 } from "./shared/client/session-state.ts";
-import { carriesWords, splitParagraphs, transcriptRows } from "./shared/client/transcript-rows.ts";
+import {
+  carriesWords,
+  isClockNote,
+  isRelay,
+  splitParagraphs,
+  transcriptRows,
+} from "./shared/client/transcript-rows.ts";
 import {
   TranscriptWindow,
   type EntryRequest,
@@ -29,6 +35,8 @@ import {
 import {
   conversationLabel,
   holdersOf,
+  itemByReference,
+  itemHeading,
   itemsByConversation,
   proposalOrigin,
   startPrompt,
@@ -54,6 +62,7 @@ import {
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
   queuedWords,
+  type ChatManageAction,
   type ClientCommand,
   type ConversationSummary,
   type ImageType,
@@ -109,6 +118,8 @@ type Runtime = {
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
   chats: Map<string, { settle: (made: Made) => void }>;
+  /** The chat management a person asked for, by request id, until the Worker answers or the socket drops. */
+  manages: Map<string, { settle: (managed: Managed) => void }>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
   outbox: CommandOutbox;
   /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
@@ -355,6 +366,7 @@ const newRuntime = (
   pages: new Map(),
   searches: new Map(),
   chats: new Map(),
+  manages: new Map(),
   forks: new Map(),
   outbox: new CommandOutbox(),
   probes: new Set(),
@@ -540,6 +552,15 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     );
     return;
   }
+  if (parsed.type === "command.result" && parsed.command === "conversation.manage") {
+    const pending = runtime.manages.get(parsed.requestId);
+    runtime.manages.delete(parsed.requestId);
+    if (pending === undefined) return;
+    pending.settle(
+      parsed.ok ? { ok: true, error: "" } : { ok: false, error: parsed.error.message },
+    );
+    return;
+  }
   if (parsed.type === "command.result" && parsed.command === "fork.submit") {
     const settle = runtime.forks.get(parsed.requestId);
     runtime.forks.delete(parsed.requestId);
@@ -581,11 +602,11 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   dispatch(runtime, { type: "event", event: parsed });
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
     runtime.conversationOpened = true;
+    // A deep link names the item by its key; the handle the item answers to opens the same conversation.
     const wanted =
       runtime.wanted === ""
         ? undefined
-        : (parsed.session.workItems ?? []).find((item) => item.id === runtime.wanted)
-            ?.conversationId;
+        : itemByReference(parsed.session.workItems ?? [], runtime.wanted)?.conversationId;
     const desired = wanted ?? runtime.selectedConversation;
     const conversations = parsed.session.conversations;
     const conversationId = conversations.some(({ id }) => id === desired)
@@ -672,6 +693,8 @@ const emptyLive = (status: string): Result<"follow"> => ({
   rows: [],
   doneRows: [],
   doneCount: 0,
+  archivedRows: [],
+  archivedCount: 0,
   forks: [],
   decisions: [],
   itemIssue: "",
@@ -695,8 +718,6 @@ const emptyLive = (status: string): Result<"follow"> => ({
   scheduled: [],
   pulseLabel: "",
 });
-
-const RELAY_TOOLS: ReadonlySet<string> = new Set(["work_item_message", "subagent_message"]);
 
 const recordOf = (json: string): Record<string, unknown> => {
   try {
@@ -724,8 +745,9 @@ const clipped = (words: string, limit = 120): string => {
   return line.length > limit ? `${line.slice(0, limit).trimEnd()}…` : line;
 };
 
+/** How a waiting item reads in a sentence: its handle, or its title with the issue it belongs to. */
 const named = (item: WorkItemSummary): string =>
-  item.issue === undefined ? item.title : `${item.title} (issue #${item.issue})`;
+  item.issue === undefined ? itemHeading(item) : `${item.title} (issue #${item.issue})`;
 
 const asked = (item: WorkItemSummary): string => {
   const words = item.question ?? item.wait ?? item.summary;
@@ -848,7 +870,6 @@ const photosOf = (
 
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
 const HOST_REPORT = /^\[((?:work item|subagent|superagent) [^\]\n]{0,200})\]\s*/;
-const TIME_NOTE = /^Current time: \S+\.?$/;
 
 const eventOf = (
   source: string,
@@ -881,6 +902,11 @@ const failChats = (runtime: Runtime): void => {
     settle({ ok: false, conversationId: 0, error: "The session is not connected" });
   }
   runtime.chats.clear();
+  // A change to a chat that a dropped socket carried is not made either: the app says so rather than showing it as done.
+  for (const { settle } of runtime.manages.values()) {
+    settle({ ok: false, error: "The session is not connected" });
+  }
+  runtime.manages.clear();
 };
 
 /** Settles every fork waiting for an answer with the reason it got none: a lost socket answers none of them. */
@@ -1025,14 +1051,10 @@ const messagesOf = (
   const turnWork = new Map<number, CapsuleToolInput[]>();
   const turnDrawn = new Set<number>();
   // A failure the run reported belongs to the turn it stopped: the last one, whose footer carries it.
-  const failingTurn = failure === undefined ? 0 : (rows.at(-1)?.turn?.number ?? 0);
+  const failingTurn =
+    failure === undefined ? 0 : (rows.findLast((row) => row.turn !== undefined)?.turn?.number ?? 0);
   for (const row of rows) {
-    if (
-      row.role === "system" &&
-      row.paragraphs.every((paragraph) => TIME_NOTE.test(paragraph.trim()))
-    ) {
-      continue;
-    }
+    if (isClockNote(row)) continue;
     const gap = gaps[next];
     const gapBefore = gap !== undefined && gap.after < row.id ? gap.after : 0;
     if (gapBefore !== 0) next += 1;
@@ -1084,11 +1106,12 @@ const messagesOf = (
     for (const execution of row.executions) {
       const { time: _time, paragraphs: outParagraphs, diagnostics: execDiags, ...rest } = execution;
       const args = recordOf(execution.args);
-      if (RELAY_TOOLS.has(execution.name) && execution.status !== "failed") {
+      if (isRelay(execution)) {
         const id = typeof args.id === "string" ? args.id : "";
-        const item = workItems.find((candidate) => candidate.id === id);
+        // The agent may name the item by its handle as readily as by its key, and both reach the same item.
+        const item = itemByReference(workItems, id);
         const target = execution.name === "work_item_message" ? "worker" : "subagent";
-        relayStrings.push(item === undefined ? target : `${target}: ${item.title}`);
+        relayStrings.push(item === undefined ? target : `${target}: ${itemHeading(item)}`);
         continue;
       }
       const idx = tools.length;
@@ -1108,7 +1131,8 @@ const messagesOf = (
     }
     turnWork.set(turnId, [...(turnWork.get(turnId) ?? []), ...capsuleInputs]);
     // A row that stays readable and draws a capsule already tells the turn's work: the footer would repeat it.
-    if (capsuleInputs.length > 0 && carriesWords(row)) turnDrawn.add(turnId);
+    if (capsuleInputs.length > 0 && (carriesWords(row) || row.turn !== undefined))
+      turnDrawn.add(turnId);
     const turn = row.turn;
     const turnFailure = turn !== undefined && turn.number === failingTurn ? failure : undefined;
     const toolsRunning = tools.some(({ status }) => status === "running" || status === "waiting");
@@ -1156,8 +1180,9 @@ const messagesOf = (
           ? ""
           : `${tokensFormatter.format(turn.tokens)} tokens`,
       // Every reply stays readable when the turn folds; only a row that is nothing but work goes with it.
-      workOnly: !carriesWords(row),
+      workOnly: !carriesWords(row) && row.turn === undefined,
       turnLabel: "",
+      turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
       turnFailed: (turn?.failed ?? false) || turnFailure !== undefined,
       turnFailure: turnFailure === undefined ? "" : failureHeadline(turnFailure.message),
@@ -1174,10 +1199,18 @@ const messagesOf = (
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
   // once every row has been read.
+  const folded = new Set(
+    messages.filter((message) => message.workOnly).map((message) => message.turnId),
+  );
   for (const message of messages) {
     if (!message.turnEnd) continue;
     const inputs = turnWork.get(message.turnId);
     message.turnLabel = inputs === undefined ? "" : summarizeWorkCapsule(inputs);
+    message.turnFolds =
+      folded.has(message.turnId) ||
+      message.turnFailureRaw !== "" ||
+      message.turnCost !== "" ||
+      message.turnTokens !== "";
   }
   // The turn the app is in now: its id tells the running clock which turn it is counting, and its step in flight
   // names what the turn is doing, in the capsule's own words.
@@ -1208,7 +1241,7 @@ const workOf = (
   const summary = conversations.find(({ id }) => id === unit.conversationId);
   const title =
     item !== undefined
-      ? item.title
+      ? itemHeading(item)
       : unit.conversationId === ROOT_CONVERSATION_ID
         ? "Main chat"
         : unit.role === "triage"
@@ -1342,16 +1375,30 @@ const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
 };
 
 /**
- * Stable sidebar list: Main chat first, then every active work item (including ones currently in Needs you, so rows
- * never jump or vanish when state changes), then Done items folded below.
+ * Where a chat sorts among the person's own: pinned chats first, in the order they were pinned, then the rest newest
+ * first. Unpinning puts a chat back where its id places it, and a change to another row moves nothing pinned.
+ */
+const chatOrder = (left: ConversationSummary, right: ConversationSummary): number => {
+  if (left.pinnedAt !== undefined && right.pinnedAt !== undefined)
+    return left.pinnedAt - right.pinnedAt;
+  if (left.pinnedAt !== undefined) return -1;
+  if (right.pinnedAt !== undefined) return 1;
+  return right.id - left.id;
+};
+
+/**
+ * Stable sidebar list: Main chat first, then the person's own chats, then every active work item (including ones
+ * currently in Needs you, so rows never jump or vanish when state changes), then the forks, then the archived chats
+ * and the completed items, each in a section folded under its own toggle.
  */
 const homeOf = (
   state: SessionState,
   items: Map<number, WorkItemSummary>,
-): { rows: Row[]; doneRows: Row[]; forks: Row[] } => {
+): { rows: Row[]; doneRows: Row[]; forks: Row[]; archivedRows: Row[] } => {
   const rows: Row[] = [];
   const done: Row[] = [];
   const forks: Row[] = [];
+  const archived: Row[] = [];
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
   if (main !== undefined) {
     const phrase = lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository";
@@ -1362,24 +1409,35 @@ const homeOf = (
       phrase,
       mark: "",
       searchText: `main chat ${phrase}`.toLowerCase(),
+      manageable: false,
+      pinned: false,
+      archived: false,
     });
   }
-  // A chat a person started is a conversation of their own: it keeps its own row under the main chat, newest first,
-  // named by the agent after its first message (a chat it has not named yet reads "New chat").
+  // A chat a person started is a conversation of their own: it keeps its own row under the main chat, named by the
+  // agent after its first message or by the person themselves (a chat with no name yet reads "New chat"). A pinned
+  // chat sorts above the rest, in the order it was pinned; an archived one leaves this list for the folded section of
+  // its own, so a chat that is both pinned and archived reads there, and unarchiving restores its pinned place.
   const chats = state.conversations
     .filter(({ id, owner }) => id !== ROOT_CONVERSATION_ID && owner === undefined)
-    .sort((left, right) => right.id - left.id);
+    .sort(chatOrder);
   for (const chat of chats) {
     const title = chat.title === undefined || chat.title === "" ? "New chat" : chat.title;
     const phrase = lastSaid(state.snapshots[chat.id]) || "A chat of its own";
-    rows.push({
+    const row: Row = {
       id: chat.id,
       kind: "chat",
       title,
       phrase,
       mark: "",
       searchText: `${title} ${phrase} chat`.toLowerCase(),
-    });
+      // The four things a person may do to a chat of their own reach this row and no other: the main chat, a work
+      // item's conversation and a fork belong to the session, the item and the task that owns them.
+      manageable: true,
+      pinned: chat.pinnedAt !== undefined,
+      archived: chat.archived === true,
+    };
+    (row.archived ? archived : rows).push(row);
   }
   const work = [...items.values()]
     .map((item, index) => ({ item, index }))
@@ -1390,11 +1448,13 @@ const homeOf = (
     const row: Row = {
       id: item.conversationId,
       kind: kindOf(item),
-      title: item.title,
+      // The handle is what a person says the item by; its title stays searchable, so the row is found by either.
+      title: itemHeading(item),
       phrase,
       mark: markOf(item),
       searchText: [
         item.title,
+        item.handle ?? "",
         phrase,
         item.id,
         item.issue === undefined ? "" : `#${item.issue} issue ${item.issue}`,
@@ -1402,6 +1462,10 @@ const homeOf = (
       ]
         .join(" ")
         .toLowerCase(),
+      // A work item's conversation is the item's and its worker's: the four verbs on a chat do not reach it.
+      manageable: false,
+      pinned: false,
+      archived: false,
     };
     (RANK[workStage(item)] === DONE_RANK ? done : rows).push(row);
   }
@@ -1423,9 +1487,12 @@ const homeOf = (
       phrase,
       mark: "",
       searchText: `${title} ${phrase}`.toLowerCase(),
+      manageable: false,
+      pinned: false,
+      archived: false,
     });
   }
-  return { rows, doneRows: done, forks };
+  return { rows, doneRows: done, forks, archivedRows: archived };
 };
 
 const needsOf = (
@@ -1461,7 +1528,7 @@ const needsOf = (
       prompt: "",
       prLabel: prPillLabel(item.prUrl),
       prUrl: isReview ? detail.prUrl : "",
-      searchText: `${sentence} ${sub} ${item.id}`.toLowerCase(),
+      searchText: `${sentence} ${sub} ${item.title} ${item.id}`.toLowerCase(),
     };
   }),
 ];
@@ -1534,7 +1601,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
   const activity = buildActivity(state.activity);
   const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
-  const { rows, doneRows, forks } = homeOf(state, items);
+  const { rows, doneRows, forks, archivedRows } = homeOf(state, items);
   return {
     activeLabel:
       activeSummary === undefined
@@ -1542,7 +1609,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
         : conversationLabel(activeSummary, activeItem, items.size > 0),
     activeTitle:
       activeItem !== undefined
-        ? activeItem.title
+        ? itemHeading(activeItem)
         : activeId === ROOT_CONVERSATION_ID
           ? "Main chat"
           : activeSummary === undefined
@@ -1586,6 +1653,8 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     rows,
     doneRows,
     doneCount: doneRows.length,
+    archivedRows,
+    archivedCount: archivedRows.length,
     forks,
     decisions: decisionsOf(activeId, state.workItems, state.proposals),
     itemIssue: detail?.issue ?? "",
@@ -1600,8 +1669,9 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       detail === undefined
         ? ""
         : `${origin}${runtime.instanceId === "" ? "" : `/i/${runtime.instanceId}`}${detail.href}`,
+    // As the deep link does: the item's key or the handle it answers to.
     itemConversation:
-      wanted === "" ? 0 : (state.workItems.find((item) => item.id === wanted)?.conversationId ?? 0),
+      wanted === "" ? 0 : (itemByReference(state.workItems, wanted)?.conversationId ?? 0),
     itemHold: detail?.hold ?? "",
     itemForkLabel: detail?.fork?.label ?? "",
     itemForkConv: detail?.fork?.conversationId ?? 0,
@@ -1626,6 +1696,37 @@ const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error })
 
 /** A chat the Worker made: its conversation id, or why it made none. */
 type Made = Result<"createChat">;
+
+/** A chat management command the Worker answered: its refusal in its own words, or nothing at all. */
+/** The four sources share this answer: the Worker's own words when it refused one of them, and usually nothing. */
+type Managed = Result<"renameChat">;
+
+/**
+ * One of the four things a person may do to a chat of their own, sent as the one command the Worker answers: the app
+ * shows it as done only when the Worker says so, and shows its own words when it refuses.
+ */
+const manage = (
+  runtime: Runtime | undefined,
+  conversationId: number,
+  action: ChatManageAction,
+): Promise<Managed> => {
+  const refused = (error: string): Managed => ({ ok: false, error });
+  if (runtime === undefined) return Promise.resolve(refused("The session is not connected"));
+  const requestId = crypto.randomUUID();
+  return new Promise<Managed>((resolve) => {
+    const sent = sendFrame(runtime, {
+      type: "conversation.manage",
+      requestId,
+      conversationId,
+      action,
+    });
+    if (!sent) {
+      resolve(refused(runtime.state.error ?? "The session is not connected"));
+      return;
+    }
+    runtime.manages.set(requestId, { settle: resolve });
+  });
+};
 
 /**
  * Gives up on a socket that stayed open and stopped answering. A half-open connection never closes, so a command the
@@ -1902,6 +2003,19 @@ const sources: Sources = {
    * A chat of the person's own in this repository's session: the Worker creates a conversation nothing else owns, and
    * the chat opens on its first message like the main chat does.
    */
+  /**
+   * The four verbs on a chat of the person's own. Each is one command with its own action: renaming with no words
+   * clears the name, which hands the chat back to the agent, and deleting is permanent and asks the Worker for
+   * everything it needs to check first.
+   */
+  renameChat: ([id, conversationId, title]) =>
+    manage(runtimes.get(id), conversationId, { kind: "rename", title }),
+  archiveChat: ([id, conversationId, archived]) =>
+    manage(runtimes.get(id), conversationId, { kind: "archive", archived }),
+  pinChat: ([id, conversationId, pinned]) =>
+    manage(runtimes.get(id), conversationId, { kind: "pin", pinned }),
+  deleteChat: ([id, conversationId]) =>
+    manage(runtimes.get(id), conversationId, { kind: "delete" }),
   createChat: ([id]) => {
     const runtime = runtimes.get(id);
     const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
