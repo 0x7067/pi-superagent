@@ -105,6 +105,9 @@ test "the agent's own words between two calls keep each call at its own place"
   expect text "text-5-0" == "The first file is fine."
   expect state live.entries.3.toolsLabel == "Read 1 file"
   expect tree has "fold-3"
+  // A request with no words is work and nothing else: it folds with the turn, one tap from its capsule.
+  expect tree missing "fold-6"
+  tap "turn-toggle-5"
   expect tree has "fold-6"
   expect tree missing "tools-5"
   tap "fold-3"
@@ -174,6 +177,7 @@ test "a request without text says nothing of its own"
   clock until state live.entries.3.id == 6 within 15000
   expect state live.entries.3.detail == "Tool request"
   expect tree missing "text-6-0"
+  tap "turn-toggle-5"
   tap "fold-6"
   expect text "tool-name-6-0" == "read"
   expect text "tool-out-6-0-0" == "two is fine"
@@ -196,6 +200,8 @@ test "a result without its request shows alone, with no arguments"
   clock settle
   clock until state live.entries.2.id == 8 within 15000
   expect tree missing "role-8"
+  // A result with no words of its own folds with its turn; opening the turn puts it back where it belongs.
+  tap "turn-toggle-3"
   tap "fold-8"
   expect text "tool-name-8-0" == "notify"
   expect text "tool-out-8-0-0" == "Sent."

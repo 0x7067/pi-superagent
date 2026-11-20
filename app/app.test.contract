@@ -87,21 +87,164 @@ test "streamed partial text shows first, then the committed message replaces it"
   request POST "/test/mode" {"scenario": "s-stream"}
   reload
   clock settle
-  clock until state live.liveText == "Working on it" within 15000
-  expect text "live-text" == "Working on it"
+  clock until state live.liveText == "Reading the change first." within 15000
+  expect text "live-text" == "Reading the change first."
   expect text "text-2-0" == "Run the work"
   request POST "/test/finish"
   clock until state live.entries.1.text == "Work finished." within 15000
   expect text "text-4-0" == "Work finished."
   expect tree missing "live-message"
 
-test "a failed run shows the reason in a crimson alert"
+test "a running turn says what it is doing and for how long, in one line that counts in place"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-toolrun"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1000
+  // The step in flight names the work, and the seconds count from the moment this view saw the turn run.
+  expect text "live-status" == "Running shell make test… · 1s"
+  clock +1000
+  expect text "live-status" == "Running shell make test… · 2s"
+  clock +1000
+  expect text "live-status" == "Running shell make test… · 3s"
+  expect tree has "live-message"
+
+test "a turn with no step in flight still says it is working, in the product's own words"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-stream"}
+  reload
+  clock settle
+  clock until state live.liveText == "Reading the change first." within 15000
+  expect text "live-text" == "Reading the change first."
+  clock +1000
+  clock +1000
+  expect text "live-status" == "Working on it · 2s"
+
+test "a running turn holds its count when the network goes away, and resumes where it stopped"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-toolrun"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1000
+  clock +1000
+  expect text "live-status" == "Running shell make test… · 2s"
+  // The network goes away. A second the connection did not allow never lands, so the number holds where it was
+  // instead of racing a clock the app cannot vouch for: two reads five seconds apart say the same thing.
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  clock settle
+  expect state liveElapsed <= 3
+  clock +5000
+  expect state liveElapsed <= 3
+  // The work line stays with the turn rather than blinking out with the connection.
+  expect tree has "live-status"
+  // Back on the network, the count resumes where it stopped and the turn keeps running.
+  request POST "/test/mode" {"offline": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock +1000
+  clock +1000
+  expect state liveElapsed >= 3
+  expect tree has "live-status"
+
+test "a running timer holds through an accepted reconnect that delivers no frames"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-toolrun"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1000
+  clock +1000
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"offline": false, "socket": "silent"}
+  clock +2000
+  clock until state live.status == "connecting" within 15000
+  clock +2500
+  expect state live.status == "connecting"
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"socket": "ok"}
+  clock +5000
+  clock +3000
+  clock until state live.status == "live" within 15000
+  clock +1000
+  expect state liveElapsed >= 3
+
+test "a terminal connection failure does not keep counting a retained running turn"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-toolrun"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1000
+  clock +1000
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"socket": "terminal"}
+  clock until state live.status == "failed" within 15000
+  expect text "live-status" == "Running shell make test… · 2s"
+  clock +3000
+  expect state live.status == "failed"
+  expect text "live-status" == "Running shell make test… · 2s"
+
+test "a failed run says so in its turn's footer, in crimson, and keeps the model's words one tap inside"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-failed"}
   reload
   clock settle
-  clock until state live.failure == "Run failed: The model request failed: quota exceeded" within 15000
-  expect text "failure" == "Run failed: The model request failed: quota exceeded"
+  clock until state live.entries.1.turnFailed == true within 15000
+  // The failure belongs to the turn it stopped: the banner is left for a failure with no turn to own it.
+  expect tree missing "failure"
+  expect text "turn-failure-3" == "This turn failed — the model request failed"
+  expect tree missing "turn-failure-raw-3"
+  tap "turn-toggle-3"
+  expect text "turn-failure-raw-3" == "Run failed: The model request failed: quota exceeded"
+
+test "a completed turn ends in one quiet line: how long it took, its cost one tap inside"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-turn"}
+  reload
+  clock settle
+  clock until state live.entries.2.id == 5 within 15000
+  expect text "text-3-0" == "Drafting them now."
+  expect text "text-5-0" == "The draft is ready for a read."
+  // The line says how long the turn took and never how much it cost: the price waits one tap inside, with the
+  // tokens it bought. A reply's own capsule already says what the turn did, so the label stays out of it.
+  expect text "turn-time-5" == "Completed in 3m 0s"
+  expect tree missing "turn-label-5"
+  expect tree missing "turn-cost-5"
+  expect tree missing "turn-tokens-5"
+  tap "turn-toggle-5"
+  expect text "turn-cost-5" == "$0.0108"
+  expect text "turn-tokens-5" == "19,880 tokens"
+
+test "partial, quiet, relay and failed turns keep reachable work without inventing a completion"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-turn-edges"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree has "fold-2"
+  expect tree missing "turn-time-2"
+  expect text "turn-time-5" == "Completed in 1m 0s"
+  tap "turn-toggle-5"
+  expect text "turn-cost-5" == "$0.0054"
+  expect text "turn-time-6" == "Completed in 3m 0s"
+  expect tree missing "message-7"
+  expect tree missing "fold-8"
+  tap "turn-toggle-6"
+  expect text "turn-cost-6" == "$0.0054"
+  expect tree has "fold-8"
+  expect tree has "relay-12-0"
+  expect tree missing "failure"
+  expect text "turn-failure-15" == "This turn failed — the model request failed"
+  expect tree missing "turn-time-15"
+  expect tree missing "fold-16"
+  tap "turn-toggle-15"
+  expect tree has "fold-16"
 
 test "a submitted prompt is sent, shown in the viewer's speaker card, and clears the pill composer"
   at "/chat/1"
@@ -143,6 +286,67 @@ test "a quoted reply carries the marked, shortened quote to the agent and shows 
   expect text "composer" == ""
   // The agent answers one message: the quote is marked, shortened, and carries the visible cut.
   request GET "/test/prompt/1/%3E%20Quoted%20from%20Agent%3A%20The%20image%20export%20needs%20about%209%20GB%2C%20and%20the%20runner%20starts%20with%2014%20GB%20free%2C%20but%20two%20earlier%20layers%20were%20still%20cached%2C%20so%20the%20export%20step%20in%20deploy.yml%20ran%20out%20of%20room%20and%20the%20job%20failed%20with%20exit%20code%E2%80%A6%0A%0AI'll%20add%20the%20cleanup%20step."
+
+test "what a person was writing comes back after a reload: words, quote and place, from the session"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // A pause writes the draft, and the session keeps it under the person's name.
+  type "composer" "Half a thought about the deploy"
+  clock +1000
+  clock settle
+  // Nothing about the draft shows: the composer simply still holds what they wrote after the page comes back.
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "composer" == "Half a thought about the deploy"
+
+test "a draft keeps the quote and the conversation it was written in"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-quote"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "quote-reply-3"
+  type "composer" "I'll add the cleanup step."
+  clock +1000
+  clock settle
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "composer" == "I'll add the cleanup step."
+  expect text "quote-draft-author" == "Quoted from Agent"
+  expect tree has "quote-draft"
+
+test "the session's own draft arrives without a file it no longer holds"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-draft"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "composer" == "Half a thought about the deploy"
+  expect text "quote-draft-text" == "The deploy needs a second look"
+  // The image the draft names is gone from the store, so the draft restores as the words it kept.
+  expect tree missing "shot-0"
+
+test "a sent message leaves no draft behind, and a reload brings back an empty composer"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  type "composer" "Send me, not save me"
+  clock +1000
+  clock settle
+  tap "send"
+  clock until state live.entries.3.text == "Send me, not save me" within 15000
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "composer" == ""
+  expect tree missing "quote-draft"
 
 test "a quoted reply survives a reload, quotes a teammate by name, and keeps the draft when dismissed"
   at "/chat/1"
@@ -631,7 +835,9 @@ test "messages queued during a run and waiting worker requests appear in place i
   expect state live.queued.0.mine == false
   expect state live.queued.1.mine == true
   expect tree missing "queued-author-w3"
-  expect text "live-text" == "Thinking…"
+  // The run is under way with no words its own yet, and its line says so.
+  expect state live.responding == true
+  expect tree has "live-status"
 
 test "Workspace rows keep every active work item in place (including ones in Needs you) so nothing vanishes or jumps"
   at "/"
@@ -1118,6 +1324,10 @@ test "a scheduled check that held its silence leaves its run and no message; the
   clock until state live.status == "live" within 15000
   expect text "text-2-0" == "Check whether item c1 finished or failed"
   expect tree has "role-2"
+  // The turn is done, so its work folds: the quiet check leaves the user's question and one summary line.
+  expect text "turn-label-2" == "Checked work items, completed quiet check"
+  expect tree missing "fold-3"
+  tap "turn-toggle-2"
   expect tree has "fold-3"
   tap "fold-3"
   expect text "tool-name-3-0" == "work_items"
@@ -1132,9 +1342,11 @@ test "a scheduled check that held its silence leaves its run and no message; the
   clock settle
   clock until state live.status == "live" within 15000
   expect text "text-2-0" == "Check whether item c1 finished or failed"
-  expect tree has "fold-3"
+  // A reload settles the transcript back to its reading state: turns folded, the same words underneath.
+  expect text "turn-label-2" == "Checked work items, completed quiet check"
   expect tree missing "text-5-0"
   expect text "text-8-0" == "Nothing to report."
+  tap "turn-toggle-2"
   tap "fold-3"
   expect text "tool-name-3-1" == "nothing_to_report"
 
@@ -1448,3 +1660,70 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   clock until state live.status == "live" within 15000
   expect text "row-title-40" == "Retry the deploy"
   expect state live.rows.length == 4
+
+test "selecting words in an agent reply offers exactly those words, and Quote lands them in the composer"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-select"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "text-3-0" == "Deploy"
+  expect tree missing "selection-quote-3"
+  // A drag across the paragraph selects its words; the paragraph is one word, so the selection is exactly it.
+  tap "text-3-0" drag 120 0 from 1 10 mouse
+  expect state selText == "Deploy"
+  expect tree has "selection-quote-3"
+  expect text "selection-text-3" == "Deploy"
+  // The press keeps the selection it quotes, so the bar is still there when the press lands.
+  tap "selection-use-3"
+  expect text "quote-draft-author" == "Quoted from Agent"
+  expect text "quote-draft-text" == "Deploy"
+  expect state selShown == false
+  expect tree missing "selection-quote-3"
+  // The composer holds the quote, as the reply-wide Quote reply does.
+  tap "quote-dismiss"
+  expect tree missing "quote-draft"
+
+test "a selection in the person's own message quotes under their name, and Dismiss leaves the composer alone"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-select"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  type "composer" "Half a thought"
+  tap "text-2-0" drag 120 0 from 1 10 mouse
+  expect state selText == "Retry"
+  expect tree has "selection-quote-2"
+  tap "selection-use-2"
+  expect text "quote-draft-author" == "Quoted from kim"
+  expect text "quote-draft-text" == "Retry"
+  expect text "composer" == "Half a thought"
+  // A second selection, dismissed rather than quoted, clears the bar and nothing else.
+  tap "text-3-0" drag 120 0 from 1 10 mouse
+  expect tree has "selection-quote-3"
+  tap "selection-dismiss-3"
+  expect state selShown == false
+  expect tree missing "selection-quote-3"
+  expect text "quote-draft-author" == "Quoted from kim"
+  expect text "composer" == "Half a thought"
+
+test "a drag across two paragraphs of one reply quotes both of them, in order"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-select"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "text-4-1" == "Second words."
+  // One paragraph's part, then the other's: the bar reads them joined in the reply's own order.
+  tap "text-4-0" drag 0 60 from 20 10 mouse
+  clock settle
+  expect state selEntry == 4
+  expect state selParts.length == 2
+  expect tree has "selection-quote-4"
+  tap "selection-use-4"
+  expect text "quote-draft-author" == "Quoted from Agent"
+  expect tree has "quote-draft"
+  expect state selShown == false

@@ -13,12 +13,24 @@ import {
   type SessionAction,
   type SessionState,
 } from "./shared/client/session-state.ts";
-import { splitParagraphs, transcriptRows } from "./shared/client/transcript-rows.ts";
+import {
+  carriesWords,
+  isClockNote,
+  isRelay,
+  splitParagraphs,
+  transcriptRows,
+} from "./shared/client/transcript-rows.ts";
 import {
   TranscriptRanges,
   type TranscriptRead,
 } from "./shared/client/vendor/pi-durable/transcript.ts";
-import { stepVerb, summarizeWorkCapsule, toolTarget } from "./shared/client/work-capsules.ts";
+import {
+  activePhraseOf,
+  type CapsuleToolInput,
+  stepVerb,
+  summarizeWorkCapsule,
+  toolTarget,
+} from "./shared/client/work-capsules.ts";
 import {
   conversationLabel,
   holdersOf,
@@ -75,7 +87,7 @@ const origin = import.meta.env.FIXTURE_URL ?? "https://backend.invalid";
 const socketOrigin = origin.replace(/^http/, "ws");
 const socketGrant = import.meta.env.FIXTURE_SOCKET_URL ?? "wss://backend.invalid";
 const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
-export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp`;
+export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data`;
 
 type PendingPage = { readonly conversationId: number; readonly read: TranscriptRead };
 
@@ -118,6 +130,10 @@ type Runtime = {
   selectedConversation: number;
   wanted: string;
   username: string;
+  /** Each distinct draft the session reports for this person arrives once; the composer takes it once. */
+  draftSeq: number;
+  /** That draft as last seen, so a snapshot repeating it is not a new arrival. */
+  draftSeen: string;
 };
 const runtimes = new Map<string, Runtime>();
 
@@ -363,6 +379,8 @@ const newRuntime = (
   selectedConversation: conversation,
   wanted,
   username,
+  draftSeq: 0,
+  draftSeen: "null",
 });
 
 const windowOf = (runtime: Runtime, conversationId: number): TranscriptRanges => {
@@ -589,6 +607,15 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   ) {
     endFor(runtime, parsed.error.message);
   }
+  // A draft the session reports counts as one arrival when it differs from the one before it: the composer takes what
+  // arrives once, and the snapshots that repeat it while the person types leave their sentence alone.
+  if (parsed.type === "session.snapshot") {
+    const seen = JSON.stringify(parsed.session.draft ?? null);
+    if (seen !== runtime.draftSeen) {
+      runtime.draftSeen = seen;
+      runtime.draftSeq += 1;
+    }
+  }
   dispatch(runtime, { type: "event", event: parsed });
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
     runtime.conversationOpened = true;
@@ -665,6 +692,8 @@ const emptyLive = (status: string): Result<"follow"> => ({
   gapEnd: 0,
   queued: [],
   responding: false,
+  runningTurn: 0,
+  runningVerb: "",
   liveText: "",
   liveSteps: 0,
   retrying: "",
@@ -692,6 +721,12 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemHold: "",
   itemForkLabel: "",
   itemForkConv: 0,
+  draftText: "",
+  draftQuoteAuthor: "",
+  draftQuoteText: "",
+  draftConversation: 0,
+  draftImages: [],
+  draftSeq: 0,
   configKeys: "",
   configBy: "",
   configSince: 0,
@@ -700,8 +735,6 @@ const emptyLive = (status: string): Result<"follow"> => ({
   scheduled: [],
   pulseLabel: "",
 });
-
-const RELAY_TOOLS: ReadonlySet<string> = new Set(["work_item_message", "subagent_message"]);
 
 const recordOf = (json: string): Record<string, unknown> => {
   try {
@@ -758,6 +791,12 @@ const toBase64 = (bytes: Uint8Array): string => {
   return btoa(binary);
 };
 
+/**
+ * Where a prepared image lives: the app's durable store, not the temporary one. A message's image is read once, when it
+ * is sent, but a draft's image outlives the page that attached it, so the bytes wait where a reload cannot sweep them.
+ */
+const UPLOADS = "app:/data/uploads";
+
 const refusedShot = (error: string): Result<"prepareShot"> => ({
   ok: false,
   error,
@@ -795,13 +834,23 @@ const prepareSingleImage = async (
   const tooLarge =
     pixels === undefined || pixels.width > MAX_IMAGE_SIDE || pixels.height > MAX_IMAGE_SIDE;
   if (whole && !tooLarge && sendable !== undefined && bytes.length <= MAX_IMAGE_BYTES) {
-    return { ok: true, error: "", path, type: sendable, name, bytes: bytes.length };
+    // The bytes are already what the model takes, so the file is copied rather than re-encoded: the picked one belongs
+    // to the picker, and a draft must not point into it.
+    const kept = `${UPLOADS}/${crypto.randomUUID()}${sendable === "image/png" ? ".png" : ".jpg"}`;
+    try {
+      await storage.fs.mkdir(UPLOADS).catch(() => undefined);
+      await storage.fs.writeFile(kept, bytes);
+      return { ok: true, error: "", path: kept, type: sendable, name, bytes: bytes.length };
+    } catch {
+      // A store that cannot hold the copy still sends the message: the person's file is readable where it lies.
+      return { ok: true, error: "", path, type: sendable, name, bytes: bytes.length };
+    }
   }
   // The image the model gets is the re-encoded one: a smaller picture, in a type it takes, is what the message stores.
   const png = kind === "image/png";
-  const to = `app:/tmp/upload/${crypto.randomUUID()}${png ? ".png" : ".jpg"}`;
+  const to = `${UPLOADS}/${crypto.randomUUID()}${png ? ".png" : ".jpg"}`;
   try {
-    await storage.fs.mkdir("app:/tmp/upload").catch(() => undefined);
+    await storage.fs.mkdir(UPLOADS).catch(() => undefined);
     const out = await storage.fs.compressImage(path, to, {
       maxDimension: MAX_IMAGE_DIMENSION,
       maxBytes: MAX_IMAGE_BYTES,
@@ -854,7 +903,6 @@ const photosOf = (
 
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
 const HOST_REPORT = /^\[((?:work item|subagent|superagent) [^\]\n]{0,200})\]\s*/;
-const TIME_NOTE = /^Current time: \S+\.?$/;
 
 const eventOf = (
   source: string,
@@ -993,11 +1041,35 @@ const queuedOf = (
   }),
 ];
 
+/** A span as plain time: "42s", "13m 0s", "1h 6m". A turn reads in this, never in raw milliseconds. */
+const durationLabel = (ms: number): string => {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+};
+
+/**
+ * The neutral sentence a turn's failure takes: the category the run reported, in the product's own voice. The raw
+ * provider text stays one tap inside the turn's disclosure, so the footer never shouts a model's error at a reader.
+ */
+const failureHeadline = (message: string): string => {
+  const head = (message.split(": ")[0] ?? message).trim();
+  return `This turn failed — ${head.charAt(0).toLowerCase()}${head.slice(1)}`;
+};
+
 const messagesOf = (
   active: ConversationSnapshot | undefined,
   who: string,
   workItems: readonly WorkItemSummary[],
-): { messages: Result<"follow">["entries"]; gapEnd: number } => {
+  failure: { readonly taskId: number; readonly kind: string; readonly message: string } | undefined,
+): {
+  messages: Result<"follow">["entries"];
+  gapEnd: number;
+  runningTurn: number;
+  runningVerb: string;
+} => {
   const gaps = active?.gaps ?? [];
   const rows = transcriptRows(active?.entries ?? [], active?.tools ?? [], active?.live != null, {
     now: 0,
@@ -1007,13 +1079,15 @@ const messagesOf = (
   const messages: Result<"follow">["entries"] = [];
   let next = 0;
   let before = 0;
+  // The turn the person's last input opened, and what its entries did: the footer's label is built from these.
+  let turnId = 0;
+  const turnWork = new Map<number, CapsuleToolInput[]>();
+  const turnDrawn = new Set<number>();
+  // A failure the run reported belongs to the turn it stopped: the last one, whose footer carries it.
+  const failingTurn =
+    failure === undefined ? 0 : (rows.findLast((row) => row.turn !== undefined)?.turn?.number ?? 0);
   for (const row of rows) {
-    if (
-      row.role === "system" &&
-      row.paragraphs.every((paragraph) => TIME_NOTE.test(paragraph.trim()))
-    ) {
-      continue;
-    }
+    if (isClockNote(row)) continue;
     const gap = gaps[next];
     const gapBefore = gap !== undefined && gap.after < row.id ? gap.after : 0;
     if (gapBefore !== 0) next += 1;
@@ -1059,11 +1133,13 @@ const messagesOf = (
       status: (typeof row.executions)[number]["status"];
       args: Record<string, unknown>;
     }> = [];
+    // A person's input opens a turn: everything drawn after it belongs to the same footer.
+    if (row.turnStart === true) turnId = row.id;
     const tools: Result<"follow">["entries"][number]["tools"] = [];
     for (const execution of row.executions) {
       const { time: _time, paragraphs: outParagraphs, diagnostics: execDiags, ...rest } = execution;
       const args = recordOf(execution.args);
-      if (RELAY_TOOLS.has(execution.name) && execution.status !== "failed") {
+      if (isRelay(execution)) {
         const id = typeof args.id === "string" ? args.id : "";
         // The agent may name the item by its handle as readily as by its key, and both reach the same item.
         const item = itemByReference(workItems, id);
@@ -1086,6 +1162,12 @@ const messagesOf = (
         reason: execution.status === "failed" ? reason : "",
       });
     }
+    turnWork.set(turnId, [...(turnWork.get(turnId) ?? []), ...capsuleInputs]);
+    // A row that stays readable and draws a capsule already tells the turn's work: the footer would repeat it.
+    if (capsuleInputs.length > 0 && (carriesWords(row) || row.turn !== undefined))
+      turnDrawn.add(turnId);
+    const turn = row.turn;
+    const turnFailure = turn !== undefined && turn.number === failingTurn ? failure : undefined;
     const toolsRunning = tools.some(({ status }) => status === "running" || status === "waiting");
     const toolsFailed = tools.some(({ status }) => status === "failed");
     const prevAt = before;
@@ -1116,6 +1198,29 @@ const messagesOf = (
       toolsFailed,
       relays: linesOf(`r-${row.id}`, relayStrings),
       toolsLabel: summarizeWorkCapsule(capsuleInputs),
+      turnStart: row.turnStart === true,
+      turnId,
+      turnNumber: turn?.number ?? 0,
+      turnEnd: turn !== undefined,
+      turnRunning: row.turnRunning === true,
+      turnDuration: turn?.durationMs === undefined ? "" : durationLabel(turn.durationMs),
+      turnCost:
+        turn === undefined || (turn.cost === 0 && turn.tokens === 0)
+          ? ""
+          : costFormatter.format(turn.cost),
+      turnTokens:
+        turn === undefined || turn.tokens === 0
+          ? ""
+          : `${tokensFormatter.format(turn.tokens)} tokens`,
+      // Every reply stays readable when the turn folds; only a row that is nothing but work goes with it.
+      workOnly: !carriesWords(row) && row.turn === undefined,
+      turnLabel: "",
+      turnFolds: false,
+      turnWorkShown: turnDrawn.has(turnId),
+      turnFailed: (turn?.failed ?? false) || turnFailure !== undefined,
+      turnFailure: turnFailure === undefined ? "" : failureHeadline(turnFailure.message),
+      turnFailureRaw:
+        turnFailure === undefined ? "" : `${turnFailure.kind} failed: ${turnFailure.message}`,
       at: row.at,
       prevAt,
       url,
@@ -1125,7 +1230,30 @@ const messagesOf = (
       forkable,
     });
   }
-  return { messages, gapEnd: gaps[next]?.after ?? 0 };
+  // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
+  // once every row has been read.
+  const folded = new Set(
+    messages.filter((message) => message.workOnly).map((message) => message.turnId),
+  );
+  for (const message of messages) {
+    if (!message.turnEnd) continue;
+    const inputs = turnWork.get(message.turnId);
+    message.turnLabel = inputs === undefined ? "" : summarizeWorkCapsule(inputs);
+    message.turnFolds =
+      folded.has(message.turnId) ||
+      message.turnFailureRaw !== "" ||
+      message.turnCost !== "" ||
+      message.turnTokens !== "";
+  }
+  // The turn the app is in now: its id tells the running clock which turn it is counting, and its step in flight
+  // names what the turn is doing, in the capsule's own words.
+  const running = rows.at(-1)?.turnRunning === true;
+  return {
+    messages,
+    gapEnd: gaps[next]?.after ?? 0,
+    runningTurn: running ? turnId : 0,
+    runningVerb: running ? activePhraseOf(turnWork.get(turnId) ?? []) : "",
+  };
 };
 
 const costFormatter = new Intl.NumberFormat(undefined, {
@@ -1134,6 +1262,8 @@ const costFormatter = new Intl.NumberFormat(undefined, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 6,
 });
+
+const tokensFormatter = new Intl.NumberFormat();
 
 const workOf = (
   unit: ActivityUnit,
@@ -1492,7 +1622,12 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const wanted = runtime.wanted;
   const activeId = state.activeConversationId ?? 0;
   const active = state.activeConversationId === undefined ? undefined : state.snapshots[activeId];
-  const { messages, gapEnd } = messagesOf(active, runtime.username, state.workItems);
+  const { messages, gapEnd, runningTurn, runningVerb } = messagesOf(
+    active,
+    runtime.username,
+    state.workItems,
+    active?.failure,
+  );
   const items = itemsByConversation(state.workItems);
   const activeItem = items.get(activeId);
   const newestIsFailure = active?.entries.at(-1)?.role === "failure";
@@ -1531,13 +1666,17 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     gapEnd,
     queued: queuedOf(active, activeItem, runtime.username),
     responding: active?.live != null,
+    runningTurn,
+    runningVerb,
     liveText: active?.live?.text ?? "",
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
     retrying: active?.live?.retry?.error ?? "",
     compacting: compactionLabel(active?.compactions ?? []),
+    // A failure that stopped a turn is told by that turn's footer; the banner is left for one with no turn to own
+    // it, so the same failure is never said twice.
     failure: newestIsFailure
       ? ""
-      : active?.failure !== undefined
+      : active?.failure !== undefined && !messages.some((m) => m.turnFailure !== "")
         ? `${active.failure.kind} failed: ${active.failure.message}`
         : active !== undefined && activeItem?.status === "failed" && activeItem.error
           ? `Work stopped: ${activeItem.error}`
@@ -1569,6 +1708,17 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemHold: detail?.hold ?? "",
     itemForkLabel: detail?.fork?.label ?? "",
     itemForkConv: detail?.fork?.conversationId ?? 0,
+    draftText: state.draft?.text ?? "",
+    draftQuoteAuthor: state.draft?.quoteAuthor ?? "",
+    draftQuoteText: state.draft?.quoteText ?? "",
+    draftConversation: state.draft?.conversationId ?? 0,
+    draftImages: (state.draft?.images ?? []).map((image) => ({
+      path: image.path,
+      type: image.type,
+      name: image.name,
+      bytes: image.bytes,
+    })),
+    draftSeq: runtime.draftSeq,
     configKeys: state.config?.keys.join(", ") ?? "",
     configBy: state.config?.by ?? "",
     configSince: state.config?.at ?? 0,
@@ -1872,6 +2022,53 @@ const sources: Sources = {
   },
   // A person cancelled a scheduled instruction from the Activity list: the session ends its delivery and sends the
   // list without it, so nothing is drawn away before the server has it.
+  /**
+   * What the person is writing, kept on the session so a reload, another device or tomorrow finds it. The answer says
+   * only that the frame left: the draft itself comes back in that person's own snapshot.
+   */
+  saveDraft: ([id, conversationId, text, quoteAuthor, quoteText, shots]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const sent = sendFrame(runtime, {
+      type: "draft.save",
+      requestId: crypto.randomUUID(),
+      draft: {
+        text,
+        quoteAuthor,
+        quoteText,
+        conversationId,
+        images: shots.map(({ path, type, name, bytes }) => ({ path, type, name, bytes })),
+      },
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  clearDraft: ([id]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const sent = sendFrame(runtime, { type: "draft.clear", requestId: crypto.randomUUID() });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  /**
+   * The images a restored draft names, read back from where they wait. One the store no longer holds is left out, so a
+   * draft whose file was swept restores as the words it kept.
+   */
+  readDraftImages: async ([images], _store, storage) => {
+    const shots = [];
+    for (const image of images) {
+      try {
+        await storage.fs.stat(image.path);
+        shots.push(image);
+      } catch {
+        // A file that is gone takes no message with it: the draft still restores without it.
+      }
+    }
+    return { shots };
+  },
+  /** Frees the bytes of images a draft or a sent message no longer needs; one already gone is nothing to do. */
+  forgetShots: async ([paths], _store, storage) => {
+    for (const path of paths) await storage.fs.rm(path).catch(() => undefined);
+    return { ok: true, error: "" };
+  },
   cancelSchedule: ([id, scheduleId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");

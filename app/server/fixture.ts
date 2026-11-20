@@ -64,6 +64,9 @@
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends
 // both again).
 //   GET  /test/cancelled/<id>               200 only when the last schedule.cancel names that instruction.
+// Drafts: s-draft starts with a stored draft for the person who connects (words, a quote and an image reference), and
+// every session keeps drafts per person, as the Worker does. POST /test/draft clears them; GET /test/draft reads the
+// last one saved and whose it was.
 // s-busy holds six pieces of work live at once, for a sheet watched while the session updates: POST /test/activity
 // {"tasks": "busy", "step": n} sends step n of busyGraph (2 changes only what no row shows, 3 what one row says, 4
 // puts a working row to sleep, 5 starts a second background subagent).
@@ -112,6 +115,12 @@ const usernames = new Set<string>();
 let lastPrompt: string | undefined;
 let lastPromptImages = 0;
 let lastOpened: number | undefined;
+/** Each person's draft, as the Worker keeps it under the person's name: what they were writing, not the session's. */
+const drafts = new Map<string, unknown>();
+/** The last draft a client saved, and whose it was, as `/test/draft` reads it back. */
+let lastDraft: unknown = null;
+let lastDraftOf = "";
+
 /** The last fork the app asked for, as `/test/forked/<conversation>/<entry>/<direction>` reads it. */
 let lastFork: { conversationId: number; entryId: number; direction: string } | undefined;
 // The conversations forked from a message in this run, and the work items a fork left behind: what every socket of a
@@ -158,6 +167,15 @@ const usage = {
   cacheWrite: 0,
   totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+/** What a reply that cost something reports: the footer folds it away, and the fixed sums keep the words fixed. */
+const spent = {
+  input: 1200,
+  output: 340,
+  cacheRead: 8400,
+  cacheWrite: 0,
+  totalTokens: 9940,
+  cost: { input: 0.0012, output: 0.0034, cacheRead: 0.0008, cacheWrite: 0, total: 0.0054 },
 };
 // Entries are stamped a minute apart from a fixed instant (2023-11-14 22:13:20 UTC), long before any test runs, so the
 // transcript's times are fixed: an entry's id says its time.
@@ -212,31 +230,36 @@ const user = (id: number, conversationId: number, content: string) => ({
   kind: "pi.user",
   model: [{ role: "user", content, timestamp: stamp(id) }],
 });
-const message = (text: string, at = 2) => ({
+const message = (text: string, at = 2, used: typeof usage = usage) => ({
   role: "assistant",
   content: [{ type: "text", text }],
   api: "faux",
   provider: "faux",
   model: "faux",
-  usage,
+  usage: used,
   stopReason: "stop",
   timestamp: stamp(at),
 });
-const assistant = (id: number, conversationId: number, text: string) => ({
+const assistant = (
+  id: number,
+  conversationId: number,
+  text: string,
+  used: typeof usage = usage,
+) => ({
   id,
   conversationId,
   kind: "pi.assistant",
-  model: [message(text, id)],
+  model: [message(text, id, used)],
 });
 type Call = { id: string; name: string; arguments: Record<string, unknown> };
 /** An assistant entry that calls tools: its text (maybe none), then the calls. */
-const requesting = (id: number, text: string, calls: Call[]) => ({
+const requesting = (id: number, text: string, calls: Call[], used: typeof usage = usage) => ({
   id,
   conversationId: 1,
   kind: "pi.assistant",
   model: [
     {
-      ...message(text, id),
+      ...message(text, id, used),
       stopReason: "toolUse",
       content: [
         ...(text === "" ? [] : [{ type: "text", text }]),
@@ -318,7 +341,49 @@ const view = (socket: Socket, conversationId: number): unknown => {
     entries = [user(2, 1, "Run the work")];
     docs["pi.live"] = {
       run: { taskId: 5, inputs: [2], turns: 0 },
-      generation: { attempt: 1, message: message("Working on it") },
+      generation: { attempt: 1, message: message("Reading the change first.") },
+    };
+  }
+  // A conversation whose paragraphs are one word each, so a double click selects exactly that word.
+  if (socket.data.id === "s-select" && conversationId === 1) {
+    entries = [
+      user(2, 1, "Retry"),
+      assistant(3, 1, "Deploy"),
+      assistant(4, 1, "First words.\n\nSecond words."),
+    ];
+  }
+  if (socket.data.id === "s-turn-edges" && conversationId === 1) {
+    const read = { id: "partial", name: "read", arguments: { path: "notes.txt" } };
+    const relay = { id: "sent", name: "work_item_message", arguments: { id: "12" } };
+    const check = { id: "check", name: "work_items", arguments: {} };
+    const tail = { id: "tail", name: "read", arguments: { path: "status.txt" } };
+    entries = [
+      requesting(2, "", [read]),
+      resulting(3, read, "The earlier work."),
+      user(4, 1, "Morning."),
+      assistant(5, 1, "Morning.", spent),
+      user(6, 1, "Scheduled instruction due now: Check the work"),
+      {
+        id: 7,
+        conversationId: 1,
+        kind: "pi.system",
+        model: [
+          { role: "system", content: "Current time: 2023-11-14T22:16Z.", timestamp: stamp(7) },
+        ],
+      },
+      requesting(8, "", [check], spent),
+      resulting(9, check, "Still working."),
+      user(10, 1, "Tell the worker."),
+      assistant(11, 1, "I will."),
+      requesting(12, "", [relay]),
+      resulting(13, relay, "Message sent."),
+      user(14, 1, "Check status."),
+      assistant(15, 1, "Let me check."),
+      requesting(16, "", [tail]),
+      resulting(17, tail, "Ready."),
+    ];
+    docs["pi.live"] = {
+      runFailure: { taskId: 5, reason: "model_error", detail: "quota exceeded" },
     };
   }
   if (socket.data.id === "s-failed" && conversationId === 1) {
@@ -626,6 +691,21 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(5, 1, "The first file is fine."),
       requesting(6, "", [{ id: "two", name: "read", arguments: { path: "two.txt" } }]),
       resulting(7, { id: "two", name: "read" }, "two is fine"),
+    ];
+  }
+  if (socket.data.id === "s-turn" && conversationId === 1) {
+    // One turn, two replies, and a reply that cost something: the price belongs to the whole turn and waits folded
+    // behind its footer, while the line above says only how long the turn took.
+    entries = [
+      user(2, 1, "Ship the release notes"),
+      requesting(
+        3,
+        "Drafting them now.",
+        [{ id: "log", name: "read", arguments: { path: "CHANGELOG.md" } }],
+        spent,
+      ),
+      resulting(4, { id: "log", name: "read" }, "127 lines of changes."),
+      assistant(5, 1, "The draft is ready for a read.", spent),
     ];
   }
   if (socket.data.id === "s-zone" && conversationId === 1) {
@@ -1392,11 +1472,24 @@ const sessionOf = (socket: Socket): unknown => {
       : {}),
     ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
     ...(items.length === 0 ? {} : { workItems: items }),
+    // The person's own draft: what they were writing, and no one else's.
+    ...(drafts.has(socket.data.username) ? { draft: drafts.get(socket.data.username) } : {}),
   };
 };
 
 let lostPage: { type: string; command: string; requestId: string } | undefined;
 const connect = (socket: Socket): void => {
+  // The session `s-draft` holds this person's unsent message, as a session that outlived a reload does: words, the
+  // quote they were answering, and an image whose file the store no longer holds, so the restore must keep the words.
+  if (socket.data.id === "s-draft") {
+    drafts.set(socket.data.username, {
+      text: "Half a thought about the deploy",
+      quoteAuthor: "kim",
+      quoteText: "The deploy needs a second look",
+      conversationId: 1,
+      images: [{ path: "/tmp/gone.png", type: "image/png", name: "gone.png", bytes: 12 }],
+    });
+  }
   send(socket, { type: "session.snapshot", session: sessionOf(socket) });
   send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
   if (socket.data.id === "s-page-lost" && socket.data.connection > 1 && lostPage !== undefined) {
@@ -1525,6 +1618,17 @@ const handle = (socket: Socket, raw: string): void => {
       if (each.data.id === socket.data.id)
         send(each, { type: "session.snapshot", session: sessionOf(each) });
     send(socket, { ...result, ok: true, conversationId: id });
+  } else if (command.type === "draft.save") {
+    // What the person is writing, under their own name: their snapshot carries it back, and nobody else's does.
+    lastDraft = command.draft;
+    lastDraftOf = socket.data.username;
+    drafts.set(socket.data.username, command.draft);
+    send(socket, { ...result, ok: true });
+  } else if (command.type === "draft.clear") {
+    drafts.delete(socket.data.username);
+    lastDraft = null;
+    lastDraftOf = socket.data.username;
+    send(socket, { ...result, ok: true });
   } else if (command.type === "conversation.manage") {
     // The four things a person may do to a chat of their own, as the Worker does them: the name the person's wins,
     // archive and pin are attributes of the row, and a delete is refused for a chat a fork still reads and removes the
@@ -1783,6 +1887,8 @@ const server = Bun.serve<Data>({
             if (body.identity !== undefined) mode.identity = body.identity;
             if (body.offline !== undefined) mode.offline = body.offline;
             if (mode.offline) for (const socket of sockets) socket.close(1001, "going away");
+            if (body.socket === "terminal")
+              for (const socket of sockets) socket.close(1002, "fixture terminal close");
             return json({ ok: true });
           },
         );
@@ -1864,6 +1970,15 @@ const server = Bun.serve<Data>({
     if (counted !== null && request.method === "GET") {
       const holds = lastPromptImages === Number(counted[1]);
       return json({ holds }, holds ? 200 : 409);
+    }
+    if (url.pathname === "/test/draft") {
+      if (request.method === "POST") {
+        drafts.clear();
+        lastDraft = null;
+        lastDraftOf = "";
+        return json({ ok: true });
+      }
+      return json({ of: lastDraftOf, draft: lastDraft }, 200);
     }
     const cancelledId = /^\/test\/cancelled\/([^/]+)$/.exec(url.pathname);
     if (cancelledId !== null && request.method === "GET") {

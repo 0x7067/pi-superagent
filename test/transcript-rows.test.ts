@@ -447,3 +447,142 @@ describe("the cost of a frame", () => {
     expect(rows[0]).toMatchObject({ time: "", at: entries[0]!.timestamp });
   });
 });
+
+describe("turns", () => {
+  const clock = (id: number): number => NOW - 600_000 + id * 60_000;
+
+  it("opens on each person's input and tallies the turn on the row that ends it", () => {
+    const rows = transcriptRows(
+      [
+        entry(2, { timestamp: clock(2) }),
+        request(3, "let me look", "a"),
+        result(4, "a", { timestamp: clock(4) }),
+        entry(5, {
+          role: "assistant",
+          text: "Done.",
+          timestamp: clock(5),
+          usage: { tokens: 1_200, cost: 0.03 },
+        }),
+        entry(6, { timestamp: clock(6) }),
+        entry(7, {
+          role: "assistant",
+          text: "Second.",
+          timestamp: clock(7),
+          usage: { tokens: 800, cost: 0.02 },
+        }),
+      ],
+      [],
+      false,
+      options,
+    );
+    // The result is drawn under its request, so the first turn is three rows and the second is two.
+    expect(rows.map((row) => row.turnStart === true)).toEqual([true, false, false, true, false]);
+    expect(rows[0]?.turn).toBeUndefined();
+    expect(rows[2]?.turn).toEqual({
+      number: 1,
+      durationMs: 3 * 60_000,
+      tokens: 1_200,
+      cost: 0.03,
+      failed: false,
+      running: false,
+    });
+    expect(rows[4]?.turn).toEqual({
+      number: 2,
+      durationMs: 60_000,
+      tokens: 800,
+      cost: 0.02,
+      failed: false,
+      running: false,
+    });
+  });
+
+  it("does not time a turn across a gap before its correlated tool result", () => {
+    const rows = transcriptRows(
+      [
+        entry(2, { timestamp: clock(2) }),
+        { ...request(3, "Checking.", "a"), timestamp: clock(3) },
+        result(6, "a", { timestamp: clock(6) }),
+      ],
+      [],
+      false,
+      { ...options, gaps: [{ after: 3, upTo: 6 }] },
+    );
+    expect(rows.at(-1)?.entryIds).toContain(6);
+    expect(rows.at(-1)?.turn).toBeDefined();
+    expect(rows.at(-1)?.turn?.durationMs).toBeUndefined();
+  });
+
+  it("claims no duration for a turn whose middle is unloaded, and still sums what it knows", () => {
+    const rows = transcriptRows(
+      [
+        entry(2, { timestamp: clock(2) }),
+        entry(3, { role: "assistant", text: "Partway.", timestamp: clock(3) }),
+        entry(6, {
+          role: "assistant",
+          text: "After the gap.",
+          timestamp: clock(6),
+          usage: { tokens: 40, cost: 0.5 },
+        }),
+      ],
+      [],
+      false,
+      { ...options, gaps: [{ after: 3, upTo: 6 }] },
+    );
+    expect(rows[2]?.turn).toEqual({
+      number: 1,
+      tokens: 40,
+      cost: 0.5,
+      failed: false,
+      running: false,
+    });
+  });
+
+  it("gives the live turn no end to time or fold while a run answers it", () => {
+    const rows = transcriptRows(
+      [
+        entry(2, { timestamp: clock(2) }),
+        entry(3, { role: "assistant", text: "Working.", timestamp: clock(3) }),
+      ],
+      [],
+      true,
+      options,
+    );
+    expect(rows[1]?.turn).toEqual({
+      number: 1,
+      tokens: 0,
+      cost: 0,
+      failed: false,
+      running: true,
+    });
+  });
+
+  it("marks a turn that holds a failure, so the footer can say so", () => {
+    const rows = transcriptRows(
+      [
+        entry(2, { timestamp: clock(2) }),
+        entry(3, { role: "failure", text: "Work stopped.", timestamp: clock(3) }),
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows[1]?.turn).toMatchObject({ number: 1, failed: true, running: false });
+  });
+
+  it("opens a turn for the rows a page of history begins inside", () => {
+    const rows = transcriptRows(
+      [
+        request(3, "still working", "a"),
+        result(4, "a", { timestamp: clock(4) }),
+        entry(5, { timestamp: clock(5) }),
+      ],
+      [],
+      false,
+      options,
+    );
+    // The call and its result are one row; the person's input opens the turn after it.
+    expect(rows.map((row) => row.turnStart === true)).toEqual([true, true]);
+    expect(rows[0]?.turn).toMatchObject({ number: 1 });
+    expect(rows[1]?.turn).toMatchObject({ number: 2 });
+  });
+});

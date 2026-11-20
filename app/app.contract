@@ -79,6 +79,14 @@ shape Shot
   name: string
   bytes: number
 
+shape SelPart
+  entry: number
+  line: number
+  text: string
+
+shape RestoredShots
+  shots: Shot[]
+
 shape Prepared
   ok: bool
   error: string
@@ -127,6 +135,21 @@ shape Message
   diagnostics: Diagnostic[]
   gapBefore: number
   forkable: bool
+  turnStart: bool
+  turnId: number
+  turnNumber: number
+  turnEnd: bool
+  turnRunning: bool
+  turnDuration: string
+  turnCost: string
+  turnTokens: string
+  turnLabel: string
+  turnFolds: bool
+  turnWorkShown: bool
+  turnFailed: bool
+  turnFailure: string
+  turnFailureRaw: string
+  workOnly: bool
 
 shape Forked
   ok: bool
@@ -251,6 +274,8 @@ shape Live
   gapEnd: number
   queued: Queued[]
   responding: bool
+  runningTurn: number
+  runningVerb: string
   liveText: string
   liveSteps: number
   retrying: string
@@ -278,6 +303,12 @@ shape Live
   itemHold: string
   itemForkLabel: string
   itemForkConv: number
+  draftText: string
+  draftQuoteAuthor: string
+  draftQuoteText: string
+  draftConversation: number
+  draftImages: Shot[]
+  draftSeq: number
   configKeys: string
   configBy: string
   configSince: number
@@ -335,10 +366,16 @@ component App
   state message = ""
   state quoteAuthor = ""
   state quoteText = ""
+  // What the reader selected inside a reply: one part per paragraph, joined in order. See markSelection.
+  state selEntry = 0
+  state selParts: SelPart[] = []
   state sending = ""
   state sendingAnswer = ""
   state shots: Shot[] = []
   state shotError = ""
+  state savedDraftKey = ""
+  state savingDraftKey = ""
+  state restoredDraftSeq = 0
   state noShots: Shot[] = []
   state dragging = false
   state attempt = 0
@@ -382,8 +419,10 @@ component App
   state shownToken = ""
   state mintFailure = ""
   state stalled = false
+  state liveElapsed = 0
   // A silence the app itself measured (a probe or a submission left unanswered), not one the handshake gave up on.
   state silent = false
+  state liveSpotted = 0
   state stallMs = 0
   state offlineShown = false
   state nearEnd = true
@@ -414,6 +453,13 @@ component App
   mutation deletedChat as shape Ack then afterChatDelete
   mutation submitted as shape Ack then afterSubmit
   mutation prepared as shape Prepared then afterPrepared
+  // A draft is a write like any other: saved when the composer changes, cleared when it empties or is sent. The images
+  // of a restored draft are read and freed through the same seam.
+  mutation savedDraft as shape Ack then afterSavedDraft
+  mutation droppedDraft as shape Ack then afterDroppedDraft
+  mutation clearedDraft as shape Ack then afterClearedDraft
+  mutation restoredShots as shape RestoredShots then afterRestoredShots
+  mutation forgottenShots as shape Ack
   mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
   mutation typed as shape Ack queue
   mutation cancelled as shape Ack
@@ -461,6 +507,9 @@ component App
   derive down = started and (live.status == "offline" or (stalled and live.status != "failed"))
   derive connection = not started ? "" : (down ? "offline" : (live.status == "" ? "connecting" : live.status))
   derive lostImmediate = connection == "offline" or connection == "failed"
+  // The line a running turn shows: what it is doing, then how long this view has watched it run. A turn with no step
+  // in flight is still working, and says so in the product's own words rather than inventing a verb.
+  derive runningLine = `${live.runningVerb == "" ? "Working on it" : live.runningVerb} · ${liveSpotted == live.runningTurn ? max(1, liveElapsed) : 1}s`
   // Terminal failures show at once; transient offline waits 1.5 s before surfacing so brief hiccups never flash.
   derive lost = connection == "failed" or (connection == "offline" and offlineShown)
   derive connectionLabel = connection == "offline" ? "Reconnecting…" : (connection == "failed" ? "Connection failed" : "")
@@ -500,6 +549,9 @@ component App
   derive searchLower = searchTerm.toLowerCase()
   derive filtering = searchLower != ""
   derive filteredNeeds = filtering ? live.needs.filter(n => n.searchText.includes(searchLower)) : live.needs
+  // A turn folds its own work into the footer once it is done. What stays: the person's words, every reply and
+  // note, and anything the reader is being shown to (a search hit, a gap they can load).
+  derive visibleEntries = live.entries.filter(m => not (m.workOnly and not m.turnRunning and not foldsOpen.includes(`|t${m.turnId}|`)) or m.id == highlighted or m.gapBefore != 0)
   derive filteredRows = filtering ? live.rows.filter(r => r.searchText.includes(searchLower)) : live.rows
   derive filteredDone = filtering ? live.doneRows.filter(r => r.searchText.includes(searchLower)) : live.doneRows
   derive filteredArchived = filtering ? live.archivedRows.filter(r => r.searchText.includes(searchLower)) : live.archivedRows
@@ -530,6 +582,10 @@ component App
   derive headerPillsOn = live.itemKey != ""
   derive statusStripOn = live.itemHold != "" or live.itemForkLabel != "" or live.configKeys != ""
   derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
+  // What the composer holds, as one string. The draft is written when this changes and compared against the last one
+  // the session acknowledged, so a pause costs one write and a key stroke that changes nothing costs none. The quote
+  // and the images are in it because a reload must give them back with the words.
+  derive draftKey = `${live.active}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
   derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
   derive resolvedTarget = targetEntry != 0 and live.active == targetConv ? matchedTarget : 0
   derive targetMounted = resolvedTarget != 0
@@ -600,8 +656,18 @@ component App
     after(1, rememberNeeds)
   task ticking mount
     every(60000, tick)
+  task seconding when live.responding and live.runningTurn != 0 and live.status == "live" and not down key=`${live.active}-${live.runningTurn}`
+    every(1000, ticking)
   task typingPause when typingOn key=message
     after(1500, stopTyping)
+  // A draft reaches the session a moment after the typing stops, so a sentence costs one write. A composer that empties
+  // clears it in the same breath, which is why a sent message leaves no draft behind.
+  task savingDraft when started and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
+    after(800, saveDraftNow)
+  // The session's draft comes back to the composer once per arrival, and only in the conversation it was written in: a
+  // link to another chat opens that chat, and the draft waits where it belongs.
+  task restoringDraft when started and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
+    after(1, restoreDraftNow)
   // A busy session's graph empties for a moment while tasks hand over; the sheet keeps its rows and the foot of the
   // sidebar keeps its line, and both let go only once the gap outlasts the grace, so neither ever flashes.
   task holdingRows when live.activityLoaded and live.work.length + live.scheduled.length > 0 and workKey != rememberedKey key=`work ${workKey}`
@@ -679,6 +745,9 @@ component App
       haptic("success")
   action clearCopiedReply
     copiedReply = 0
+  derive selText = sortBy(selParts, p => p.line).map(p => p.text).join("\n")
+  derive selShown = selParts.length > 0 and selText.trim() != ""
+
   action quoteReply(author: string, body: string)
     quoteAuthor = author
     quoteText = quoteExcerpt(body)
@@ -687,6 +756,24 @@ component App
   action clearQuote
     quoteAuthor = ""
     quoteText = ""
+  // A selection confined to one reply quotes that reply's selected words. Each paragraph of the reader's selection
+  // reports its own part, so a drag across lines arrives as several events and the parts are joined in order; a new
+  // selection in another reply starts over, and a paragraph that stops being selected drops its part.
+  action markSelection(entry: number, line: number, s: Selection)
+    let keep = selParts.filter(p => p.entry != entry or p.line != line)
+    selParts = (s.text != "" and entry != selEntry) ? [SelPart(entry=entry, line=line, text=s.text)] : keep.concat(s.text == "" ? [] : [SelPart(entry=entry, line=line, text=s.text)])
+    selEntry = s.text == "" ? selEntry : entry
+  action clearSelection
+    selParts = []
+    selEntry = 0
+  // A press on the bar must not take the selection it is about: without this the caret drop on press clears it first
+  // and the bar is gone before the press lands.
+  action holdSelection(e: PointerEvent)
+    preventDefault()
+  action quoteSelection(author: string)
+    quoteReply(author, selText)
+    selParts = []
+    selEntry = 0
   action copyDeviceToken
     if shownToken != ""
       copyText(shownToken)
@@ -699,6 +786,12 @@ component App
     showModal("lightbox")
   action closeLightbox
     lightboxSrc = ""
+  // A turn's fold is its own: the work of one turn never opens another, and the two never share a key.
+  action toggleTurn(id: number)
+    if foldsOpen.includes(`|t${id}|`)
+      foldsOpen = foldsOpen.replaceAll(`|t${id}|`, "|")
+    else
+      foldsOpen = `${foldsOpen}t${id}|`
   action toggleFold(id: number)
     if foldsOpen.includes(`|${id}|`)
       foldsOpen = foldsOpen.replaceAll(`|${id}|`, "|")
@@ -744,6 +837,14 @@ component App
     passed = passed.replaceAll(`|${key}|`, "|")
   action tick
     clock = performanceNow()
+  // A running turn counts the seconds this view has watched it run, one tick a second. A tick the connection did not
+  // allow never lands, so a drop holds the number still instead of racing a network that is not delivering.
+  action ticking
+    if liveSpotted == live.runningTurn
+      liveElapsed = liveElapsed + 1
+    else
+      liveSpotted = live.runningTurn
+      liveElapsed = 1
   action retry
     let next = waited + 1
     waited = next
@@ -960,14 +1061,56 @@ component App
   action afterSubmit
     if match submitted { case some(r) => r.ok, case none => false }
       if message == sending
+        let sent = shots.map(s => s.path)
         message = ""
         shots = []
         shotError = ""
         quoteAuthor = ""
         quoteText = ""
+        // The draft was this message, so it goes with it: a reload must not bring back words already sent, and the
+        // image bytes go too, now that the message carries them.
+        send clearedDraft = clearDraft(openId)
+        if sent.length > 0
+          send forgottenShots = forgetShots(sent)
+        savedDraftKey = draftKey
       if sendingAnswer != ""
         answered = answered.concat([sendingAnswer])
         sendingAnswer = ""
+  action saveDraftNow
+    savingDraftKey = draftKey
+    if message.trim() == "" and quoteText == "" and shots.length == 0
+      send droppedDraft = clearDraft(openId)
+    else
+      send savedDraft = saveDraft(openId, live.active, message, quoteAuthor, quoteText, shots)
+  action afterSavedDraft
+    if match savedDraft { case some(r) => r.ok, case none => false }
+      savedDraftKey = savingDraftKey
+  action afterDroppedDraft
+    if match droppedDraft { case some(r) => r.ok, case none => false }
+      savedDraftKey = savingDraftKey
+  action afterClearedDraft
+    if match clearedDraft { case some(r) => r.ok, case none => false }
+      savedDraftKey = draftKey
+  // A restored draft fills only what the person has not already written: a snapshot landing while they type must not
+  // overwrite the sentence it interrupted.
+  action restoreDraftNow
+    restoredDraftSeq = live.draftSeq
+    if message == ""
+      message = live.draftText
+    if quoteText == "" and live.draftQuoteText != ""
+      quoteAuthor = live.draftQuoteAuthor
+      quoteText = live.draftQuoteText
+    if shots.length == 0 and live.draftImages.length > 0
+      send restoredShots = readDraftImages(live.draftImages)
+    savedDraftKey = draftKey
+  action afterRestoredShots
+    match restoredShots
+      case some(r)
+        if shots.length == 0
+          shots = r.shots
+        savedDraftKey = draftKey
+      case none
+        savedDraftKey = draftKey
   action attachImage
     showPicker("attach")
   action picked(files: Picked[])
@@ -1016,6 +1159,7 @@ component App
   action removeShot(path: string)
     shots = shots.filter(s => s.path != path)
     shotError = ""
+    send forgottenShots = forgetShots([path])
   action openRouted
     if canSend and routed != `${live.active}`
       if typingOn
@@ -1497,7 +1641,7 @@ component App
                       column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
                         text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
                         text "Ask for changes, investigate an issue, or review running work." font-size=14 color="text.secondary" text-align="center" testId="empty"
-                    for m in live.entries key=m.id
+                    for m in visibleEntries key=m.id
                       column id=`message-${m.id}` gap=10 border-radius="radius.sheet" background-color=(highlighted == m.id ? "surface.highlight" : "transparent") padding=(highlighted == m.id ? "6px 8px" : "0") transition="background-color 175ms ease" testId=`message-${m.id}`
                         if m.gapBefore != 0
                           button press=fillGap(m.gapBefore) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${m.gapBefore}`
@@ -1529,7 +1673,7 @@ component App
                                   button press=openLightbox(ph.src) appearance="none" padding=0 border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.card" aria-label="View attached image" testId=`photo-open-${m.id}-${ph.idx}`
                                     image ph.src max-width=320 max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
                             for p in m.lines key=p.key
-                              text p.text line-height="23px" color="text.primary" overflow-wrap="break-word" testId=`text-${m.id}-${p.idx}`
+                              text p.text user-select="text" line-height="23px" color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                             if m.lines.length > 0
                               row align-self=(m.mine ? "flex-end" : "flex-start") gap=2 align-items="center" margin="0 0 -2px 0" testId=`reply-actions-${m.id}`
                                 button press=quoteReply((m.mine ? who : m.author), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.72 transition="opacity 140ms ease, background-color 140ms ease" aria-label="Quote reply" testId=`quote-reply-${m.id}`
@@ -1544,6 +1688,8 @@ component App
                                       background-color="surface.well"
                                       color="text.primary"
                                     Icon(kind="ellipsis", size=13)
+                            if selShown and selEntry == m.id
+                              SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.mine ? who : m.author)), dismiss=clearSelection, hold=holdSelection)
                         if m.role == "note"
                           // Background work milestone: compact callout line aligned on the reading spine.
                           row gap=8 align-self="flex-start" max-width="100%" box-sizing="border-box" align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color=(m.detail == "failed" ? "signal.fail-soft" : "surface.well") border-width=1 border-style="solid" border-color=(m.detail == "failed" ? "signal.fail" : "line.hair") font-size=13 color=(m.detail == "failed" ? "signal.fail" : "text.secondary")
@@ -1565,9 +1711,9 @@ component App
                                     Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
                             for p in m.lines key=p.key
                               if m.role == "assistant"
-                                text p.text markup="markdown" line-height="25px" color="text.primary" overflow-wrap="break-word" testId=`text-${m.id}-${p.idx}`
+                                text p.text markup="markdown" user-select="text" line-height="25px" color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                               else
-                                text p.text line-height="23px" color="text.secondary" overflow-wrap="break-word" testId=`text-${m.id}-${p.idx}`
+                                text p.text user-select="text" line-height="23px" color="text.secondary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                             for d in m.diagnostics key=d.key
                               text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" testId=`diag-${m.id}-${d.key}`
                             if m.role == "assistant" and m.text != ""
@@ -1590,6 +1736,8 @@ component App
                                       background-color="surface.well"
                                       color="text.primary"
                                     Icon(kind="ellipsis", size=13)
+                            if selShown and selEntry == m.id
+                              SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection("Agent"), dismiss=clearSelection, hold=holdSelection)
                         if m.tools.length > 0
                           WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                         for r in m.relays key=r.key
@@ -1610,6 +1758,36 @@ component App
                                   background-color="surface.hover"
                                   color="text.primary"
                                 text "Fork from here"
+                        // A turn's end, in one quiet line: what it added up to and how long it took. Its work has
+                        // folded into it above; every reply stayed readable. A failure says so here in crimson and
+                        // keeps the model's own words one tap inside, while the product's voice stays neutral.
+                        if m.turnEnd and not m.turnRunning
+                          column gap=3 testId=`turn-${m.id}`
+                            if foldsOpen.includes(`|t${m.turnId}|`) and (m.turnCost != "" or m.turnFailureRaw != "")
+                              row gap=12 align-items="center" flex-wrap="wrap" padding="2px 14px 0" animation="fadein 175ms ease both" testId=`turn-detail-${m.id}`
+                                if m.turnFailureRaw != ""
+                                  text m.turnFailureRaw color="signal.fail" font-size=12 line-height="18px" testId=`turn-failure-raw-${m.id}`
+                                if m.turnCost != ""
+                                  text m.turnCost font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-cost-${m.id}`
+                                if m.turnTokens != ""
+                                  text m.turnTokens font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-tokens-${m.id}`
+                            row gap=10 align-items="center" flex-wrap="wrap" padding="2px 14px 0" testId=`turn-footer-${m.id}`
+                              if m.turnFailed
+                                row gap=6 align-items="center" color="signal.fail" testId=`turn-failure-${m.id}`
+                                  Icon(kind="x", size=12)
+                                  text (m.turnFailure != "" ? m.turnFailure : "This turn failed") font-size=12 font-weight=500
+                              else if m.turnDuration != ""
+                                text `Completed in ${m.turnDuration}` font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-time-${m.id}`
+                              // The label speaks for a turn whose work nothing else draws; a reply's own capsule
+                              // already says what it did, so the line would say it twice.
+                              if m.turnLabel != "" and not m.turnWorkShown and not foldsOpen.includes(`|t${m.turnId}|`)
+                                text m.turnLabel font-size=12 color="text.secondary" line-clamp=1 min-width=0 testId=`turn-label-${m.id}`
+                              if m.turnFolds and not m.turnRunning
+                                button press=toggleTurn(m.turnId) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-height=(phone ? 44 : 24) min-width=(phone ? 34 : 24) padding="0 6px" border-radius="radius.row" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(foldsOpen.includes(`|t${m.turnId}|`)) aria-label=(foldsOpen.includes(`|t${m.turnId}|`) ? "Hide the turn's work" : "Show the turn's work") testId=`turn-toggle-${m.id}`
+                                  :hover
+                                    background-color="surface.well"
+                                    color="text.primary"
+                                  Icon(kind=(foldsOpen.includes(`|t${m.turnId}|`) ? "chevron-down" : "chevron-right"), size=12)
 
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`
@@ -1639,12 +1817,11 @@ component App
                     // Streaming reply in open editorial prose aligned on the reading spine.
                     if live.responding
                       column gap=6 padding="0 14px" testId="live-message"
-                        if live.liveText == ""
-                          row gap=8 align-items="center" color="text.secondary" padding="4px 0"
-                            Spin()
-                            text "Thinking…" font-size=14 testId="live-text"
-                        else
+                        if live.liveText != ""
                           text live.liveText markup="markdown" line-height="25px" color="text.primary" overflow-wrap="break-word" testId="live-text"
+                        // What the turn is doing and for how long: one quiet line that updates in place. Nothing
+                        // announces the wait, and the words are the capsule's own.
+                        text runningLine font-size=13 color="text.secondary" testId="live-status"
                         if live.retrying != ""
                           text `Retrying: ${live.retrying}` color="text.secondary" font-size=12 testId="live-retry"
                     if live.compacting != ""
@@ -1956,6 +2133,26 @@ component SidebarToggle
         background-color="surface.hover"
         color="text.primary"
       Icon(kind=(folded ? "sidebar-unfold" : "sidebar-fold"), size=17)
+
+component SelectionQuote
+  props
+    entry: number
+    text: string
+    compact: bool
+    quote: action
+    dismiss: action
+    hold: action
+  view
+    // Anchored to the reply, not to the selection's rectangles: iOS reports none, and one anchor serves every host.
+    row gap=8 align-items="center" align-self="stretch" max-width="100%" box-sizing="border-box" padding="6px 8px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`selection-quote-${entry}`
+      text quoteExcerpt(text) font-size=12 line-height="17px" color="text.secondary" flex=1 min-width=0 line-clamp=2 overflow-wrap="break-word" testId=`selection-text-${entry}`
+      button pointerdown=hold press=quote appearance="none" display="flex" align-items="center" gap=5 min-height=(compact ? 44 : 26) padding="0 8px" border-radius="radius.row" background-color="surface.chip" font-size=12 font-weight=600 color="text.primary" aria-label="Quote selected text" testId=`selection-use-${entry}`
+        Icon(kind="reply", size=12)
+        text "Quote"
+      button pointerdown=hold press=dismiss appearance="none" display="flex" align-items="center" justify-content="center" min-width=(compact ? 44 : 26) min-height=(compact ? 44 : 26) border-radius="radius.row" background-color="transparent" color="text.tertiary" aria-label="Dismiss selection" testId=`selection-dismiss-${entry}`
+        :hover
+          background-color="surface.chip"
+        Icon(kind="x", size=12)
 
 component Monogram
   props

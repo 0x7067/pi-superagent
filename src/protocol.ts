@@ -74,6 +74,46 @@ export type PromptImage = {
   readonly data: string;
 };
 
+/**
+ * A prepared image a draft holds: the file a person attached, in the host's durable store, as the message will read it.
+ * A draft keeps the reference, not the bytes: the session's documents are no file host, and the file is already on the
+ * device that attached it.
+ */
+export interface DraftImage {
+  readonly path: string;
+  readonly type: string;
+  readonly name: string;
+  readonly bytes: number;
+}
+
+/**
+ * What a person was writing when they left, kept per person so a reload, a crash or another device finds it. The
+ * conversation is part of it: a draft belongs to the chat it was written in, and reopening the app returns there.
+ */
+export interface Draft {
+  readonly text: string;
+  readonly quoteAuthor: string;
+  readonly quoteText: string;
+  readonly conversationId: number;
+  readonly images: readonly DraftImage[];
+}
+
+/** The draft a person's snapshot carries: absent while they have written nothing. */
+export const EMPTY_DRAFT: Draft = {
+  text: "",
+  quoteAuthor: "",
+  quoteText: "",
+  conversationId: 0,
+  images: [],
+};
+
+/** Whether a draft holds nothing to restore. */
+export const isDraftEmpty = (draft: Draft): boolean =>
+  draft.text === "" &&
+  draft.quoteAuthor === "" &&
+  draft.quoteText === "" &&
+  draft.images.length === 0;
+
 /** An image as a message carries it for display: its media type, and its bytes in base64. */
 export interface ImagePart {
   readonly type: string;
@@ -552,6 +592,20 @@ export type ClientCommand =
       readonly type: "schedule.cancel";
       readonly requestId: string;
       readonly scheduleId: string;
+    }
+  | {
+      /**
+       * What the person is writing, where a reload or another device will find it. Sent while they type, debounced by
+       * the client; the empty draft is a save like any other, and `draft.clear` is the one that removes it.
+       */
+      readonly type: "draft.save";
+      readonly requestId: string;
+      readonly draft: Draft;
+    }
+  | {
+      /** The person's draft is gone: they sent it, or emptied the composer. */
+      readonly type: "draft.clear";
+      readonly requestId: string;
     };
 export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing" | "client.report">;
 
@@ -615,6 +669,8 @@ export type ServerEvent =
           /** When, in Unix milliseconds. */
           readonly at: number;
         };
+        /** What this person was writing last; absent while they have written nothing, or sent it. */
+        readonly draft?: Draft;
       };
     }
   | {
@@ -732,6 +788,53 @@ function parsePromptImages(value: unknown): PromptImage[] {
 }
 
 /**
+ * A draft a client saves: its text, the quote it answers and the conversation it belongs to, within the bounds a
+ * message has, plus the images it attached by reference. Nothing here reads the files: the app that attached them owns
+ * them, and a draft whose file has gone restores without it.
+ */
+function requireDraft(value: unknown): Draft {
+  if (!isRecord(value)) throw new InvalidClientCommand("draft must be an object");
+  const words = (name: string): string => {
+    const part = value[name];
+    if (part === undefined) return "";
+    if (typeof part !== "string") throw new InvalidClientCommand(`draft.${name} must be a string`);
+    return part.slice(0, MAX_PROMPT_CHARACTERS);
+  };
+  const conversationId = value.conversationId === undefined ? 0 : value.conversationId;
+  if (
+    typeof conversationId !== "number" ||
+    !Number.isSafeInteger(conversationId) ||
+    conversationId < 0
+  ) {
+    throw new InvalidClientCommand("draft.conversationId must be a conversation id");
+  }
+  const images = value.images === undefined ? [] : value.images;
+  if (!Array.isArray(images)) throw new InvalidClientCommand("draft.images must be a list");
+  if (images.length > MAX_IMAGES_PER_MESSAGE) throw new InvalidClientCommand(IMAGE_REFUSALS.count);
+  const kept: DraftImage[] = [];
+  for (const image of images) {
+    if (
+      !isRecord(image) ||
+      typeof image.path !== "string" ||
+      image.path === "" ||
+      typeof image.type !== "string" ||
+      typeof image.name !== "string" ||
+      typeof image.bytes !== "number"
+    ) {
+      throw new InvalidClientCommand("draft.images must name their files");
+    }
+    kept.push({ path: image.path, type: image.type, name: image.name, bytes: image.bytes });
+  }
+  return {
+    text: words("text"),
+    quoteAuthor: words("quoteAuthor"),
+    quoteText: words("quoteText"),
+    conversationId,
+    images: kept,
+  };
+}
+
+/**
  * The images of an entry already stored, for display: an image that no longer checks is left out rather than thrown, and
  * one whose bytes are another type the model takes is shown as what it is.
  */
@@ -786,6 +889,8 @@ const commandTypes = new Set<ClientCommandType>([
   "fork.submit",
   "session.search",
   "schedule.cancel",
+  "draft.save",
+  "draft.clear",
 ]);
 
 const requireCommandType = (value: unknown): ClientCommandType => {
@@ -1241,6 +1346,10 @@ export function parseClientCommand(message: string): ClientCommand {
       }
       return { type: value.type, requestId, scheduleId: value.scheduleId };
     }
+    case "draft.save":
+      return { type: value.type, requestId, draft: requireDraft(value.draft) };
+    case "draft.clear":
+      return { type: value.type, requestId };
     default:
       throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   }
@@ -1274,6 +1383,37 @@ function parseConfigOverride(
   };
 }
 
+/** The draft a snapshot carries, read as the session stored it: a part that does not read is its empty value. */
+const parseDraft = (value: unknown): Draft => {
+  if (!isRecord(value)) return EMPTY_DRAFT;
+  const text = (part: unknown): string => (typeof part === "string" ? part : "");
+  const conversationId =
+    typeof value.conversationId === "number" && Number.isSafeInteger(value.conversationId)
+      ? value.conversationId
+      : 0;
+  const images: DraftImage[] = [];
+  if (Array.isArray(value.images)) {
+    for (const image of value.images) {
+      if (
+        isRecord(image) &&
+        typeof image.path === "string" &&
+        typeof image.type === "string" &&
+        typeof image.name === "string" &&
+        typeof image.bytes === "number"
+      ) {
+        images.push({ path: image.path, type: image.type, name: image.name, bytes: image.bytes });
+      }
+    }
+  }
+  return {
+    text: text(value.text),
+    quoteAuthor: text(value.quoteAuthor),
+    quoteText: text(value.quoteText),
+    conversationId,
+    images,
+  };
+};
+
 export function parseServerEventEnvelope(message: string): ServerEvent {
   const value: unknown = JSON.parse(message);
   if (!isRecord(value) || typeof value.type !== "string") {
@@ -1305,6 +1445,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
             : { scheduled: parseScheduled(value.session.scheduled) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
           ...(config === undefined ? {} : { config }),
+          ...(value.session.draft === undefined ? {} : { draft: parseDraft(value.session.draft) }),
         },
       };
     }
