@@ -149,6 +149,47 @@ test "a running turn holds its count when the network goes away, and resumes whe
   expect state liveElapsed >= 3
   expect tree has "live-status"
 
+test "a running timer holds through an accepted reconnect that delivers no frames"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-toolrun"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1000
+  clock +1000
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"offline": false, "socket": "silent"}
+  clock +2000
+  clock until state live.status == "connecting" within 15000
+  clock +2500
+  expect state live.status == "connecting"
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"socket": "ok"}
+  clock +5000
+  clock +3000
+  clock until state live.status == "live" within 15000
+  clock +1000
+  expect state liveElapsed >= 3
+
+test "a terminal connection failure does not keep counting a retained running turn"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-toolrun"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1000
+  clock +1000
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"socket": "terminal"}
+  clock until state live.status == "failed" within 15000
+  expect text "live-status" == "Running shell make test… · 2s"
+  clock +3000
+  expect state live.status == "failed"
+  expect text "live-status" == "Running shell make test… · 2s"
+
 test "a failed run says so in its turn's footer, in crimson, and keeps the model's words one tap inside"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-failed"}

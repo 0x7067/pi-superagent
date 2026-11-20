@@ -625,7 +625,7 @@ component App
     after(1, rememberNeeds)
   task ticking mount
     every(60000, tick)
-  task seconding when live.responding and live.runningTurn != 0 and not down key=`${live.active}-${live.runningTurn}`
+  task seconding when live.responding and live.runningTurn != 0 and live.status == "live" and not down key=`${live.active}-${live.runningTurn}`
     every(1000, ticking)
   task typingPause when typingOn key=message
     after(1500, stopTyping)

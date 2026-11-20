@@ -1819,6 +1819,8 @@ const server = Bun.serve<Data>({
             if (body.identity !== undefined) mode.identity = body.identity;
             if (body.offline !== undefined) mode.offline = body.offline;
             if (mode.offline) for (const socket of sockets) socket.close(1001, "going away");
+            if (body.socket === "terminal")
+              for (const socket of sockets) socket.close(1002, "fixture terminal close");
             return json({ ok: true });
           },
         );
