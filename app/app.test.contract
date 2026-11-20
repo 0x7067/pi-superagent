@@ -1624,3 +1624,70 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   clock until state live.status == "live" within 15000
   expect text "row-title-40" == "Retry the deploy"
   expect state live.rows.length == 4
+
+test "selecting words in an agent reply offers exactly those words, and Quote lands them in the composer"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-select"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "text-3-0" == "Deploy"
+  expect tree missing "selection-quote-3"
+  // A drag across the paragraph selects its words; the paragraph is one word, so the selection is exactly it.
+  tap "text-3-0" drag 120 0 from 1 10 mouse
+  expect state selText == "Deploy"
+  expect tree has "selection-quote-3"
+  expect text "selection-text-3" == "Deploy"
+  // The press keeps the selection it quotes, so the bar is still there when the press lands.
+  tap "selection-use-3"
+  expect text "quote-draft-author" == "Quoted from Agent"
+  expect text "quote-draft-text" == "Deploy"
+  expect state selShown == false
+  expect tree missing "selection-quote-3"
+  // The composer holds the quote, as the reply-wide Quote reply does.
+  tap "quote-dismiss"
+  expect tree missing "quote-draft"
+
+test "a selection in the person's own message quotes under their name, and Dismiss leaves the composer alone"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-select"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  type "composer" "Half a thought"
+  tap "text-2-0" drag 120 0 from 1 10 mouse
+  expect state selText == "Retry"
+  expect tree has "selection-quote-2"
+  tap "selection-use-2"
+  expect text "quote-draft-author" == "Quoted from kim"
+  expect text "quote-draft-text" == "Retry"
+  expect text "composer" == "Half a thought"
+  // A second selection, dismissed rather than quoted, clears the bar and nothing else.
+  tap "text-3-0" drag 120 0 from 1 10 mouse
+  expect tree has "selection-quote-3"
+  tap "selection-dismiss-3"
+  expect state selShown == false
+  expect tree missing "selection-quote-3"
+  expect text "quote-draft-author" == "Quoted from kim"
+  expect text "composer" == "Half a thought"
+
+test "a drag across two paragraphs of one reply quotes both of them, in order"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-select"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "text-4-1" == "Second words."
+  // One paragraph's part, then the other's: the bar reads them joined in the reply's own order.
+  tap "text-4-0" drag 0 60 from 20 10 mouse
+  clock settle
+  expect state selEntry == 4
+  expect state selParts.length == 2
+  expect tree has "selection-quote-4"
+  tap "selection-use-4"
+  expect text "quote-draft-author" == "Quoted from Agent"
+  expect tree has "quote-draft"
+  expect state selShown == false

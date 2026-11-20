@@ -343,6 +343,14 @@ const view = (socket: Socket, conversationId: number): unknown => {
       generation: { attempt: 1, message: message("Reading the change first.") },
     };
   }
+  // A conversation whose paragraphs are one word each, so a double click selects exactly that word.
+  if (socket.data.id === "s-select" && conversationId === 1) {
+    entries = [
+      user(2, 1, "Retry"),
+      assistant(3, 1, "Deploy"),
+      assistant(4, 1, "First words.\n\nSecond words."),
+    ];
+  }
   if (socket.data.id === "s-turn-edges" && conversationId === 1) {
     const read = { id: "partial", name: "read", arguments: { path: "notes.txt" } };
     const relay = { id: "sent", name: "work_item_message", arguments: { id: "12" } };

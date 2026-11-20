@@ -79,6 +79,11 @@ shape Shot
   name: string
   bytes: number
 
+shape SelPart
+  entry: number
+  line: number
+  text: string
+
 shape RestoredShots
   shots: Shot[]
 
@@ -361,6 +366,9 @@ component App
   state message = ""
   state quoteAuthor = ""
   state quoteText = ""
+  // What the reader selected inside a reply: one part per paragraph, joined in order. See markSelection.
+  state selEntry = 0
+  state selParts: SelPart[] = []
   state sending = ""
   state sendingAnswer = ""
   state shots: Shot[] = []
@@ -737,6 +745,9 @@ component App
       haptic("success")
   action clearCopiedReply
     copiedReply = 0
+  derive selText = sortBy(selParts, p => p.line).map(p => p.text).join("\n")
+  derive selShown = selParts.length > 0 and selText.trim() != ""
+
   action quoteReply(author: string, body: string)
     quoteAuthor = author
     quoteText = quoteExcerpt(body)
@@ -745,6 +756,24 @@ component App
   action clearQuote
     quoteAuthor = ""
     quoteText = ""
+  // A selection confined to one reply quotes that reply's selected words. Each paragraph of the reader's selection
+  // reports its own part, so a drag across lines arrives as several events and the parts are joined in order; a new
+  // selection in another reply starts over, and a paragraph that stops being selected drops its part.
+  action markSelection(entry: number, line: number, s: Selection)
+    let keep = selParts.filter(p => p.entry != entry or p.line != line)
+    selParts = (s.text != "" and entry != selEntry) ? [SelPart(entry=entry, line=line, text=s.text)] : keep.concat(s.text == "" ? [] : [SelPart(entry=entry, line=line, text=s.text)])
+    selEntry = s.text == "" ? selEntry : entry
+  action clearSelection
+    selParts = []
+    selEntry = 0
+  // A press on the bar must not take the selection it is about: without this the caret drop on press clears it first
+  // and the bar is gone before the press lands.
+  action holdSelection(e: PointerEvent)
+    preventDefault()
+  action quoteSelection(author: string)
+    quoteReply(author, selText)
+    selParts = []
+    selEntry = 0
   action copyDeviceToken
     if shownToken != ""
       copyText(shownToken)
@@ -1644,7 +1673,7 @@ component App
                                   button press=openLightbox(ph.src) appearance="none" padding=0 border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.card" aria-label="View attached image" testId=`photo-open-${m.id}-${ph.idx}`
                                     image ph.src max-width=320 max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
                             for p in m.lines key=p.key
-                              text p.text line-height="23px" color="text.primary" overflow-wrap="break-word" testId=`text-${m.id}-${p.idx}`
+                              text p.text user-select="text" line-height="23px" color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                             if m.lines.length > 0
                               row align-self=(m.mine ? "flex-end" : "flex-start") gap=2 align-items="center" margin="0 0 -2px 0" testId=`reply-actions-${m.id}`
                                 button press=quoteReply((m.mine ? who : m.author), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.72 transition="opacity 140ms ease, background-color 140ms ease" aria-label="Quote reply" testId=`quote-reply-${m.id}`
@@ -1659,6 +1688,8 @@ component App
                                       background-color="surface.well"
                                       color="text.primary"
                                     Icon(kind="ellipsis", size=13)
+                            if selShown and selEntry == m.id
+                              SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.mine ? who : m.author)), dismiss=clearSelection, hold=holdSelection)
                         if m.role == "note"
                           // Background work milestone: compact callout line aligned on the reading spine.
                           row gap=8 align-self="flex-start" max-width="100%" box-sizing="border-box" align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color=(m.detail == "failed" ? "signal.fail-soft" : "surface.well") border-width=1 border-style="solid" border-color=(m.detail == "failed" ? "signal.fail" : "line.hair") font-size=13 color=(m.detail == "failed" ? "signal.fail" : "text.secondary")
@@ -1680,9 +1711,9 @@ component App
                                     Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
                             for p in m.lines key=p.key
                               if m.role == "assistant"
-                                text p.text markup="markdown" line-height="25px" color="text.primary" overflow-wrap="break-word" testId=`text-${m.id}-${p.idx}`
+                                text p.text markup="markdown" user-select="text" line-height="25px" color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                               else
-                                text p.text line-height="23px" color="text.secondary" overflow-wrap="break-word" testId=`text-${m.id}-${p.idx}`
+                                text p.text user-select="text" line-height="23px" color="text.secondary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                             for d in m.diagnostics key=d.key
                               text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" testId=`diag-${m.id}-${d.key}`
                             if m.role == "assistant" and m.text != ""
@@ -1705,6 +1736,8 @@ component App
                                       background-color="surface.well"
                                       color="text.primary"
                                     Icon(kind="ellipsis", size=13)
+                            if selShown and selEntry == m.id
+                              SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection("Agent"), dismiss=clearSelection, hold=holdSelection)
                         if m.tools.length > 0
                           WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                         for r in m.relays key=r.key
@@ -2100,6 +2133,26 @@ component SidebarToggle
         background-color="surface.hover"
         color="text.primary"
       Icon(kind=(folded ? "sidebar-unfold" : "sidebar-fold"), size=17)
+
+component SelectionQuote
+  props
+    entry: number
+    text: string
+    compact: bool
+    quote: action
+    dismiss: action
+    hold: action
+  view
+    // Anchored to the reply, not to the selection's rectangles: iOS reports none, and one anchor serves every host.
+    row gap=8 align-items="center" align-self="stretch" max-width="100%" box-sizing="border-box" padding="6px 8px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`selection-quote-${entry}`
+      text quoteExcerpt(text) font-size=12 line-height="17px" color="text.secondary" flex=1 min-width=0 line-clamp=2 overflow-wrap="break-word" testId=`selection-text-${entry}`
+      button pointerdown=hold press=quote appearance="none" display="flex" align-items="center" gap=5 min-height=(compact ? 44 : 26) padding="0 8px" border-radius="radius.row" background-color="surface.chip" font-size=12 font-weight=600 color="text.primary" aria-label="Quote selected text" testId=`selection-use-${entry}`
+        Icon(kind="reply", size=12)
+        text "Quote"
+      button pointerdown=hold press=dismiss appearance="none" display="flex" align-items="center" justify-content="center" min-width=(compact ? 44 : 26) min-height=(compact ? 44 : 26) border-radius="radius.row" background-color="transparent" color="text.tertiary" aria-label="Dismiss selection" testId=`selection-dismiss-${entry}`
+        :hover
+          background-color="surface.chip"
+        Icon(kind="x", size=12)
 
 component Monogram
   props
