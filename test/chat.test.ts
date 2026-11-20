@@ -1117,6 +1117,8 @@ describe("chat application", () => {
               "fetch_url",
               "remember",
               "forget",
+              "bots",
+              "message_bot",
               "deployed_version",
               "gh",
               "ci_runs",

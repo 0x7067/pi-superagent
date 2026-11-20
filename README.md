@@ -76,6 +76,13 @@ request. Where requests come from, and the kinds without an issue, are under [St
   with `save_skill` when a person asks it to keep how it did something, and that any bot reads and follows when a
   request matches it. The session keeps the library's index, so every bot's prompt lists each skill's name and when to
   use it without reading the computer first; `remove_skill` drops one from the list and leaves its file.
+- **Handoffs between bots.** The main conversation and every chat a person keeps are the workspace's bots
+  ([`src/handoff.ts`](src/handoff.ts), [ADR 0001](docs/adr/0001-bots.md)). `bots` lists them, and `message_bot` hands
+  one a self-contained request: an input to its conversation, queued behind what it is doing, admitted once under the
+  sending call's request id, and headed `[from bot <name> · id <n> · hop <h>]`. The receiving bot does the work and
+  messages the result back when it was asked for one. A request passes through at most three bots, and one turn hands
+  work to at most three, so two bots never keep a request going between themselves; a bot's request carries no
+  authority of its own.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the
