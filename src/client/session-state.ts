@@ -76,6 +76,10 @@ export interface TranscriptEntry {
     | "failure"
     | "event";
   readonly text: string;
+  /** What the assistant message reported about itself, when it is one: the tokens and cost a turn sums. */
+  readonly usage?: Readonly<{ tokens: number; cost: number }>;
+  /** Milliseconds the assistant message took, measured by the harness; absent for legacy messages. */
+  readonly durationMs?: number;
   /** The images the message carries, drawn after its words; absent when it has none. */
   readonly images?: readonly TranscriptImage[];
   readonly timestamp?: number;
@@ -440,6 +444,12 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
     role,
     text,
     ...(toolCalls.length === 0 ? {} : { toolCalls }),
+    ...(first?.role === "assistant" && first.usage !== undefined
+      ? {
+          usage: { tokens: first.usage.totalTokens, cost: first.usage.cost.total },
+          ...(first.durationMs === undefined ? {} : { durationMs: first.durationMs }),
+        }
+      : {}),
   };
 }
 
