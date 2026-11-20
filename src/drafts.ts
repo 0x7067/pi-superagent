@@ -5,6 +5,9 @@ import { type Draft, EMPTY_DRAFT, isDraftEmpty } from "./protocol.ts";
 /** An image a draft holds, as a document stores it: plain JSON, with no reader's types in the way. */
 type StoredDraftImage = { path: string; type: string; name: string; bytes: number };
 
+/** The old family used unverified display names; its records cannot be attributed to a person. */
+export const DRAFT_KIND = "app.draft.person";
+
 /**
  * One person's unfinished message: the words, the quote it answers, the conversation it belongs to and the images it
  * attached, keyed by the person rather than the conversation so that leaving one chat and returning to it finds the
@@ -21,16 +24,13 @@ const Drafts = defineDocFamily<
   },
   null
 >({
-  kind: "app.draft",
+  kind: DRAFT_KIND,
   family: true,
   version: 1,
   scope: "session",
   initial: () => ({}),
   checkpointWhen: () => false,
 });
-
-/** The document kind a draft lives under; the sweep that drops abandoned drafts reads it by name. */
-export const DRAFT_KIND = "app.draft";
 
 /**
  * The draft a person left, read without touching it: a `tx.doc` read would create an empty document for every person

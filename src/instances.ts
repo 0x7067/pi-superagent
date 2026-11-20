@@ -1,4 +1,10 @@
-import { authorize, IDENTITY_HEADER, type AuthEnv, type Authorization } from "./auth.ts";
+import {
+  authorize,
+  IDENTITY_HEADER,
+  withVerifiedIdentity,
+  type AuthEnv,
+  type Authorization,
+} from "./auth.ts";
 import { configureGitHub, githubStatus } from "./instance-github.ts";
 import { sessionIndex } from "./session-index.ts";
 import {
@@ -273,7 +279,7 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
     }
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
       return reply({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
-    const headers = new Headers(request.headers);
+    const headers = withVerifiedIdentity(request, authorization).headers;
     headers.set(IDENTITY_HEADER, github.login);
     const socketUrl = new URL(request.url);
     socketUrl.search = new URLSearchParams({

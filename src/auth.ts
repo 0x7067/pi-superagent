@@ -261,16 +261,25 @@ export async function authorize(
 /** The header that carries the verified identity to the session. */
 export const IDENTITY_HEADER = "x-superagent-identity";
 
+/** The authenticated person for private draft storage, separate from the GitHub execution identity. */
+export const DRAFT_PRINCIPAL_HEADER = "x-superagent-draft-principal";
+
 /**
- * A copy of the request for the session: any client-sent identity header is dropped, then the verified one is set:
- * the email of the Access or device token, or `admin token` when the admin token authorized it.
+ * A copy of the request for the session: client-sent identity headers are discarded. The admin token can act as a
+ * service, but only a signed-in person can own a private draft.
  */
 export function withVerifiedIdentity(request: Request, authorization: Authorization): Request {
   const headers = new Headers(request.headers);
   headers.delete(IDENTITY_HEADER);
+  headers.delete(DRAFT_PRINCIPAL_HEADER);
   if (authorization.ok) {
     const identity = authorization.via === "token" ? "admin token" : authorization.email;
     if (identity !== undefined) headers.set(IDENTITY_HEADER, identity);
+    if (
+      authorization.email !== undefined &&
+      (authorization.via === "access" || authorization.via === "person")
+    )
+      headers.set(DRAFT_PRINCIPAL_HEADER, encodeURIComponent(authorization.email));
   }
   return new Request(request, { headers });
 }
