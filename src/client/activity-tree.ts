@@ -164,7 +164,8 @@ export const buildActivity = (graph: ActivityGraph | undefined): Activity => {
       label,
       section: steps.some(isRunning) ? "working" : "waiting",
       doing: doingOf(lead),
-      wakeAt: lead.state.status === "sleeping" ? lead.state.until : 0,
+      // A sleep that waits only for a signal has no time to name: it shows no wake time.
+      wakeAt: lead.state.status === "sleeping" ? (lead.state.until ?? 0) : 0,
     });
   }
   return {

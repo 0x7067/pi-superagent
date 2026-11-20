@@ -1,7 +1,7 @@
 # Plugins
 
 A plugin is an extension this repository did not write itself. The unit already exists: an `Extension` in
-`@earendil-works/pi-durable` 1.5.2 is `{ name, tools?, sections?, hooks?, wraps?, tasks? }`
+`@earendil-works/pi-durable` 1.6.0 is `{ name, namespace?, tools?, sections?, hooks?, wraps?, tasks? }`
 (`node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts`), `defineExtension` only types it, and a
 `Registry` composes the installed ones by name. [`src/chat.ts`](../src/chat.ts) installs a fixed list of them
 today, in a fixed order.

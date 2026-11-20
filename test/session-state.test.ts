@@ -547,6 +547,53 @@ describe("session state", () => {
     expect(state.activeConversationId).toBe(2);
   });
 
+  it("reads pi-durable 1.6.0's parked states: a signal-only sleep and a join on any", () => {
+    const task = (id: number, state: unknown) => ({
+      id,
+      kind: "pi.tool",
+      conversationId: 1,
+      background: false,
+      abortRequested: false,
+      state,
+      conversations: [],
+    });
+    const activity = (tasks: Record<string, unknown>) =>
+      event({ type: "session.activity", activity: { tasks } });
+    const parsed = activity({
+      "7": task(7, {
+        status: "sleeping",
+        phase: "call",
+        signals: [{ signal: "approval", key: "request-1" }],
+      }),
+      "8": task(8, { status: "sleeping", phase: "call", until: 1_700_000_000_000 }),
+      "9": task(9, { status: "waiting", phase: "report", on: [7, 8], policy: "any" }),
+    });
+    expect(parsed).toEqual({
+      type: "session.activity",
+      activity: {
+        tasks: {
+          "7": expect.objectContaining({
+            state: {
+              status: "sleeping",
+              phase: "call",
+              signals: [{ signal: "approval", key: "request-1" }],
+            },
+          }),
+          "8": expect.objectContaining({
+            state: { status: "sleeping", phase: "call", until: 1_700_000_000_000 },
+          }),
+          "9": expect.objectContaining({
+            state: { status: "waiting", phase: "report", on: [7, 8], policy: "any" },
+          }),
+        },
+      },
+    });
+    // A sleep with neither a time nor a signal can never wake: still refused.
+    expect(() => activity({ "7": task(7, { status: "sleeping", phase: "call" }) })).toThrow(
+      /sleeping task state is invalid/u,
+    );
+  });
+
   it("tracks the session activity graph from snapshots and updates", () => {
     let state = sessionReducer(initialSessionState, {
       type: "event",
