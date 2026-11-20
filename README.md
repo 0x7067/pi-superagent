@@ -913,7 +913,8 @@ which no task and no work item reports to, marked by a document of its own so th
 searches it. It runs the same main agent as the main conversation, so work asked for in it becomes a work item with its
 own branch and pull request, and its first prompt names it as the main chat names the session
 (`app.name-chat`). Chats an earlier version let a person start or fork carry no such document: they are deleted, with
-what they own, when the session starts ([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks
+what they own, when the session starts (pi-durable's `removeConversationsBeforeOpen`, called from
+[`src/session.ts`](src/session.ts)), unfinished tasks
 included; one that a conversation the session holds was forked from stays and is not listed, opened, prompted or
 searched.
 
@@ -1103,15 +1104,18 @@ Access, the deploy and the container platform. Follow
 
 ## CI
 
-CI (`.github/workflows/ci.yml`) runs on the owner's machine through
+CI (`.github/workflows/ci.yml`) runs on the owner's machines through
 [runner-up](https://github.com/kunchenguid/runner-up): each job asks for the pool `denguinho-ci` and gets a fresh
-container of the CI image, `pi-superagent-ci:latest`. The image (`ci/runner/Dockerfile`) is GitHub's runner image
+container of the CI image, `pi-superagent-ci:latest`. The pool's places are Docker containers on two machines: the
+server (x86-64), where runner-up's coordinator runs, and the `ci` Lima VM on Studio (arm64 Ubuntu), which the server
+reaches over SSH through Studio (`studio-ci` in the server's SSH config). Each machine builds its own image, for its
+own architecture. The image (`ci/runner/Dockerfile`) is GitHub's runner image
 with Node, pnpm, bun, the system libraries, rustup and Exact at `sandbox/EXACT_COMMIT` already installed, the lockfile's
 packages in pnpm's store, and main's web app built once, so Exact's build caches are warm. A job spends seconds on
 setup instead of minutes.
 
 `ci/runner/build.sh` builds the image from `origin/main` into the machine's Docker, and only when main moved. A
-systemd user timer on the runner machine runs it every 30 minutes. An image behind main costs time, never
+systemd user timer on each runner machine runs it every 30 minutes. An image behind main costs time, never
 correctness: a job installs what the lockfile added, and sets Exact up itself when `sandbox/EXACT_COMMIT` names another
 commit. To try a change to the Dockerfile before it merges, run `ci/runner/build.sh <commit>` on the runner machine;
 the timer's next run puts main's image back.
