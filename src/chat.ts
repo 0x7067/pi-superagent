@@ -22,6 +22,7 @@ import {
   type ConversationId,
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
+import { createHandoffExtension } from "./handoff.ts";
 import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
 import { createRepositoryStateTools, stateGhRunner } from "./github/state.ts";
 import { imageGuardHooks } from "./image-guard.ts";
@@ -216,6 +217,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const versionTool = deployedVersionTool(config.version ?? "");
   const sessionHarness = (): Harness | undefined => config.harness?.();
   const cancelScheduleTool = createCancelScheduleTool(sessionHarness);
+  const handoff = createHandoffExtension(sessionHarness);
   const changeScheduleTool = createChangeScheduleTool(sessionHarness);
   const deployedVersionExtension = defineExtension({
     name: "deployed-version",
@@ -305,6 +307,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   });
   const registry = createRegistry();
   registry.install(chatExtension);
+  registry.install(handoff.extension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -340,6 +343,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     thinkingLevel: THINKING_LEVEL,
     extensions: [
       chatExtension,
+      handoff.extension,
       sessionTitles.extension,
       personChats.extension,
       deployedVersionExtension,
@@ -356,6 +360,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,
+      ...handoff.tools,
       versionTool,
       ...stateTools,
       ...subagents.parentTools,
