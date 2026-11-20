@@ -8,6 +8,7 @@ import type {
   LiveState,
   RunFailure,
   ToolDiagnostic,
+  ToolSlot,
   TranscriptItem,
   TranscriptView,
   UsageState,
@@ -94,7 +95,8 @@ export interface LiveConversation {
 export interface ToolProgress {
   readonly callId: string;
   readonly name: string;
-  readonly status: "pending" | "running" | "done";
+  /** The live slot's status. A parked call (`sleeping`, `waiting`) has no output and reads as waiting. */
+  readonly status: ToolSlot["status"];
   readonly output?: string;
   readonly details?: JsonValue;
   readonly diagnostics?: readonly ToolDiagnostic[];

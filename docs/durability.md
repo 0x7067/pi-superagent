@@ -1,7 +1,7 @@
 # Durability
 
 This document audits how fully this repository uses the durability
-[`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable) 1.5.2 offers: what the
+[`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable) 1.6.0 offers: what the
 platform guarantees, where each piece of work runs, and which eviction test proves what. The reader-facing summary is
 [What survives an eviction](../README.md#what-survives-an-eviction).
 
