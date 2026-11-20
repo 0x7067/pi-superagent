@@ -922,6 +922,13 @@ const optionalBlockedReason = (value: unknown): BlockedReason | undefined => {
   return value as BlockedReason;
 };
 
+const signalDescriptor = (value: unknown): { readonly signal: string; readonly key: string } => {
+  if (!isRecord(value) || typeof value.signal !== "string" || typeof value.key !== "string") {
+    throw new Error("Activity sleeping task signal is invalid");
+  }
+  return { signal: value.signal, key: value.key };
+};
+
 const taskGraphState = (value: unknown): TaskGraphState => {
   if (!isRecord(value) || typeof value.status !== "string") {
     throw new Error("Activity task state is invalid");
@@ -931,16 +938,28 @@ const taskGraphState = (value: unknown): TaskGraphState => {
     return { status: value.status, phase: value.phase };
   }
   if (value.status === "sleeping") {
-    if (typeof value.phase !== "string" || !Number.isFinite(value.until)) {
+    // pi-durable 1.6.0: a sleep wakes at `until`, on one of `signals`, or both; a gate parked on a signal has no time.
+    const { until, signals } = value;
+    if (
+      typeof value.phase !== "string" ||
+      (until !== undefined && !Number.isFinite(until)) ||
+      (signals !== undefined && !Array.isArray(signals)) ||
+      (until === undefined && signals === undefined)
+    ) {
       throw new Error("Activity sleeping task state is invalid");
     }
-    return { status: value.status, phase: value.phase, until: value.until as number };
+    return {
+      status: value.status,
+      phase: value.phase,
+      ...(until === undefined ? {} : { until: until as number }),
+      ...(signals === undefined ? {} : { signals: (signals as unknown[]).map(signalDescriptor) }),
+    };
   }
   if (value.status === "waiting") {
     if (
       typeof value.phase !== "string" ||
       !Array.isArray(value.on) ||
-      (value.policy !== "failFast" && value.policy !== "allSettled")
+      (value.policy !== "failFast" && value.policy !== "allSettled" && value.policy !== "any")
     ) {
       throw new Error("Activity waiting task state is invalid");
     }
