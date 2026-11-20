@@ -91,6 +91,7 @@ import {
   wake,
 } from "./subagents.ts";
 import { createWorkerCoding, type WorkerAgent } from "./coding.ts";
+import { inheritComputer } from "./computer.ts";
 import { postOnce, type SlackPort } from "./slack/client.ts";
 import { type SlackNote, slackProposalKey, slackProposalTitle } from "./slack/triage.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -6958,6 +6959,7 @@ async function forkConversationInTx(
   const fork = await tx.forkConversation(input.parentConversationId, input.entryId, {
     ownership: { kind: "task", taskId: anchor },
   });
+  await inheritComputer(tx, input.parentConversationId, fork.id);
   const made = await tx.doc(ConversationForks, input.byTask, null);
   made.conversationId = fork.id;
   made.parent = input.parentConversationId;

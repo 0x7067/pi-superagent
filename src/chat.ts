@@ -28,6 +28,8 @@ import { imageGuardHooks } from "./image-guard.ts";
 import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
+import { assignComputer, computerExtension } from "./computer.ts";
+import { guardExtension } from "./guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { DeliverScheduledInstruction } from "./schedule.ts";
@@ -162,6 +164,8 @@ export type Agent = {
   readonly workerModel: ModelRef;
   /** Names of the tools a new main conversation of this session gets. */
   readonly mainTools: readonly string[];
+  /** The tools every chat a person starts gets: the main agent's, with the workspace's computer where there is one. */
+  readonly chatTools: readonly string[];
   /** The thinking level a new main conversation of this session gets. */
   readonly mainThinking: string;
   /** The session's supervisor: one durable task that looks at the work in code, and the session starts it. */
@@ -305,6 +309,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   });
   const registry = createRegistry();
   registry.install(chatExtension);
+  registry.install(computerExtension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -335,6 +340,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   if (lifecycle !== undefined) registry.install(lifecycle.extension);
   // Without GitHub the repository's tools could only fail, so the main agent does not get them.
   const withGitHub = config.workItems?.github !== undefined;
+  // The workspace's computer (ADR 0001): the conversations a person talks to run the workers' coding tools, behind
+  // the same guard, on one sandbox the session keeps. Without sandboxes there is no computer, and the tools could only
+  // fail. A repository's main conversation routes the work to workers and changes nothing itself (AGENTS.md), so it
+  // keeps no computer until the coding template moves the repository's work to a bot of its own.
+  const hasComputer = sandboxes !== undefined;
+  const computer = coding.agent([guardExtension, computerExtension], []);
   const defaultAgent = {
     model: config.mainModel ?? modelRef(undefined),
     thinkingLevel: THINKING_LEVEL,
@@ -362,6 +373,26 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),
       ...(withGitHub ? repository.tools : []),
     ],
+  };
+  /** The main agent on the workspace's computer: every conversation a person talks to, but a repository's main one. */
+  const computerAgent = hasComputer
+    ? {
+        ...defaultAgent,
+        extensions: [...defaultAgent.extensions, ...computer.extensions],
+        tools: [...defaultAgent.tools, ...computer.tools],
+      }
+    : defaultAgent;
+  const agentOf = (id: ConversationId) =>
+    withGitHub && id === ROOT_CONVERSATION_ID ? defaultAgent : computerAgent;
+
+  /** A conversation a person talks to: the main agent, on the workspace's computer. */
+  const configureMain = async (
+    tx: Tx,
+    id: ConversationId = ROOT_CONVERSATION_ID,
+  ): Promise<void> => {
+    const agent = agentOf(id);
+    await configure(tx, id, agent);
+    if (agent === computerAgent && hasComputer) await assignComputer(tx, id, sessionKey);
   };
 
   const options: HarnessOptions = {
@@ -399,7 +430,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     },
     conversationCreated: (tx, conversation) =>
       conversation.owner === undefined && conversation.parent === undefined
-        ? configure(tx, conversation.id, defaultAgent)
+        ? configureMain(tx, conversation.id)
         : undefined,
   };
   return {
@@ -411,10 +442,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     workItemDeps,
     mainModel: defaultAgent.model,
     workerModel,
-    mainTools: defaultAgent.tools.map((tool) => tool.name),
+    mainTools: agentOf(ROOT_CONVERSATION_ID).tools.map((tool) => tool.name),
+    chatTools: computerAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     upgradeIdleWorker: coding.upgradeIdle,
     spend,
-    configureMain: (tx, id = ROOT_CONVERSATION_ID) => configure(tx, id, defaultAgent),
+    configureMain,
   };
 }
