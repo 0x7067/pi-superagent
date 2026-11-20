@@ -334,6 +334,40 @@ const view = (socket: Socket, conversationId: number): unknown => {
       generation: { attempt: 1, message: message("Working on it") },
     };
   }
+  if (socket.data.id === "s-turn-edges" && conversationId === 1) {
+    const read = { id: "partial", name: "read", arguments: { path: "notes.txt" } };
+    const relay = { id: "sent", name: "work_item_message", arguments: { id: "12" } };
+    const check = { id: "check", name: "work_items", arguments: {} };
+    const tail = { id: "tail", name: "read", arguments: { path: "status.txt" } };
+    entries = [
+      requesting(2, "", [read]),
+      resulting(3, read, "The earlier work."),
+      user(4, 1, "Morning."),
+      assistant(5, 1, "Morning.", spent),
+      user(6, 1, "Scheduled instruction due now: Check the work"),
+      {
+        id: 7,
+        conversationId: 1,
+        kind: "pi.system",
+        model: [
+          { role: "system", content: "Current time: 2023-11-14T22:16Z.", timestamp: stamp(7) },
+        ],
+      },
+      requesting(8, "", [check], spent),
+      resulting(9, check, "Still working."),
+      user(10, 1, "Tell the worker."),
+      assistant(11, 1, "I will."),
+      requesting(12, "", [relay]),
+      resulting(13, relay, "Message sent."),
+      user(14, 1, "Check status."),
+      assistant(15, 1, "Let me check."),
+      requesting(16, "", [tail]),
+      resulting(17, tail, "Ready."),
+    ];
+    docs["pi.live"] = {
+      runFailure: { taskId: 5, reason: "model_error", detail: "quota exceeded" },
+    };
+  }
   if (socket.data.id === "s-failed" && conversationId === 1) {
     docs["pi.live"] = {
       runFailure: { taskId: 5, reason: "model_error", detail: "quota exceeded" },

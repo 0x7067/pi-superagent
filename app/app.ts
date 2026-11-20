@@ -13,7 +13,13 @@ import {
   type SessionAction,
   type SessionState,
 } from "./shared/client/session-state.ts";
-import { carriesWords, splitParagraphs, transcriptRows } from "./shared/client/transcript-rows.ts";
+import {
+  carriesWords,
+  isClockNote,
+  isRelay,
+  splitParagraphs,
+  transcriptRows,
+} from "./shared/client/transcript-rows.ts";
 import {
   TranscriptWindow,
   type EntryRequest,
@@ -710,8 +716,6 @@ const emptyLive = (status: string): Result<"follow"> => ({
   pulseLabel: "",
 });
 
-const RELAY_TOOLS: ReadonlySet<string> = new Set(["work_item_message", "subagent_message"]);
-
 const recordOf = (json: string): Record<string, unknown> => {
   try {
     const value: unknown = JSON.parse(json);
@@ -863,7 +867,6 @@ const photosOf = (
 
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
 const HOST_REPORT = /^\[((?:work item|subagent|superagent) [^\]\n]{0,200})\]\s*/;
-const TIME_NOTE = /^Current time: \S+\.?$/;
 
 const eventOf = (
   source: string,
@@ -1040,14 +1043,10 @@ const messagesOf = (
   const turnWork = new Map<number, CapsuleToolInput[]>();
   const turnDrawn = new Set<number>();
   // A failure the run reported belongs to the turn it stopped: the last one, whose footer carries it.
-  const failingTurn = failure === undefined ? 0 : (rows.at(-1)?.turn?.number ?? 0);
+  const failingTurn =
+    failure === undefined ? 0 : (rows.findLast((row) => row.turn !== undefined)?.turn?.number ?? 0);
   for (const row of rows) {
-    if (
-      row.role === "system" &&
-      row.paragraphs.every((paragraph) => TIME_NOTE.test(paragraph.trim()))
-    ) {
-      continue;
-    }
+    if (isClockNote(row)) continue;
     const gap = gaps[next];
     const gapBefore = gap !== undefined && gap.after < row.id ? gap.after : 0;
     if (gapBefore !== 0) next += 1;
@@ -1099,7 +1098,7 @@ const messagesOf = (
     for (const execution of row.executions) {
       const { time: _time, paragraphs: outParagraphs, diagnostics: execDiags, ...rest } = execution;
       const args = recordOf(execution.args);
-      if (RELAY_TOOLS.has(execution.name) && execution.status !== "failed") {
+      if (isRelay(execution)) {
         const id = typeof args.id === "string" ? args.id : "";
         // The agent may name the item by its handle as readily as by its key, and both reach the same item.
         const item = itemByReference(workItems, id);
@@ -1124,7 +1123,8 @@ const messagesOf = (
     }
     turnWork.set(turnId, [...(turnWork.get(turnId) ?? []), ...capsuleInputs]);
     // A row that stays readable and draws a capsule already tells the turn's work: the footer would repeat it.
-    if (capsuleInputs.length > 0 && carriesWords(row)) turnDrawn.add(turnId);
+    if (capsuleInputs.length > 0 && (carriesWords(row) || row.turn !== undefined))
+      turnDrawn.add(turnId);
     const turn = row.turn;
     const turnFailure = turn !== undefined && turn.number === failingTurn ? failure : undefined;
     const toolsRunning = tools.some(({ status }) => status === "running" || status === "waiting");
@@ -1172,8 +1172,9 @@ const messagesOf = (
           ? ""
           : `${tokensFormatter.format(turn.tokens)} tokens`,
       // Every reply stays readable when the turn folds; only a row that is nothing but work goes with it.
-      workOnly: !carriesWords(row),
+      workOnly: !carriesWords(row) && row.turn === undefined,
       turnLabel: "",
+      turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
       turnFailed: (turn?.failed ?? false) || turnFailure !== undefined,
       turnFailure: turnFailure === undefined ? "" : failureHeadline(turnFailure.message),
@@ -1190,10 +1191,18 @@ const messagesOf = (
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
   // once every row has been read.
+  const folded = new Set(
+    messages.filter((message) => message.workOnly).map((message) => message.turnId),
+  );
   for (const message of messages) {
     if (!message.turnEnd) continue;
     const inputs = turnWork.get(message.turnId);
     message.turnLabel = inputs === undefined ? "" : summarizeWorkCapsule(inputs);
+    message.turnFolds =
+      folded.has(message.turnId) ||
+      message.turnFailureRaw !== "" ||
+      message.turnCost !== "" ||
+      message.turnTokens !== "";
   }
   return { messages, gapEnd: gaps[next]?.after ?? 0 };
 };

@@ -126,6 +126,31 @@ test "a completed turn ends in one quiet line: how long it took, its cost one ta
   expect text "turn-cost-5" == "$0.0108"
   expect text "turn-tokens-5" == "19,880 tokens"
 
+test "partial, quiet, relay and failed turns keep reachable work without inventing a completion"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-turn-edges"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree has "fold-2"
+  expect tree missing "turn-time-2"
+  expect text "turn-time-5" == "Completed in 1m 0s"
+  tap "turn-toggle-5"
+  expect text "turn-cost-5" == "$0.0054"
+  expect text "turn-time-6" == "Completed in 3m 0s"
+  expect tree missing "message-7"
+  expect tree missing "fold-8"
+  tap "turn-toggle-6"
+  expect text "turn-cost-6" == "$0.0054"
+  expect tree has "fold-8"
+  expect tree has "relay-12-0"
+  expect tree missing "failure"
+  expect text "turn-failure-15" == "This turn failed — the model request failed"
+  expect tree missing "turn-time-15"
+  expect tree missing "fold-16"
+  tap "turn-toggle-15"
+  expect tree has "fold-16"
+
 test "a submitted prompt is sent, shown in the viewer's speaker card, and clears the pill composer"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}

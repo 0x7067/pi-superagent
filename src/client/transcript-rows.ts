@@ -392,8 +392,24 @@ const gapBetween = (
  * True for a row a reader keeps when its turn folds: the person's own input, a note the product writes, or an
  * answer with words or images in it. A row that is nothing but work folds with the work.
  */
+export const isClockNote = (row: TranscriptRow): boolean =>
+  row.role === "system" &&
+  row.paragraphs.every((text) => /^Current time: \S+\.?$/.test(text.trim()));
+
+export const isRelay = ({ name, status }: ExecutionRow): boolean =>
+  (name === "work_item_message" || name === "subagent_message") && status !== "failed";
+
 export const carriesWords = (row: TranscriptRow): boolean =>
-  row.role === "user" || row.role === "failure" || row.text !== "" || row.images.length > 0;
+  !isClockNote(row) &&
+  (row.role === "user" ||
+    row.role === "scheduled" ||
+    row.role === "failure" ||
+    row.text !== "" ||
+    row.images.length > 0 ||
+    row.executions.some(isRelay));
+
+const opensTurn = (row: TranscriptRow | undefined): boolean =>
+  row?.role === "user" || row?.role === "scheduled";
 
 /**
  * The rows with their turns marked: the row that opens each turn, and the tally on the row that ends it. Every
@@ -408,11 +424,10 @@ function withTurns(
   runActive: boolean,
 ): TranscriptRow[] {
   const marked = rows.map((row) => ({ ...row }));
-  const opens = (index: number): boolean => index === 0 || marked[index]?.role === "user";
   let number = 0;
   let from = 0;
   for (let index = 1; index <= marked.length; index += 1) {
-    if (index < marked.length && !opens(index)) continue;
+    if (index < marked.length && !opensTurn(marked[index])) continue;
     const first = marked[from];
     const last = marked[index - 1];
     if (first === undefined || last === undefined) break;
@@ -420,13 +435,15 @@ function withTurns(
     first.turnStart = true;
     // The tally sits on the last row that stays readable when the turn folds: a row that is nothing but work
     // would take its footer into the fold with it.
-    const anchor = (() => {
-      for (let each = index - 1; each >= from; each -= 1) {
-        const row = marked[each];
-        if (row !== undefined && carriesWords(row)) return each;
-      }
-      return index - 1;
-    })();
+    const members = marked.slice(from, index);
+    const answer = members.slice(1).filter((row) => !isClockNote(row));
+    const soleCapsule = answer.length === 1 && answer[0]?.executions.length ? answer[0] : undefined;
+    // A lone capsule is the answer to a person. Keep its one-tap inspection rather than wrapping it in a second
+    // disclosure. Scheduled checks have their own quiet completion line in place of an answer.
+    const ends =
+      (first.role === "user" ? soleCapsule : undefined) ??
+      members.findLast(carriesWords) ??
+      members.findLast((row) => !isClockNote(row));
     // A live run answers the last turn until it stops: that turn has no end to time or fold, and every one of
     // its rows stays open as it arrives.
     const running = runActive && index === marked.length;
@@ -438,6 +455,7 @@ function withTurns(
     }
     let startedAt: number | undefined;
     let endedAt: number | undefined;
+    let endId = last.id;
     let tokens = 0;
     let cost = 0;
     let failed = false;
@@ -448,6 +466,7 @@ function withTurns(
       tokens += row.usage?.tokens ?? 0;
       cost += row.usage?.cost ?? 0;
       for (const id of row.entryIds) {
+        endId = Math.max(endId, id);
         const at = timestamps.get(id);
         if (at === undefined) continue;
         startedAt = startedAt === undefined ? at : Math.min(startedAt, at);
@@ -458,18 +477,19 @@ function withTurns(
       startedAt === undefined ||
       endedAt === undefined ||
       running ||
-      gapBetween(first.id, last.id, gaps)
+      !opensTurn(first) ||
+      gapBetween(first.id, endId, gaps)
         ? undefined
         : Math.max(0, endedAt - startedAt);
-    const ends = marked[anchor] ?? last;
-    ends.turn = {
-      number,
-      ...(durationMs === undefined ? {} : { durationMs }),
-      tokens,
-      cost,
-      failed,
-      running,
-    };
+    if (ends !== undefined)
+      ends.turn = {
+        number,
+        ...(durationMs === undefined ? {} : { durationMs }),
+        tokens,
+        cost,
+        failed,
+        running,
+      };
     from = index;
   }
   return marked;
