@@ -86,7 +86,8 @@ async function workspace(env: HookEnv, url: URL) {
 
 /**
  * A sender's call to a trigger. 200 means the event was admitted to the bot's conversation (the run is not awaited);
- * 401 a missing or wrong key; 404 no such trigger; 413 a body over the bound. A failure before admission answers 500,
+ * 401 a missing or wrong key; 404 no such trigger; 413 a body over the bound; 503 with `Retry-After` while the
+ * workspace may not spend (nothing admitted). A failure before admission answers 500,
  * so the sender retries, and the request id makes the retry land once.
  */
 export async function triggerCall(
@@ -121,6 +122,18 @@ export async function triggerCall(
     });
     if (outcome.kind === "unknown") return reply({ error: "No such trigger" }, 404);
     if (outcome.kind === "unauthorized") return reply({ error: "Invalid key" }, 401);
+    if (outcome.kind === "paused") {
+      // Nothing was admitted: the sender retries once the pause ends, and the request id keeps that retry to one event.
+      const seconds = Math.max(1, Math.ceil((outcome.until - Date.now()) / 1000));
+      return reply(
+        {
+          error: "The workspace is not spending now",
+          until: new Date(outcome.until).toISOString(),
+        },
+        503,
+        { "Retry-After": String(seconds) },
+      );
+    }
     return reply({ result: outcome.duplicate ? "duplicate" : "accepted" }, 200);
   } catch (error) {
     console.error(

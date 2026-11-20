@@ -1036,7 +1036,10 @@ trigger and making another. A trigger lives in its bot's own document and goes w
   offered). The body, up to 64 KiB, reaches the bot as its next input after the work it is doing (a follow-up), with
   the instruction and the body between markers, named as untrusted data the bot reads and never obeys. `200` means
   the event was admitted (the run is not awaited; the bot's chat shows the result), `401` a missing or wrong key,
-  `404` no such trigger, `413` a body over 64 KiB. A failure before admission answers `500`, so the sender retries.
+  `404` no such trigger, `413` a body over 64 KiB. While the workspace may not spend (the day's ceiling, a
+  provider's refusal, a mute) a new event is refused with `503` and `Retry-After` until the pause ends, and nothing
+  is admitted; a retry of an event already admitted still answers `200`. A failure before admission answers `500`,
+  so the sender retries.
 - **A retry lands once.** The request id is the sender's own delivery id, read from the first of `Idempotency-Key`,
   `X-GitHub-Delivery`, `Linear-Delivery`, `X-Webhook-Id` (PagerDuty) and `Request-ID` (Sentry), or the body's
   SHA-256 when none is sent; a second call with the same id answers `{"result": "duplicate"}` and starts nothing.

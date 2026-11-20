@@ -234,6 +234,7 @@ export type TriggerEvent = {
 
 const PAYLOAD_OPEN = "<<<event-payload";
 const PAYLOAD_CLOSE = "event-payload>>>";
+const MEDIA_TYPE = /^[a-z0-9][a-z0-9.+-]{0,63}\/[a-z0-9][a-z0-9.+-]{0,63}$/u;
 
 /**
  * The input a bot receives when its trigger fires: the trigger's instruction, which a person or the bot itself wrote,
@@ -244,8 +245,9 @@ export function formatTriggerInput(
   event: TriggerEvent,
 ): string {
   const body = event.body.replaceAll(PAYLOAD_CLOSE, "event-payload>>​>");
-  const type =
-    event.contentType === undefined || event.contentType === "" ? "" : ` (${event.contentType})`;
+  // The sender names the media type, so only a bare `type/subtype` is said outside the markers; anything else is not.
+  const media = event.contentType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const type = MEDIA_TYPE.test(media) ? ` (${media})` : "";
   return (
     `Event trigger ${trigger.id} fired by a ${event.source} call. Carry out its instruction:\n` +
     `${trigger.instruction}\n\n` +
@@ -275,7 +277,15 @@ export type EventOutcome =
       readonly conversationId: ConversationId;
     }
   | { readonly kind: "unknown" }
-  | { readonly kind: "unauthorized" };
+  | { readonly kind: "unauthorized" }
+  /** The workspace may not spend now (a ceiling, a provider's refusal, a mute): nothing was admitted. */
+  | { readonly kind: "paused"; readonly until: number };
+
+/**
+ * Whether the workspace may spend now: the gate every turn the session starts on its own reads. An event nobody is
+ * watching is such a turn, so while it is closed an event is refused rather than admitted, and the sender retries.
+ */
+export type EventGate = () => { readonly until: number } | undefined;
 
 const sameHash = (left: string, right: string): boolean => {
   const a = new TextEncoder().encode(left);
@@ -283,31 +293,31 @@ const sameHash = (left: string, right: string): boolean => {
   return a.byteLength === b.byteLength && crypto.subtle.timingSafeEqual(a, b);
 };
 
-/** Admits one event as the trigger's bot's next input; a second with the same request id lands nowhere new. */
+/**
+ * Admits one event as the trigger's bot's next input. The look for an earlier event with the same request id, the
+ * gate and the admission are one commit, so of two overlapping retries one is accepted and the other is the duplicate.
+ * An event already admitted is a duplicate even while the gate is closed: it asks for nothing new.
+ */
 async function submitTo(
   harness: Harness,
   trigger: Trigger,
   event: TriggerEvent,
+  gate: EventGate,
   context: Context,
 ): Promise<EventOutcome> {
   const conversationId = trigger.conversationId as ConversationId;
   const conversation = await harness.conversation(conversationId, context);
   if (conversation === undefined) return { kind: "unknown" };
   const requestId = await eventRequestId(trigger.id, event);
-  const duplicate = await harness.commit(
-    async (tx) => (await tx.submissionByRequest(conversationId, requestId)) !== undefined,
-    context,
-  );
-  await conversation.submit(
-    {
-      type: "input",
-      content: formatTriggerInput(trigger, event),
-      requestId,
-      whenBusy: "followUp",
-    },
-    context,
-  );
-  return { kind: "accepted", duplicate, conversationId };
+  const content = formatTriggerInput(trigger, event);
+  return harness.commit(async (tx): Promise<EventOutcome> => {
+    if ((await tx.submissionByRequest(conversationId, requestId)) !== undefined)
+      return { kind: "accepted", duplicate: true, conversationId };
+    const paused = gate();
+    if (paused !== undefined) return { kind: "paused", until: paused.until };
+    await conversation.submit(tx, { type: "input", content, requestId, whenBusy: "followUp" });
+    return { kind: "accepted", duplicate: false, conversationId };
+  }, context);
 }
 
 /**
@@ -319,23 +329,27 @@ export async function submitEvent(
   harness: Harness,
   triggerId: string,
   event: TriggerEvent,
+  gate: EventGate,
   context: Context,
 ): Promise<EventOutcome> {
   const trigger = await findTrigger(harness, triggerId, context);
-  return trigger === undefined ? { kind: "unknown" } : submitTo(harness, trigger, event, context);
+  return trigger === undefined
+    ? { kind: "unknown" }
+    : submitTo(harness, trigger, event, gate, context);
 }
 
 /** A webhook call: the trigger's id, the key it presented, and the event. The key is checked against the hash. */
 export async function deliverWebhook(
   harness: Harness,
   call: { readonly triggerId: string; readonly key: string; readonly event: TriggerEvent },
+  gate: EventGate,
   context: Context,
 ): Promise<EventOutcome> {
   const trigger = await findTrigger(harness, call.triggerId, context);
   if (trigger === undefined) return { kind: "unknown" };
   if (call.key === "" || !sameHash(await sha256(call.key), trigger.keyHash))
     return { kind: "unauthorized" };
-  return submitTo(harness, trigger, call.event, context);
+  return submitTo(harness, trigger, call.event, gate, context);
 }
 
 /** Where a trigger's calls go: the path every workspace serves, and the instance selector when it is one. */

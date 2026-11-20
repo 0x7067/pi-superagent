@@ -1,18 +1,7 @@
 import { env } from "cloudflare:workers";
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai/models";
-import {
-  type ConversationId,
-  createRegistry,
-  Harness,
-  ROOT_CONVERSATION_ID,
-} from "@earendil-works/pi-durable";
-import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
-import { eventRequestId, MAX_TRIGGER_PAYLOAD_BYTES } from "../src/triggers.ts";
+import { MAX_TRIGGER_PAYLOAD_BYTES } from "../src/triggers.ts";
 import { uniqueName } from "./names.ts";
 
 type Made = {
@@ -27,54 +16,29 @@ function serve() {
   const served = { ...env, GITHUB_REPO: repo };
   const call = (path: string, init?: RequestInit) =>
     worker.fetch(new Request(`https://agent.example${path}`, init), served);
-  return { repo, call };
-}
-
-/** The submissions the root conversation holds under these request ids, read from the session's own storage. */
-async function admitted(
-  repo: string,
-  requestIds: readonly string[],
-): Promise<Array<string | undefined>> {
-  const stub = env.SESSIONS.getByName(repoSessionName(repo));
-  await evictDurableObject(stub);
-  const found = await runInDurableObject(stub, async (_instance, state) => {
-    await state.blockConcurrencyWhile(async () => {});
-    const harness = await Harness.open(
-      await openDurableObjectSqliteStorage(state.storage),
-      { models: createModels(), registry: createRegistry() },
-      BACKGROUND_CONTEXT,
-    );
-    try {
-      return await harness.commit(async (tx) => {
-        const each: Array<string | undefined> = [];
-        for (const requestId of requestIds) {
-          const record = await tx.submissionByRequest(
-            ROOT_CONVERSATION_ID as ConversationId,
-            requestId,
-          );
-          each.push(record?.id === undefined ? undefined : String(record.status));
-        }
-        return each;
-      }, BACKGROUND_CONTEXT);
-    } finally {
-      await harness.close(BACKGROUND_CONTEXT);
-    }
-  });
-  await evictDurableObject(stub);
-  return found;
+  return { call };
 }
 
 describe("trigger routes", () => {
   beforeEach(() => {
-    // The bot's run would call its model: nothing here reaches a real provider.
-    vi.stubGlobal("fetch", async () => new Response("no network in tests", { status: 503 }));
+    // The bot's run would call its model: nothing here reaches a real provider. A plain refusal of the request ends the
+    // run at once, where a server error would keep it retrying; it names no quota, so the session keeps spending.
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(JSON.stringify({ error: { message: "no network in tests" } }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
   });
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it("makes a trigger, takes a call with its key once per delivery, and refuses the rest", async () => {
-    const { repo, call } = serve();
+  /** A served workspace with one trigger a person made, and a sender's POST to it. */
+  const withTrigger = async () => {
+    const { call } = serve();
     const created = await call("/api/triggers", {
       method: "POST",
       body: JSON.stringify({ instruction: "Triage the new Linear issue" }),
@@ -84,13 +48,6 @@ describe("trigger routes", () => {
     const made = (await created.json()) as Made;
     expect(made.url).toBe(`https://agent.example/api/hooks/${made.trigger.id}`);
     const path = new URL(made.url).pathname;
-
-    // The list shows the trigger, never its key or the key's hash.
-    const listed = await (await call("/api/triggers")).text();
-    expect(listed).toContain(made.trigger.id);
-    expect(listed).not.toContain(made.key);
-    expect(listed).not.toContain("keyHash");
-
     const body = JSON.stringify({ action: "create", type: "Issue", data: { id: "LIN-1" } });
     const post = (headers: Record<string, string>, payload = body, at = path) =>
       call(at, {
@@ -98,6 +55,17 @@ describe("trigger routes", () => {
         body: payload,
         headers: { "Content-Type": "application/json", ...headers },
       });
+    return { call, made, path, body, post };
+  };
+
+  it("makes and lists a trigger without its key, and refuses a call without the key, too big, or for another", async () => {
+    const { call, made, path, body, post } = await withTrigger();
+
+    // The list shows the trigger, never its key or the key's hash.
+    const listed = await (await call("/api/triggers")).text();
+    expect(listed).toContain(made.trigger.id);
+    expect(listed).not.toContain(made.key);
+    expect(listed).not.toContain("keyHash");
 
     expect((await post({})).status).toBe(401);
     expect((await post({ Authorization: "Bearer pst_wrong" })).status).toBe(401);
@@ -119,7 +87,10 @@ describe("trigger routes", () => {
       ).status,
     ).toBe(413);
     expect((await call(path)).status).toBe(405);
+  });
 
+  it("takes a call with its key once per delivery, and refuses calls once the trigger is deleted", async () => {
+    const { call, made, path, body, post } = await withTrigger();
     const first = await post({ Authorization: `Bearer ${made.key}`, "Linear-Delivery": "d-1" });
     expect(first.status).toBe(200);
     expect(await first.json()).toEqual({ result: "accepted" });
@@ -129,15 +100,9 @@ describe("trigger routes", () => {
     const queried = await post({ "X-Webhook-Id": "pd-1" }, body, `${path}?key=${made.key}`);
     expect(await queried.json()).toEqual({ result: "accepted" });
 
-    const event = (deliveryId: string) => ({ source: "webhook", deliveryId, body });
-    const [linear, pagerduty, never] = await admitted(repo, [
-      await eventRequestId(made.trigger.id, event("d-1")),
-      await eventRequestId(made.trigger.id, event("pd-1")),
-      await eventRequestId(made.trigger.id, event("d-2")),
-    ]);
-    expect(linear).toBeDefined();
-    expect(pagerduty).toBeDefined();
-    expect(never).toBeUndefined();
+    // A retry finding its event already admitted is what proves the admission: the session's own record answered it.
+    const requeried = await post({ "X-Webhook-Id": "pd-1" }, body, `${path}?key=${made.key}`);
+    expect(await requeried.json()).toEqual({ result: "duplicate" });
 
     // Deleted, it refuses its calls.
     expect((await call(`/api/triggers/${made.trigger.id}`, { method: "DELETE" })).status).toBe(200);
