@@ -65,6 +65,12 @@ request. Where requests come from, and the kinds without an issue, are under [St
   `forget` when asked, and reads the memory in its prompt before every request. A few facts every conversation needs,
   such as a person's name and time zone, are shared across the session. Memory is a document of the conversation, so
   it survives an eviction and goes when the conversation is deleted; it never holds a password, token or card number.
+- **The workspace's computer.** The session keeps one Nimbus sandbox of its own, `<session>-computer`
+  ([`src/computer.ts`](src/computer.ts), [ADR 0001](docs/adr/0001-bots.md)): every chat a person starts, and the main
+  conversation of a session that serves no repository, runs the workers' coding tools there (Code Mode over `read`,
+  `write`, `edit` and `bash`, behind the same guard), and they share its files across conversations, restarts and
+  days. No task releases it, and a fork of a conversation that runs on it runs on it too. A repository's main
+  conversation keeps none: it routes the work to workers and changes nothing itself.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the
