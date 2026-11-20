@@ -1,8 +1,12 @@
 # Durable ownership at the pi-superagent boundary
 
-The dependency is pinned to the npm release `@earendil-works/pi-durable@1.5.2` ([release source](https://github.com/earendil-works/pi/tree/b4afdddf44e059c67ccf5097e5317d913521b470)). `pnpm-workspace.yaml` and `pnpm-lock.yaml` pin a checked-in patch to the published artifact. This is an in-repository vendor, not a new registry release, GitHub fork, or claim that upstream has accepted the changes. Regenerate it with `pnpm patch @earendil-works/pi-durable@1.5.2` and `pnpm patch-commit`; retire a hunk only after its upstream equivalent passes the same checks. The original release remains MIT licensed.
+The dependency is pinned to the npm release `@earendil-works/pi-durable@1.6.0` ([release source](https://github.com/earendil-works/pi/tree/faac585884ae2c013a6b1400f3e9e77f10b34bac)). `pnpm-workspace.yaml` and `pnpm-lock.yaml` pin a checked-in patch to the published artifact. This is an in-repository vendor, not a new registry release, GitHub fork, or claim that upstream has accepted the changes. Regenerate it with `pnpm patch @earendil-works/pi-durable@1.6.0` and `pnpm patch-commit`; retire a hunk only after its upstream equivalent passes the same checks. The original release remains MIT licensed.
 
 The starting remote `main` was [`76bdbc5`](https://github.com/0x7067/pi-superagent/tree/76bdbc58445b90bea5371a1f1f50a0c8490a1bd8). The uncommitted `lang/turn-envelope` worktree was kept out. Integration uses the published campaign commits only.
+
+## Upgrade to 1.6.0
+
+Upgraded on 2026-11-20 from 1.5.2 ([`b4afddd`](https://github.com/earendil-works/pi/tree/b4afdddf44e059c67ccf5097e5317d913521b470)). 1.6.0 adds signals, gates (a `beforeTool` hook that parks a call), tools that park, `SubmissionDraft.notify` and `onAbort: "keep"`, which [ADR 0001](../adr/0001-bots.md) needs for approvals that hold no invocation. Every hunk of the 1.5.2 patch applied to 1.6.0 unchanged except the `dist/index.d.ts` export line, re-anchored by hand: 1.6.0 carries none of them. `waitForSubmissionCheckpoint` stays in the patch until `src/schedule.ts`, `src/subagents.ts` and `src/workitems.ts` move to `SubmissionDraft.notify`, its upstream equivalent, which retires the hunk. The pi-superagent changes the upgrade needed: a live tool slot may be `sleeping` or `waiting` (a parked call, shown as waiting), and a sleeping task may have no `until` (a sleep on signals only, shown with no wake time). A database 1.6.0 wrote is not meant to be opened by 1.5.2 (`pi.tool` version 4, `pi.generation` version 3), so a deploy of this upgrade cannot be rolled back to 1.5.2.
 
 ## Mechanisms adopted
 

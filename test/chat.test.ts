@@ -1138,6 +1138,8 @@ describe("chat application", () => {
               "nothing_to_report",
               "search_history",
               "fetch_url",
+              "remember",
+              "forget",
               "deployed_version",
               "gh",
               "ci_runs",
