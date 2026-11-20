@@ -13,6 +13,7 @@ import {
   type ToolRegistration,
   UserEntry,
 } from "@earendil-works/pi-durable";
+import { emptyAnswerHooks } from "./empty-answer.ts";
 import { outputCapHooks } from "./output-cap.ts";
 import { isChat } from "./person-chat.ts";
 import { personInput, type SearchMatch } from "./protocol.ts";
@@ -206,7 +207,7 @@ export const conversationSearchExtension = defineExtension({
   name: "conversation-search",
   tools: [searchConversationsTool],
   // The history search runs in a child that selects only this extension: its answers need the bound too.
-  hooks: outputCapHooks,
+  hooks: [...outputCapHooks, ...emptyAnswerHooks],
 });
 
 /**
