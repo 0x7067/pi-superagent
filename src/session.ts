@@ -33,7 +33,9 @@ import {
   PersonChat,
   PERSON_CHAT_KIND,
   type PersonChatValue,
+  pictureOf,
 } from "./person-chat.ts";
+import { forgetSharedNotesOf } from "./memory.ts";
 import { clearDraft, readDraft, writeDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
@@ -78,6 +80,7 @@ import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
+  type BotPicture,
   type ChatManageAction,
   InvalidClientCommand,
   inSession,
@@ -92,7 +95,13 @@ import {
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
-import { cancelInstruction, DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
+import {
+  cancelInstruction,
+  DeliverScheduledInstruction,
+  liveDeliveries,
+  ScheduledList,
+  stopDelivery,
+} from "./schedule.ts";
 import {
   createTrigger,
   deleteTrigger,
@@ -281,11 +290,17 @@ const configOverrideSetLine = (by: string, keys: readonly string[]): string =>
 const configOverrideClearedLine = (by: string): string =>
   `${CONFIG_PATH} override cleared by ${by}: the file decides alone again.`;
 
-/** What a chat's own document adds to its row: the name it shows and the two attributes of the list. */
-const chatSummary = (
-  chat: PersonChatValue,
-): { readonly title: string; readonly archived?: true; readonly pinnedAt?: number } => ({
+type RowAttributes = {
+  readonly title?: string;
+  readonly archived?: true;
+  readonly pinnedAt?: number;
+  readonly picture?: BotPicture;
+};
+
+/** What a chat's own document adds to its row: the name and picture it shows and the two attributes of the list. */
+const chatSummary = (chat: PersonChatValue, id: ConversationId): RowAttributes => ({
   title: chatName(chat),
+  picture: pictureOf(chat, id),
   ...(chat.archived === true ? { archived: true as const } : {}),
   ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
 });
@@ -293,7 +308,7 @@ const chatSummary = (
 /** One row of the session's list: what the record says, and what the conversation's own document adds to it. */
 const conversationSummary = (
   conversation: ConversationRecord,
-  row: { readonly title?: string; readonly archived?: true; readonly pinnedAt?: number } = {},
+  row: RowAttributes = {},
 ): ConversationSummary => ({
   id: conversation.id,
   ...(conversation.owner === undefined
@@ -302,6 +317,7 @@ const conversationSummary = (
   ...(row.title === undefined || row.title === "" ? {} : { title: row.title }),
   ...(row.archived === true ? { archived: true as const } : {}),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
+  ...(row.picture === undefined ? {} : { picture: row.picture }),
 });
 
 /**
@@ -707,7 +723,7 @@ export class Session extends DurableObject<SessionEnv> {
                     type: "conversation.created",
                     conversation: conversationSummary(
                       { id: change.conversationId },
-                      chatSummary(chat),
+                      chatSummary(chat, change.conversationId),
                     ),
                   });
                 }
@@ -1322,9 +1338,16 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       case "conversation.create": {
-        // A chat of the person's own in this repository's session: no task, no work item, and its own transcript. The
-        // snapshot goes out before the answer, so a client that opens the new chat finds it listed.
-        const chat = await this.#harness.commit((tx) => createChat(tx), BACKGROUND_CONTEXT);
+        // A bot of the person's own: no task, no work item, its own transcript, and the name and picture they gave it.
+        // The snapshot goes out before the answer, so a client that opens the new bot finds it listed.
+        const chat = await this.#harness.commit(
+          (tx) =>
+            createChat(tx, {
+              ...(command.name === undefined ? {} : { name: command.name }),
+              ...(command.picture === undefined ? {} : { picture: command.picture }),
+            }),
+          BACKGROUND_CONTEXT,
+        );
         await this.#broadcastSessionSnapshot();
         this.#send(socket, {
           type: "command.result",
@@ -1602,11 +1625,20 @@ export class Session extends DurableObject<SessionEnv> {
       return;
     }
     // Everything still running for the chat stops first: its own turn and queued messages, then the subagents it
-    // started. What a person asked for in a chat does not outlive the chat.
-    const children = await this.#harness.commit(
-      (tx) => stopRunningSubagents(tx, id),
-      BACKGROUND_CONTEXT,
-    );
+    // started. What a person asked for in a chat does not outlive the chat. A bot's deletion erases its routines and
+    // its memory too (https://docs.x.ai/grok-bot/bots#delete-a-bot): its routines stop now, so none is delivered while
+    // its rows wait for the restart, and the shared facts it saved leave the workspace's document. Its own memory is a
+    // document of its conversation, and goes with the conversation's rows.
+    const { children, routines } = await this.#harness.commit(async (tx) => {
+      await forgetSharedNotesOf(tx, id);
+      return {
+        children: await stopRunningSubagents(tx, id),
+        routines: await liveDeliveries(tx, id),
+      };
+    }, BACKGROUND_CONTEXT);
+    for (const routine of routines) {
+      if (!routine.cancelled) await stopDelivery(this.#harness, routine, BACKGROUND_CONTEXT);
+    }
     await (await this.#harness.conversation(id, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
     for (const child of children)
       await (
@@ -1777,7 +1809,9 @@ export class Session extends DurableObject<SessionEnv> {
       conversations.push(
         conversationSummary(
           record,
-          chat?.chat === true ? chatSummary(chat) : { title: forkTitles[String(record.id)] },
+          chat?.chat === true
+            ? chatSummary(chat, record.id)
+            : { title: forkTitles[String(record.id)] },
         ),
       );
     }

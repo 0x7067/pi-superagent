@@ -6,7 +6,7 @@ test "the open conversation shows its heading and tucks model, thinking and usag
   reload
   clock settle
   clock until state live.loaded == true within 15000
-  expect text "conversation-heading" == "Main chat"
+  expect text "conversation-heading" == "Main"
   expect state live.activeLabel == "Main conversation (id: 1)"
   tap "info-toggle"
   expect text "runtime-model" == "Provider default"

@@ -25,6 +25,12 @@ export type MemoryNote = {
   readonly text: string;
   /** When it was saved, in Unix milliseconds. */
   readonly at: number;
+  /**
+   * The bot that saved a shared note. Deleting a bot erases the shared facts it saved, as Grok Bot's deletion does
+   * ("including the shared facts it saved for your other Bots", https://docs.x.ai/grok-bot/bots#delete-a-bot). A note
+   * an older version saved has none and stays.
+   */
+  readonly by?: ConversationId;
 };
 
 export type MemoryValue = { notes: MemoryNote[] };
@@ -136,6 +142,7 @@ export const rememberTool: ToolRegistration = {
       kind: args.kind,
       text: words,
       at: api.now(),
+      ...(where === "shared" ? { by: api.conversationId } : {}),
     };
     const outcome = await api.commit(
       async (tx) =>
@@ -180,6 +187,18 @@ export const forgetTool: ToolRegistration = {
       : text(`Forgot ${id}.`);
   },
 };
+
+/**
+ * Removes the shared notes one bot saved, for its deletion: its own memory goes with its conversation, and this is the
+ * part of it that lives in the workspace's document. Returns how many went.
+ */
+export async function forgetSharedNotesOf(tx: Tx, bot: ConversationId): Promise<number> {
+  const shared = await tx.doc(SharedMemory);
+  const kept = shared.notes.filter((note) => note.by !== bot);
+  const removed = shared.notes.length - kept.length;
+  if (removed > 0) shared.notes = kept;
+  return removed;
+}
 
 const HEADINGS: Record<MemoryKind, string> = {
   rule: "Lasting rules (follow them)",

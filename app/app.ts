@@ -56,6 +56,10 @@ import {
   MAX_PROMPT_CHARACTERS,
   MAX_SEARCH_TERM_CHARACTERS,
   ROOT_CONVERSATION_ID,
+  MAIN_BOT_NAME,
+  MAIN_BOT_PICTURE,
+  defaultBotPicture,
+  isBotPicture,
   parseServerEventEnvelope,
   queuedWords,
   type ChatManageAction,
@@ -1273,7 +1277,7 @@ const workOf = (
     item !== undefined
       ? itemHeading(item)
       : unit.conversationId === ROOT_CONVERSATION_ID
-        ? "Main chat"
+        ? MAIN_BOT_NAME
         : unit.role === "triage"
           ? "Triage"
           : unit.role === "subagent"
@@ -1417,7 +1421,7 @@ const chatOrder = (left: ConversationSummary, right: ConversationSummary): numbe
 };
 
 /**
- * Stable sidebar list: Main chat first, then the person's own chats, then every active work item (including ones
+ * Stable sidebar list: Main, the primary bot, first, then the person's own bots, then every active work item (including ones
  * currently in Needs you, so rows never jump or vanish when state changes), then the forks, then the archived chats
  * and the completed items, each in a section folded under its own toggle.
  */
@@ -1435,24 +1439,25 @@ const homeOf = (
     rows.push({
       id: main.id,
       kind: "chat",
-      title: "Main chat",
+      title: MAIN_BOT_NAME,
       phrase,
       mark: "",
-      searchText: `main chat ${phrase}`.toLowerCase(),
+      searchText: `${MAIN_BOT_NAME} main chat bot ${phrase}`.toLowerCase(),
       manageable: false,
       pinned: false,
       archived: false,
+      picture: MAIN_BOT_PICTURE,
     });
   }
-  // A chat a person started is a conversation of their own: it keeps its own row under the main chat, named by the
-  // agent after its first message or by the person themselves (a chat with no name yet reads "New chat"). A pinned
+  // A chat a person started is a bot of their own: it keeps its own row under Main, wearing its picture, named by the
+  // person or by the agent after its first message (a bot with no name yet reads "New bot"). A pinned
   // chat sorts above the rest, in the order it was pinned; an archived one leaves this list for the folded section of
   // its own, so a chat that is both pinned and archived reads there, and unarchiving restores its pinned place.
   const chats = state.conversations
     .filter(({ id, owner }) => id !== ROOT_CONVERSATION_ID && owner === undefined)
     .sort(chatOrder);
   for (const chat of chats) {
-    const title = chat.title === undefined || chat.title === "" ? "New chat" : chat.title;
+    const title = chat.title === undefined || chat.title === "" ? "New bot" : chat.title;
     const phrase = lastSaid(state.snapshots[chat.id]) || "A chat of its own";
     const row: Row = {
       id: chat.id,
@@ -1460,12 +1465,13 @@ const homeOf = (
       title,
       phrase,
       mark: "",
-      searchText: `${title} ${phrase} chat`.toLowerCase(),
+      searchText: `${title} ${phrase} chat bot`.toLowerCase(),
       // The four things a person may do to a chat of their own reach this row and no other: the main chat, a work
       // item's conversation and a fork belong to the session, the item and the task that owns them.
       manageable: true,
       pinned: chat.pinnedAt !== undefined,
       archived: chat.archived === true,
+      picture: chat.picture ?? defaultBotPicture(chat.id),
     };
     (row.archived ? archived : rows).push(row);
   }
@@ -1496,6 +1502,7 @@ const homeOf = (
       manageable: false,
       pinned: false,
       archived: false,
+      picture: "",
     };
     (RANK[workStage(item)] === DONE_RANK ? done : rows).push(row);
   }
@@ -1520,6 +1527,7 @@ const homeOf = (
       manageable: false,
       pinned: false,
       archived: false,
+      picture: "",
     });
   }
   return { rows, doneRows: done, forks, archivedRows: archived };
@@ -1641,7 +1649,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       activeItem !== undefined
         ? itemHeading(activeItem)
         : activeId === ROOT_CONVERSATION_ID
-          ? "Main chat"
+          ? MAIN_BOT_NAME
           : activeSummary === undefined
             ? "Conversation"
             : conversationLabel(activeSummary, undefined, true),
@@ -2105,15 +2113,20 @@ const sources: Sources = {
     manage(runtimes.get(id), conversationId, { kind: "archive", archived }),
   pinChat: ([id, conversationId, pinned]) =>
     manage(runtimes.get(id), conversationId, { kind: "pin", pinned }),
+  // A bot's picture is one of the set the Worker accepts; the menu offers no other.
+  pictureChat: ([id, conversationId, picture]) =>
+    isBotPicture(picture)
+      ? manage(runtimes.get(id), conversationId, { kind: "picture", picture })
+      : { ok: false, error: "That picture is not one a bot can wear" },
   deleteChat: ([id, conversationId]) =>
     manage(runtimes.get(id), conversationId, { kind: "delete" }),
-  createChat: ([id]) => {
+  createChat: ([id, name]) => {
     const runtime = runtimes.get(id);
     const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
     if (runtime === undefined) return failed("The session is not connected");
     const requestId = crypto.randomUUID();
     return new Promise<Made>((resolve) => {
-      const sent = sendFrame(runtime, { type: "conversation.create", requestId });
+      const sent = sendFrame(runtime, { type: "conversation.create", requestId, name });
       if (!sent) {
         resolve(failed(runtime.state.error ?? "The session is not connected"));
         return;

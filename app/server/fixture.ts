@@ -135,12 +135,19 @@ let forkSeq = 0;
 // The chats a person started in this run, as the Worker's own chat document keeps them: the name the agent gave, the
 // name the person gave (which wins while it is set), and the two attributes of the row. A chat a person removed for
 // good leaves this list, and nothing opens it again.
+// The pictures a bot may wear and the one it wears until a person picks another, as src/protocol.ts gives them.
+const BOT_PICTURES = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "🔭", "📚", "🧭", "🛠️", "🎨", "📈"];
+const isBotPicture = (value: unknown): value is string =>
+  typeof value === "string" && BOT_PICTURES.includes(value);
+const defaultBotPicture = (id: number): string =>
+  BOT_PICTURES[1 + (id % (BOT_PICTURES.length - 1))]!;
 const personChats: {
   id: number;
   title: string;
   rename?: string;
   archived?: boolean;
   pinnedAt?: number;
+  picture?: string;
 }[] = [];
 const received = new Map<string, number>();
 let credentials = 0;
@@ -1447,6 +1454,8 @@ const sessionOf = (socket: Socket): unknown => {
             ...(name === "" ? {} : { title: name }),
             ...(chat.archived === true ? { archived: true } : {}),
             ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
+            // Every bot wears a picture: the one the person picked, or its own, as the Worker gives it.
+            picture: chat.picture ?? defaultBotPicture(chat.id),
           };
         }),
     ],
@@ -1612,8 +1621,10 @@ const handle = (socket: Socket, raw: string): void => {
       });
       return;
     }
+    // A bot made with a name keeps it, as the person's own; one made without is named by its first message.
     const id = 40 + personChats.length;
-    personChats.push({ id, title: "" });
+    const name = typeof command.name === "string" ? command.name.trim().slice(0, 80) : "";
+    personChats.push({ id, title: "", ...(name === "" ? {} : { rename: name }) });
     for (const each of sockets)
       if (each.data.id === socket.data.id)
         send(each, { type: "session.snapshot", session: sessionOf(each) });
@@ -1645,8 +1656,11 @@ const handle = (socket: Socket, raw: string): void => {
       title?: string;
       archived?: boolean;
       pinned?: boolean;
+      picture?: string;
     };
-    if (action.kind === "rename") {
+    if (action.kind === "picture" && isBotPicture(action.picture)) {
+      chat.picture = action.picture;
+    } else if (action.kind === "rename") {
       const name = String(action.title ?? "")
         .trim()
         .slice(0, 80);

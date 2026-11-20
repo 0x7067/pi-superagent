@@ -15,7 +15,9 @@ test "a phone's chat row asks for its four actions in the platform's own menu, a
   expect tree missing "row-actions-1"
   expect tree missing "row-actions-2"
   expect tree missing "row-actions-3"
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   type "composer" "Retry the deploy after the rollback"
@@ -62,7 +64,9 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   type "composer" "Retry the deploy after the rollback"
@@ -115,9 +119,9 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock settle
   type "chat-name-input" ""
   tap "chat-name-save"
-  clock until state live.rows.1.title == "New chat" within 15000
+  clock until state live.rows.1.title == "New bot" within 15000
   clock settle
-  expect text "row-title-40" == "New chat"
+  expect text "row-title-40" == "New bot"
   tap "conversation-40"
   clock until state live.active == 40 within 15000
   clock settle
@@ -156,7 +160,9 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   type "composer" "Tidy the deploy"
@@ -231,7 +237,9 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   type "composer" "Tidy the deploy"
@@ -240,7 +248,9 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   clock settle
   back
   clock settle
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 41 within 15000
   clock settle
   type "composer" "Trim the image layers"
@@ -260,7 +270,7 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   clock settle
   expect state live.rows.2.id == 41
   // The main chat still leads, and the rows below the chats stay where they were: a pin moves only the chats.
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   expect state live.rows.3.id == 2
   // Pinning the other chat puts it after the first: the order pinned, not the order of the ids.
   tap "row-actions-41"
@@ -298,7 +308,9 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   type "composer" "Tidy the deploy"
@@ -337,7 +349,9 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   // A wide window deletes the same way: the confirmation first, then the row gone.
   resize 1280x840
   clock settle
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 41 within 15000
   clock settle
   type "composer" "Trim the image layers"
@@ -362,7 +376,9 @@ test "a chat a fork still reads cannot be removed, and the platform's own alert 
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   type "composer" "Tidy the deploy"
