@@ -71,6 +71,11 @@ request. Where requests come from, and the kinds without an issue, are under [St
   `write`, `edit` and `bash`, behind the same guard), and they share its files across conversations, restarts and
   days. No task releases it, and a fork of a conversation that runs on it runs on it too. A repository's main
   conversation keeps none: it routes the work to workers and changes nothing itself.
+- **Skills.** A skill is a saved way of doing a task ([`src/skills.ts`](src/skills.ts),
+  [ADR 0001](docs/adr/0001-bots.md)): a file on the workspace's computer, `skills/<name>/SKILL.md`, that a bot saves
+  with `save_skill` when a person asks it to keep how it did something, and that any bot reads and follows when a
+  request matches it. The session keeps the library's index, so every bot's prompt lists each skill's name and when to
+  use it without reading the computer first; `remove_skill` drops one from the list and leaves its file.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the

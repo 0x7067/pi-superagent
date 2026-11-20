@@ -31,6 +31,7 @@ import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { assignComputer, computerExtension } from "./computer.ts";
+import { skillsExtension, skillTools } from "./skills.ts";
 import { guardExtension } from "./guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
@@ -314,6 +315,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(chatExtension);
   registry.install(memoryExtension);
   registry.install(computerExtension);
+  registry.install(skillsExtension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -349,7 +351,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   // fail. A repository's main conversation routes the work to workers and changes nothing itself (AGENTS.md), so it
   // keeps no computer until the coding template moves the repository's work to a bot of its own.
   const hasComputer = sandboxes !== undefined;
-  const computer = coding.agent([guardExtension, computerExtension], []);
+  // Skills are files on the computer: a conversation without one has nowhere to keep or read them.
+  const computer = coding.agent([guardExtension, computerExtension, skillsExtension], skillTools);
   const defaultAgent = {
     model: config.mainModel ?? modelRef(undefined),
     thinkingLevel: THINKING_LEVEL,
