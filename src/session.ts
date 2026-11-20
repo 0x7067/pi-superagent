@@ -11,6 +11,7 @@ import {
   type ConversationRecord,
   type ConversationView,
   type Cursor,
+  type Storage,
   type EntryId,
   Harness,
   type TaskGraph,
@@ -94,7 +95,6 @@ import {
 import { cancelInstruction, DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import { searchConversations } from "./search.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
-import { deleteConversations, unreachableConversations } from "./conversation-delete.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -118,6 +118,36 @@ const reportError = (
 const HEARTBEAT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
 const CONVERSATION_DELETIONS = "pending-conversation-deletions";
+
+/** Chats from older builds have neither ownership nor the durable marker for a person's chat. */
+async function legacyConversations(storage: Storage): Promise<ConversationId[]> {
+  const result: ConversationId[] = [];
+  let cursor: Cursor | undefined;
+  do {
+    const page = await storage.scanConversations(
+      {},
+      CONVERSATION_PAGE_SIZE,
+      cursor,
+      BACKGROUND_CONTEXT,
+    );
+    for (const record of page.items) {
+      if (inSession(record)) continue;
+      const markers = await storage.scanDocuments(
+        {
+          scope: { kind: "conversation", conversationId: record.id },
+          kind: PERSON_CHAT_KIND,
+          at: "current",
+        },
+        1,
+        undefined,
+        BACKGROUND_CONTEXT,
+      );
+      if (markers.items.length === 0) result.push(record.id);
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return result;
+}
 
 /**
  * One conversation waiting to be removed while the session can restart without interrupting work. A deletion a person
@@ -347,17 +377,17 @@ export class Session extends DurableObject<SessionEnv> {
       typeof entry === "number" ? [] : [entry.id as ConversationId],
     );
     const requested = pending.flatMap((entry) => (typeof entry === "number" ? [entry] : []));
-    const explicit = deleteConversations(this.ctx.storage, requested, { onlyRequested: true });
-    const own = deleteConversations(this.ctx.storage, fromApp);
+    const explicit = await storage.removeConversationsBeforeOpen(requested, "exact");
+    const own = await storage.removeConversationsBeforeOpen(fromApp, "owned-tree");
     const gone = new Set([
       ...requested.filter((id) => !explicit.kept.some((keep) => keep.id === id)),
       ...own.deleted,
     ]);
     // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
     // the Harness opens.
-    const removed = deleteConversations(
-      this.ctx.storage,
-      unreachableConversations(this.ctx.storage),
+    const removed = await storage.removeConversationsBeforeOpen(
+      await legacyConversations(storage),
+      "owned-tree",
     );
     if (removed.deleted.length > 0 || removed.kept.length > 0) {
       console.log(
@@ -990,7 +1020,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   /**
    * Asks for a conversation's rows to be removed by the next open of the session, when nothing is running to
-   * interrupt. The removal itself is `deleteConversations`; this only records the request and wakes the object.
+   * interrupt. The removal itself is Durable SQLite maintenance; this only records the request and wakes the object.
    */
   async #queueDeletion(
     id: ConversationId,

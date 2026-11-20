@@ -1,0 +1,588 @@
+diff --git a/dist/harness/submission-checkpoint.d.ts b/dist/harness/submission-checkpoint.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d624cf91d113cef6e1cc076bc9758d5fb4201ea
+--- /dev/null
++++ b/dist/harness/submission-checkpoint.d.ts
+@@ -0,0 +1,7 @@
++import type { Context } from "@earendil-works/chord/context";
++import type { SettledSubmissionRecord } from "./types.ts";
++import type { SubmissionId, TaskRuntime } from "../types.ts";
++/** Return the settled submission, or commit a durable checkpoint for the calling task and return undefined. */
++export declare function waitForSubmissionCheckpoint<I, S, R, H extends object>(
++    runtime: TaskRuntime<I, S, R, H>, submissionId: SubmissionId, checkpoint: S, context: Context,
++): Promise<SettledSubmissionRecord | undefined>;
+diff --git a/dist/harness/submission-checkpoint.js b/dist/harness/submission-checkpoint.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..0469a44eef52304b7b4c8a978ffdbc205cec7cdb
+--- /dev/null
++++ b/dist/harness/submission-checkpoint.js
+@@ -0,0 +1,21 @@
++import { LiveDoc } from "./live.js";
++
++/** Return the settled submission, or commit a durable checkpoint for the calling task and return undefined. */
++export async function waitForSubmissionCheckpoint(runtime, submissionId, checkpoint, context) {
++    let settled;
++    await runtime.commit(async (tx) => {
++        const record = await tx.submission(submissionId);
++        if (record === undefined)
++            throw new Error(`Submission ${submissionId} does not exist`);
++        if (record.status === "done" || record.status === "unanswered") {
++            settled = record;
++            return undefined;
++        }
++        const generation = (await tx.doc(LiveDoc, record.conversationId)).run?.taskId;
++        // A queued submission can outlive a failed run. Keep the task dormant until the inbox can make progress.
++        if (generation === undefined)
++            return { status: "sleeping", checkpoint, until: runtime.now() + 1000 };
++        return { status: "waiting", checkpoint, on: [generation], policy: "allSettled" };
++    }, context);
++    return settled;
++}
+diff --git a/dist/harness/transcript.d.ts b/dist/harness/transcript.d.ts
+index d10161a26bed6ecb263f8887e44e4ac6fca811bb..8e7761cd5af6bebe17811bb211553ff5d177f849 100644
+--- a/dist/harness/transcript.d.ts
++++ b/dist/harness/transcript.d.ts
+@@ -1,6 +1,6 @@
+ import type { Context } from "@earendil-works/chord/context";
+-import type { Cursor, EntryId, EntryQuery, EntryRecord, Page } from "../types.ts";
+-import type { ConversationView, ConversationWindow } from "./view.ts";
++import type { Cursor, EntryId, EntryQuery, EntryRecord, Page } from "../types.js";
++import type { ConversationView, ConversationWindow } from "./view.js";
+ /** One row of a client's transcript. */
+ export type TranscriptItem = {
+     readonly kind: "entry";
+@@ -29,6 +29,17 @@ export type ConversationTranscriptOptions = {
+ type Gap = Extract<TranscriptItem, {
+     kind: "gap";
+ }>;
++type EntryPage = Page<EntryRecord, Cursor>;
++/** A requested range. Apply its reply to this range, even if a live view has since changed the gap. */
++export type TranscriptRead = {
++    readonly query: Omit<EntryQuery, "conversationId">;
++} & ({
++    readonly kind: "earlier";
++    readonly low: EntryId;
++} | {
++    readonly kind: "gap";
++    readonly gap: Gap;
++});
+ /**
+  * What a client has of one conversation: every entry it got from a view or fetched, and the gaps between (spec §9.3).
+  * A layer over any `ConversationView`, wherever it comes from: call `merge()` with every value of the view; it returns
+@@ -40,13 +51,11 @@ type Gap = Extract<TranscriptItem, {
+  * have holes; only exclusive bounds are turned into the inclusive bounds of `EntryQuery`. After a drop, a new watch
+  * with `resume` as its window continues the transcript.
+  *
+- * A merge costs O(items) and never re-sorts or re-fetches; a merge, `loadEarlier()`, or `fillGap()` that adds nothing
+- * returns the previous `items` array. Concurrent calls of `loadEarlier()`, or of `fillGap()` for the same gap, share one
+- * load, so a placeholder that stays visible does not fetch twice.
++ * A merge costs O(items) and never re-sorts or re-fetches; applying a view or page that adds nothing keeps the
++ * previous `items` array. Hosts plan and accept pages on their own callback; the async facade shares loads.
+  */
+-export declare class ConversationTranscript {
++export declare class TranscriptRanges {
+     #private;
+-    constructor(load: EntryLoader, options?: ConversationTranscriptOptions);
+     /**
+      * The ID the transcript reaches: its newest entry, or the `before` of a later window that was empty. Undefined before
+      * the first merge and for an empty transcript.
+@@ -60,13 +69,20 @@ export declare class ConversationTranscript {
+     get resume(): ConversationWindow | undefined;
+     /** Take one value of the view: its window's entries join the transcript. */
+     merge(view: ConversationView): TranscriptView;
+-    /** Load the page before the oldest entry held. Without anything earlier, returns the current view. */
++    /** The view of the entries and gaps currently held. */
++    get current(): TranscriptView | undefined;
++    /** The range before the oldest entry held, if any. */
++    earlierRequest(): TranscriptRead | undefined;
++    /** A gap that has since shrunk resolves to the range it became. */
++    gapRequest(gap: Gap): TranscriptRead | undefined;
++    /** Apply the page using the bound it was requested for, not bounds guessed from the current view. */
++    acceptPage(read: TranscriptRead, page: EntryPage): TranscriptView;
++}
++/** Upstream's async loading facade over the same range state used by the socket adapter. */
++export declare class ConversationTranscript extends TranscriptRanges {
++    #private;
++    constructor(load: EntryLoader, options?: ConversationTranscriptOptions);
+     loadEarlier(context: Context): Promise<TranscriptView>;
+-    /**
+-     * Load the next page of `gap`, a gap item of `items`, shrinking it from its start, or removing it once nothing is
+-     * missing. A gap that has shrunk since loads the gap it became; one that is no longer there returns the current view.
+-     */
+     fillGap(gap: Gap, context: Context): Promise<TranscriptView>;
+ }
+ export {};
+-//# sourceMappingURL=transcript.d.ts.map
+\ No newline at end of file
+diff --git a/dist/harness/transcript.js b/dist/harness/transcript.js
+index cd14816d10b350d4f621bbfeb930466a1dd891b1..847dda76ee176dc53c9f354117d9e0fd3b4914ba 100644
+--- a/dist/harness/transcript.js
++++ b/dist/harness/transcript.js
+@@ -11,13 +11,10 @@ const EARLIER = Object.freeze({ kind: "earlier" });
+  * have holes; only exclusive bounds are turned into the inclusive bounds of `EntryQuery`. After a drop, a new watch
+  * with `resume` as its window continues the transcript.
+  *
+- * A merge costs O(items) and never re-sorts or re-fetches; a merge, `loadEarlier()`, or `fillGap()` that adds nothing
+- * returns the previous `items` array. Concurrent calls of `loadEarlier()`, or of `fillGap()` for the same gap, share one
+- * load, so a placeholder that stays visible does not fetch twice.
++ * A merge costs O(items) and never re-sorts or re-fetches; applying a view or page that adds nothing keeps the
++ * previous `items` array. Hosts plan and accept pages on their own callback; the async facade shares loads.
+  */
+-export class ConversationTranscript {
+-    #load;
+-    #pageSize;
++export class TranscriptRanges {
+     /** Every entry held, in ID order, as items. */
+     #entries = [];
+     #ids = new Set();
+@@ -32,16 +29,6 @@ export class ConversationTranscript {
+     #items = [];
+     #last;
+     #view;
+-    #earlier;
+-    #filling = new Map();
+-    constructor(load, options) {
+-        const pageSize = options?.pageSize ?? 50;
+-        if (!Number.isSafeInteger(pageSize) || pageSize < 1) {
+-            throw new RangeError(`Page size must be an integer >= 1, got ${pageSize}`);
+-        }
+-        this.#load = load;
+-        this.#pageSize = pageSize;
+-    }
+     /**
+      * The ID the transcript reaches: its newest entry, or the `before` of a later window that was empty. Undefined before
+      * the first merge and for an empty transcript.
+@@ -68,77 +55,52 @@ export class ConversationTranscript {
+         this.#cover(before ?? Number.NEGATIVE_INFINITY, hi, entries);
+         return this.#result();
+     }
+-    /** Load the page before the oldest entry held. Without anything earlier, returns the current view. */
+-    loadEarlier(context) {
+-        const last = this.#last;
+-        if (last === undefined)
+-            return Promise.reject(new Error("ConversationTranscript: merge a view first"));
+-        if (this.#low === Number.NEGATIVE_INFINITY)
+-            return Promise.resolve(this.#result());
+-        if (this.#earlier !== undefined)
+-            return this.#earlier;
+-        const low = this.#low;
+-        // The loader runs in a later microtask, so even its synchronous throw settles a promise that is already shared.
+-        const loading = Promise.resolve().then(async () => {
+-            const query = { maxEntryId: idFromNumber(low), order: "descending" };
+-            const page = await this.#load(query, this.#pageSize, context);
+-            const items = [...page.items].reverse();
+-            const oldest = items[0];
+-            // No next page, or an empty one: the transcript starts here.
+-            if (page.next === undefined || oldest === undefined)
+-                this.#cover(Number.NEGATIVE_INFINITY, low, items);
+-            else
+-                this.#cover(oldest.id - 1, low, items);
+-            return this.#result();
+-        });
+-        this.#earlier = loading;
+-        const settled = () => {
+-            if (this.#earlier === loading)
+-                this.#earlier = undefined;
+-        };
+-        loading.then(settled, settled);
+-        return loading;
++    /** The view of the entries and gaps currently held. */
++    get current() {
++        return this.#last === undefined ? undefined : this.#result();
+     }
+-    /**
+-     * Load the next page of `gap`, a gap item of `items`, shrinking it from its start, or removing it once nothing is
+-     * missing. A gap that has shrunk since loads the gap it became; one that is no longer there returns the current view.
+-     */
+-    fillGap(gap, context) {
++    /** The range before the oldest entry held, if any. */
++    earlierRequest() {
++        if (this.#last === undefined || this.#low === Number.NEGATIVE_INFINITY)
++            return undefined;
++        const low = idFromNumber(this.#low);
++        return { kind: "earlier", low, query: { maxEntryId: low, order: "descending" } };
++    }
++    /** A gap that has since shrunk resolves to the range it became. */
++    gapRequest(gap) {
+         const current = this.#gaps.find((each) => each.after === gap.after && each.upTo === gap.upTo) ??
+             this.#gaps.find((each) => each.after < gap.upTo && gap.after < each.upTo);
+-        if (current === undefined) {
+-            const last = this.#last;
+-            if (last === undefined)
+-                return Promise.reject(new Error("ConversationTranscript: merge a view first"));
+-            return Promise.resolve(this.#result());
+-        }
+-        // Keyed by the gap the call resolved to, so a stale descriptor and the current one share the load.
+-        const key = `${current.after}:${current.upTo}`;
+-        const running = this.#filling.get(key);
+-        if (running !== undefined)
+-            return running;
+-        const filling = Promise.resolve().then(async () => {
+-            const query = {
++        if (current === undefined)
++            return undefined;
++        return {
++            kind: "gap",
++            gap: current,
++            query: {
+                 minEntryId: idFromNumber(current.after + 1),
+                 maxEntryId: idFromNumber(current.upTo - 1),
+                 order: "ascending",
+-            };
+-            const page = await this.#load(query, this.#pageSize, context);
++            },
++        };
++    }
++    /** Apply the page using the bound it was requested for, not bounds guessed from the current view. */
++    acceptPage(read, page) {
++        if (read.kind === "earlier") {
++            const items = [...page.items].reverse();
++            const oldest = items[0];
++            if (page.next === undefined || oldest === undefined)
++                this.#cover(Number.NEGATIVE_INFINITY, read.low, items);
++            else
++                this.#cover(oldest.id - 1, read.low, items);
++        }
++        else {
++            const { after, upTo } = read.gap;
+             const newest = page.items.at(-1);
+-            // No next page, or an empty one: nothing else is missing.
+             if (page.next === undefined || newest === undefined)
+-                this.#cover(current.after, current.upTo - 1, page.items);
++                this.#cover(after, upTo - 1, page.items);
+             else
+-                this.#cover(current.after, newest.id, page.items);
+-            return this.#result();
+-        });
+-        this.#filling.set(key, filling);
+-        const settled = () => {
+-            if (this.#filling.get(key) === filling)
+-                this.#filling.delete(key);
+-        };
+-        filling.then(settled, settled);
+-        return filling;
++                this.#cover(after, newest.id, page.items);
++        }
++        return this.#result();
+     }
+     /**
+      * Record that every entry with an ID in (`lo`, `hi`] is known, `added` being those entries in ID order: hold the new
+@@ -244,8 +206,53 @@ export class ConversationTranscript {
+         return this.#view;
+     }
+ }
++/** Upstream's async loading facade over the same range state used by the socket adapter. */
++export class ConversationTranscript extends TranscriptRanges {
++    #load;
++    #pageSize;
++    #pending = new Map();
++    constructor(load, options) {
++        super();
++        const pageSize = options?.pageSize ?? 50;
++        if (!Number.isSafeInteger(pageSize) || pageSize < 1)
++            throw new RangeError(`Page size must be an integer >= 1, got ${pageSize}`);
++        this.#load = load;
++        this.#pageSize = pageSize;
++    }
++    loadEarlier(context) {
++        return this.#request(this.earlierRequest(), context);
++    }
++    fillGap(gap, context) {
++        return this.#request(this.gapRequest(gap), context);
++    }
++    #request(read, context) {
++        if (read === undefined) {
++            const view = this.current;
++            return view === undefined
++                ? Promise.reject(new Error("ConversationTranscript: merge a view first"))
++                : Promise.resolve(view);
++        }
++        const key = read.kind === "earlier" ? "earlier" : `${read.gap.after}:${read.gap.upTo}`;
++        const running = this.#pending.get(key);
++        if (running !== undefined)
++            return running;
++        // A synchronous loader throw follows the same path as a rejected page, for all its waiters.
++        const loading = Promise.resolve().then(async () => this.acceptPage(read, await this.#load(read.query, this.#pageSize, context)));
++        this.#pending.set(key, loading);
++        const settled = () => {
++            if (this.#pending.get(key) === loading)
++                this.#pending.delete(key);
++        };
++        loading.then(settled, settled);
++        return loading;
++    }
++}
+ function gapOf(after, upTo) {
+-    return Object.freeze({ kind: "gap", after: idFromNumber(after), upTo: idFromNumber(upTo) });
++    return Object.freeze({
++        kind: "gap",
++        after: idFromNumber(after),
++        upTo: idFromNumber(upTo),
++    });
+ }
+ /** Two ID-ordered item lists merged in one pass. */
+ function mergeById(left, right) {
+@@ -261,4 +268,3 @@ function mergeById(left, right) {
+         merged.push(right[j++]);
+     return merged;
+ }
+-//# sourceMappingURL=transcript.js.map
+\ No newline at end of file
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 051d498c54f04ec527cacde335d5ab5d1bf93dd1..7fa580c99bb2abb3d87e0f459496873433fec2c4 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -16,6 +16,7 @@ export type { BlockedReason } from "./harness/scheduler.ts";
+ export type { TaskGraph, TaskGraphNode, TaskGraphState, TaskGraphWatch } from "./harness/task-graph.ts";
+ export { DURABLE_TELEMETRY_SCHEMA } from "./harness/telemetry.ts";
+ export { NestedCallDoc, type NestedCallState, ToolTask, type ToolTaskCheckpoint, type ToolTaskInput, type ToolTaskResult, } from "./harness/tool.ts";
++export { waitForSubmissionCheckpoint } from "./harness/submission-checkpoint.ts";
+ export { ConversationTranscript, type ConversationTranscriptOptions, type EntryLoader, type TranscriptItem, type TranscriptView, } from "./harness/transcript.ts";
+ export type { AfterFailedRun, Agent, AgentChange, AgentState, AnyTask, CompactionHooks, CompactionPolicy, CompactionReason, CompactionResult, CompactionSettings, ContextView, Conversation, ConversationAbortOptions, ConversationCreateOptions, ConversationHandle, ConversationInit, ConversationRetryPolicy, ConversationStreamOptions, ConversationWatch, EnvTarget, Extension, GenerationHooks, HarnessInspection, HarnessOptions, HarnessSettings, HookApi, HookRegistration, HookResult, HooksOf, InputEntry, InputSubmissionDraft, ModelRef, NestedToolExecutionResult, ProgressPolicy, PromptInput, PromptSection, QueueMode, Registry, RegistryReader, RegistrySnapshot, RunEndTask, RunSummary, Settings, SettledSubmissionRecord, SettledTask, Submission, SubmissionDraft, TaskInspection, ToolControl, ToolDiagnostic, ToolExecutionApi, ToolExecutionMode, ToolExecutionResult, ToolHookCall, ToolHooks, ToolRegistration, UserInput, Wake, Wrap, } from "./harness/types.ts";
+ export { UsageDoc, type UsageState } from "./harness/usage.ts";
+diff --git a/dist/index.js b/dist/index.js
+index 0f748f53ffb1be5bd1fe46c0f8f01d1335e7a41c..d787e2cfdba5e7bbd0d0d7ac54f63efb89114158 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -13,6 +13,7 @@ export { createRegistry } from "./harness/registry.js";
+ export { registryReader } from "./harness/registry-reader.js";
+ export { DURABLE_TELEMETRY_SCHEMA } from "./harness/telemetry.js";
+ export { NestedCallDoc, ToolTask, } from "./harness/tool.js";
++export { waitForSubmissionCheckpoint } from "./harness/submission-checkpoint.js";
+ export { ConversationTranscript, } from "./harness/transcript.js";
+ export { UsageDoc } from "./harness/usage.js";
+ export { createSession } from "./session/session.js";
+diff --git a/dist/storage/sqlite/conversation-removal.js b/dist/storage/sqlite/conversation-removal.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc73ccd9131aa9673c767c3b2f5c031cfade10f3
+--- /dev/null
++++ b/dist/storage/sqlite/conversation-removal.js
+@@ -0,0 +1,67 @@
++import { ROOT_CONVERSATION_ID } from "../../types.js";
++
++/** Remove requested conversations in a single maintenance transaction before opening a Harness. */
++export async function removeConversations(db, tables, requested, mode) {
++    return db.transaction(async (tx) => {
++        const kept = [];
++        const trees = new Map();
++        for (const id of new Set(requested)) {
++            if (id === ROOT_CONVERSATION_ID) {
++                kept.push({ id, reason: "it is the main conversation" });
++                continue;
++            }
++            if (mode === "exact") {
++                const dependency = await tx.get(
++                    `SELECT id FROM ${tables.conversations} WHERE owner_conversation_id = ?
++                     OR json_extract(record, '$.parent.conversationId') = ? ORDER BY id LIMIT 1`, id, id);
++                if (dependency !== undefined) {
++                    kept.push({ id, reason: `conversation ${dependency.id} depends on it` });
++                    continue;
++                }
++                const active = await tx.get(
++                    `SELECT id FROM ${tables.tasks} WHERE status != 'terminal' AND (conversation_id = ? OR id =
++                     (SELECT json_extract(record, '$.owner.taskId') FROM ${tables.conversations} WHERE id = ?)) LIMIT 1`, id, id);
++                if (active !== undefined) {
++                    kept.push({ id, reason: "it still has active work" });
++                    continue;
++                }
++            }
++            const tree = (await tx.all(
++                `WITH RECURSIVE tree(id) AS (SELECT id FROM ${tables.conversations} WHERE id = ?
++                 UNION SELECT c.id FROM ${tables.conversations} c JOIN tree ON c.owner_conversation_id = tree.id)
++                 SELECT id FROM tree ORDER BY id`, id)).map(row => row.id);
++            if (tree.length > 0) trees.set(id, tree);
++        }
++        // A refusal can keep a fork that, in turn, protects another requested branch. Stop at the fixed point.
++        for (let changed = true; changed;) {
++            changed = false;
++            const going = JSON.stringify([...trees.values()].flat());
++            for (const [id, tree] of trees) {
++                const fork = await tx.get(
++                    `SELECT id FROM ${tables.conversations}
++                     WHERE json_extract(record, '$.parent.conversationId') IN (SELECT value FROM json_each(?))
++                       AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT 1`, JSON.stringify(tree), going);
++                if (fork === undefined) continue;
++                kept.push({ id, reason: `conversation ${fork.id}, which stays, was forked from it` });
++                trees.delete(id);
++                changed = true;
++            }
++        }
++        const deleted = [...new Set([...trees.values()].flat())].sort((a, b) => a - b);
++        if (deleted.length === 0) return { deleted, stopped: [], kept };
++        const going = JSON.stringify(deleted);
++        const ids = "SELECT value FROM json_each(?)";
++        const stopped = await tx.all(
++            `SELECT id, conversation_id AS conversationId, json_extract(record, '$.kind') AS kind, status
++             FROM ${tables.tasks} WHERE status != 'terminal' AND conversation_id IN (${ids}) ORDER BY id`, going);
++        const documents = `SELECT id FROM ${tables.documents} WHERE (scope_kind = 'conversation' AND owner_id IN (${ids}))
++             OR (scope_kind = 'task' AND owner_id IN (SELECT id FROM ${tables.tasks} WHERE conversation_id IN (${ids})))`;
++        await tx.run(`DELETE FROM ${tables.documentRevisions} WHERE document_id IN (${documents})`, going, going);
++        await tx.run(`DELETE FROM ${tables.documents} WHERE id IN (${documents})`, going, going);
++        for (const table of [tables.entries, tables.submissions, tables.tasks])
++            await tx.run(`DELETE FROM ${table} WHERE conversation_id IN (${ids})`, going);
++        await tx.run(`DELETE FROM ${tables.conversations} WHERE id IN (${ids})`, going);
++        // recordIds and the allocator's high-water mark intentionally survive.
++        return { deleted, stopped, kept };
++    });
++}
+diff --git a/dist/storage/sqlite/storage.d.ts b/dist/storage/sqlite/storage.d.ts
+index 22a6246735be5cc1aeb56716f45602dbd6c5e088..55c5c3767dcf865e666e4dc100b5daefe99ecd99 100644
+--- a/dist/storage/sqlite/storage.d.ts
++++ b/dist/storage/sqlite/storage.d.ts
+@@ -20,6 +20,12 @@ export declare class SqliteStorage implements Storage {
+     private admittedReads;
+     private readsDrained;
+     private constructor();
++    /** Remove conversations atomically before opening a Harness, preserving retained forks and the ID allocator. */
++    removeConversationsBeforeOpen(requested: readonly number[], mode: "exact" | "owned-tree"): Promise<{
++        readonly deleted: readonly number[];
++        readonly stopped: readonly { readonly id: number; readonly conversationId: number; readonly kind: string; readonly status: string }[];
++        readonly kept: readonly { readonly id: number; readonly reason: string }[];
++    }>;
+     /** Initialize storage over an owned SQLite database facade. */
+     static open(db: SqliteDatabase, options?: SqliteStorageOptions): Promise<SqliteStorage>;
+     /**
+diff --git a/dist/storage/sqlite/storage.js b/dist/storage/sqlite/storage.js
+index 6d3a6eb2d40b05510c08c02289d847ae13ce2ad9..96e6d6d286af653e7101fce159d5e5d9f3fca30d 100644
+--- a/dist/storage/sqlite/storage.js
++++ b/dist/storage/sqlite/storage.js
+@@ -6,6 +6,7 @@ import { CommitState, claimOf, PendingWrites, prepareDocumentActions } from "./c
+ import { applySqliteMigrationsForSchema } from "./migrations.js";
+ import { addressParts, encodeIndexedString, isCurrentOnly, parseJson, scopeColumns } from "./rows.js";
+ import { createSqliteSchema } from "./schema.js";
++import { removeConversations } from "./conversation-removal.js";
+ const cursorId = (cursor) => {
+     const after = cursor?.after;
+     if (after === undefined)
+@@ -65,6 +66,11 @@ export class SqliteStorage {
+         this.schema = schema;
+         this.nextId = nextId;
+     }
++    /** Remove conversations atomically on unopened storage. Call only before opening a Harness on it. */
++    async removeConversationsBeforeOpen(requested, mode) {
++        this.assertOpen();
++        return removeConversations(this.db, this.schema.tables, requested, mode);
++    }
+     /** Initialize storage over an owned SQLite database facade. */
+     static async open(db, options = {}) {
+         try {
+diff --git a/dist/tools/bash.d.ts b/dist/tools/bash.d.ts
+index 87d05c5fab3b51c335df4451e90825ef0d2015e7..4cdc207b721749ce1338cf5c43d3d97e224dc639 100644
+--- a/dist/tools/bash.d.ts
++++ b/dist/tools/bash.d.ts
+@@ -30,6 +30,10 @@ export type BashPrepare = (execution: BashExecution, api: ToolExecutionApi, cont
+ export interface BashToolOptions {
+     commandPrefix?: string;
+     prepare?: BashPrepare;
++    /** Resolve host execution for this call. Replay-safe hosts can reattach using the stable call ID. */
++    executionEnvironment?: (api: ToolExecutionApi) => ToolExecutionApi["env"];
++    /** Set safe only when cancellation or replay cannot repeat external effects. */
++    replay?: "safe" | "unsafe";
+ }
+ export interface PowerShellToolOptions {
+     /** Lines run before each command. */
+diff --git a/dist/tools/bash.js b/dist/tools/bash.js
+index aeb7ebd14830be1888f94e22f6a282e081cef97d..a84a19886d44baec19825d82929e1cb248a6be9c 100644
+--- a/dist/tools/bash.js
++++ b/dist/tools/bash.js
+@@ -105,10 +105,12 @@ export function createBashTool(options) {
+         parameters: bashSchema,
+         structuredOutputSchema: shellStructuredOutputSchema,
+         outputLimits: { retain: "tail" },
++        ...(options?.replay === undefined ? {} : { replay: options.replay }),
+         async execute(args, api, context) {
+             validateTimeout(args.timeout);
+-            const execution = await prepareExecution(args.command, options, api, context);
+-            return runCommand([execution.command], execution, args.timeout, api, context);
++            const scoped = options?.executionEnvironment === undefined ? api : { ...api, env: options.executionEnvironment(api) };
++            const execution = await prepareExecution(args.command, options, scoped, context);
++            return runCommand([execution.command], execution, args.timeout, scoped, context);
+         },
+     });
+ }
+diff --git a/dist/tools/read.d.ts b/dist/tools/read.d.ts
+index fe2b05ecd7dc5df01967926ae03caa33e6cee42a..4408487224f3987d156fbbb852e711082bca2004 100644
+--- a/dist/tools/read.d.ts
++++ b/dist/tools/read.d.ts
+@@ -15,6 +15,8 @@ export type ReadToolDetails = {
+ export type ReadToolOptions = {
+     /** Resizes and converts images; without one, images within `DEFAULT_IMAGE_LIMITS.maxBytes` pass through as they are. */
+     readonly images?: ImageProcessor;
++    /** Give program callers a text object that includes continuation and truncation diagnostics. */
++    readonly structuredTextDiagnostics?: boolean;
+ };
+ /**
+  * Reads text files and images. Remarks about truncation, continuation, and image processing are diagnostics; the content
+diff --git a/dist/tools/read.js b/dist/tools/read.js
+index 2841ca04758a50ad2e73ebcee8beb7a3cdb6b151..348e2768a89aef4059d2a8d8c57ddb56b23ce754 100644
+--- a/dist/tools/read.js
++++ b/dist/tools/read.js
+@@ -1,5 +1,5 @@
+ import { characterEnd } from "@earendil-works/chord/output";
+-import { lit, num, obj, opt, str, union } from "@earendil-works/pi-schema";
++import { arr, lit, num, obj, opt, str, union } from "@earendil-works/pi-schema";
+ import { getOrThrow, rangeDecoder, startsWithBom, } from "../env/index.js";
+ import { defineTool } from "../harness/define.js";
+ import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHeadOf, utf8ByteLength, } from "../truncate.js";
+@@ -20,6 +20,10 @@ const readStructuredOutputSchema = union([
+     str(),
+     obj({ type: lit("image"), data: str(), mimeType: str() }, { open: true }),
+ ]);
++const readStructuredOutputWithDiagnostics = union([
++    obj({ type: lit("text"), text: str(), diagnostics: arr(str()) }),
++    obj({ type: lit("image"), data: str(), mimeType: str() }, { open: true }),
++]);
+ const READ_CHUNK = 64 * 1024;
+ /** `Array.prototype.slice`'s conversion of an index: NaN is 0, other values truncate toward zero. */
+ function sliceIndex(value) {
+@@ -56,8 +60,11 @@ export function createReadTool(options = {}) {
+     return defineTool({
+         name: "read",
+         description: `Read the contents of a file. Supports text files and images (${formats}). Images are sent as attachments. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.`,
++        ...(options.structuredTextDiagnostics ? {
++            description: `Read a text file or image (${formats}). Text results carry text and diagnostics, including continuation offsets. Use offset/limit to continue. Pass an image result to image().`,
++        } : {}),
+         parameters: readSchema,
+-        structuredOutputSchema: readStructuredOutputSchema,
++        structuredOutputSchema: options.structuredTextDiagnostics ? readStructuredOutputWithDiagnostics : readStructuredOutputSchema,
+         async execute(args, api, context) {
+             const { path, offset, limit } = args;
+             const env = requireEnv(api);
+@@ -77,8 +84,13 @@ export function createReadTool(options = {}) {
+                         : await readImage(reader, before, path, mimeType, options.images, await imageModel(api, context), context);
+                     const after = getOrThrow(await reader.info(context));
+                     const unchanged = after.size === before.size && after.mtimeMs === before.mtimeMs;
+-                    if (unchanged || (mimeType === undefined && after.size > before.size))
++                    if (unchanged || (mimeType === undefined && after.size > before.size)) {
++                        if (options.structuredTextDiagnostics && typeof result.structuredOutput === "string") {
++                            return { ...result, structuredOutput: { type: "text", text: result.structuredOutput,
++                                diagnostics: (result.diagnostics ?? []).map(({ message }) => message) } };
++                        }
+                         return result;
++                    }
+                     if (attempt === 1)
+                         throw new Error(`${path} changed while it was read`);
+                 }
+diff --git a/package.json b/package.json
+index 060a14d24136c467351cc2ff2f235629380a9351..605d164793b32d2760820911b5e1898542bfec76 100644
+--- a/package.json
++++ b/package.json
+@@ -114,7 +114,17 @@
+ 			"import": "./dist/testing/index.js",
+ 			"default": "./dist/testing/index.js"
+ 		},
+-		"./package.json": "./package.json"
++		"./package.json": "./package.json",
++		"./transcript": {
++			"types": "./dist/harness/transcript.d.ts",
++			"import": "./dist/harness/transcript.js",
++			"default": "./dist/harness/transcript.js"
++		},
++		"./entries": {
++			"types": "./dist/entries.d.ts",
++			"import": "./dist/entries.js",
++			"default": "./dist/entries.js"
++		}
+ 	},
+ 	"sideEffects": false,
+ 	"files": [

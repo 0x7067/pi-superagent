@@ -1,6 +1,5 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
-  ConversationTranscript as Upstream,
   type ConversationView,
   type Cursor,
   type EntryQuery,
@@ -9,10 +8,7 @@ import {
   type TranscriptItem,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import {
-  ConversationTranscript,
-  TranscriptRanges,
-} from "../src/client/vendor/pi-durable/transcript.ts";
+import { ConversationTranscript, TranscriptRanges } from "@earendil-works/pi-durable/transcript";
 
 type Query = Omit<EntryQuery, "conversationId">;
 type EntryPage = Page<EntryRecord, Cursor>;
@@ -55,7 +51,7 @@ const gapOf = (items: readonly TranscriptItem[]): Gap => {
   return gap;
 };
 
-describe("the vendored conversation transcript", () => {
+describe("the pinned Durable transcript", () => {
   it("pages in earlier entries until the start and does not fetch past it", async () => {
     let loads = 0;
     const transcript = new ConversationTranscript(
@@ -73,9 +69,9 @@ describe("the vendored conversation transcript", () => {
     expect(loads).toBe(5);
   });
 
-  it("reconciles a socket reply synchronously against the same ranges as the published async class", async () => {
+  it("reconciles a socket reply synchronously against the same ranges as an async load", async () => {
     const socket = new TranscriptRanges();
-    const published = new Upstream(loaded, { pageSize: PAGE });
+    const published = new ConversationTranscript(loaded, { pageSize: PAGE });
     for (const snapshot of [view([2, 3]), view([12, 13], 11), view([5, 6], 4)]) {
       expect(socket.merge(snapshot)).toEqual(published.merge(snapshot));
     }
@@ -117,26 +113,18 @@ describe("the vendored conversation transcript", () => {
     expect(transcript.resume).toEqual({ from: 14 });
   });
 
-  it("matches the published class while views overlap, a gap shrinks, and more views arrive", async () => {
-    const upstream = new Upstream(loaded, { pageSize: PAGE });
+  it("deduplicates overlapping views and fills the current gap when the caller held an older marker", async () => {
     const transcript = new ConversationTranscript(loaded, { pageSize: PAGE });
-    const sameMerge = (snapshot: ConversationView) => {
-      const actual = transcript.merge(snapshot);
-      expect(actual).toEqual(upstream.merge(snapshot));
-      return actual;
-    };
-    sameMerge(view([2, 3]));
-    const stale = gapOf(sameMerge(view([12, 13], 11)).items);
-    sameMerge(view([12, 13], 11));
-    sameMerge(view([5, 6], 4));
-    const [vendor, source] = await Promise.all([
-      transcript.fillGap(stale, context),
-      upstream.fillGap(stale, context),
-    ]);
-    expect(vendor).toEqual(source);
-    expect(shown(vendor.items)).toEqual([2, 3, 4, 5, 6, "gap 6-12", 12, 13]);
-    sameMerge(view([16, 17], 15));
-    expect(transcript.resume).toEqual(upstream.resume);
+    transcript.merge(view([2, 3]));
+    const stale = gapOf(transcript.merge(view([12, 13], 11)).items);
+    const repeated = transcript.merge(view([12, 13], 11));
+    expect(shown(repeated.items)).toEqual([2, 3, "gap 3-12", 12, 13]);
+    transcript.merge(view([5, 6], 4));
+    const filled = await transcript.fillGap(stale, context);
+    expect(shown(filled.items)).toEqual([2, 3, 4, 5, 6, "gap 6-12", 12, 13]);
+    const later = transcript.merge(view([16, 17], 15));
+    expect(shown(later.items)).toEqual([2, 3, 4, 5, 6, "gap 6-12", 12, 13, "gap 13-16", 16, 17]);
+    expect(transcript.resume).toEqual({ from: 18 });
   });
 
   it("keeps the original earlier request bound if a view arrives before its page", async () => {

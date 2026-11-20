@@ -10,9 +10,9 @@ import type {
   ToolDiagnostic,
   TranscriptItem,
   TranscriptView,
-  TypedEntry,
   UsageState,
 } from "@earendil-works/pi-durable";
+import { CompactionEntry, ResetEntry, ToolResultEntry } from "@earendil-works/pi-durable/entries";
 import {
   ROOT_CONVERSATION_ID,
   type ActivityGraph,
@@ -31,16 +31,6 @@ import {
   type QueuedInput,
   type ServerEvent,
 } from "../protocol.ts";
-
-// pi-durable's entry kinds, checked here without importing its barrel: the barrel reaches Node-only modules, and this
-// file must load in runtimes without them (the Exact app shares it). test/session-state.test.ts builds entries from
-// pi-durable's own definitions, so a renamed kind fails there.
-const isCompactionEntry = (entry: EntryRecord): entry is TypedEntry<{ reason: CompactionReason }> =>
-  entry.kind === "pi.compaction";
-const isResetEntry = (entry: EntryRecord): entry is TypedEntry<never> => entry.kind === "pi.reset";
-const isToolResultEntry = (
-  entry: EntryRecord,
-): entry is TypedEntry<{ diagnostics: ToolDiagnostic[] }> => entry.kind === "pi.tool-result";
 
 /** An image a message carries, as its entry stored it: its type, and its bytes in base64. */
 export interface TranscriptImage {
@@ -406,15 +396,15 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       text: failure.error ? `${failure.message}\n\n${failure.error}` : failure.message,
       timestamp: failure.at,
     };
-  if (isCompactionEntry(entry)) {
+  if (CompactionEntry.is(entry)) {
     const text = first === undefined ? "" : messageText(first);
     return { ...base, role: "compaction", text: compactionSummary(text) };
   }
-  if (isResetEntry(entry)) {
+  if (ResetEntry.is(entry)) {
     const text = first === undefined ? "" : messageText(first);
     return { ...base, role: "reset", text: text || "Context reset" };
   }
-  if (isToolResultEntry(entry) && first?.role === "toolResult") {
+  if (ToolResultEntry.is(entry) && first?.role === "toolResult") {
     const diagnostics = toolResultDiagnostics(entry.data);
     return {
       ...base,

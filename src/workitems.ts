@@ -95,7 +95,7 @@ import { postOnce, type SlackPort } from "./slack/client.ts";
 import { type SlackNote, slackProposalKey, slackProposalTitle } from "./slack/triage.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { providerRefusalOf, type SpendWatch } from "./model-spend.ts";
-import { settledOrWait } from "./settle.ts";
+import { waitForSubmissionCheckpoint } from "@earendil-works/pi-durable";
 import { KeyedSerialQueue } from "./serial.ts";
 import { gitHttpTemporary, temporaryFailure } from "./sandbox/transport-failure.ts";
 import { isChat } from "./person-chat.ts";
@@ -4004,10 +4004,9 @@ export function createWorkItemExtension(
           },
           context,
         );
-        const settled = await settledOrWait(
+        const settled = await waitForSubmissionCheckpoint(
           runtime,
-          item.conversationId,
-          submission,
+          submission.id,
           task.state.checkpoint,
           context,
         );
@@ -4504,10 +4503,9 @@ export function createWorkItemExtension(
             },
             context,
           );
-          settled = await settledOrWait(
+          settled = await waitForSubmissionCheckpoint(
             runtime,
-            item.conversationId,
-            submission,
+            submission.id,
             task.state.checkpoint,
             context,
           );
@@ -6079,10 +6077,9 @@ export function createWorkItemExtension(
           }, context);
           // Reacquire the durable request by its idempotency key; its read-only marker already committed with admission.
           const submission = await conversation.submit(draft, context);
-          settled = await settledOrWait(
+          settled = await waitForSubmissionCheckpoint(
             runtime,
-            ROOT_CONVERSATION_ID,
-            submission,
+            submission.id,
             task.state.checkpoint,
             context,
           );

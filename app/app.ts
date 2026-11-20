@@ -20,10 +20,7 @@ import {
   splitParagraphs,
   transcriptRows,
 } from "./shared/client/transcript-rows.ts";
-import {
-  TranscriptRanges,
-  type TranscriptRead,
-} from "./shared/client/vendor/pi-durable/transcript.ts";
+import { TranscriptRanges, type TranscriptRead } from "@earendil-works/pi-durable/transcript";
 import {
   activePhraseOf,
   type CapsuleToolInput,
