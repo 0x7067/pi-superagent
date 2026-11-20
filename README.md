@@ -65,6 +65,18 @@ request. Where requests come from, and the kinds without an issue, are under [St
   `write`, `edit` and `bash`, behind the same guard), and they share its files across conversations, restarts and
   days. No task releases it, and a fork of a conversation that runs on it runs on it too. A repository's main
   conversation keeps none: it routes the work to workers and changes nothing itself.
+- **The workspace's browser.** Beside the Nimbus computer, each session has one Chrome of its own, shared by its bots
+  ([`src/browser.ts`](src/browser.ts), [`src/sandbox/browser.ts`](src/sandbox/browser.ts)): a `BrowserComputer` object
+  in the sandbox Worker, named `<session>-computer`, starts a `standard-2` container ([`browser/`](browser/)) that runs
+  Chrome on an X screen and [Voxl](https://github.com/tembo/voxl) streaming that screen. The bots drive it with the
+  `browser_*` tools (open, snapshot, click, type, press, screenshot, restart), which run agent-browser over CDP inside
+  the container. `browser_take_over` gives the person a link, `/api/computer/` (or `/api/instances/<id>/computer/`),
+  where they watch the live screen and use it to sign in, pass a CAPTCHA or a second factor; the Worker proxies Voxl
+  behind the app's own sign-in, and Voxl has no password to leak. The page also restarts the browser and signs it out
+  of everything. The container's disk is ephemeral, so every stop closes Chrome over CDP (which writes its cookies)
+  and keeps the profile, without caches, in the object's SQLite storage, and every start puts it back: sign-ins last
+  across the 10-minute idle stop, restarts and days. A passkey stays on the person's own device and cannot be used
+  through the screen. The image links x264 (GPL) and is never published.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the
@@ -713,7 +725,7 @@ waiting for it to go idle. A sandbox's build or push would not outlive a reset, 
 object on its old code until it goes idle, for up to an hour, and deploys only when what it ships changed.
 
 Both need the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers). Deploying
-the sandbox Worker builds `sandbox/Dockerfile`, so Docker must be running. The container backend of
+the sandbox Worker builds `sandbox/Dockerfile` and `browser/Dockerfile`, so Docker must be running. The container backend of
 `@cloudflare/computer` is experimental; its package version and the `computerd` image tag in the Dockerfile must
 match. The sandbox Worker deploys first: the agent binds its classes.
 
@@ -724,13 +736,14 @@ pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars                     
 
 `pnpm sandboxes:deploy` (`scripts/deploy-sandboxes.mjs`) builds the sandbox Worker and tags it with a digest of what
 the build reads, as it is on disk: `src/sandboxes.ts`, `src/sandbox/`, its Wrangler and Vite configuration, the
-lockfile and `sandbox/` (with `--pin`, the committed `sandbox/`, whose image the registry holds). When the live
+lockfile, `sandbox/` and `browser/` (with `--pin`, the committed directories, whose images the registry holds). When the live
 version carries that tag it deploys nothing, so running it on every deploy of the agent leaves the sandboxes alone unless they changed.
 
 Every push to `main` deploys through `.github/workflows/deploy.yml` once CI passes, with the repository secret
 `CLOUDFLARE_API_TOKEN`: the sandbox Worker when it changed, then the agent Worker with the web app CI built for that
-commit. It builds the sandbox image only when `sandbox/` changed: `scripts/pin-sandbox-image.mjs` tags the image
-with the directory's git tree hash and points the sandbox Worker's deploy at the pushed image by digest. Only that build needs Docker, so it runs on a virtual
+commit. It builds an image only when its directory (`sandbox/`, `browser/`) changed: `scripts/pin-sandbox-image.mjs`
+tags each image with its directory's git tree hash and points the sandbox Worker's deploy at the pushed images by
+digest. Only that build needs Docker, so it runs on a virtual
 machine (`denguinho-vm`) and only then; the deploy itself runs in the CI image. Secrets still go up by hand.
 
 A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version
@@ -1081,8 +1094,9 @@ records no person.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
 - [`src/activity.ts`](src/activity.ts): tags each live task with the conversation it works for, so the Activity sheet can tell one row per piece of work.
 - [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used.
-- [`src/sandboxes.ts`](src/sandboxes.ts): the sandbox Worker's entry: the Nimbus and Linux sandbox classes the agent binds by `script_name`.
+- [`src/sandboxes.ts`](src/sandboxes.ts): the sandbox Worker's entry: the Nimbus, Linux sandbox and browser classes the agent binds by `script_name`.
 - [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
+- [`src/sandbox/browser.ts`](src/sandbox/browser.ts), [`browser-core.ts`](src/sandbox/browser-core.ts): the workspace's browser Durable Object and its logic. [`browser/Dockerfile`](browser/Dockerfile) is its image; [`src/browser.ts`](src/browser.ts) holds the bots' tools and the take-over page.
 - [`src/protocol.ts`](src/protocol.ts): the commands, summaries and limits the Worker and the app share.
 - [`src/client/`](src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.
 - [`src/identity.ts`](src/identity.ts), [`request-ids.ts`](src/request-ids.ts), [`serial.ts`](src/serial.ts): a person's name, the host's request ids and a per-key queue.
