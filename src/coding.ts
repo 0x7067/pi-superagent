@@ -50,7 +50,11 @@ export type WorkerAgent = {
   readonly tools: readonly ToolRegistration[];
 };
 
-export function createWorkerCoding(sandbox?: CodemodeSandboxBase) {
+/**
+ * The coding tools of workers and subagents. `approvals`, when given, is selected after a role's own extensions, so its
+ * gate runs last.
+ */
+export function createWorkerCoding(sandbox?: CodemodeSandboxBase, approvals?: Extension) {
   const code =
     sandbox === undefined ? undefined : createCodemodeExtension({ sandbox, models: false });
   const codemode =
@@ -77,7 +81,14 @@ export function createWorkerCoding(sandbox?: CodemodeSandboxBase) {
       roleExtensions: readonly Extension[],
       controls: readonly ToolRegistration[],
     ): WorkerAgent {
-      return { extensions: [...extensions, ...roleExtensions], tools: [...tools, ...controls] };
+      return {
+        extensions: [
+          ...extensions,
+          ...roleExtensions,
+          ...(approvals === undefined ? [] : [approvals]),
+        ],
+        tools: [...tools, ...controls],
+      };
     },
     async upgradeIdle(tx: Tx, id: ConversationId): Promise<void> {
       if (codemode === undefined) return;

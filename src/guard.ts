@@ -50,15 +50,7 @@ function pushesWithForce(words: readonly string[]): boolean {
 
 /** Identifies pushes before they execute, including git's global options and quoted shell commands. */
 export function hasGitPush(command: string): boolean {
-  const candidates = [
-    ...lex(command).commands,
-    ...command
-      .split(/&&|\|\||[;|\n]/)
-      .map((segment) =>
-        segment.split(/\s+/).map((word) => unquote(word).replace(/^[$({`]+|[)}`]+$/g, "")),
-      ),
-  ];
-  return candidates.some((words) => {
+  return simpleCommands(command).some((words) => {
     for (let at = words.indexOf("git"); at !== -1; at = words.indexOf("git", at + 1)) {
       let next = at + 1;
       while (words[next]?.startsWith("-") === true)
@@ -176,6 +168,22 @@ function lex(line: string): Lexed {
   }
   end();
   return { commands, operators, unclear };
+}
+
+/**
+ * The simple commands of a shell line, as words, two ways: as the shell lexes them, and split roughly at every operator
+ * even inside quotes, as `hasGitPush` reads a line, so a command hidden in a quoted script is found too.
+ */
+export function simpleCommands(line: string): string[][] {
+  return [
+    ...lex(line).commands,
+    ...line.split(/&&|\|\||[;|\n]/).map((segment) =>
+      segment
+        .split(/\s+/)
+        .filter((word) => word !== "")
+        .map((word) => unquote(word).replace(/^[$({`]+|[)}`]+$/g, "")),
+    ),
+  ];
 }
 
 /** Commands that only read what is piped into them, with plain options such as `-5` or `-n 20`. */
