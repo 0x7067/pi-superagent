@@ -62,6 +62,7 @@ import {
   scheduleTool,
 } from "./tools.ts";
 import { memoryExtension, memoryTools } from "./memory.ts";
+import { createEmailExtension, type EmailSender } from "./email.ts";
 import {
   createRepositoryExtension,
   createWorkItemExtension,
@@ -162,6 +163,8 @@ export type AgentConfig = {
    * reads against the address they open the app at.
    */
   readonly triggerUrl?: (id: string) => string;
+  /** Sends the workspace's email through Cloudflare; absent, a bot's `send_email` says the workspace cannot send. */
+  readonly sendEmail?: EmailSender;
 };
 
 export type Agent = {
@@ -232,6 +235,10 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sessionHarness = (): Harness | undefined => config.harness?.();
   const cancelScheduleTool = createCancelScheduleTool(sessionHarness);
   const handoff = createHandoffExtension(sessionHarness);
+  const email = createEmailExtension({
+    harness: sessionHarness,
+    ...(config.sendEmail === undefined ? {} : { send: config.sendEmail }),
+  });
   const changeScheduleTool = createChangeScheduleTool(sessionHarness);
   const triggers = createTriggerExtension({ url: config.triggerUrl ?? ((id) => triggerPath(id)) });
   const deployedVersionExtension = defineExtension({
@@ -326,6 +333,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(computerExtension);
   registry.install(skillsExtension);
   registry.install(handoff.extension);
+  registry.install(email.extension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -372,6 +380,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       memoryExtension,
       handoff.extension,
       triggers.extension,
+      email.extension,
       sessionTitles.extension,
       personChats.extension,
       deployedVersionExtension,
@@ -390,6 +399,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       fetchUrlTool,
       ...memoryTools,
       ...handoff.tools,
+      ...email.tools,
       versionTool,
       ...triggers.tools,
       ...stateTools,

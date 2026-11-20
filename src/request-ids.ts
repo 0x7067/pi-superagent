@@ -25,4 +25,6 @@ export const HOST_REQUEST_PREFIX = {
   triageSlack: "triage-slack:",
   /** An event trigger fired: a webhook call or another source, by the sender's delivery id or the body's hash. */
   trigger: "trigger:",
+  /** A message to the workspace's email address: `email:<SHA-256 of its Message-ID>`, so it lands once. */
+  email: "email:",
 } as const;

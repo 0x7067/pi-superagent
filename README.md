@@ -1092,6 +1092,30 @@ Linear, Sentry and PagerDuty are each pointed at a trigger's URL; nothing is ins
 Email triggers are not built yet. `submitEvent` in [`src/triggers.ts`](src/triggers.ts) is their seam: an email
 handler that has checked the address it was sent to submits `{source: "email", deliveryId: <Message-ID>, body}` to a
 trigger, and the bot receives it framed the same way.
+## Email
+
+Each workspace has one email address, which every bot of it shares and which never changes, as Grok Bot's
+([docs](https://docs.x.ai/grok-bot/computer-and-apps#give-your-bots-an-email-address)). It is a readable part and a
+random one on the deployment's domain, `pi-superagent-k3m9q2xz@<EMAIL_DOMAIN>`, given once by the session list's
+directory (`src/session-index.ts`) and kept in the workspace's `app.workspace-email` document, where every bot's
+prompt reads it.
+
+- **In.** Cloudflare Email Routing hands each message to the Worker's `email()` handler (`src/email-route.ts`), which
+  refuses mail over 25 MB, mail for another domain and mail for an address no workspace holds, and parses the rest
+  with `postal-mime`. The message reaches the main bot, or the bot its `+tag` names (`+research` for a bot named
+  Research, or `+<id>`), as an input that says it is untrusted content from outside and whether the sender's domain
+  passed DMARC, with the body inside a boundary the sender cannot know. It lands once per Message-ID (request id
+  `email:<SHA-256>`). Up to ten attachments of up to 10 MB each are saved on the workspace's computer, under
+  `email/<date>-<hash>/`.
+- **Out.** A bot sends with `send_email`, from its own `+tag` so an answer comes back to it, threaded under the email
+  it answers. A person reviews every email first: the call's arguments are the draft. Until the approvals gate (ADR
+  1.  parks the call for a person, `holdOutwardEmail` refuses it, and the bot hands the person the draft to send.
+
+Turning it on is configuration: a domain on Cloudflare DNS with Email Routing onboarded and a catch-all rule that
+sends to this Worker, `EMAIL_DOMAIN` set to that domain in `wrangler.jsonc`, and, to send, an onboarded sending
+domain (Email Service's Email Sending, a Workers Paid beta) with a `send_email` binding named `EMAIL`
+(`"send_email": [{ "name": "EMAIL" }]`). Without `EMAIL_DOMAIN` no workspace has an address and no bot is told of
+email.
 
 ## Configuration
 
@@ -1135,7 +1159,7 @@ records no person.
 
 ## Layout
 
-- [`src/index.ts`](src/index.ts): the Worker's routes: webhooks, Slack events, sessions, identity, tokens and the socket.
+- [`src/index.ts`](src/index.ts): the Worker's routes: webhooks, Slack events, email, sessions, identity, tokens and the socket.
 - [`src/chat.ts`](src/chat.ts): models, extensions and the default agent.
 - [`src/subagents.ts`](src/subagents.ts): subagent records, the run and report tasks, and the `subagent_*` tools.
 - [`src/sandbox/`](src/sandbox): the sandbox port, the pi-durable execution environment over it, and the Nimbus client.
@@ -1144,6 +1168,7 @@ records no person.
 - [`src/github/gh.ts`](src/github/gh.ts): the one read-only `gh` path: the command allowlist and its refusals, the bounded answers, and the `gh` tool.
 - [`src/github/state.ts`](src/github/state.ts): the thin `ci_runs`, `base_checks` and `deploy_state` wrappers over that path, and `deployStanding`, the commit comparison the supervisor's deploy alarm and the `deploy_state` tool share.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
+- [`src/email.ts`](src/email.ts), [`email-route.ts`](src/email-route.ts): the workspace's email address: the Worker's `email()` route, a message's delivery to its bot, and `send_email`.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.
 - [`src/model-spend.ts`](src/model-spend.ts): the one place every model call passes: what the day has cost, whether a provider refused, and whether the session may spend now.
