@@ -1,3 +1,4 @@
+import { findItemReference } from "../work-item-reference.ts";
 import { grantSentence } from "../grant.ts";
 import {
   ROOT_CONVERSATION_ID,
@@ -5,6 +6,24 @@ import {
   type ProposalSummary,
   type WorkItemSummary,
 } from "../protocol.ts";
+
+/**
+ * The name a person says an item by, and the one the app shows where it names the item: its handle when it has one,
+ * else the title it was opened with. An item opened for an issue is named by the issue's line instead.
+ */
+export const itemHeading = (item: WorkItemSummary): string => item.handle ?? item.title;
+
+/**
+ * The item a reference names, by its key or by its handle — the main agent's own tools accept both, and a relay line in
+ * the transcript says which item a message went to.
+ */
+export const itemByReference = (
+  items: readonly WorkItemSummary[],
+  ref: string,
+): WorkItemSummary | undefined => {
+  const found = findItemReference(items, ref, (item) => item.id);
+  return found.kind === "item" ? found.item : undefined;
+};
 
 /**
  * A conversation's label: its work item's issue number and title; the name its first request gave a conversation a
@@ -17,7 +36,9 @@ export const conversationLabel = (
   inRepository = false,
 ): string => {
   if (workItem !== undefined) {
-    return workItem.issue === undefined ? workItem.title : `#${workItem.issue} ${workItem.title}`;
+    return workItem.issue === undefined
+      ? itemHeading(workItem)
+      : `#${workItem.issue} ${workItem.title}`;
   }
   if (id === ROOT_CONVERSATION_ID && inRepository) return "Chat";
   if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;

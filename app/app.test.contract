@@ -149,6 +149,47 @@ test "a running turn holds its count when the network goes away, and resumes whe
   expect state liveElapsed >= 3
   expect tree has "live-status"
 
+test "a running timer holds through an accepted reconnect that delivers no frames"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-toolrun"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1000
+  clock +1000
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"offline": false, "socket": "silent"}
+  clock +2000
+  clock until state live.status == "connecting" within 15000
+  clock +2500
+  expect state live.status == "connecting"
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"socket": "ok"}
+  clock +5000
+  clock +3000
+  clock until state live.status == "live" within 15000
+  clock +1000
+  expect state liveElapsed >= 3
+
+test "a terminal connection failure does not keep counting a retained running turn"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-toolrun"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1000
+  clock +1000
+  expect text "live-status" == "Running shell make test… · 2s"
+  request POST "/test/mode" {"socket": "terminal"}
+  clock until state live.status == "failed" within 15000
+  expect text "live-status" == "Running shell make test… · 2s"
+  clock +3000
+  expect state live.status == "failed"
+  expect text "live-status" == "Running shell make test… · 2s"
+
 test "a failed run says so in its turn's footer, in crimson, and keeps the model's words one tap inside"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-failed"}
@@ -179,6 +220,31 @@ test "a completed turn ends in one quiet line: how long it took, its cost one ta
   tap "turn-toggle-5"
   expect text "turn-cost-5" == "$0.0108"
   expect text "turn-tokens-5" == "19,880 tokens"
+
+test "partial, quiet, relay and failed turns keep reachable work without inventing a completion"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-turn-edges"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree has "fold-2"
+  expect tree missing "turn-time-2"
+  expect text "turn-time-5" == "Completed in 1m 0s"
+  tap "turn-toggle-5"
+  expect text "turn-cost-5" == "$0.0054"
+  expect text "turn-time-6" == "Completed in 3m 0s"
+  expect tree missing "message-7"
+  expect tree missing "fold-8"
+  tap "turn-toggle-6"
+  expect text "turn-cost-6" == "$0.0054"
+  expect tree has "fold-8"
+  expect tree has "relay-12-0"
+  expect tree missing "failure"
+  expect text "turn-failure-15" == "This turn failed — the model request failed"
+  expect tree missing "turn-time-15"
+  expect tree missing "fold-16"
+  tap "turn-toggle-15"
+  expect tree has "fold-16"
 
 test "a submitted prompt is sent, shown in the viewer's speaker card, and clears the pill composer"
   at "/chat/1"
@@ -680,7 +746,8 @@ test "choosing a conversation switches the transcript on the same socket"
   expect state routed == "2"
   request GET "/test/sockets/1"
   expect text "text-3-0" == "Answer in the second conversation"
-  expect text "conversation-heading" == "Answer the second question"
+  // Work asked for in the chat shows the handle a person says it by, not the words its title was opened with.
+  expect text "conversation-heading" == "answer-second-question"
   back
   clock settle
   tap "conversation-1"
@@ -764,6 +831,28 @@ test "Workspace rows keep every active work item in place (including ones in Nee
   expect tree has "conversation-7"
   expect tree has "conversation-8"
   expect text "row-phrase-7" == "Issue #16 (closed)"
+
+test "a work item asked for in the chat is named by the handle a person says it by, in its row and its header"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-work"}
+  reload
+  clock settle
+  clock until state live.rows.length == 7 within 15000
+  // The row carries the handle, and the words its title was opened with still find it in the list.
+  expect text "row-title-6" == "tidy-chat"
+  type "search-input" "tidy the chat"
+  clock +50
+  expect state filteredRows.length == 1
+  expect state filteredRows.0.title == "tidy-chat"
+  // Opening it shows the same name in the header, while the address it copies is still the item's key.
+  tap "row-title-6"
+  clock +1
+  clock +1
+  clock until state live.active == 6 within 15000
+  expect text "conversation-heading" == "tidy-chat"
+  expect state live.itemKey == "c6"
+  expect state live.itemHref == "/w/c6"
 
 test "Done folds in place: the folded rows keep their room, so opening and closing it moves nothing above it"
   at "/"
@@ -1392,10 +1481,11 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect text "attention-heading" == "Needs you"
   expect tree has "need-i-2"
   expect text "row-title-1" == "Main chat"
-  expect state live.rows.length == 2
+  expect state live.rows.length == 3
   // A phone has no sidebar toggle, and the control does not become one.
   expect tree missing "sidebar-toggle-chats"
-  // A wide window shows the same control in the sidebar header, beside the list, and displaces no search hint.
+  // A wide window shows the same control in the sidebar header, beside the repository name, and displaces no search
+  // hint.
   resize 1280x840
   clock settle
   expect tree has "new-chat"
@@ -1405,7 +1495,76 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect text "attention-heading" == "Needs you"
   expect tree has "need-i-2"
   expect text "row-title-1" == "Main chat"
-  expect state live.rows.length == 2
+  expect state live.rows.length == 3
+
+test "a 20-character repository name ellipsizes in the sidebar header and leaves the New chat and menu actions their targets"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-long-repo", "identity": "pedroguimaraes"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  // A phone names the repository's short name: it fits, both actions take the 44-point target a finger needs, and the
+  // search field keeps its row beneath the header.
+  expect text "repo-name" == "pi-superagent"
+  expect layout "sidebar-header" height == 60
+  expect layout "repo-name" width == 262
+  expect layout "new-chat" width == 44
+  expect layout "new-chat" height == 44
+  expect layout "workspace-menu-button" width == 44
+  expect layout "workspace-menu-button" height == 44
+  expect tree has "search-input"
+  // The narrowest wide window with the whole owner/name in the view: the name's box is exactly the width the row leaves
+  // it (the 145 points beside the toggle and the two actions), so the ellipsis falls inside that box and the actions
+  // keep their own boxes on the same row. A name that reached past its box would overlap the New chat target.
+  resize 900x840
+  clock settle
+  expect text "repo-name" == "0x7067/pi-superagent"
+  expect layout "sidebar-header" height == 60
+  expect layout "header-title" width == 145
+  expect layout "repo-name" width == 145
+  expect layout "repo-name" height == 22
+  expect layout "new-chat" width == 44
+  expect layout "new-chat" height == 44
+  expect layout "workspace-menu-button" width == 32
+  expect layout "workspace-menu-button" height == 32
+  expect tree has "search-input"
+  expect tree has "search-shortcut"
+  expect text "attention-heading" == "Needs you"
+  expect text "row-title-1" == "Main chat"
+  // The fold control leads the same row, before the name; the name's 145 points are what is left beside it.
+  expect tree has "sidebar-toggle-chats"
+  // The action stays usable with the longest name in the view: pressing it starts a chat of its own, as on any row.
+  tap "new-chat"
+  clock until state live.active == 40 within 15000
+  clock settle
+  // A wider window keeps the sidebar its 300 points, so the same name measures the same there.
+  resize 1280x840
+  clock settle
+  expect text "repo-name" == "0x7067/pi-superagent"
+  expect layout "sidebar-header" height == 60
+  expect layout "header-title" width == 145
+  expect layout "repo-name" width == 145
+  expect layout "new-chat" width == 44
+  expect layout "workspace-menu-button" width == 32
+  expect tree has "sidebar-toggle-chats"
+  // The name the person chose stays once the identity behind it goes: the display name is the menu's, and the header's
+  // row is the one it was either way.
+  resize 900x840
+  request POST "/test/mode" {"identity": ""}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  expect tree missing "name-input"
+  expect text "repo-name" == "0x7067/pi-superagent"
+  expect layout "sidebar-header" height == 60
+  expect layout "header-title" width == 145
+  expect layout "repo-name" width == 145
+  expect layout "repo-name" height == 22
+  expect layout "new-chat" width == 44
+  expect layout "workspace-menu-button" width == 32
 
 test "tapping New chat on a phone makes a conversation of its own and opens it with a composer and no work item"
   at "/"
@@ -1423,7 +1582,7 @@ test "tapping New chat on a phone makes a conversation of its own and opens it w
   expect text "conversation-heading" == "New chat"
   expect enabled "composer"
   expect state live.entries.length == 0
-  expect state live.rows.length == 3
+  expect state live.rows.length == 4
   expect state live.rows.1.id == 40
   expect state live.rows.1.title == "New chat"
   expect state live.needs.length == 1
@@ -1458,13 +1617,13 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
-  expect state live.rows.length == 3
+  expect state live.rows.length == 4
   expect state live.needs.length == 1
   reload
   clock settle
   clock until state live.status == "live" within 15000
   expect text "row-title-40" == "Retry the deploy"
-  expect state live.rows.length == 3
+  expect state live.rows.length == 4
 
 test "selecting words in an agent reply offers exactly those words, and Quote lands them in the composer"
   at "/chat/1"

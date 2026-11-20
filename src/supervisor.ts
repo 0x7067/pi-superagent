@@ -12,11 +12,16 @@ import {
 } from "@earendil-works/pi-durable";
 import type { GitHubPort, PullRequest } from "./github/client.ts";
 import type { SuperagentConfig } from "./github/config.ts";
+import { sameCommit, type GhRunner } from "./github/gh.ts";
+import { deployStanding } from "./github/state.ts";
 import { lookAtSession, MONITOR_INTERVAL_MS, type MonitorOutcome, sayOnce } from "./monitor.ts";
+import type { SpendGate } from "./model-spend.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
   cadenceWords,
+  type EndedDelivery,
+  endedDeliveries,
   type LiveDelivery,
   liveDeliveries,
   type ScheduledInstruction,
@@ -39,13 +44,21 @@ import {
   WorkItems,
 } from "./workitems.ts";
 
-/** How often the supervisor looks while anything is watched: the cadence the session's monitor kept. */
+/**
+ * How often the supervisor looks: the cadence the session's monitor kept. It is the session's own, a default rather
+ * than a setting, and it runs whether or not anything is watched — the look is what keeps the session's heartbeat
+ * armed, and a session that watches nothing must never look healthy.
+ */
 export const SUPERVISOR_INTERVAL_MS = MONITOR_INTERVAL_MS;
+
+/** How many ended deliveries one look reads: enough for the chains a session's cadence produces between two looks. */
+const ENDED_CHAINS_SCAN = 20;
 
 /**
  * How long a merge may go undeployed before the supervisor speaks of it. The look runs every
  * `SUPERVISOR_INTERVAL_MS`, so a merged build that never reaches production is named between 15 and 20 minutes after
- * the merge was first seen, and once per build and deployed version.
+ * the merge was first seen, and once per build and deployed version. Production's own commit has to answer, and to be
+ * older than the merge, before a person is told anything: a build on top of the merge is the deploy that landed.
  */
 export const SUPERVISOR_DEPLOY_GRACE_MS = 15 * 60_000;
 
@@ -72,7 +85,10 @@ export type SupervisorCondition = {
  */
 export const Supervision = defineDoc<{
   conditions: Record<string, SupervisorCondition>;
-  /** Commits observed serving in production, newest last, so a merged item's watch ends once its merge deployed. */
+  /**
+   * Commits observed serving in production — a merge's own commit, or one production's build contains — newest last,
+   * so a merged item's watch ends once its merge deployed.
+   */
   deployed: string[];
 }>({
   kind: "app.supervision",
@@ -97,13 +113,28 @@ export type SupervisorDeps = {
   readonly workItems: WorkItemExtension;
   /** The session's GitHub side; absent where it has none, and then no pull request is read. */
   readonly github?: GitHubPort | (() => GitHubPort | undefined);
+  /**
+   * The session's one gh runner, which the deploy watch reads through — the same seam the `deploy_state` tool uses,
+   * so the alarm and the tool can never disagree. Absent where GitHub is not configured; the watch then claims
+   * nothing.
+   */
+  readonly gh?: GhRunner;
+  /** `owner/name` of the repository this session serves, which the deploy watch's comparison is read against. */
+  readonly repo?: string;
   /** The commit the deployed Worker runs now; "" when its build carries no tag. */
   readonly deployedVersion: () => string;
   /** Where a work item's sandbox is released: an interrupted close is finished by the look, as the monitor did. */
   readonly sandboxes?: SandboxProvider;
   /** The session's Harness; the task reads it here because only the session opens one. */
   readonly harness?: () => Harness | undefined;
-  /** How often a look runs while anything is watched. */
+  /**
+   * The session's model spend. A look that finds the session may not spend does everything it does in code — reading
+   * pull requests, closing a merged one, cancelling a duplicate, correcting a record, merging a ready head — and
+   * nothing that would start a model turn: no hand-back, no report and no delivery decision, each of which waits for
+   * the look that finds the session may spend again.
+   */
+  readonly spend?: SpendGate;
+  /** How often a look runs. */
   readonly intervalMs?: number;
 };
 
@@ -127,15 +158,6 @@ const isHolding = (item: WorkItem): boolean => item.held === true || (item.holds
 const pullNumberOf = (item: WorkItem): number | undefined => {
   const found = /\/pull\/(\d+)$/.exec(item.prUrl ?? "")?.[1];
   return found === undefined ? undefined : Number(found);
-};
-
-/** Whether two commit names are the same commit: equal, or one the other's abbreviation. */
-export const sameCommit = (left: string, right: string): boolean => {
-  const one = left.trim().toLowerCase();
-  const other = right.trim().toLowerCase();
-  if (one === "" || other === "") return false;
-  if (one === other) return true;
-  return one.length >= 7 && other.length >= 7 && (one.startsWith(other) || other.startsWith(one));
 };
 
 /**
@@ -190,9 +212,20 @@ const checksHandback = (item: WorkItem, pull: PullRequest): string =>
     "Read the failing check, fix the cause and push again, so it runs on the new head.",
   ].join("\n");
 
-/** What a person hears when a merge never reached production. */
+/**
+ * What a person hears when production serves an older commit than a merge: the deploy did not land, or it was rolled
+ * back. It names the item, both commits, and which of the two is older, so a person can tell at a glance whether the
+ * deploy to check is theirs.
+ */
 const deployReport = (item: WorkItem, sha: string, deployed: string, waited: number): string =>
-  `[work item ${itemName(item)} "${item.title}"] merged as ${head(sha)}, but ${minutes(waited)} minutes later the deployed build is ${deployed === "" ? "unversioned" : head(deployed)}: the deploy did not land, or it was rolled back. ${item.prUrl ?? ""}`.trim();
+  `[work item ${itemName(item)} "${item.title}"] merged as ${head(sha)}, but ${minutes(waited)} minutes later the deployed build is ${head(deployed)}, which is older than the merge and does not contain it: the deploy did not land, or it was rolled back. ${item.prUrl ?? ""}`.trim();
+
+/**
+ * What a person hears when a merge the session reported as undeployed is in the build serving now: the report they read
+ * is out of date, and the deploy they were sent to check is fine.
+ */
+const deployCorrection = (item: WorkItem, sha: string, deployed: string): string =>
+  `[work item ${itemName(item)} "${item.title}"] the deployed build ${head(deployed)} contains its merge ${head(sha)}: that deploy has landed, so the earlier report that it did not land no longer stands. ${item.prUrl ?? ""}`.trim();
 
 /** What a person hears when a conflicted pull request has no worker that may update it. */
 const conflictReport = (item: WorkItem): string =>
@@ -237,7 +270,8 @@ export const supervisesByTurn = (instruction: string): boolean =>
 /**
  * The same job, as two instructions describe it: the same words, in the same conversation, and the same time. A
  * recurring instruction's time is its cadence in its timezone; a one-off's is its own deadline, so two reminders
- * with the same words at different hours are two jobs, and both wait.
+ * with the same words at different hours are two jobs, and both wait. A chain's own next occurrence is a job of its
+ * own: it does what the instruction it follows does, and cancelling it as a duplicate would stop the chain.
  */
 const jobOf = (instruction: ScheduledInstruction): string => {
   const words = instruction.instruction.trim().replace(/\s+/g, " ").toLowerCase();
@@ -246,7 +280,8 @@ const jobOf = (instruction: ScheduledInstruction): string => {
     recurrence === undefined
       ? `once at ${instruction.runAt}`
       : `${cadenceWords(recurrence)} ${recurrence.timezone}`;
-  return `${instruction.conversationId}:${words}:${when}`;
+  const chain = instruction.from === undefined ? "" : `:follows ${instruction.from}`;
+  return `${instruction.conversationId}:${words}:${when}${chain}`;
 };
 
 /**
@@ -276,6 +311,11 @@ class Conditions {
   handled(id: string, signature: string): boolean {
     const found = this.#previous[id];
     return found?.signature === signature && found.did !== undefined;
+  }
+
+  /** Retains an unresolved condition when this look could not check it. */
+  keep(id: string): void {
+    this.#seen.add(id);
   }
 
   /** Records what was done about this state, so no later look or restart repeats it. */
@@ -319,6 +359,34 @@ function recorded(look: MonitorOutcome, items: readonly WorkItem[]) {
 /** The statuses a supervisor task has before it ends. */
 const SUPERVISOR_STATUSES = ["pending", "running", "sleeping", "waiting", "completing"] as const;
 
+/**
+ * What a person hears when a scheduled instruction's chain stopped without a person having cancelled it: its delivery
+ * failed or a deploy orphaned it, so nothing of it is scheduled any more. One sentence, naming the instruction and why.
+ */
+export const stoppedChainReport = (
+  instruction: ScheduledInstruction,
+  ended: EndedDelivery,
+): string => {
+  const why =
+    ended.outcome === "aborted"
+      ? "it was cancelled"
+      : ended.outcome === "orphaned"
+        ? "the deploy that runs it no longer carries its kind of task"
+        : `its delivery failed${ended.reason === undefined ? "" : `: ${ended.reason}`}`;
+  return `[scheduled instruction ${instruction.id}] ${JSON.stringify(instruction.instruction)} stopped: ${why}, so nothing more is scheduled for it. Schedule it again if it should keep running.`;
+};
+
+/**
+ * What a person hears when the session itself stopped a scheduled instruction's chain — a duplicate, or one that asks
+ * a turn to do what the session does in code: one sentence, naming the instruction and why, so nothing lapses silently.
+ */
+export const cancelledChainReport = (instruction: ScheduledInstruction, why: string): string =>
+  `[scheduled instruction ${instruction.id}] ${JSON.stringify(instruction.instruction)} stopped: ${why}, so nothing more is scheduled for it. Schedule it again as what you meant instead.`;
+
+/** What a person hears when the session cannot arm its next look: one sentence, so it never looks healthy. */
+export const stoppedWatchingReport = (reason: string): string =>
+  `I have stopped watching: nothing is armed to look at this session's work, and arming it failed (${reason}).`;
+
 /** The request that hands a conflicted branch back to its worker, known by the head it was found on. */
 const conflictJob = (item: WorkItem, pull: PullRequest): Job => ({
   id: `supervisor-conflict-${head(pull.head)}`,
@@ -337,12 +405,16 @@ const conflictJob = (item: WorkItem, pull: PullRequest): Job => ({
  *   person once;
  * - a check that stayed red on a resting item hands back to its worker once per head;
  * - a ready, proven pull request under `merge: auto` gets the delivery its item takes, once per head;
- * - a merge that is not the deployed build after `SUPERVISOR_DEPLOY_GRACE_MS` wakes a person once per build and
- *   version;
- * - an ended item whose own record still reports a failure, a wait or a hold it no longer has is corrected.
+ * - a merge production has not taken — the build serving now is readable and older than the merge, after
+ *   `SUPERVISOR_DEPLOY_GRACE_MS` — wakes a person once per build and deployed version, and a merge that build
+ *   contains retracts an earlier report of it in one line;
+ * - an ended item whose own record still reports a failure, a wait or a hold it no longer has is corrected;
+ * - a recurring instruction whose delivery ended failed or orphaned without carrying the chain on wakes a person once,
+ *   saying which instruction stopped and why.
  *
  * Everything it did is recorded in `Supervision`, so a look that repeats — or an instance that restarts — acts
- * nothing twice. A healthy session costs nothing: no action, no wake and no store.
+ * nothing twice. A healthy session costs nothing: no action, no wake and no store. The look itself is the heartbeat
+ * that keeps the session's next look armed, so it runs whether or not anything is watched.
  */
 export async function superviseSession(
   deps: SupervisorDeps,
@@ -350,6 +422,7 @@ export async function superviseSession(
   now: number,
   context: Context,
 ): Promise<SupervisionOutcome> {
+  const paused = deps.spend?.spend() !== undefined;
   const state = await harness.snapshot(WorkItems, context);
   const record = (await harness.snapshot(Supervision, context)) ?? { conditions: {}, deployed: [] };
   const items = Object.values(state?.items ?? {});
@@ -404,6 +477,7 @@ export async function superviseSession(
       now,
       context,
       ...(config === undefined ? {} : { config }),
+      ...(deps.spend === undefined ? {} : { spend: deps.spend }),
     });
   } finally {
     await graph.stop();
@@ -413,11 +487,17 @@ export async function superviseSession(
   woke.push(...fromLook.woke);
 
   // Scheduled instructions: one that asks a turn to look at this work is the cost the supervisor removes, and of two
-  // that would do the same thing the earlier one is kept.
+  // that would do the same thing the earlier one is kept. A chain a person's own cancellation stops is answered where
+  // they cancelled; one the session stops here is said here, once, so nothing lapses without a word.
   const schedules = await harness.commit((tx) => liveDeliveries(tx), context);
   const firstOf = new Map<string, LiveDelivery>();
-  const stopping: Array<{ delivery: LiveDelivery; id: string; signature: string; did: string }> =
-    [];
+  const stopping: Array<{
+    delivery: LiveDelivery;
+    id: string;
+    signature: string;
+    did: string;
+    why: string;
+  }> = [];
   for (const delivery of [...schedules].sort(
     (left, right) =>
       left.instruction.runAt - right.instruction.runAt ||
@@ -431,6 +511,7 @@ export async function superviseSession(
         id: `instruction:${instruction.id}`,
         signature: "supervises",
         did: `cancelled the supervisory instruction ${instruction.id}`,
+        why: "it asks a turn to read this session's work, which the session does itself in code",
       });
       continue;
     }
@@ -445,14 +526,71 @@ export async function superviseSession(
       id: `duplicate:${instruction.id}`,
       signature: job,
       did: `cancelled ${instruction.id}, which does what ${first.instruction.id} does`,
+      why: `it does what ${first.instruction.id} does, so one of them was kept`,
     });
   }
   for (const target of stopping) {
     const at = notes.seen(target.id, target.signature, now);
     if (notes.handled(target.id, target.signature)) continue;
     await stopDelivery(harness, target.delivery, context);
+    // The chain this instruction carried cannot continue, and nobody asked for it: the session says which one stopped
+    // and why, once, where a person can reschedule it as what they meant. Cancelling is code; saying it is a model
+    // turn, so a paused session cancels now and says it when it may spend again.
+    const saidId = `said:${target.id}`;
+    const saidAt = notes.seen(saidId, target.signature, now);
+    const requestId = `${HOST_REQUEST_PREFIX.supervisor}${target.id}`;
+    const said =
+      !paused &&
+      !notes.handled(saidId, target.signature) &&
+      (await sayOnce(
+        harness,
+        main,
+        cancelledChainReport(target.delivery.instruction, target.why),
+        requestId,
+        context,
+      ));
+    if (said) {
+      notes.acted(saidId, target.signature, saidAt, "woke");
+      woke.push(requestId);
+    }
     notes.acted(target.id, target.signature, at, "cancelled");
     acted.push(target.did);
+  }
+
+  // A chain that stopped: a recurring instruction's delivery ended failed or orphaned without carrying the chain on.
+  // A recurring instruction arms its next occurrence when it starts, so such a run left nothing behind, and nobody
+  // heard why. The session says which instruction stopped and why, once. A cancelled instruction is answered where the
+  // person cancelled, and one the session stopped itself is said where it stops it, so neither is repeated here.
+  const ended = await harness.commit((tx) => endedDeliveries(tx, ENDED_CHAINS_SCAN), context);
+  // An instruction is carried on when a later delivery follows it, live or ended: a successor that ran and ended still
+  // carried its chain, so only a chain with nothing after it stopped.
+  const carried = new Set(
+    [
+      ...schedules.map(({ instruction }) => instruction),
+      ...ended.map((each) => each.instruction),
+    ].flatMap(({ from }) => (from === undefined ? [] : [from])),
+  );
+  for (const stopped of ended) {
+    const { instruction } = stopped;
+    if (instruction.recurrence === undefined) continue;
+    if (stopped.outcome !== "failed" && stopped.outcome !== "orphaned") continue;
+    if (carried.has(instruction.id)) continue;
+    const id = `chain:${instruction.id}`;
+    const signature = `${stopped.outcome}:${stopped.reason ?? ""}`;
+    const at = notes.seen(id, signature, now);
+    if (notes.handled(id, signature)) continue;
+    // A report is a model turn; a paused session says it when it may spend again.
+    if (paused) continue;
+    const requestId = `${HOST_REQUEST_PREFIX.supervisor}chain:${instruction.id}`;
+    const said = await sayOnce(
+      harness,
+      main,
+      stoppedChainReport(instruction, stopped),
+      requestId,
+      context,
+    );
+    notes.acted(id, signature, at, said ? "woke" : "said");
+    if (said) woke.push(requestId);
   }
 
   for (const item of pullItems) {
@@ -490,7 +628,8 @@ export async function superviseSession(
     const conflictId = `conflict:${key}`;
     if (pull.mergeable === false) {
       const at = notes.seen(conflictId, pull.head, now);
-      if (!notes.handled(conflictId, pull.head)) {
+      // A hand-back and a report are both model turns; a paused session takes neither until it may spend again.
+      if (!paused && !notes.handled(conflictId, pull.head)) {
         const requestId = `${HOST_REQUEST_PREFIX.supervisor}conflict:${key}:${pull.head}`;
         if (item.stopped === true || isHolding(item)) {
           // The worker may not update it: a person hears why, once.
@@ -520,6 +659,7 @@ export async function superviseSession(
         .join(",")}`;
       const at = notes.seen(checksId, signature, now);
       if (
+        !paused &&
         !notes.handled(checksId, signature) &&
         !isEnded(item) &&
         !isHolding(item) &&
@@ -585,7 +725,8 @@ export async function superviseSession(
     const mergeId = `merge:${key}`;
     // Ready, proven and green under a rule that lets the item merge — and resting, so no run of its own owns it.
     // What the harness does about it is the item's own delivery, once per head: `mergeDecision` decides it from the
-    // rule, the proof, the checks, the review state and whether the change is one a person sees.
+    // rule, the proof, the checks and the review state. A head whose checks had not settled is not this look's: the
+    // item's own watch proves it when they settle, and the delivery follows that.
     const ready =
       item.status === "done" &&
       item.prReady === true &&
@@ -611,37 +752,67 @@ export async function superviseSession(
     }
   }
 
-  // A merge that never reached production: one report per build and deployed version, after the grace period.
+  // A merge production has not taken: one report per build and deployed version, after the grace period, and only
+  // where the build serving now can be read and is older than the merge. A build on top of the merge is the deploy
+  // that landed — the merge after it on the base branch replaces it — and never a rollback.
   const deployedVersion = deps.deployedVersion();
   const deployed = [...record.deployed];
-  if (deployedVersion !== "") {
-    for (const item of items) {
-      const sha = item.mergedSha;
-      if (sha === undefined || item.merged !== true) continue;
-      if (deployed.some((each) => sameCommit(each, sha))) continue;
-      if (sameCommit(deployedVersion, sha)) {
-        deployed.push(sha);
-        continue;
-      }
-      const signature = `${sha}:${deployedVersion}`;
-      const id = `deploy:${sha.toLowerCase()}`;
-      const at = notes.seen(id, signature, now);
-      if (notes.handled(id, signature)) continue;
-      const waited = now - at;
-      if (waited < SUPERVISOR_DEPLOY_GRACE_MS) continue;
-      const requestId = `${HOST_REQUEST_PREFIX.supervisor}deploy:${sha}:${deployedVersion}`;
+  for (const item of items) {
+    const sha = item.mergedSha;
+    if (sha === undefined || item.merged !== true) continue;
+    if (deployed.some((each) => sameCommit(each, sha))) continue;
+    // The same comparison the `deploy_state` tool makes, so the alarm and the tool can never disagree: the build
+    // serving now contains the merge (its deploy landed), the merge contains the build (older, the one state a
+    // rollback leaves), or nothing is known.
+    const standing =
+      deps.gh === undefined || deps.repo === undefined
+        ? ("unknown" as const)
+        : (await deployStanding(deps.gh, deps.repo, deployedVersion, sha)).standing;
+    if (standing === "landed") {
+      deployed.push(sha);
+      // A person already heard of this merge: what the record holds as done is a report that its deploy did not
+      // land, and the build serving now says otherwise. One line retracts it, once per merge.
+      const requestId = `${HOST_REQUEST_PREFIX.supervisor}deploy-corrected:${sha}`;
+      const reported = record.conditions[`deploy:${sha.toLowerCase()}`]?.did !== undefined;
       if (
-        await sayOnce(
+        reported &&
+        !paused &&
+        (await sayOnce(
           harness,
           main,
-          deployReport(item, sha, deployedVersion, waited),
+          deployCorrection(item, sha, deployedVersion),
           requestId,
           context,
-        )
-      ) {
+        ))
+      )
         woke.push(requestId);
-        notes.acted(id, signature, at, "woke");
-      }
+      continue;
+    }
+    // Nothing is known about the build serving now — a tag GitHub cannot read among the reasons — or the two lines
+    // contain neither: no evidence of a rollback, and so nothing a person hears.
+    const id = `deploy:${sha.toLowerCase()}`;
+    if (standing === "unknown") {
+      if (record.conditions[id]?.did !== undefined) notes.keep(id);
+      continue;
+    }
+    const signature = `${sha}:${deployedVersion}`;
+    const at = notes.seen(id, signature, now);
+    if (notes.handled(id, signature)) continue;
+    const waited = now - at;
+    if (waited < SUPERVISOR_DEPLOY_GRACE_MS) continue;
+    const requestId = `${HOST_REQUEST_PREFIX.supervisor}deploy:${sha}:${deployedVersion}`;
+    if (
+      !paused &&
+      (await sayOnce(
+        harness,
+        main,
+        deployReport(item, sha, deployedVersion, waited),
+        requestId,
+        context,
+      ))
+    ) {
+      woke.push(requestId);
+      notes.acted(id, signature, at, "woke");
     }
   }
 
@@ -688,16 +859,30 @@ export async function superviseSession(
   };
 }
 
+/** Whether the session's next look is armed, and why it is not when it could not be. */
+export type SupervisorArming = {
+  /** A supervisor task is live, so the session's next look is armed and the alarm carries its sleep. */
+  readonly armed: boolean;
+  /** What stopped it from arming, when it could not. */
+  readonly reason?: string;
+};
+
 export type SupervisorExtension = {
   readonly extension: Extension;
   readonly task: Task<SupervisorInput, SupervisorState, null, object>;
   /** One look, as the task makes it. */
   supervise(harness: Harness, now: number, context: Context): Promise<SupervisionOutcome>;
   /**
-   * Starts the session's one supervisor when there is something to watch and none is live: as the session opens, and
-   * from its alarm while work is alive. A session with nothing to watch runs none, so an idle one costs nothing.
+   * Arms the session's next look: starts its one supervisor when none is live, whether or not anything is watched.
+   * Called as the session opens, from its alarm, and when the Harness reports nothing armed. It never throws: a
+   * session that cannot arm its heartbeat answers so, and its host says once that it has stopped watching.
    */
-  ensure(harness: Harness, context: Context): Promise<boolean>;
+  ensure(harness: Harness, context: Context): Promise<SupervisorArming>;
+  /**
+   * Says once, in one sentence, that the session has stopped watching: nothing is armed to look at its work. A session
+   * that watches nothing must never look healthy, so this is the one thing it says when it cannot fix that itself.
+   */
+  stoppedWatching(harness: Harness, reason: string, context: Context): Promise<boolean>;
 };
 
 /**
@@ -725,14 +910,6 @@ export function createSupervisorExtension(deps: SupervisorDeps): SupervisorExten
         const harness = deps.harness?.();
         if (harness === undefined) throw new Error("The supervisor has no Harness to read");
         const outcome = await superviseSession(deps, harness, now, context);
-        // Nothing is alive to watch: the task ends, and the session starts a new one when work appears.
-        if (outcome.watched === 0) {
-          await runtime.commit(
-            () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
-            context,
-          );
-          return;
-        }
         // One quiet machine line when it acted, and nothing at all when nothing was wrong.
         if (outcome.acted.length + outcome.woke.length > 0) {
           console.log(
@@ -743,6 +920,9 @@ export function createSupervisorExtension(deps: SupervisorDeps): SupervisorExten
             }),
           );
         }
+        // The next look is always armed, whether or not anything is watched: a heartbeat that stops when the work
+        // does is a session that stops watching without saying so. A look with nothing to watch costs no model turn
+        // and no read of GitHub, only its own short read of the session's durable state.
         await runtime.sleepUntil(
           now + (task.input.everyMs ?? interval),
           { phase: "look" },
@@ -763,33 +943,50 @@ export function createSupervisorExtension(deps: SupervisorDeps): SupervisorExten
     return false;
   };
 
-  async function ensure(harness: Harness, context: Context): Promise<boolean> {
-    const created = await harness.commit(async (tx) => {
-      if (await live(tx)) return false;
-      const record = await tx.doc(Supervision);
-      const items = Object.values((await tx.doc(WorkItems)).items);
-      if (!items.some((item) => isWatched(item, record.deployed))) {
-        // A scheduled instruction waiting for its time is watched too: two of them may do the same thing. Nothing can
-        // run and nothing sleeps: there is nothing to watch, and the tasks are not scanned for nothing.
-        const wake = harness.wake();
-        if (!wake.active && wake.at === undefined) return false;
-        const deliveries = await liveDeliveries(tx);
-        if (deliveries.length === 0) return false;
-      }
-      await tx.createTask(
-        SuperviseSession,
-        { everyMs: interval },
-        {
-          ownership: { kind: "conversation" },
-          conversationId: ROOT_CONVERSATION_ID,
-          background: true,
-        },
-      );
-      return true;
-    }, context);
-    // The new task runs to its first sleep, whose deadline the session's alarm then carries.
-    if (created) harness.resume();
-    return created;
+  async function ensure(harness: Harness, context: Context): Promise<SupervisorArming> {
+    try {
+      // The task names the session's main conversation as its owner, so that conversation must exist: the session
+      // opens it as it opens, before arming this, so that write stays out of the Harness's own commit here. Opening a
+      // conversation inside this commit can land beside one the Harness is already making, and the storage refuses the
+      // second document.
+      const created = await harness.commit(async (tx) => {
+        if (await live(tx)) return false;
+        // The heartbeat is the session's own, so it is armed whether or not anything is watched: a session that
+        // watches nothing must never look healthy, and the look that finds nothing is what keeps it armed.
+        await tx.createTask(
+          SuperviseSession,
+          { everyMs: interval },
+          {
+            ownership: { kind: "conversation" },
+            conversationId: ROOT_CONVERSATION_ID,
+            background: true,
+          },
+        );
+        return true;
+      }, context);
+      // The new task runs to its first sleep, whose deadline the session's alarm then carries.
+      if (created) harness.resume();
+      return { armed: true };
+    } catch (error) {
+      return { armed: false, reason: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async function stoppedWatching(
+    harness: Harness,
+    reason: string,
+    context: Context,
+  ): Promise<boolean> {
+    // A message is a model turn; a paused session says it when it may spend again, and the session retries arming at
+    // its next opportunity.
+    if (deps.spend?.spend() !== undefined) return false;
+    const root = await harness.commit((tx) => tx.conversation(ROOT_CONVERSATION_ID), context);
+    const main =
+      root === undefined ? undefined : await harness.conversation(ROOT_CONVERSATION_ID, context);
+    // Once, as the request asks: a session that cannot arm its heartbeat says so in one sentence and does not repeat
+    // itself on every attempt, so a failure that persists costs one message rather than one per wake.
+    const requestId = `${HOST_REQUEST_PREFIX.supervisor}stopped-watching`;
+    return sayOnce(harness, main, stoppedWatchingReport(reason), requestId, context);
   }
 
   return {
@@ -797,5 +994,6 @@ export function createSupervisorExtension(deps: SupervisorDeps): SupervisorExten
     task: SuperviseSession,
     supervise: (harness, now, context) => superviseSession(deps, harness, now, context),
     ensure,
+    stoppedWatching,
   };
 }

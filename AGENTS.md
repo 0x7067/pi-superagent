@@ -49,11 +49,15 @@ deploy checks itself and rolls back when its version does not answer.
   `pnpm check`'s builds and deploy dry run, to CI.
 - A change to the agent, its subagents, the sandbox or the GitHub flow is proven end to end with the real model and
   real sandboxes by the `verify-pi-superagent` skill (`.claude/skills/verify-pi-superagent`).
+- Tests assert outcomes, state and side effects, not prompt wording or prose. Verify a prompt change by driving the
+  real worker and checking what it does and delivers.
 - A change to the web app (`app/`, `src/client/`) is proven by `pnpm app:test`, which builds the app and runs its
   tests in headless Chromium against the fixed backend `app/server/fixture.ts`; CI runs all of it in three shards, so
   locally run only the contract file of the screen or flow you changed, `pnpm app:test <screen>.test.contract` (a path
   inside `app/`), and take the picture below, which CI cannot. A new screen state gets a test in
-  `app/*.test.contract` and, when the fixture lacks it, a scenario there.
+  `app/*.test.contract` and, when the fixture lacks it, a scenario there. That proof, not the files the change
+  touches, decides whether it merges itself: under `merge: auto` a proven, green app change merges exactly as any
+  other does, and the worker's closing words decide nothing.
 - A Before and After pair of the changed screen, after the tests pass:
   `pnpm app:shot <scenario> <file>.png ["<operation>"...]`, for example `pnpm app:shot s-work work.png` or
   `pnpm app:shot s-alpha chat.png "tap row-title-1"`. It starts the fixture on that scenario, opens the app, runs the

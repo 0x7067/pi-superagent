@@ -45,6 +45,11 @@ export type SuperagentConfig = {
    * one of them: the owner removed it, so a large proven change merges itself as a small one does.
    */
   readonly merge: "person" | "auto";
+  /**
+   * The most the session may spend on models in one UTC day, in US dollars. Absent: no ceiling, and only a provider's
+   * own refusal stops the session spending. Read at every decision, as the other keys are.
+   */
+  readonly maxDailySpend?: number;
   /** Slack as a second message source; absent when the file has no `slack` key. */
   readonly slack?: { readonly users: Readonly<Record<string, string>> };
 };
@@ -64,6 +69,7 @@ export const CONFIG_KEYS = [
   "sandbox",
   "triage",
   "merge",
+  "maxDailySpend",
   "slack",
 ] as const;
 
@@ -185,6 +191,13 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
   }
   const maxConcurrent = Number(config.maxConcurrent ?? 1);
   const record = config.record === true || config.record === "true";
+  const maxDailySpend =
+    config.maxDailySpend === undefined ? undefined : Number(config.maxDailySpend);
+  if (maxDailySpend !== undefined && (!Number.isFinite(maxDailySpend) || maxDailySpend < 0)) {
+    throw new ConfigError(
+      "superagent.yml: `maxDailySpend` must be a number of US dollars per day, or absent",
+    );
+  }
   return {
     repo,
     mention,
@@ -197,6 +210,7 @@ export function normalizeConfig(raw: unknown): SuperagentConfig {
     sandbox,
     triage,
     merge,
+    ...(maxDailySpend === undefined ? {} : { maxDailySpend }),
     ...(config.slack === undefined ? {} : { slack: slackConfig(config.slack) }),
   };
 }
