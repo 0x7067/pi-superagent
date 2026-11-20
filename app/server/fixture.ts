@@ -331,7 +331,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
     entries = [user(2, 1, "Run the work")];
     docs["pi.live"] = {
       run: { taskId: 5, inputs: [2], turns: 0 },
-      generation: { attempt: 1, message: message("Working on it") },
+      generation: { attempt: 1, message: message("Reading the change first.") },
     };
   }
   if (socket.data.id === "s-turn-edges" && conversationId === 1) {
@@ -1819,6 +1819,8 @@ const server = Bun.serve<Data>({
             if (body.identity !== undefined) mode.identity = body.identity;
             if (body.offline !== undefined) mode.offline = body.offline;
             if (mode.offline) for (const socket of sockets) socket.close(1001, "going away");
+            if (body.socket === "terminal")
+              for (const socket of sockets) socket.close(1002, "fixture terminal close");
             return json({ ok: true });
           },
         );
