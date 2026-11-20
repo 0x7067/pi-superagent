@@ -1,0 +1,156 @@
+import { DurableObject } from "cloudflare:workers";
+import { BrowserCore, type BrowserStatus, type ProfileStore } from "./browser-core.ts";
+
+/**
+ * The container keeps running for this long after this object goes inactive: a backstop for the idle stop
+ * (`BROWSER_IDLE_STOP_MS`), which saves the profile first. Cloudflare's own stop would not.
+ */
+const INACTIVITY_TIMEOUT_MS = 30 * 60_000;
+/** How long Chrome, then the container, get to stop on SIGTERM before the container is destroyed. */
+const STOP_GRACE_MS = 15_000;
+/** How long one command may run in the container (`exec` has no deadline of its own). */
+const EXEC_TIMEOUT_MS = 120_000;
+/** SQLite rows hold at most 2 MB: a profile is kept in chunks below that. */
+const CHUNK_BYTES = 1_000_000;
+
+/** The saved Chrome profile, in this object's SQLite storage. */
+function sqlProfile(sql: SqlStorage): ProfileStore {
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS browser_profile (seq INTEGER PRIMARY KEY, data BLOB NOT NULL)",
+  );
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS browser_profile_saved (at INTEGER NOT NULL, bytes INTEGER NOT NULL)",
+  );
+  return {
+    read: () => {
+      const chunks = sql
+        .exec<{ data: ArrayBuffer }>("SELECT data FROM browser_profile ORDER BY seq")
+        .toArray()
+        .map(({ data }) => new Uint8Array(data));
+      if (chunks.length === 0) return undefined;
+      const profile = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+      let offset = 0;
+      for (const chunk of chunks) {
+        profile.set(chunk, offset);
+        offset += chunk.length;
+      }
+      return profile;
+    },
+    // Each `exec` outside a transaction commits on its own; the object's output gate holds every reply until all of
+    // them are durable, and an object that fails in the middle restarts from what it had written before.
+    write: (profile, at) => {
+      sql.exec("DELETE FROM browser_profile");
+      sql.exec("DELETE FROM browser_profile_saved");
+      for (let seq = 0; seq * CHUNK_BYTES < profile.length; seq++)
+        sql.exec(
+          "INSERT INTO browser_profile (seq, data) VALUES (?, ?)",
+          seq,
+          profile.slice(seq * CHUNK_BYTES, (seq + 1) * CHUNK_BYTES).buffer,
+        );
+      sql.exec("INSERT INTO browser_profile_saved (at, bytes) VALUES (?, ?)", at, profile.length);
+    },
+    clear: () => {
+      sql.exec("DELETE FROM browser_profile");
+      sql.exec("DELETE FROM browser_profile_saved");
+    },
+    saved: () =>
+      sql
+        .exec<{ at: number; bytes: number }>("SELECT at, bytes FROM browser_profile_saved")
+        .toArray()[0],
+  };
+}
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The workspace's browser: one per workspace, named after the session as its Nimbus computer is
+ * (`computerId(sessionKey)`), shared by all its bots. The container (browser/Dockerfile) runs Chrome on an X screen and
+ * Voxl streaming that screen; the bots drive Chrome with agent-browser over CDP inside the container, and a person
+ * watches and takes over through Voxl's viewer, which only this object reaches (`getTcpPort`), behind the app's own
+ * sign-in. See `BrowserCore` for how the profile outlives the container.
+ */
+export class BrowserComputer extends DurableObject<Env> {
+  readonly #core: BrowserCore;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const container = ctx.container;
+    if (container === undefined) throw new Error("BrowserComputer has no container");
+    // The timeout belongs to this instance of the object: one that wakes on a running container sets it again.
+    if (container.running)
+      void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS));
+    this.#core = new BrowserCore({
+      now: () => Date.now(),
+      setAlarm: (at) => ctx.storage.setAlarm(at),
+      running: () => container.running,
+      start: async () => {
+        const image = container.images.browser;
+        if (image === undefined) throw new Error("No browser image is configured");
+        // 1 vCPU and 6 GiB: Chrome renders in software, and a busy page takes a core (docs/research/voxl-spike.md).
+        container.start({ image, instance: "standard-2", enableInternet: true });
+        await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+      },
+      stop: async () => {
+        container.signal(15);
+        await Promise.race([container.monitor().catch(() => undefined), wait(STOP_GRACE_MS)]);
+        if (container.running) await container.destroy("The browser did not stop in time");
+      },
+      exec: async (command, stdin) => {
+        const process = await container.exec([...command], {
+          ...(stdin === undefined ? {} : { stdin: new Response(stdin).body! }),
+          signal: AbortSignal.timeout(EXEC_TIMEOUT_MS),
+        });
+        const output = await process.output();
+        return {
+          exitCode: output.exitCode,
+          stdout: new Uint8Array(output.stdout),
+          stderr: new TextDecoder().decode(output.stderr),
+        };
+      },
+      screen: (request) => container.getTcpPort(6901).fetch(request),
+      profile: sqlProfile(ctx.storage.sql),
+    });
+  }
+
+  /**
+   * Voxl's viewer, for a person the agent Worker signed in: the request's path is Voxl's own (`/`, `/client.js`,
+   * `/ws`). Voxl answers only for its own host and page, and the sign-in stays here.
+   */
+  override fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const headers = new Headers(request.headers);
+    for (const name of ["Origin", "Cookie", "Authorization", "Cf-Access-Jwt-Assertion"])
+      headers.delete(name);
+    return this.#core.view(
+      new Request(`http://localhost:6901${url.pathname}${url.search}`, {
+        method: request.method,
+        headers,
+        ...(request.method === "GET" || request.method === "HEAD" ? {} : { body: request.body }),
+      }),
+    );
+  }
+
+  override alarm(): Promise<void> {
+    return this.#core.alarm();
+  }
+
+  /** Runs agent-browser on the workspace's Chrome (`agent-browser --cdp 9222 <args>`). */
+  run(args: string[]): Promise<{ exitCode: number; output: string }> {
+    return this.#core.run(args);
+  }
+  screenshot(): Promise<Uint8Array> {
+    return this.#core.screenshot();
+  }
+  restart(): Promise<void> {
+    return this.#core.restart();
+  }
+  stop(): Promise<void> {
+    return this.#core.stop();
+  }
+  reset(): Promise<void> {
+    return this.#core.reset();
+  }
+  status(): BrowserStatus {
+    return this.#core.status();
+  }
+}

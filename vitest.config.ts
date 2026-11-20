@@ -47,6 +47,7 @@ export default defineConfig({
           NIMBUS_SESSION: { className: "NimbusSession", scriptName: "nimbus-unavailable" },
           LINUX_SANDBOX: { className: "LinuxSandbox", scriptName: "nimbus-unavailable" },
           CODEMODE_SANDBOX: { className: "CodemodeSandbox", scriptName: "nimbus-unavailable" },
+          BROWSER: { className: "BrowserComputer", scriptName: "nimbus-unavailable" },
         },
         workers: [
           {
@@ -57,6 +58,7 @@ export default defineConfig({
               NIMBUS_SESSION: "NimbusSession",
               LINUX_SANDBOX: "LinuxSandbox",
               CODEMODE_SANDBOX: "CodemodeSandbox",
+              BROWSER: "BrowserComputer",
             },
             script: `
               import { DurableObject } from "cloudflare:workers";
@@ -69,6 +71,9 @@ export default defineConfig({
                 fetch() {
                   return new Response("The Linux sandbox is not available in tests", { status: 503 });
                 }
+              }
+              export class BrowserComputer extends DurableObject {
+                run() { throw new Error("The browser is not available in tests"); }
               }
               export class CodemodeSandbox extends DurableObject {
                 execute() { throw new Error("The remote Code Mode sandbox is not available in tests"); }

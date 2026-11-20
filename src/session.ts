@@ -74,6 +74,8 @@ import {
   type WorkItemsState,
 } from "./workitems.ts";
 import { type LinuxSandbox, linuxSandboxes } from "./sandbox/linux.ts";
+import type { BrowserComputer } from "./sandbox/browser.ts";
+import { BROWSER_PATH, browserPort } from "./browser.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
@@ -162,6 +164,8 @@ const CONFIG_OVERRIDE = "config-override";
 const CONFIG_REPORT = "config-report";
 /** What the session has spent on models today, and the condition a person was told about, kept across restarts. */
 const SPEND_STATE = "model-spend";
+/** The origin people last reached this session at (`https://…`), for links the agent gives them. */
+const PUBLIC_ORIGIN = "public-origin";
 
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
@@ -292,8 +296,9 @@ const conversationSummary = (
 /**
  * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
  */
-type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX"> & {
+type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX" | "BROWSER"> & {
   readonly LINUX_SANDBOX: DurableObjectNamespace<LinuxSandbox>;
+  readonly BROWSER: DurableObjectNamespace<BrowserComputer>;
   readonly CODEMODE_SANDBOX: DurableObjectNamespace<CodemodeSandboxDurableObject>;
 };
 
@@ -449,6 +454,14 @@ export class Session extends DurableObject<SessionEnv> {
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
       sandboxes,
+      // The computer's browser half, one per workspace like the Nimbus computer, named after the same session key.
+      browser: {
+        browser: browserPort(this.env.BROWSER, this.ctx.id.toString()),
+        takeOverUrl: async () => {
+          const origin = (await this.ctx.storage.get<string>(PUBLIC_ORIGIN)) ?? "";
+          return `${origin}${this.#instance === undefined ? "/api/" : `/api/instances/${this.#instance}/`}${BROWSER_PATH}`;
+        },
+      },
       conversations: {
         closeWorkItem: async (conversationId, context) => {
           const closed = await closeWorkItem(
@@ -749,6 +762,10 @@ export class Session extends DurableObject<SessionEnv> {
     }
 
     const query = new URL(request.url).searchParams;
+    // The address people reach the app at, for links the agent gives them (the browser's take-over page).
+    const origin = new URL(request.url).origin;
+    if ((await this.ctx.storage.get<string>(PUBLIC_ORIGIN)) !== origin)
+      await this.ctx.storage.put(PUBLIC_ORIGIN, origin);
     const from = query.get("fromEntryId");
     const fromEntryId = from === null ? undefined : Number(from);
     if (fromEntryId !== undefined && (!Number.isSafeInteger(fromEntryId) || fromEntryId < 1))

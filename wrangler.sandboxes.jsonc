@@ -1,7 +1,8 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  // The sandboxes the agent's workers run in, in a Worker of their own: the Nimbus sandbox (NimbusSession) and the
-  // Linux sandbox (LinuxSandbox). The agent (wrangler.jsonc) binds both by `script_name`. A deploy of the agent takes
+  // The sandboxes the agent's workers run in, in a Worker of their own: the Nimbus sandbox (NimbusSession), the
+  // Linux sandbox (LinuxSandbox) and the workspace's browser (BrowserComputer). The agent (wrangler.jsonc) binds them
+  // by `script_name`. A deploy of the agent takes
   // effect in its session at once, and leaves these objects, with the builds and pushes they run, alone; this Worker
   // is deployed only when its own code changes (`pnpm sandboxes:deploy`).
   "name": "pi-superagent-sandboxes",
@@ -22,6 +23,14 @@
       "class_name": "LinuxSandbox",
       "scheduling_policy": "durable_object",
       "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
+    },
+    {
+      // The workspace's browser (src/sandbox/browser.ts): one BrowserComputer object, and container, per session. Its
+      // image links x264 (GPL) and is never published; it lives only in Cloudflare's private registry.
+      "name": "pi-superagent-browser",
+      "class_name": "BrowserComputer",
+      "scheduling_policy": "durable_object",
+      "images": { "browser": { "dockerfile": "./browser/Dockerfile" } },
     },
   ],
   "durable_objects": {
@@ -58,6 +67,7 @@
       "storage": "sqlite",
     },
     "CodemodeSandbox": { "type": "durable-object", "storage": "sqlite" },
+    "BrowserComputer": { "type": "durable-object", "storage": "sqlite" },
   },
   "assets": {
     // Nimbus loads its runtimes and tools from the assets under /_assets (vite.sandboxes.config.ts copies them in).
@@ -74,6 +84,12 @@
           "class_name": "LinuxSandbox",
           "scheduling_policy": "durable_object",
           "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
+        },
+        {
+          "name": "pi-superagent-browser-verify",
+          "class_name": "BrowserComputer",
+          "scheduling_policy": "durable_object",
+          "images": { "browser": { "dockerfile": "./browser/Dockerfile" } },
         },
       ],
       "durable_objects": {
@@ -113,6 +129,7 @@
           "storage": "sqlite",
         },
         "CodemodeSandbox": { "type": "durable-object", "storage": "sqlite" },
+        "BrowserComputer": { "type": "durable-object", "storage": "sqlite" },
       },
       "observability": { "enabled": true },
     },

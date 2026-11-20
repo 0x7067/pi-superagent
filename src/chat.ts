@@ -31,6 +31,7 @@ import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { assignComputer, computerExtension } from "./computer.ts";
+import { type BrowserToolsOptions, createBrowserExtension } from "./browser.ts";
 import { guardExtension } from "./guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
@@ -124,6 +125,8 @@ export type AgentConfig = {
   readonly sessionKey: string;
   /** Where subagent tools run; without it subagents have no files or shell. */
   readonly sandboxes: SandboxProvider | undefined;
+  /** The workspace's browser, beside its computer; without it the computer has none. */
+  readonly browser?: BrowserToolsOptions;
   /** Where worker scripts run, separate from the coding tools' workspace. */
   readonly codemodeSandbox?: CodemodeSandboxBase;
   /** Minimum time between progress reports delivered per subagent. */
@@ -312,6 +315,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const registry = createRegistry();
   registry.install(chatExtension);
   registry.install(computerExtension);
+  const browser = config.browser === undefined ? undefined : createBrowserExtension(config.browser);
+  if (browser !== undefined) registry.install(browser.extension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -348,6 +353,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   // keeps no computer until the coding template moves the repository's work to a bot of its own.
   const hasComputer = sandboxes !== undefined;
   const computer = coding.agent([guardExtension, computerExtension], []);
+  // The computer's browser half, a container of its own the bots share (src/browser.ts).
+  const browserParts =
+    browser === undefined
+      ? { extensions: [], tools: [] }
+      : { extensions: [browser.extension], tools: browser.tools };
   const defaultAgent = {
     model: config.mainModel ?? modelRef(undefined),
     thinkingLevel: THINKING_LEVEL,
@@ -380,8 +390,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const computerAgent = hasComputer
     ? {
         ...defaultAgent,
-        extensions: [...defaultAgent.extensions, ...computer.extensions],
-        tools: [...defaultAgent.tools, ...computer.tools],
+        extensions: [
+          ...defaultAgent.extensions,
+          ...computer.extensions,
+          ...browserParts.extensions,
+        ],
+        tools: [...defaultAgent.tools, ...computer.tools, ...browserParts.tools],
       }
     : defaultAgent;
   const agentOf = (id: ConversationId) =>

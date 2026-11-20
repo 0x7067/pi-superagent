@@ -11,6 +11,8 @@ import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
 import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
+import { BROWSER_PATH, browserRoute } from "./browser.ts";
+import type { BrowserComputer } from "./sandbox/browser.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -20,6 +22,8 @@ const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
 
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
+/** The served repository's workspace browser: its take-over page, screen and recovery (src/browser.ts). */
+const browserPrefix = `/api/${BROWSER_PATH}`;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -135,6 +139,18 @@ export default {
           version,
         },
         200,
+      );
+    }
+
+    if (url.pathname === browserPrefix.slice(0, -1))
+      return new Response(null, { status: 308, headers: { Location: browserPrefix } });
+    if (url.pathname.startsWith(browserPrefix)) {
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      return browserRoute(
+        verified,
+        env.BROWSER as DurableObjectNamespace<BrowserComputer>,
+        env.SESSIONS.idFromName(repoSessionName(env.GITHUB_REPO)).toString(),
+        url.pathname.slice(browserPrefix.length),
       );
     }
 
