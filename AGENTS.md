@@ -50,6 +50,9 @@ deploy checks itself and rolls back when its version does not answer.
   again rather than re-running the suites here. A work item marks its pull request ready for review only when the
   checks of its head commit are green: a worker's long local run proves nothing the pull request does not show
   on its own.
+- The system's state machines are inventoried in [docs/state-machines.md](docs/state-machines.md). A work item's
+  status moves only through `moveWorkStatus` (src/workitems.ts), whose legal edges are declared beside the states in
+  `WORK_STATUS_MOVES` (src/protocol.ts) and frozen by test/work-status.test.ts.
 - On the first turn, finish after pushing so the harness can open the pull request; inspect its checks in later turns.
   Skip a local suite only when the repository's CI definition covers it for this change. If CI is absent or filters
   out a required suite, run it locally and record the result; missing checks prove nothing.

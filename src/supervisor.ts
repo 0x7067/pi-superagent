@@ -36,6 +36,7 @@ import {
   finishInterruptedCloses,
   itemKey,
   itemName,
+  moveWorkStatus,
   type Job,
   MAX_AUTO_ROUNDS,
   mergeRule,
@@ -689,7 +690,11 @@ export async function superviseSession(
             return undefined;
           const rounds = current.autoRounds ?? 0;
           if (rounds >= MAX_AUTO_ROUNDS) {
-            current.status = "needs-human";
+            moveWorkStatus(
+              current,
+              "needs-human",
+              "automatic feedback: the round limit waits for a person",
+            );
             current.wait = exhaustion;
             delete current.prReady;
             return "exhausted" as const;

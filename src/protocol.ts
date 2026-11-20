@@ -345,6 +345,29 @@ export const WORK_STATUSES = [
 ] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
 
+/**
+ * The work item status machine: from each status, the statuses a work item may move to. An item is born `queued` and
+ * moves to `running` when a worker takes it; a run's answer rests it `done`, `needs-human`, `failed` or `closed`; a
+ * person's message on a resting item moves it back to `queued`; its issue or pull request closing may `close` it from
+ * anywhere; a message on an ended item's threads opens it again, `queued`. A head whose checks had not settled
+ * rests `needs-human`, and the watch that later finds them green proves it `done`. Writing the status the item
+ * already holds is not a move. Every move goes through `moveWorkStatus` (src/workitems.ts), which allows exactly
+ * these edges, so a write outside them fails at the write instead of leaving the item in a state no surface renders
+ * on purpose.
+ */
+export const WORK_STATUS_MOVES: Readonly<Record<WorkStatus, readonly WorkStatus[]>> = {
+  queued: ["running", "needs-human", "closed"],
+  running: ["queued", "done", "needs-human", "failed", "closed"],
+  done: ["queued", "needs-human", "closed"],
+  "needs-human": ["queued", "done", "closed"],
+  failed: ["queued", "closed"],
+  closed: ["queued"],
+};
+
+/** Whether the work item status machine allows a move from one status to another. */
+export const mayMoveWorkStatus = (from: WorkStatus, to: WorkStatus): boolean =>
+  WORK_STATUS_MOVES[from].includes(to);
+
 /** A request a work item's worker has not picked up yet: what waits, and who asked. */
 export interface WaitingRequest {
   /**

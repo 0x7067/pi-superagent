@@ -60,6 +60,7 @@ import {
   WORK_ITEM_NOTE_KIND,
   type PromptImage,
   TASK_KIND,
+  mayMoveWorkStatus,
   workStage,
   type ProposalSummary,
   type WaitingRequest,
@@ -1066,6 +1067,19 @@ const mergePolicyFor = (item: WorkItem, merge: "person" | "auto"): string =>
 
 /** The current terminal state. A resting snapshot may still describe the previous run of a resumed item. */
 const hasEnded = (item: WorkItem): boolean => item.status === "closed";
+
+/**
+ * The one way a work item's status moves: every write goes through here, so the machine's legal edges — declared
+ * beside the states in `WORK_STATUS_MOVES` (src/protocol.ts) — hold by construction, and a write outside them fails
+ * here, at the write, naming the writer that made it. Writing the status the item already holds is not a move; it is
+ * allowed and changes nothing, so a step may re-assert where the item stands while it sets the fields beside it.
+ */
+export function moveWorkStatus(item: WorkItem, to: WorkStatus, writer: string): void {
+  if (item.status === to) return;
+  if (!mayMoveWorkStatus(item.status, to))
+    throw new Error(`${writer} cannot move a work item from ${item.status} to ${to}`);
+  item.status = to;
+}
 
 /**
  * Whether what the item stores as a failure still explains where it stands. A merged, closed or proven item reports
@@ -3658,10 +3672,14 @@ export function createWorkItemExtension(
               // The main agent holds the item: its request waits for the lift, so it queues again instead of asking a
               // person for the work the hold put off.
               if (agentHeld(item)) {
-                item.status = "queued";
+                moveWorkStatus(item, "queued", "run take: a held item queues again");
                 delete item.active;
               } else {
-                item.status = "needs-human";
+                moveWorkStatus(
+                  item,
+                  "needs-human",
+                  "run take: a run's unfinished request waits for a person",
+                );
                 delete item.resting;
               }
             }
@@ -4628,7 +4646,7 @@ export function createWorkItemExtension(
           current: WorkItem,
           config: SuperagentConfig | undefined,
         ) => {
-          current.status = "done";
+          moveWorkStatus(current, "done", "checks: the proven head rests ready, quietly");
           current.prReady = true;
           current.announced = true;
           delete current.wait;
@@ -5430,7 +5448,11 @@ export function createWorkItemExtension(
                   return done;
                 if (current.unsettled?.sha !== pull.head) return done;
                 delete current.unsettled;
-                current.status = "needs-human";
+                moveWorkStatus(
+                  current,
+                  "needs-human",
+                  "watch: an unproven head waits for a person",
+                );
                 current.prReady = false;
                 current.wait = `🔎 I could not prove this change, so ${prLink(current)} waits for a person. Missing: ${clipWords(missing)}`;
                 await promote(tx, state, config);
@@ -5460,7 +5482,7 @@ export function createWorkItemExtension(
               // Another look settled it first, or the item moved on meanwhile: nothing is done twice.
               if (current.unsettled?.sha !== pull.head) return done;
               delete current.unsettled;
-              current.status = "done";
+              moveWorkStatus(current, "done", "watch: the head is proven ready");
               current.prReady = true;
               delete current.wait;
               await promote(tx, state, config);
@@ -5769,7 +5791,7 @@ export function createWorkItemExtension(
             delete current.resting;
             // The item comes to rest with nothing in hand: the monitor watches only work a run holds.
             delete current.active;
-            current.status = resting.status;
+            moveWorkStatus(current, resting.status, "reply: the item goes back to where it stood");
             if (resting.status === "needs-human" && resting.wait !== undefined)
               current.wait = resting.wait;
             else delete current.wait;
@@ -5856,7 +5878,7 @@ export function createWorkItemExtension(
             delete current.wait;
             return { status: "running", checkpoint: { phase: "take" } };
           }
-          current.status = reply.status;
+          moveWorkStatus(current, reply.status, "reply: the worker's outcome");
           // The item is at rest: nothing is in hand for the monitor to watch.
           delete current.active;
           delete current.resting;
@@ -6380,7 +6402,7 @@ export function createWorkItemExtension(
       if (paused && nextRequest(item)?.delivery !== true) continue;
       // The mark ordered this start, and nothing else.
       delete item.front;
-      item.status = "running";
+      moveWorkStatus(item, "running", "promote: a worker takes the item");
       running++;
       await tx.createTask(
         WorkItemRun,
@@ -6405,7 +6427,8 @@ export function createWorkItemExtension(
   ): Promise<void> {
     item.pending.unshift({ ...job, requeued: (job.requeued ?? 0) + 1 });
     delete item.active;
-    if (item.status === "running") item.status = "queued";
+    if (item.status === "running")
+      moveWorkStatus(item, "queued", "requeue: the request returns to the queue");
     await promote(tx, state, config);
   }
 
@@ -6507,15 +6530,18 @@ export function createWorkItemExtension(
             : "The worker stopped before it answered the last request.",
         );
       if (item.pending.length > 0) {
-        item.status = "queued";
+        moveWorkStatus(item, "queued", "recovery: a died run's requests queue again");
         continue;
       }
       // A run that died applying the delivery was at the rest the delivery was handed: the item is still ready for
       // review, and the delivery goes on from there. Restoring it as waiting for a person would leave a green pull
       // request that nothing revisits, which is the state this record exists to end.
       const delivering = item.active?.job.delivery === true;
-      item.status =
-        item.resting?.status ?? (delivering && item.prReady === true ? "done" : "needs-human");
+      moveWorkStatus(
+        item,
+        item.resting?.status ?? (delivering && item.prReady === true ? "done" : "needs-human"),
+        "recovery: the item rests where it stood",
+      );
       if (item.status === "needs-human" && item.resting?.wait !== undefined)
         item.wait = item.resting.wait;
       else delete item.wait;
@@ -6626,7 +6652,7 @@ async function reopen(tx: Tx, item: WorkItem): Promise<void> {
   (await tx.doc(SandboxAssignment, item.conversationId)).id = item.sandboxId;
   item.prepared = false;
   item.resting = { status: "closed" };
-  item.status = "queued";
+  moveWorkStatus(item, "queued", "reopen: a message opens an ended item");
   // It is open again, so it no longer stands where it ended.
   delete item.closedBecause;
 }
@@ -6742,7 +6768,7 @@ async function enqueue(
         ...(item.held === true ? { held: true as const } : {}),
       };
     }
-    item.status = "queued";
+    moveWorkStatus(item, "queued", "queue: a person's message queues the item");
     delete item.wait;
   }
   await promote(tx, state, config);
@@ -7414,7 +7440,7 @@ export async function dispatchRunFailure(
     item.runRound = round;
     if (round > MAX_AUTO_ROUNDS) {
       const stuck = `${run.workflow} still fails after ${MAX_AUTO_ROUNDS} automatic fixes: ${run.url}`;
-      item.status = "needs-human";
+      moveWorkStatus(item, "needs-human", "failed run: the round limit waits for a person");
       item.held = true;
       item.error = stuck;
       item.summary = stuck;
@@ -7968,7 +7994,7 @@ async function markClosed(
     current.mergedSha = closed.merged.sha;
   // A second observation of the old merge is not authority to end work that resumed afterwards.
   if (knownMerge && "merged" in closed && closed.merged !== undefined) return undefined;
-  current.status = "closed";
+  moveWorkStatus(current, "closed", "close: the issue or pull request closed");
   delete current.prReady;
   delete current.wait;
   if (stopped === true) current.stopped = true;
@@ -9407,9 +9433,9 @@ export function createRepositoryExtension(options: {
         const queued = current.pending.length > 0;
         if (queued) {
           delete current.wait;
-          current.status = "queued";
+          moveWorkStatus(current, "queued", "stop: the turn stopped, its requests queue again");
         } else {
-          current.status = "needs-human";
+          moveWorkStatus(current, "needs-human", "stop: the turn stopped");
           current.wait = `The turn was stopped: ${why}`;
         }
         await noteLine(tx, current, `Stopped the running turn: ${why}.`, api.now());
