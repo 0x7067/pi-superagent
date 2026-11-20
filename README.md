@@ -59,6 +59,23 @@ request. Where requests come from, and the kinds without an issue, are under [St
   sentence. Before it says where work stands or what is waiting, it reads again — `work_items` for the items,
   `work_item_changes` for a pull request's state and checks — and rebuilds any list from that read instead of
   carrying an earlier one forward, so a stale claim is not made at all.
+- **Memory.** The main conversation and every chat keep a memory across conversations ([`src/memory.ts`](src/memory.ts),
+  [ADR 0001](docs/adr/0001-bots.md)): lasting rules a person gives ("from now on…"), preferences, facts about them, and
+  a dated log of the work. The agent saves with `remember` on its own and says nothing about it, removes a note with
+  `forget` when asked, and reads the memory in its prompt before every request. A few facts every conversation needs,
+  such as a person's name and time zone, are shared across the session. Memory is a document of the conversation, so
+  it survives an eviction and goes when the conversation is deleted; it never holds a password, token or card number.
+- **The workspace's computer.** The session keeps one Nimbus sandbox of its own, `<session>-computer`
+  ([`src/computer.ts`](src/computer.ts), [ADR 0001](docs/adr/0001-bots.md)): every chat a person starts, and the main
+  conversation of a session that serves no repository, runs the workers' coding tools there (Code Mode over `read`,
+  `write`, `edit` and `bash`, behind the same guard), and they share its files across conversations, restarts and
+  days. No task releases it, and a fork of a conversation that runs on it runs on it too. A repository's main
+  conversation keeps none: it routes the work to workers and changes nothing itself.
+- **Skills.** A skill is a saved way of doing a task ([`src/skills.ts`](src/skills.ts),
+  [ADR 0001](docs/adr/0001-bots.md)): a file on the workspace's computer, `skills/<name>/SKILL.md`, that a bot saves
+  with `save_skill` when a person asks it to keep how it did something, and that any bot reads and follows when a
+  request matches it. The session keeps the library's index, so every bot's prompt lists each skill's name and when to
+  use it without reading the computer first; `remove_skill` drops one from the list and leaves its file.
 - **Handoffs between bots.** The main conversation and every chat a person keeps are the workspace's bots
   ([`src/handoff.ts`](src/handoff.ts), [ADR 0001](docs/adr/0001-bots.md)). `bots` lists them, and `message_bot` hands
   one a self-contained request: an input to its conversation, queued behind what it is doing, admitted once under the
