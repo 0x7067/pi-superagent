@@ -54,6 +54,7 @@ import {
   nothingToReportTool,
   scheduleTool,
 } from "./tools.ts";
+import { memoryExtension, memoryTools } from "./memory.ts";
 import {
   createRepositoryExtension,
   createWorkItemExtension,
@@ -305,6 +306,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   });
   const registry = createRegistry();
   registry.install(chatExtension);
+  registry.install(memoryExtension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -340,6 +342,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     thinkingLevel: THINKING_LEVEL,
     extensions: [
       chatExtension,
+      memoryExtension,
       sessionTitles.extension,
       personChats.extension,
       deployedVersionExtension,
@@ -356,6 +359,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,
+      ...memoryTools,
       versionTool,
       ...stateTools,
       ...subagents.parentTools,

@@ -59,6 +59,12 @@ request. Where requests come from, and the kinds without an issue, are under [St
   sentence. Before it says where work stands or what is waiting, it reads again — `work_items` for the items,
   `work_item_changes` for a pull request's state and checks — and rebuilds any list from that read instead of
   carrying an earlier one forward, so a stale claim is not made at all.
+- **Memory.** The main conversation and every chat keep a memory across conversations ([`src/memory.ts`](src/memory.ts),
+  [ADR 0001](docs/adr/0001-bots.md)): lasting rules a person gives ("from now on…"), preferences, facts about them, and
+  a dated log of the work. The agent saves with `remember` on its own and says nothing about it, removes a note with
+  `forget` when asked, and reads the memory in its prompt before every request. A few facts every conversation needs,
+  such as a person's name and time zone, are shared across the session. Memory is a document of the conversation, so
+  it survives an eviction and goes when the conversation is deleted; it never holds a password, token or card number.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the
