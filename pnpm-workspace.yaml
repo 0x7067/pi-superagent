@@ -19,4 +19,4 @@ minimumReleaseAgeExclude:
   - "@earendil-works/pi-telemetry@1.5.2"
   - "@cloudflare/computer@0.11.1"
 patchedDependencies:
-  '@earendil-works/pi-durable@1.5.2': patches/@earendil-works__pi-durable@1.5.2.patch
+  "@earendil-works/pi-durable@1.5.2": patches/@earendil-works__pi-durable@1.5.2.patch

@@ -541,7 +541,12 @@ describe("Ravn instance ownership", () => {
     });
     const socket = await worker.fetch(
       new Request(`${origin}${path}/${instance}/sessions/repo?username=Alice%20Example`, {
-        headers: { ...headers, Upgrade: "websocket", "x-superagent-identity": "forged-user" },
+        headers: {
+          ...headers,
+          Upgrade: "websocket",
+          "x-superagent-identity": "forged-user",
+          "x-superagent-draft-principal": "mallory%40ravn.co",
+        },
       }),
       shared,
     );
@@ -556,7 +561,11 @@ describe("Ravn instance ownership", () => {
           state.getWebSockets().map((connection) => connection.deserializeAttachment()),
       );
       expect(attached).toEqual([
-        expect.objectContaining({ username: "Alice Example", identity: "alice-gh" }),
+        expect.objectContaining({
+          username: "Alice Example",
+          identity: "alice-gh",
+          draftPrincipal: "alice%40ravn.co",
+        }),
       ]);
     } finally {
       peer.close(1000, "Test complete");

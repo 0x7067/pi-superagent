@@ -32,6 +32,7 @@ import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
 import { namesAnotherRepository } from "../src/session-index.ts";
 import {
+  type ClientCommand,
   IMAGE_REFUSALS,
   InvalidClientCommand,
   MAX_CLIENT_FRAME_CHARACTERS,
@@ -364,6 +365,74 @@ describe("chat application", () => {
         ),
     );
     expect(deliveries.every((record) => record.abortRequested === true)).toBe(true);
+  });
+
+  it("keeps drafts scoped to verified people even when their display names are identical", async () => {
+    const sessionId = uniqueName("draft-principal");
+    await configureOfflineModel(sessionId);
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const sockets: WebSocket[] = [];
+    const connect = async (displayName: string, principal?: string) => {
+      const response = await stub.fetch(
+        sessionSocketUrl(sessionId, displayName, uniqueName("client")),
+        {
+          headers: {
+            Upgrade: "websocket",
+            ...(principal === undefined ? {} : { "x-superagent-draft-principal": principal }),
+          },
+        },
+      );
+      const socket = response.webSocket!;
+      sockets.push(socket);
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const snapshot = await messages.nextMatching<{
+        type: string;
+        session: { draft?: { text: string } };
+      }>((message) => message.type === "session.snapshot");
+      return {
+        draft: snapshot.session.draft,
+        command: async (
+          command: Extract<ClientCommand, { type: "draft.save" | "draft.clear" }>,
+        ) => {
+          socket.send(JSON.stringify(command));
+          return messages.nextMatching<{ type: string; ok?: boolean; requestId?: string }>(
+            (message) =>
+              message.type === "command.result" && message.requestId === command.requestId,
+          );
+        },
+      };
+    };
+    try {
+      const alice = await connect("Shared name", "alice@example.com");
+      expect(
+        (
+          await alice.command({
+            type: "draft.save",
+            requestId: "save-alice",
+            draft: {
+              text: "Alice's draft",
+              quoteAuthor: "",
+              quoteText: "",
+              images: [],
+              conversationId: 1,
+            },
+          })
+        ).ok,
+      ).toBe(true);
+      const bob = await connect("Shared name", "bob@example.com");
+      expect(bob.draft).toBeUndefined();
+      expect((await bob.command({ type: "draft.clear", requestId: "clear-bob" })).ok).toBe(true);
+      const unsigned = await connect("Shared name");
+      expect(unsigned.draft).toBeUndefined();
+      expect(
+        (await unsigned.command({ type: "draft.clear", requestId: "clear-unsigned" })).ok,
+      ).toBe(false);
+      const renamed = await connect("New name", "alice@example.com");
+      expect(renamed.draft?.text).toBe("Alice's draft");
+    } finally {
+      for (const socket of sockets) socket.close(1000, "Test complete");
+    }
   });
 
   it("binds the identity captured at the upgrade to the submission, and none for an unverified connection", async () => {

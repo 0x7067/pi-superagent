@@ -20,7 +20,7 @@ import {
   type WatchHandle,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { IDENTITY_HEADER } from "./auth.ts";
+import { DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import type { SpendState } from "./model-spend.ts";
@@ -168,6 +168,7 @@ type SessionConnectionState = {
   readonly username: string;
   /** Who the Worker verified for this connection; absent when it verified nobody. */
   readonly identity?: string;
+  readonly draftPrincipal?: string;
   /** The conversation the socket watches, and whether its person is typing there. */
   readonly watching?: { readonly conversationId: number; readonly typing: boolean };
 };
@@ -190,9 +191,11 @@ const parseConnectionState = (value: unknown): SessionConnectionState | null => 
   const state = value as Record<string, unknown>;
   if (typeof state.username !== "string") return null;
   if (state.identity !== undefined && typeof state.identity !== "string") return null;
+  if (state.draftPrincipal !== undefined && typeof state.draftPrincipal !== "string") return null;
   const base = {
     username: state.username,
     ...(state.identity === undefined ? {} : { identity: state.identity }),
+    ...(state.draftPrincipal === undefined ? {} : { draftPrincipal: state.draftPrincipal }),
   };
   const watching = state.watching;
   if (watching !== undefined) {
@@ -753,9 +756,11 @@ export class Session extends DurableObject<SessionEnv> {
 
     this.ctx.acceptWebSocket(server);
     const identity = request.headers.get(IDENTITY_HEADER);
+    const draftPrincipal = request.headers.get(DRAFT_PRINCIPAL_HEADER);
     setConnectionState(server, {
       username: usernameForConnection(connectionId, request),
       ...(identity === null || identity === "" ? {} : { identity }),
+      ...(draftPrincipal === null || draftPrincipal === "" ? {} : { draftPrincipal }),
     });
     try {
       await this.#connect(server, fromEntryId as EntryId | undefined);
@@ -1295,7 +1300,8 @@ export class Session extends DurableObject<SessionEnv> {
       case "draft.save": {
         // What the person is writing, kept where a reload or their other device finds it. It is the person's own
         // document, so nobody else's snapshot carries it; nothing is broadcast, because only they can see it.
-        const person = connectionState(socket)?.username ?? "Guest";
+        const person = connectionState(socket)?.draftPrincipal;
+        if (person === undefined) throw new Error("Sign in as a person to save a private draft");
         await this.#harness.commit(
           (tx) => writeDraft(tx, person, command.draft),
           BACKGROUND_CONTEXT,
@@ -1309,7 +1315,8 @@ export class Session extends DurableObject<SessionEnv> {
         return;
       }
       case "draft.clear": {
-        const person = connectionState(socket)?.username ?? "Guest";
+        const person = connectionState(socket)?.draftPrincipal;
+        if (person === undefined) throw new Error("Sign in as a person to clear a private draft");
         await this.#harness.commit((tx) => clearDraft(tx, person), BACKGROUND_CONTEXT);
         this.#send(socket, {
           type: "command.result",
@@ -1539,7 +1546,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   async #sendSessionSnapshot(socket: WebSocket): Promise<void> {
-    this.#send(socket, await this.#sessionSnapshotEvent(connectionState(socket)?.username));
+    this.#send(socket, await this.#sessionSnapshotEvent(connectionState(socket)?.draftPrincipal));
   }
 
   /**
@@ -1575,7 +1582,7 @@ export class Session extends DurableObject<SessionEnv> {
     return tagged;
   }
 
-  async #sessionSnapshotEvent(username?: string): Promise<ServerEvent> {
+  async #sessionSnapshotEvent(draftPrincipal?: string): Promise<ServerEvent> {
     const conversations = await this.#sessionSnapshot();
     const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
     const workItems = workItemSummaries(state);
@@ -1584,9 +1591,9 @@ export class Session extends DurableObject<SessionEnv> {
     const override = await this.#configOverride();
     // One person's draft, for the snapshot that person receives: it is never part of a broadcast that everyone reads.
     const draft =
-      username === undefined
+      draftPrincipal === undefined
         ? undefined
-        : await readDraft(this.#harness, username, BACKGROUND_CONTEXT);
+        : await readDraft(this.#harness, draftPrincipal, BACKGROUND_CONTEXT);
     return {
       type: "session.snapshot",
       session: {
@@ -1655,10 +1662,8 @@ export class Session extends DurableObject<SessionEnv> {
   ): Promise<void> {
     this.#setTyping(socket, false);
     await this.#stopView(socket);
-    const username = connectionState(socket)?.username ?? "Guest";
-    const identity = connectionState(socket)?.identity;
-    const identified = identity === undefined ? {} : { identity };
-    setConnectionState(socket, { username, ...identified });
+    const { watching: _watching, ...person } = connectionState(socket) ?? { username: "Guest" };
+    setConnectionState(socket, person);
     const conversation = await this.#requireConversation(conversationId);
     // A window over the transcript and the conversation's built-in documents: the run, the streamed answer, tool
     // progress, the queue, the agent, and usage. The client pages older entries with `conversation.entries`.
@@ -1668,8 +1673,7 @@ export class Session extends DurableObject<SessionEnv> {
     );
     this.#views.set(socket, view);
     setConnectionState(socket, {
-      username,
-      ...identified,
+      ...person,
       watching: { conversationId, typing },
     });
     this.#send(socket, { type: "conversation.view", conversationId, view: view.value });

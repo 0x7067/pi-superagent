@@ -76,7 +76,7 @@ describe("the draft a person leaves", () => {
     }
   });
 
-  it("lives in a document kind of its own, so a sweep can find the ones abandoned", () => {
-    expect(DRAFT_KIND).toBe("app.draft");
+  it("uses a new family so old display-name records cannot be mistaken for private drafts", () => {
+    expect(DRAFT_KIND).toBe("app.draft.person");
   });
 });
