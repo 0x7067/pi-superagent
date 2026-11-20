@@ -7,6 +7,8 @@ import { decide, mentions, stripMention, type Trigger } from "../src/github/deci
 import { GitHubError, githubClient } from "../src/github/client.ts";
 import { parseEvent, verifySignature } from "../src/github/webhook.ts";
 import { temporaryFailure } from "../src/sandbox/transport-failure.ts";
+// The Worker that `exports` calls loads with this file's imports, not inside the first test that calls it.
+import "../src/index.ts";
 
 const config = parseConfig(`
 repo: acme/widgets
