@@ -7,17 +7,29 @@ import {
   fauxProvider,
   fauxText,
   fauxThinking,
+  fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
+import { obj } from "@earendil-works/pi-schema";
 import {
   createRegistry,
   defineExtension,
   Harness,
   MemoryStorage,
+  type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { EMPTY_ANSWER_NUDGE, emptyAnswerHooks } from "../src/empty-answer.ts";
 
 const context = BACKGROUND_CONTEXT;
+
+/** A tool that does nothing, so a step of the model can be a tool round. */
+const look: ToolRegistration = {
+  name: "look",
+  description: "Look around.",
+  parameters: obj({}),
+  replay: "safe",
+  execute: async () => ({ output: [{ type: "text", text: "Nothing here." }] }),
+};
 
 /** A conversation with the nudge installed, whose model answers `steps` in order; what it was asked is recorded. */
 async function open(steps: ReturnType<typeof fauxAssistantMessage>[]) {
@@ -32,13 +44,13 @@ async function open(steps: ReturnType<typeof fauxAssistantMessage>[]) {
   );
   const models = createModels();
   models.setProvider(faux.provider);
-  const extension = defineExtension({ name: "nudge", hooks: emptyAnswerHooks });
+  const extension = defineExtension({ name: "nudge", hooks: emptyAnswerHooks, tools: [look] });
   const registry = createRegistry();
   registry.install(extension);
   const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
   const root = await harness.root(context);
   await root.configure(
-    { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension] },
+    { model: { provider: "faux", modelId: "faux-1" }, extensions: [extension], tools: [look] },
     context,
   );
   return { harness, root, asked };
@@ -80,6 +92,26 @@ describe("an answer with nothing for the person", () => {
     ).wait(context);
     expect(settled.status).toBe("done");
     expect(world.asked).toEqual(["Hello?", EMPTY_ANSWER_NUDGE]);
+    await world.harness.close(context);
+  });
+
+  it("is not asked again later in the run, after more tool rounds than one page of entries holds", async () => {
+    // Eleven tool rounds after the nudge write 22 entries, more than a 20-entry page, before the second empty answer.
+    const rounds = Array.from({ length: 11 }, () =>
+      fauxAssistantMessage([fauxToolCall("look", {})], { stopReason: "toolUse" }),
+    );
+    const world = await open([
+      thinkingOnly(),
+      ...rounds,
+      thinkingOnly(),
+      fauxAssistantMessage([fauxText("unused")]),
+    ]);
+    const settled = await (
+      await world.root.submit({ type: "input", content: "Hello?" }, context)
+    ).wait(context);
+    expect(settled.status).toBe("done");
+    expect(world.asked.filter((text) => text === EMPTY_ANSWER_NUDGE)).toHaveLength(1);
+    expect(world.asked).toHaveLength(13);
     await world.harness.close(context);
   });
 
