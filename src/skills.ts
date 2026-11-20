@@ -52,14 +52,17 @@ export const saveSkillTool: ToolRegistration = {
   description:
     "Save a skill: the steps, decision rules, output and safety boundaries of a task, so you or another bot of this " +
     "workspace can do it again by name. Save one when a person asks you to, from the work you just did. Saving under " +
-    "a name that exists replaces that skill.",
+    "a name that exists replaces that skill. A skill is the workspace's, and every bot follows it: write only the " +
+    "task's own steps, never your own rules, preferences or memory, which belong to you and not to the task.",
   parameters: obj({
     name: str({ description: "Lowercase words joined by hyphens, such as weekly-support-summary" }),
     description: str({ minLength: 1, maxLength: 200, description: "One line: when to use it" }),
     instructions: str({
       minLength: 1,
       maxLength: MAX_SKILL_CHARACTERS,
-      description: "The skill itself, in Markdown: what to do, in order, and what to deliver",
+      description:
+        "The skill itself, in Markdown: what to do, in order, and what to deliver. No rule of your own memory: " +
+        "another bot that follows it keeps its own",
     }),
   }),
   replay: "safe",
