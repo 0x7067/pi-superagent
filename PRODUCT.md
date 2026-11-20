@@ -68,17 +68,36 @@ everything else stays quiet and legible without competing for attention.
   tracked anywhere.
   A message also offers one `Fork from here` action. It carries the history up to the message and opens a field for
   what to do differently. A work item forks into an item of its own, and a chat forks into a conversation of its own.
+- A person manages each chat they started from that row's own actions: a quiet `⋯` at the row's trailing edge (a
+  44-point target on a phone, 26 on a wide window) opens the platform's own menu with `Rename`, `Pin` or `Unpin`,
+  `Archive` or `Unarchive`, and `Delete`. Nothing of the four shows until the row is asked, and none of them opens
+  a screen. `Rename` is the platform's own alert with a field in it: the person's name wins over the agent's, and
+  clearing it leaves the chat unnamed, so the agent names it again from the person's next message. `Pin` sorts a chat
+  above the other chats, in the order pinned, and stays there through the state changes around it; unpinning puts it
+  back where its id places it. `Archive` takes the row out of the active list into an `Archived (N)` fold of its
+  own, folded like `Done` and keeping its rows' room: the chat is still readable and still answers at its address,
+  and unarchiving restores its row. A chat that is both pinned and archived reads under `Archived` — archiving wins
+  over pinning, and unarchiving restores its pinned place.
+- `Delete` is the platform's own confirmation, naming the chat and its transcript, and it is the only way a chat
+  goes: confirming stops whatever still runs for it — its turn, the messages queued behind it, the subagents it
+  started — and then removes its durable rows, so the chat is gone for good, for the agent as much as for the person.
+  A chat another conversation was forked from cannot be removed: that fork reads its history, and the refusal says so
+  in the platform's own alert that only tells. The four actions belong to a chat a person started: the main chat and a
+  work item's conversation carry none of them, because they belong to the session and to that item's worker, and a
+  fork's own conversation belongs to the task that runs it.
 - A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
-  Copy link control places on the clipboard with a 2-second `Copied` confirmation. An address no work item answers
-  opens the main chat, as does an unknown `/chat/<id>`.
+  Copy link control places on the clipboard with a 2-second `Copied` confirmation; work asked for in the chat also
+  answers to the short handle it carries from its title (`/w/tidy-chat`), which is the name it shows and a person
+  says. An address no work item answers opens the main chat, as does an unknown `/chat/<id>`.
 - **Two-pane layout**: On wide windows and macOS, a `300pt` unified sidebar sits beside the open conversation (which
   opens on `Main chat` by default). On wide web windows, a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds the
   sidebar away for focus mode and persists across launches. On phones, the sidebar is the home screen and tapping any
   conversation pushes it full-screen.
 - **Header and menu**: The sidebar header shows the repository name (`owner/repo` on wide windows, short name on
-  phones), a 44-point `New chat` compose action (the platform's own create affordance, beside the `⋯` menu on a
-  phone and beside the list on a wide window; it sits on the header's own row, so the search field keeps its row
-  beneath and `Needs you` keeps its place), and a trailing `⋯` menu. The menu shows the signed-in display name,
+  phones), which takes the row's leftover width and ellipsizes there, so a long name never reaches the actions; a
+  `New chat` compose action in the app's accent (the platform's own create affordance, in the header row beside the
+  `⋯` menu, on every host a 44-point target; the search field keeps its row beneath and `Needs you` keeps its
+  place), and a trailing `⋯` menu (44 points on a phone, 32 on a wide window). The menu shows the signed-in display name,
   opens `Activity & Schedules`,
   `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
@@ -100,11 +119,13 @@ everything else stays quiet and legible without competing for attention.
   - Worker-question cards open the item's conversation and focus the composer to reply.
   - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
     multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
-- **Stable conversations list**: `Main chat` leads, followed by the person's own chats newest first, then active
+- **Stable conversations list**: `Main chat` leads, followed by the person's own chats — the pinned ones first,
+  in the order pinned, then the rest newest first — then active
   `Work items` ordered by waiting on a person, failed, then running or queued, then `Forks`, with completed and closed items folded
-  under `Done (N)`. Work items keep their row
+  under `Done (N)` and the chats a person archived folded under `Archived (N)` beneath it. Work items keep their row
   in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
-  `Done` keeps the room its rows take while it is folded, so opening or closing it changes only what is inside it:
+  `Done` and `Archived` keep the room their rows take while they are folded, so opening or closing one changes only
+  what is inside it:
   the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
   downward from the toggle. The list also keeps the scrollbar's room whether or not it scrolls, so a list that grows
   — a section opening, a message arriving — never narrows and never reflows its rows sideways.

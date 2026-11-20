@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   AgentDoc,
+  type AgentChange,
   configure,
   type Conversation,
   type ConversationId,
@@ -25,7 +26,7 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createAgent, createChatHarnessOptions, modelRef } from "../src/chat.ts";
-import { alarmOnceSettled } from "./alarm.ts";
+import { alarmAheadOnce } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/github/webhook.ts";
 import worker from "../src/index.ts";
@@ -44,7 +45,9 @@ import { IMAGE_PROBLEMS } from "../src/image.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { PNG_IMAGE } from "./images.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
-import { Anchor, SandboxAssignment } from "../src/subagents.ts";
+import { SUPERVISOR_INTERVAL_MS } from "../src/supervisor.ts";
+import { Anchor, BACKGROUND, SandboxAssignment, Subagents } from "../src/subagents.ts";
+import { PersonChat } from "../src/person-chat.ts";
 import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
 
 type ProtocolMessage = {
@@ -136,9 +139,21 @@ const jsonMessages = (socket: WebSocket) => {
         await next();
       }
     },
-    /** Session snapshot, root conversation view, and typing presence. */
+    /**
+     * Reads the frames a connection opens with: the session snapshot, the root conversation's view, and typing presence.
+     * A session that arms its next look broadcasts activity as it opens, so a frame that is not one of these may arrive
+     * first: the connection's own frames are read in order, whatever else comes.
+     */
     skipConnectFrames: async (): Promise<void> => {
-      for (let index = 0; index < 3; index++) await next();
+      let snapshot = false;
+      let view = false;
+      for (;;) {
+        const frame = await next<{ type?: string; conversationId?: number }>();
+        if (frame.type === "session.snapshot") snapshot = true;
+        if (frame.type === "conversation.view" && frame.conversationId === ROOT_CONVERSATION_ID)
+          view = true;
+        if (snapshot && view && frame.type === "presence.typing") return;
+      }
     },
   };
 };
@@ -168,6 +183,17 @@ async function seedSession<T>(
   return result;
 }
 
+/**
+ * The main conversation as a seed opens it. A Session opens its own main conversation when it starts, so a seed finds
+ * it already there and gives it this suite's agent instead of the deployment's, which no faux provider here answers:
+ * `agent` applies only to a conversation that is absent.
+ */
+const openRoot = async (harness: Harness, agent: AgentChange): Promise<Conversation> => {
+  const root = await harness.root(BACKGROUND_CONTEXT);
+  await harness.commit((tx) => configure(tx, root.id, agent), BACKGROUND_CONTEXT);
+  return root;
+};
+
 /** Forgets the title the shared index gave `repo`, so a test that names the session leaves nothing for the next. */
 const forgetRepoTitle = (): Promise<void> =>
   runInDurableObject(env.SESSION_INDEX.getByName("index"), (_instance, state) => {
@@ -194,8 +220,9 @@ const seedUserEntry = (sessionId: string, content: string): Promise<number> => {
   faux.setResponses([fauxAssistantMessage([fauxText("Seeded")])]);
   models.setProvider(faux.provider);
   return seedSession(sessionId, { models, registry: createRegistry() }, async (harness) => {
-    const root = await harness.root(BACKGROUND_CONTEXT, {
-      agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
+    const root = await openRoot(harness, {
+      model: { provider: "faux", modelId: "faux-1" },
+      tools: [],
     });
     const submission = await root.submit(
       { type: "input", content, requestId: "seed" },
@@ -390,8 +417,8 @@ describe("chat application", () => {
     expect(recorded?.entries).toEqual([{ key: "1:verified-prompt", identity: "dana@example.com" }]);
   });
 
-  it("clears the heartbeat alarm once a submitted turn settles", async () => {
-    const sessionId = uniqueName("heartbeat-cleared");
+  it("keeps the heartbeat armed for the supervisor's next look once a submitted turn settles", async () => {
+    const sessionId = uniqueName("heartbeat-armed");
     await configureOfflineModel(sessionId);
     const stub = env.SESSIONS.getByName(sessionName(sessionId));
     const response = await fetchSession(
@@ -416,8 +443,12 @@ describe("chat application", () => {
       (message) => message.type === "command.result" && message.requestId === "heartbeat-prompt",
     );
 
-    // Whatever the submit path armed, `onWake` deletes the alarm once nothing can run.
-    expect(await alarmOnceSettled(stub, null)).toBeNull();
+    // A settled turn leaves the session's next look armed rather than clearing the alarm: the supervisor sleeps to
+    // its next look, five minutes out, and the alarm carries that deadline. A session that watches nothing must
+    // never look healthy. The earlier heartbeat a running turn holds is a minute out; the look's is the interval.
+    const ahead = await alarmAheadOnce(stub, 2 * 60_000);
+    expect(ahead).not.toBeNull();
+    expect(ahead!).toBeLessThanOrEqual(SUPERVISOR_INTERVAL_MS + 1_000);
     socket.close(1000, "test complete");
   });
 
@@ -1003,17 +1034,22 @@ describe("chat application", () => {
     const messages = jsonMessages(socket!);
     socket!.accept();
 
-    const session = await messages.next<{
+    const session = await messages.nextMatching<{
       type: string;
       session: {
         conversations: Array<{ id: number }>;
         activity: { tasks: Record<string, unknown> };
       };
-    }>();
-    expect(session).toEqual({
+    }>(({ type }) => type === "session.snapshot");
+    expect(session).toMatchObject({
       type: "session.snapshot",
-      session: { conversations: [{ id: 1 }], activity: { tasks: {} } },
+      session: { conversations: [{ id: 1 }] },
     });
+    // The session's own supervisor sleeps between its looks: plumbing the app's activity leaves out, and the only work
+    // the session reports as it opens.
+    expect(Object.values(session.session.activity.tasks)).toEqual([
+      expect.objectContaining({ kind: "app.session-supervisor" }),
+    ]);
 
     await expect(messages.next()).resolves.toMatchObject({
       type: "conversation.view",
@@ -1034,6 +1070,10 @@ describe("chat application", () => {
               "search_history",
               "fetch_url",
               "deployed_version",
+              "gh",
+              "ci_runs",
+              "deploy_state",
+              "base_checks",
               "subagent_spawn",
               "subagent_list",
               "subagent_status",
@@ -1245,6 +1285,352 @@ describe("chat application", () => {
     );
     expect((await snapshot()).session.conversations.map(({ id }) => id)).toEqual([1, kept]);
     socket.close(1000, "test complete");
+  });
+
+  it("renames, archives and pins a chat of the person's own, and lists it that way after a restart", async () => {
+    const sessionId = uniqueName("manage-chat-row");
+    // The turn is answered by no model; nothing here prompts a chat.
+    await configureOfflineModel(sessionId);
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "manage-row"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    type Summary = {
+      id: number;
+      title?: string;
+      archived?: true;
+      pinnedAt?: number;
+      owner?: { conversationId: number };
+    };
+    type Snapshot = { type: string; session: { conversations: Summary[] } };
+    type Result = {
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      conversationId?: number;
+      error?: { message: string };
+    };
+    const snapshot = () =>
+      messages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot");
+    const listed = () =>
+      messages.nextMatching<{ type: string; conversation: Summary }>(
+        ({ type }) => type === "conversation.created",
+      );
+    const result = (requestId: string) =>
+      messages.nextMatching<Result>(
+        ({ type, requestId: id }) => type === "command.result" && id === requestId,
+      );
+
+    // A chat of the person's own, as New chat makes one.
+    socket.send(JSON.stringify({ type: "conversation.create", requestId: "create" }));
+    const made = await snapshot();
+    expect(made.session.conversations[0]?.id).toBe(1);
+    expect(made.session.conversations).toHaveLength(2);
+    const created = await result("create");
+    const chat = created.conversationId!;
+    expect(created.ok).toBe(true);
+
+    // The change reaches every connected client before the answer does: the row shows the name and the attributes.
+    const manage = async (requestId: string, action: unknown) => {
+      socket.send(
+        JSON.stringify({ type: "conversation.manage", requestId, conversationId: chat, action }),
+      );
+      const row = (await listed()).conversation;
+      expect(await result(requestId)).toMatchObject({ ok: true });
+      return row;
+    };
+    // The person's name wins over the agent's, and trimming is what makes an emptied field a clear.
+    expect(await manage("rename", { kind: "rename", title: "  Deploys  " })).toMatchObject({
+      id: chat,
+      title: "Deploys",
+    });
+    // Clearing it leaves the chat unnamed: the agent names it again from the next message.
+    expect(await manage("clear", { kind: "rename", title: "" })).toMatchObject({ id: chat });
+    expect((await manage("name-again", { kind: "rename", title: "Deploys" })).title).toBe(
+      "Deploys",
+    );
+    // Archiving and pinning are attributes of the same row, and say when it was pinned.
+    expect(await manage("archive", { kind: "archive", archived: true })).toMatchObject({
+      id: chat,
+      title: "Deploys",
+      archived: true,
+    });
+    expect((await manage("pin", { kind: "pin", pinned: true })).pinnedAt).toEqual(
+      expect.any(Number),
+    );
+
+    // None of the four verbs reaches the main chat or a conversation a task owns.
+    const refused = async (requestId: string, conversationId: number, action: unknown) => {
+      socket.send(
+        JSON.stringify({ type: "conversation.manage", requestId, conversationId, action }),
+      );
+      return result(requestId);
+    };
+    expect(await refused("main", 1, { kind: "delete" })).toMatchObject({ ok: false });
+    expect(await refused("absent", 999, { kind: "archive", archived: true })).toMatchObject({
+      ok: false,
+    });
+
+    // The attributes are the chat's own document, so a session that opens again lists them.
+    socket.close(1000, "restart");
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    await evictDurableObject(stub);
+    const reopened = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "manage-row-2"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const reopenedSocket = reopened.webSocket!;
+    const reopenedMessages = jsonMessages(reopenedSocket);
+    reopenedSocket.accept();
+    const after = await reopenedMessages.nextMatching<Snapshot>(
+      ({ type }) => type === "session.snapshot",
+    );
+    expect(after.session.conversations).toHaveLength(2);
+    expect(after.session.conversations[1]).toMatchObject({ id: chat, title: "Deploys" });
+    expect(after.session.conversations[1]?.archived).toBe(true);
+    expect(after.session.conversations[1]?.pinnedAt).toEqual(expect.any(Number));
+
+    // Unarchiving and unpinning put the row back where it was, and the document keeps neither.
+    reopenedSocket.send(
+      JSON.stringify({
+        type: "conversation.manage",
+        requestId: "unarchive",
+        conversationId: chat,
+        action: { kind: "archive", archived: false },
+      }),
+    );
+    expect(
+      (
+        await reopenedMessages.nextMatching<{ type: string; conversation: Summary }>(
+          ({ type }) => type === "conversation.created",
+        )
+      ).conversation.archived,
+    ).toBeUndefined();
+    reopenedSocket.send(
+      JSON.stringify({
+        type: "conversation.manage",
+        requestId: "unpin",
+        conversationId: chat,
+        action: { kind: "pin", pinned: false },
+      }),
+    );
+    const plain = (
+      await reopenedMessages.nextMatching<{ type: string; conversation: Summary }>(
+        ({ type }) => type === "conversation.created",
+      )
+    ).conversation;
+    expect(plain.pinnedAt).toBeUndefined();
+    expect(plain).toMatchObject({ id: chat, title: "Deploys" });
+    // The chat's own document is the record of all of it: a session that opens again, from storage alone, lists the
+    // name the person gave and neither attribute any more.
+    reopenedSocket.close(1000, "restart");
+    await evictDurableObject(stub);
+    const again = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "manage-row-3"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const againSocket = again.webSocket!;
+    const againMessages = jsonMessages(againSocket);
+    againSocket.accept();
+    const final = await againMessages.nextMatching<Snapshot>(
+      ({ type }) => type === "session.snapshot",
+    );
+    expect(final.session.conversations).toHaveLength(2);
+    expect(final.session.conversations[1]).toEqual({ id: chat, title: "Deploys" });
+    againSocket.close(1000, "test complete");
+  });
+
+  it("removes a chat of the person's own for good, quietly, and refuses one a fork still reads", async () => {
+    const sessionId = uniqueName("remove-chat");
+    // A chat the person started that owns a conversation (what a subagent it started is), and another whose message
+    // was forked into a conversation of its own: the fork reads its history.
+    const seeded = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      await harness.root(BACKGROUND_CONTEXT);
+      const opened = await harness.commit(async (tx) => {
+        const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
+        (await tx.doc(PersonChat, chat.id)).chat = true;
+        const anchor = await tx.createTask(Anchor, null, {
+          ...BACKGROUND,
+          conversationId: chat.id,
+        });
+        const child = await tx.createConversation({
+          ownership: { kind: "task", taskId: anchor },
+        });
+        const { agents } = await tx.doc(Subagents, chat.id);
+        agents.sa1 = {
+          id: "sa1",
+          label: "Tidy the chat",
+          task: "tidy the chat",
+          conversationId: child.id,
+          sandboxId: "sandbox",
+          reports: [],
+          spawnedBy: anchor,
+          lastProgressAt: 0,
+          state: "running",
+        };
+        await tx.appendEntry(chat.id, {
+          kind: "app.person-input",
+          data: { author: "Alice", text: "Tidy the deploy", images: [], at: 1 },
+        });
+        const forked = await tx.createConversation({ ownership: { kind: "ownerless" } });
+        (await tx.doc(PersonChat, forked.id)).chat = true;
+        const at = await tx.appendEntry(forked.id, {
+          kind: "app.person-input",
+          data: { author: "Alice", text: "Trim the image layers", images: [], at: 2 },
+        });
+        // A fork's owner is the chat the fork was made from, as it is in the app: the fork stays out of its parent's
+        // tree, and reads its history.
+        const owner = await tx.createTask(Anchor, null, {
+          ...BACKGROUND,
+          conversationId: ROOT_CONVERSATION_ID,
+        });
+        return { chat: chat.id, child: child.id, forked: forked.id, at: at.id, owner };
+      }, BACKGROUND_CONTEXT);
+      // A fork reads the conversations its parent already committed, so it is its own commit.
+      const fork = await harness.commit(
+        (tx) =>
+          tx.forkConversation(opened.forked, opened.at, {
+            ownership: { kind: "task", taskId: opened.owner },
+          }),
+        BACKGROUND_CONTEXT,
+      );
+      return { chat: opened.chat, child: opened.child, forked: opened.forked, fork: fork.id };
+    });
+
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "remove-chat"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    type Snapshot = { type: string; session: { conversations: Array<{ id: number }> } };
+    type Result = { type: string; requestId?: string; ok?: boolean; error?: { message: string } };
+    expect(
+      (
+        await messages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot")
+      ).session.conversations.map(({ id }) => id),
+    ).toEqual([1, seeded.chat, seeded.child, seeded.forked, seeded.fork]);
+
+    const manage = (requestId: string, conversationId: number, action: unknown) => {
+      socket.send(
+        JSON.stringify({ type: "conversation.manage", requestId, conversationId, action }),
+      );
+      return messages.nextMatching<Result>(
+        ({ type, requestId: id }) => type === "command.result" && id === requestId,
+      );
+    };
+    // A fork reads the history this chat holds, so the chat stays and the refusal says which fork it is.
+    const forkedRefusal = await manage("forked", seeded.forked, { kind: "delete" });
+    expect(forkedRefusal.ok).toBe(false);
+    expect(forkedRefusal.error?.message).toContain(`(chat ${seeded.fork})`);
+    // A conversation a task owns is not a chat of the person's, and neither is one the session does not hold.
+    expect((await manage("owned", seeded.fork, { kind: "delete" })).ok).toBe(false);
+    expect((await manage("absent", 999, { kind: "delete" })).ok).toBe(false);
+
+    // The removal is accepted, and the row goes at once: what is left is the main chat, the forked chat and its fork.
+    socket.send(
+      JSON.stringify({
+        type: "conversation.manage",
+        requestId: "remove",
+        conversationId: seeded.chat,
+        action: { kind: "delete" },
+      }),
+    );
+    expect(
+      (
+        await messages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot")
+      ).session.conversations.map(({ id }) => id),
+      // The chat's own row goes at once; the conversation it owns goes with it when the session opens again.
+    ).toEqual([1, seeded.child, seeded.forked, seeded.fork]);
+    expect(
+      await messages.nextMatching<Result>(
+        ({ type, requestId }) => type === "command.result" && requestId === "remove",
+      ),
+    ).toMatchObject({ ok: true });
+    // Nothing it started is left running: the subagent it started is stopped, though its record goes with the chat.
+    const running = await runInDurableObject(
+      env.SESSIONS.getByName(sessionName(sessionId)),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ n: number }>(
+            "SELECT COUNT(*) AS n FROM tasks WHERE conversation_id IN (?, ?) AND status != 'terminal'",
+            seeded.chat,
+            seeded.child,
+          )
+          .toArray()[0]?.n,
+    );
+    expect(running).toBe(0);
+
+    // The session, opened again, removes the chat's own rows and the conversation it owned, and keeps the rest.
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    socket.close(1000, "restart");
+    await evictDurableObject(stub);
+    const reopened = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "remove-chat-2"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const reopenedSocket = reopened.webSocket!;
+    const reopenedMessages = jsonMessages(reopenedSocket);
+    reopenedSocket.accept();
+    expect(
+      (
+        await reopenedMessages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot")
+      ).session.conversations.map(({ id }) => id),
+    ).toEqual([1, seeded.forked, seeded.fork]);
+    const rows = await runInDurableObject(stub, (_instance, state) => ({
+      conversations: state.storage.sql
+        .exec<{ id: number }>("SELECT id FROM conversations ORDER BY id")
+        .toArray()
+        .map(({ id }) => id),
+      entries: state.storage.sql
+        .exec<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM entries WHERE conversation_id IN (?, ?)",
+          seeded.chat,
+          seeded.child,
+        )
+        .toArray()[0]?.n,
+    }));
+    expect(rows.conversations).not.toContain(seeded.chat);
+    expect(rows.conversations).not.toContain(seeded.child);
+    expect(rows.conversations).toContain(seeded.forked);
+    expect(rows.entries).toBe(0);
+    // Its transcript is unreachable: nothing opens the chat.
+    expect(
+      await (async () => {
+        reopenedSocket.send(
+          JSON.stringify({
+            type: "conversation.open",
+            requestId: "open-removed",
+            conversationId: seeded.chat,
+          }),
+        );
+        return reopenedMessages.nextMatching<Result>(
+          ({ type, requestId }) => type === "command.result" && requestId === "open-removed",
+        );
+      })(),
+    ).toMatchObject({ ok: false });
+    // The person who asked watched it happen: nothing is announced in the main chat for it.
+    const main = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ n: number }>(
+            "SELECT COUNT(*) AS n FROM entries WHERE conversation_id = 1 AND record LIKE '%Conversation deletion result%'",
+          )
+          .toArray()[0]?.n,
+    );
+    expect(main).toBe(0);
+    reopenedSocket.close(1000, "test complete");
   });
 
   it("restores typing presence after Durable Object eviction", async () => {
@@ -1474,7 +1860,7 @@ describe("chat application", () => {
         sessionId,
         seedOptions(["Main answer", "Branch answer", "Chat answer"]),
         async (harness) => {
-          const root = await harness.root(BACKGROUND_CONTEXT, { agent });
+          const root = await openRoot(harness, agent);
           const answer = await ask(root, "Main question");
           // "Branch from here" on the main chat.
           const branch = await root.fork(
@@ -1533,7 +1919,7 @@ describe("chat application", () => {
         sessionId,
         seedOptions(["Waiting answer", "Forked answer"]),
         async (harness) => {
-          const root = await harness.root(BACKGROUND_CONTEXT, { agent });
+          const root = await openRoot(harness, agent);
           // A chat whose scheduled delivery still sleeps, owning a conversation of its own.
           const waiting = await harness.createConversation(
             { ownership: { kind: "ownerless" }, agent },
@@ -1590,7 +1976,9 @@ describe("chat application", () => {
 
     socket.send("{");
 
-    await expect(messages.next()).resolves.toEqual({
+    await expect(
+      messages.nextMatching<{ type: string }>(({ type }) => type === "error"),
+    ).resolves.toEqual({
       type: "error",
       error: { code: "invalid_command", message: "Message must contain valid JSON" },
     });
@@ -1613,7 +2001,9 @@ describe("chat application", () => {
 
     socket.send("x".repeat(MAX_CLIENT_FRAME_CHARACTERS + 1));
 
-    await expect(messages.next()).resolves.toEqual({
+    await expect(
+      messages.nextMatching<{ type: string }>(({ type }) => type === "error"),
+    ).resolves.toEqual({
       type: "error",
       error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
     });
@@ -1800,7 +2190,10 @@ describe("chat application", () => {
     const socket = response.webSocket!;
     const messages = jsonMessages(socket);
     socket.accept();
-    const snapshot = await messages.next<{ session: { workItems?: unknown } }>();
+    const snapshot = await messages.nextMatching<{
+      type: string;
+      session: { workItems?: unknown };
+    }>(({ type }) => type === "session.snapshot");
     expect(snapshot.session.workItems).toEqual([
       {
         id: "7",
@@ -2014,18 +2407,19 @@ describe("chat application", () => {
         conversations: [{ id: 1 }, { id: childId, owner: { conversationId: 1 } }],
       },
     });
-    // The delivery the session resumed, and the supervisor the scheduled instruction gives it something to watch.
+    // The supervisor the session armed as it opened, and the delivery it resumed: the session's own work, in the order
+    // it started it.
     expect(Object.values(snapshot.session.activity.tasks)).toEqual([
+      expect.objectContaining({
+        kind: "app.session-supervisor",
+        conversationId: 1,
+        background: true,
+      }),
       expect.objectContaining({
         kind: "app.deliver-scheduled-instruction",
         conversationId: 1,
         background: true,
         conversations: [childId],
-      }),
-      expect.objectContaining({
-        kind: "app.session-supervisor",
-        conversationId: 1,
-        background: true,
       }),
     ]);
     socket.close(1000, "test complete");
@@ -2132,8 +2526,9 @@ describe("images in a message", () => {
       sessionId,
       { ...createChatHarnessOptions(), models },
       async (harness) => {
-        const root = await harness.root(BACKGROUND_CONTEXT, {
-          agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
+        const root = await openRoot(harness, {
+          model: { provider: "faux", modelId: "faux-1" },
+          tools: [],
         });
         // An image stored as an earlier version let one through: words the model can read beside it, and bytes it cannot.
         const first = await root.submit(
@@ -2184,8 +2579,9 @@ describe("images in a message", () => {
       sessionId,
       { models, registry: createRegistry() },
       async (harness) => {
-        const root = await harness.root(BACKGROUND_CONTEXT, {
-          agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
+        const root = await openRoot(harness, {
+          model: { provider: "faux", modelId: "faux-1" },
+          tools: [],
         });
         // The submission the socket's prompt.submit admits: the person's words, then their image.
         const submission = await root.submit(

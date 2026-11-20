@@ -24,6 +24,14 @@ Pass:
 3. An item keeps the sandbox it opened with, so check Nimbus with a new item after setting `sandbox: nimbus` on the
    base branch: it answers through Nimbus (no new container starts). Put `sandbox: linux` back afterwards.
 
+## Verify detached command results
+
+Use the real Linux worker on the fixture's greeting exercise. Ask it to run the failing `node --test`, fix the
+greeting, run the test again, and deliver a pull request. In the worker transcript, check that both command results
+arrive with their actual exit codes and that neither is reported as lost. Independently run `node --test` against the
+pull request's exact head and confirm the link reaches the original request. A lost exit result with a live container
+is a failed preflight; do not use that run as a prompt-performance measurement.
+
 ## Verify a sandbox image change
 
 From the committed task branch, run `node scripts/pin-sandbox-image.mjs --push` with the production registry account

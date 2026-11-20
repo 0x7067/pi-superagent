@@ -205,6 +205,11 @@ shape Row
   phrase: string
   mark: string
   searchText: string
+  // A chat a person started carries the four things they may do to it; no other row does, and the row's own menu is
+  // the only place they appear.
+  manageable: bool
+  pinned: bool
+  archived: bool
 
 shape Decision
   key: string
@@ -270,6 +275,8 @@ shape Live
   rows: Row[]
   doneRows: Row[]
   doneCount: number
+  archivedRows: Row[]
+  archivedCount: number
   forks: Row[]
   decisions: Decision[]
   itemIssue: string
@@ -358,6 +365,12 @@ component App
   state typingIn = 0
   state doneOpen = false
   state needsOpen = false
+  // The chat a person is managing: its id and the name its row shows, which the platform's own alerts name.
+  state chatAimed = 0
+  state chatAimedTitle = ""
+  state chatNameDraft = ""
+  state chatError = ""
+  state archivedOpen = false
   state searchDraft = ""
   state composing = false
   state floatH = 0
@@ -409,6 +422,10 @@ component App
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
   mutation renamed as shape Name then afterRename
+  mutation namedChat as shape Ack then afterChatRename
+  mutation pinnedChat as shape Ack then afterChatPin
+  mutation archivedChat as shape Ack then afterChatArchive
+  mutation deletedChat as shape Ack then afterChatDelete
   mutation submitted as shape Ack then afterSubmit
   mutation prepared as shape Prepared then afterPrepared
   mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
@@ -502,11 +519,14 @@ component App
   derive visibleEntries = live.entries.filter(m => not (m.workOnly and not m.turnRunning and not foldsOpen.includes(`|t${m.turnId}|`)) or m.id == highlighted or m.gapBefore != 0)
   derive filteredRows = filtering ? live.rows.filter(r => r.searchText.includes(searchLower)) : live.rows
   derive filteredDone = filtering ? live.doneRows.filter(r => r.searchText.includes(searchLower)) : live.doneRows
+  derive filteredArchived = filtering ? live.archivedRows.filter(r => r.searchText.includes(searchLower)) : live.archivedRows
   derive filteredForks = filtering ? live.forks.filter(r => r.searchText.includes(searchLower)) : live.forks
   // The room a folded row takes: its 47-point box and the done column's 3-point gap. The last row's gap is the
   // toggle's own, so the room is one gap short of the rows it stands in for.
   derive doneRowRoom = 50
   derive doneRoom = filteredDone.length * doneRowRoom - 3
+  // The Archived fold keeps its room the same way: folded, it takes exactly the rows it stands in for.
+  derive archivedRoom = filteredArchived.length * doneRowRoom - 3
 
   derive wanted = searchParam(top(nav), "decision")
   derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not gone.includes(`|${d.key}|`) and not starting.includes(`|${d.key}|`) and not answered.includes(d.identity))
@@ -1087,6 +1107,54 @@ component App
     haptic("selection")
   action toggleDone
     doneOpen = not doneOpen
+  action toggleArchived
+    archivedOpen = not archivedOpen
+  // A chat of the person's own: the four verbs on it live in the row's own menu, and nothing about them shows until
+  // the row's ⋯ is tapped. The name is the platform's own alert with a field in it; deleting is its alert naming what
+  // goes; and each answer from the Worker is the app's own error line when it refuses.
+  action askChatName(id: number, title: string)
+    chatAimed = id
+    chatAimedTitle = title
+    chatNameDraft = title
+    showModal("chat-name")
+  action editChatName(v: string)
+    chatNameDraft = v
+  action saveChatName
+    if chatAimed != 0
+      send namedChat = renameChat(openId, chatAimed, chatNameDraft)
+  action afterChatRename
+    let refused = match namedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
+    chatError = refused
+    if refused != ""
+      showModal("chat-error")
+  action setChatPin(id: number, pinned: bool)
+    send pinnedChat = pinChat(openId, id, pinned)
+  action afterChatPin
+    let refused = match pinnedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
+    chatError = refused
+    if refused != ""
+      showModal("chat-error")
+  action setChatArchive(id: number, archived: bool)
+    send archivedChat = archiveChat(openId, id, archived)
+  action afterChatArchive
+    let refused = match archivedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
+    chatError = refused
+    if refused != ""
+      showModal("chat-error")
+  action askChatDelete(id: number, title: string)
+    chatAimed = id
+    chatAimedTitle = title
+    showModal("chat-delete")
+  action confirmChatDelete
+    if chatAimed != 0
+      send deletedChat = deleteChat(openId, chatAimed)
+  action afterChatDelete
+    let refused = match deletedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
+    chatError = refused
+    if refused != ""
+      showModal("chat-error")
+  action closeChatError
+    chatError = ""
   action loadEarlier
     if canSend
       send earlierAsked = loadEarlier(openId, live.active)
@@ -1159,19 +1227,23 @@ component App
         for e in stackEntries key=e.id
           if (instanceId == "" and e.name == "home") or e.name == "instanceHome"
             column navigationKey=`${e.id}` navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
-              header display="flex" flex-wrap="wrap" align-items="center" gap=6 padding="10px 14px 6px" border-bottom-width=0 background-color="surface.sidebar"
+              header display="flex" flex-wrap="wrap" align-items="center" gap=6 padding="10px 14px 6px" border-bottom-width=0 background-color="surface.sidebar" testId="sidebar-header"
                 if wideWeb
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
-                column display="flex" flex-direction="column" align-items="flex-start" gap=1 flex=1 min-width=0
+                // The name takes the row's leftover width and ellipsizes there, so a long owner/repo can never widen its
+                // own box over the actions: min-width=0 lets this column shrink, and overflow=hidden is the hard stop.
+                column display="flex" flex-direction="column" gap=1 flex=1 min-width=0 overflow="hidden" testId="header-title"
                   text (wide ? repoName : repoShort) font-size=17 font-weight=600 line-clamp=1 role="heading" aria-level=1 testId="repo-name"
                 // The platform's own create affordance, at the top where a person looks first: a 44-point target beside
-                // the ⋯ menu, on its own row above the search field so it displaces neither the field nor the list.
-                button press=newChat disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "text.secondary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="New chat" testId="new-chat"
+                // the ⋯ menu, in the accent that marks it as the action rather than a third glyph, on its own row above
+                // the search field so it displaces neither the field nor the list.
+                button press=newChat disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="New chat" testId="new-chat"
                   :hover
                     background-color="surface.hover"
-                    color="text.primary"
                   Icon(kind="compose", size=17)
-                button popovertarget="workspace-menu" appearance="none" width=32 height=32 padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
+                // The app's floors for a target: 44 points on a phone, 28 on a wide window. New chat already keeps 44 at
+                // every width; the menu takes 44 where a finger is and its wider-window 32, above that floor.
+                button popovertarget="workspace-menu" appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
                   :hover
                     background-color="surface.hover"
                     color="text.primary"
@@ -1187,7 +1259,7 @@ component App
                       ::placeholder
                         color="text.tertiary"
                       :focus-visible
-                        border-color="fill.accent"
+                        border-color="focus.ring"
                     if wide and searchDraft == ""
                       row position="absolute" right=8 pointer-events="none" padding="2px 6px" border-radius="radius.tag" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" font-size=11 font-weight=500 color="text.tertiary" aria-hidden=true testId="search-shortcut"
                         text "⌘K"
@@ -1286,10 +1358,15 @@ component App
                       for k in range(3) key=`row-sk-${k}`
                         Skeleton()
                     for r in filteredRows key=r.id
-                      link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
-                        :hover
-                          background-color="surface.hover"
-                        ConversationRow(r=r, selected=(r.id == live.active and wide))
+                      if r.manageable
+                        // A chat of the person's own: the row, and the ⋯ at its trailing edge that asks for what may
+                        // be done to it. Nothing of the four verbs shows until that is tapped.
+                        ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), remove=askChatDelete(r.id, r.title))
+                      else
+                        link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
+                          :hover
+                            background-color="surface.hover"
+                          ConversationRow(r=r, selected=(r.id == live.active and wide))
                   // A conversation a person forked from a message: named by its first request, and its own row.
                   if filteredForks.length > 0
                     column gap=3 testId="forks"
@@ -1319,6 +1396,21 @@ component App
                         // height, the toggle's place and the reader's scroll offset are the same open and closed, and
                         // the rows above never move.
                         row height=doneRoom aria-hidden=true testId="done-room"
+                  // The chats a person archived: out of the active list, in a fold of their own, still readable and
+                  // still answering at their address, and back in the list when they are unarchived.
+                  if filteredArchived.length > 0
+                    column gap=3 testId="archived"
+                      button press=toggleArchived appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=30 padding="4px 6px" border-radius="radius.control" font-size=12 font-weight=600 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=archivedOpen testId="archived-toggle"
+                        :hover
+                          background-color="surface.hover"
+                          color="text.primary"
+                        Icon(kind=(archivedOpen ? "chevron-down" : "chevron-right"), size=12)
+                        text `Archived (${filteredArchived.length})` flex=1 text-align="left"
+                      if archivedOpen
+                        for r in filteredArchived key=r.id
+                          ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), remove=askChatDelete(r.id, r.title))
+                      else
+                        row height=archivedRoom aria-hidden=true testId="archived-room"
               // Quiet 1-line background pulse only while triage or a background subagent runs.
               if pulse != ""
                 button press=openActivity appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=8 width="100%" min-height=38 padding="6px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" font-size=12 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="background-pulse"
@@ -1697,7 +1789,7 @@ component App
 
                     if not forking
                       // The web composer stands on the page while native uses the system material.
-                      column pointer-events="auto" border-radius=(onWeb ? "radius.card" : "radius.float") border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 120ms ease" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
+                      column pointer-events="auto" border-radius=(onWeb ? "radius.card" : "radius.float") border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 140ms ease" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
                         // The quote this reply answers, inside the composer, above the person's draft.
                         if quoteAuthor != ""
                           row gap=8 align-items="flex-start" padding="4px 6px 0" testId="quote-draft"
@@ -1842,6 +1934,28 @@ component App
                   button press=clearConfigOverride buttonStyle="bordered" disabled=(configInForce == "") testId="config-clear"
                     text "Clear override"
 
+      // The platform's own name prompt: a chat of the person's own, named in place. Empty words clear the name, and
+      // the chat is then the agent's to name again from the person's next message.
+      dialog id="chat-name" role="alertdialog" aria-label="Name this chat"
+        input value=chatNameDraft input=editChatName placeholder="Name" aria-label="Chat name" maxlength=80 autofocus=true testId="chat-name-input"
+        text "Leave it empty and the agent names this chat again from your next message." font-size=13 color="text.secondary" testId="chat-name-hint"
+        button press=saveChatName commandfor="chat-name" command="close" testId="chat-name-save"
+          text "Save"
+        button commandfor="chat-name" command="close" testId="chat-name-cancel"
+          text "Cancel"
+      // The platform's own confirmation, naming what goes: the chat and its transcript, for good.
+      dialog id="chat-delete" role="alertdialog" aria-label=`Delete ${chatAimedTitle}?`
+        text `“${chatAimedTitle}” and its whole transcript are removed for good, and anything still running for this chat stops first.` testId="chat-delete-message"
+        button press=confirmChatDelete destructive=true commandfor="chat-delete" command="close" testId="chat-delete-confirm"
+          text "Delete"
+        button commandfor="chat-delete" command="close" testId="chat-delete-cancel"
+          text "Cancel"
+      // The platform's own alert that only tells: what the Worker said when it refused one of the four verbs.
+      dialog id="chat-error" role="alertdialog" aria-label="This chat was not changed"
+        text chatError testId="chat-error-message"
+        button press=closeChatError commandfor="chat-error" command="close" testId="chat-error-close"
+          text "OK"
+
       // Full-screen glass lightbox for inspecting attached images uncropped.
       dialog id="lightbox" closedby="any" close=closeLightbox padding=20 border-radius="radius.float" backgroundMaterial="glass" border-width=1 border-style="solid" border-color="line.hair" max-width="92%" max-height="90%" testId="lightbox"
         column gap=12 align-items="center"
@@ -1868,7 +1982,7 @@ component LostBanner
     retry: action
     ident: string
   view
-    row gap=8 align-items="center" margin="0 12px 6px" padding="6px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 160ms ease both" testId=`connection-row${ident}`
+    row gap=8 align-items="center" margin="0 12px 6px" padding="6px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 175ms ease both" testId=`connection-row${ident}`
       text label flex=1 min-width=0 font-size=13 font-weight=500 color="signal.wait" testId=`connection${ident}`
       button press=retry appearance="none" min-height=28 padding="0 10px" border-radius="radius.pill" background-color="surface.card" border-width=1 border-style="solid" border-color="line.strong" font-size=12 font-weight=600 color="text.primary" testId=`connection-retry${ident}`
         text "Retry"
@@ -1879,7 +1993,7 @@ component LostPill
     retry: action
     ident: string
   view
-    row gap=6 align-items="center" padding="4px 10px" border-radius="radius.pill" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 160ms ease both" testId=`connection-row${ident}`
+    row gap=6 align-items="center" padding="4px 10px" border-radius="radius.pill" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 175ms ease both" testId=`connection-row${ident}`
       text label font-size=12 font-weight=500 color="signal.wait" testId=`connection${ident}`
       button press=retry appearance="none" min-height=24 padding="0 8px" border-radius="radius.pill" background-color="surface.card" font-size=12 font-weight=600 color="text.primary" testId=`connection-retry${ident}`
         text "Retry"
@@ -1966,6 +2080,51 @@ component ConversationRow
           Spin()
       if r.mark == "failed"
         text "Failed" font-size=11 font-weight=600 color="signal.fail" padding="2px 7px" border-radius="radius.pill" background-color="signal.fail-soft" flex-shrink=0 testId=`mark-${r.id}`
+
+component ChatRow
+  props
+    r: Row
+    selected: bool
+    phone: bool
+    instance: string
+    name: action
+    pin: action
+    unpin: action
+    archive: action
+    unarchive: action
+    remove: action
+  view
+    // The row opens the chat; the ⋯ at its trailing edge asks for what may be done to it, and nothing of the four
+    // verbs shows until that is tapped. A finger gets a 44-point target, a wide window the quieter 26.
+    row gap=2 align-items="center" border-radius="radius.row" background-color=(selected ? "surface.selected" : "transparent") testId=`chat-row-${r.id}`
+      link href=instancePath(instance, `/chat/${r.id}`) aria-current=selected flex=1 min-width=0 display="flex" border-radius="radius.row" padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
+        :hover
+          background-color="surface.hover"
+        ConversationRow(r=r, selected=selected)
+      // The row's own menu: the platform's pull-down, holding the four things a person may do to this chat.
+      button popovertarget=`chat-menu-${r.id}` appearance="none" box-sizing="border-box" width=(phone ? 44 : 26) height=(phone ? 44 : 26) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" flex-shrink=0 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label=`Manage ${r.title}` testId=`row-actions-${r.id}`
+        :hover
+          background-color="surface.well"
+          color="text.primary"
+        Icon(kind="ellipsis", size=13)
+      column id=`chat-menu-${r.id}` popover="auto" role="menu" aria-label=`Manage ${r.title}`
+        button press=name popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-rename-${r.id}`
+          text "Rename"
+        if r.pinned
+          button press=unpin popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-unpin-${r.id}`
+            text "Unpin"
+        else
+          button press=pin popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-pin-${r.id}`
+            text "Pin"
+        if r.archived
+          button press=unarchive popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-unarchive-${r.id}`
+            text "Unarchive"
+        else
+          button press=archive popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-archive-${r.id}`
+            text "Archive"
+        hr
+        button press=remove destructive=true popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-delete-${r.id}`
+          text "Delete"
 
 component WorkCapsule
   props
