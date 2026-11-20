@@ -31,7 +31,10 @@ All files are in `/Users/pedro/.cache/claude-tmp/claude-501/-Users-pedro-hq/0639
 Builds:
 
 ```sh
-git -C voxl archive --format=tar.gz -o voxl-spike/voxl-src.tar.gz v0.4.0
+# From the repository's root: fetch Voxl at the tag, and give the build its source in the spike's directory.
+git clone --depth 1 --branch v0.4.0 https://github.com/tembo/voxl /tmp/voxl
+git -C /tmp/voxl archive --format=tar.gz -o "$PWD/docs/research/voxl-spike/voxl-src.tar.gz" v0.4.0
+cd docs/research/voxl-spike
 docker build -t voxl-spike:arm64 .
 docker build --platform linux/amd64 -t voxl-spike:amd64 .   # OrbStack's Rosetta/QEMU
 ```
