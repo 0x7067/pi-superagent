@@ -269,7 +269,7 @@ delivery step that runs after the verified ready result reaches the person reads
 the item recorded for its head commit and the checks GitHub reports for that head, and asks GitHub to merge that head
 when they allow it. The worker never merges and never approves: `gh pr merge` and `gh pr review` are refused in its
 sandbox. The owner approved using the existing agent account; no separate merge token is needed. Production runs
-`merge: auto`, so a proven work item lands without a person, whatever the size of its change.
+`merge: person` since the owner retired the coding agent ([ADR 0001](docs/adr/0001-bots.md)): a person merges.
 
 Who merges is read when the item is ready to merge, not when it opened: the session reads the file as it opens and
 gives every ready pull request the delivery its rule calls for, once, so a rule the team changes on the base branch
