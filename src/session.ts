@@ -11,6 +11,7 @@ import {
   type ConversationRecord,
   type ConversationView,
   type Cursor,
+  type Storage,
   type EntryId,
   Harness,
   type TaskGraph,
@@ -94,7 +95,6 @@ import {
 import { cancelInstruction, DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
 import { searchConversations } from "./search.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
-import { deleteConversations, unreachableConversations } from "./conversation-delete.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -118,6 +118,36 @@ const reportError = (
 const HEARTBEAT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
 const CONVERSATION_DELETIONS = "pending-conversation-deletions";
+
+/** Chats from older builds have neither ownership nor the durable marker for a person's chat. */
+async function legacyConversations(storage: Storage): Promise<ConversationId[]> {
+  const result: ConversationId[] = [];
+  let cursor: Cursor | undefined;
+  do {
+    const page = await storage.scanConversations(
+      {},
+      CONVERSATION_PAGE_SIZE,
+      cursor,
+      BACKGROUND_CONTEXT,
+    );
+    for (const record of page.items) {
+      if (inSession(record)) continue;
+      const markers = await storage.scanDocuments(
+        {
+          scope: { kind: "conversation", conversationId: record.id },
+          kind: PERSON_CHAT_KIND,
+          at: "current",
+        },
+        1,
+        undefined,
+        BACKGROUND_CONTEXT,
+      );
+      if (markers.items.length === 0) result.push(record.id);
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return result;
+}
 
 /**
  * One conversation waiting to be removed while the session can restart without interrupting work. A deletion a person
@@ -347,17 +377,17 @@ export class Session extends DurableObject<SessionEnv> {
       typeof entry === "number" ? [] : [entry.id as ConversationId],
     );
     const requested = pending.flatMap((entry) => (typeof entry === "number" ? [entry] : []));
-    const explicit = deleteConversations(this.ctx.storage, requested, { onlyRequested: true });
-    const own = deleteConversations(this.ctx.storage, fromApp);
+    const explicit = await storage.removeConversationsBeforeOpen(requested, "exact");
+    const own = await storage.removeConversationsBeforeOpen(fromApp, "owned-tree");
     const gone = new Set([
       ...requested.filter((id) => !explicit.kept.some((keep) => keep.id === id)),
       ...own.deleted,
     ]);
     // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
     // the Harness opens.
-    const removed = deleteConversations(
-      this.ctx.storage,
-      unreachableConversations(this.ctx.storage),
+    const removed = await storage.removeConversationsBeforeOpen(
+      await legacyConversations(storage),
+      "owned-tree",
     );
     if (removed.deleted.length > 0 || removed.kept.length > 0) {
       console.log(
@@ -711,10 +741,15 @@ export class Session extends DurableObject<SessionEnv> {
       return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     }
 
+    const query = new URL(request.url).searchParams;
+    const from = query.get("fromEntryId");
+    const fromEntryId = from === null ? undefined : Number(from);
+    if (fromEntryId !== undefined && (!Number.isSafeInteger(fromEntryId) || fromEntryId < 1))
+      return json({ error: "fromEntryId must be a positive integer" }, 400);
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    const connectionId = new URL(request.url).searchParams.get("_pk") || crypto.randomUUID();
+    const connectionId = query.get("_pk") || crypto.randomUUID();
 
     this.ctx.acceptWebSocket(server);
     const identity = request.headers.get(IDENTITY_HEADER);
@@ -723,7 +758,7 @@ export class Session extends DurableObject<SessionEnv> {
       ...(identity === null || identity === "" ? {} : { identity }),
     });
     try {
-      await this.#connect(server);
+      await this.#connect(server, fromEntryId as EntryId | undefined);
     } catch (error) {
       reportError("Session WebSocket connection failed", error);
       try {
@@ -985,7 +1020,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   /**
    * Asks for a conversation's rows to be removed by the next open of the session, when nothing is running to
-   * interrupt. The removal itself is `deleteConversations`; this only records the request and wakes the object.
+   * interrupt. The removal itself is Durable SQLite maintenance; this only records the request and wakes the object.
    */
   async #queueDeletion(
     id: ConversationId,
@@ -1110,10 +1145,10 @@ export class Session extends DurableObject<SessionEnv> {
     }
   }
 
-  async #connect(server: WebSocket): Promise<void> {
+  async #connect(server: WebSocket, from?: EntryId): Promise<void> {
     const root = await this.#harness.root(BACKGROUND_CONTEXT);
     await this.#sendSessionSnapshot(server);
-    await this.#watchConversation(server, root.id);
+    await this.#watchConversation(server, root.id, { from });
   }
 
   async #handleCommand(socket: WebSocket, command: ClientCommand): Promise<void> {
@@ -1139,7 +1174,9 @@ export class Session extends DurableObject<SessionEnv> {
         return;
       case "conversation.open":
         await this.#requireConversation(command.conversationId as ConversationId);
-        await this.#watchConversation(socket, command.conversationId as ConversationId);
+        await this.#watchConversation(socket, command.conversationId as ConversationId, {
+          from: command.fromEntryId as EntryId | undefined,
+        });
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -1611,7 +1648,10 @@ export class Session extends DurableObject<SessionEnv> {
   async #watchConversation(
     socket: WebSocket,
     conversationId: ConversationId,
-    restoreTyping = false,
+    {
+      typing = false,
+      from,
+    }: { readonly typing?: boolean; readonly from?: EntryId | undefined } = {},
   ): Promise<void> {
     this.#setTyping(socket, false);
     await this.#stopView(socket);
@@ -1622,12 +1662,15 @@ export class Session extends DurableObject<SessionEnv> {
     const conversation = await this.#requireConversation(conversationId);
     // A window over the transcript and the conversation's built-in documents: the run, the streamed answer, tool
     // progress, the queue, the agent, and usage. The client pages older entries with `conversation.entries`.
-    const view = await conversation.watch(BACKGROUND_CONTEXT);
+    const view = await conversation.watch(
+      BACKGROUND_CONTEXT,
+      from === undefined ? undefined : { from },
+    );
     this.#views.set(socket, view);
     setConnectionState(socket, {
       username,
       ...identified,
-      watching: { conversationId, typing: restoreTyping },
+      watching: { conversationId, typing },
     });
     this.#send(socket, { type: "conversation.view", conversationId, view: view.value });
     view.start(async (call) => {
@@ -1658,7 +1701,7 @@ export class Session extends DurableObject<SessionEnv> {
         socket.close(1012, "The conversation is no longer part of this session");
         continue;
       }
-      await this.#watchConversation(socket, conversationId, watching.typing);
+      await this.#watchConversation(socket, conversationId, { typing: watching.typing });
     }
   }
 

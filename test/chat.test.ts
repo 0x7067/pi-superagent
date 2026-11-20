@@ -2364,6 +2364,44 @@ describe("chat application", () => {
     await expect(closed).resolves.toMatchObject({ code: 1002 });
   });
 
+  it("resumes a short root watch and falls back to a bounded window after a long interruption", async () => {
+    const sessionId = uniqueName("resume-transcript");
+    const ids = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      const root = await harness.root(BACKGROUND_CONTEXT);
+      return root.commit(async (tx) => {
+        const entries: EntryRecord["id"][] = [];
+        for (let n = 0; n < 130; n++) {
+          const entry = await tx.appendEntry(root.id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: `Entry ${n}`, timestamp: n }],
+          });
+          entries.push(entry.id);
+        }
+        return entries;
+      }, BACKGROUND_CONTEXT);
+    });
+    const connect = async (from: number) => {
+      const url = new URL(sessionSocketUrl(sessionId, "kim", `resume-${from}`));
+      url.searchParams.set("fromEntryId", String(from));
+      const response = await fetchSession(sessionId, url.href, {
+        headers: { Upgrade: "websocket" },
+      });
+      expect(response.status, "resume watch upgraded").toBe(101);
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const view = await messages.untilView(1, () => true);
+      socket.close();
+      return view;
+    };
+    const short = await connect(ids[126]!);
+    expect(short.entries.map(({ id }) => id)).toEqual(ids.slice(126));
+    expect(short.before).toBe(ids[125]);
+    const long = await connect(ids[1]!);
+    expect(long.entries.map(({ id }) => id)).toEqual(ids.slice(-50));
+    expect(long.before).toBe(ids[79]);
+  });
+
   it("lists subagent conversations with their owner", async () => {
     const sessionId = uniqueName("owned-conversations-listed");
     // A task-owned conversation, as history search creates for its subagent.

@@ -16,36 +16,19 @@ import {
   createReadTool,
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
-import { arr, lit, obj, str, union } from "@earendil-works/pi-schema";
 import { imageGuardHooks } from "./image-guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
-
-/** Reattach to the sandbox's existing command after a session restart instead of starting it twice. */
-function restartSafeBash(): ReturnType<typeof createBashTool> {
-  const bash = createBashTool();
-  return {
-    ...bash,
-    replay: "safe",
-    execute: (args, api, context) =>
-      bash.execute(
-        args,
-        {
-          ...api,
-          env:
-            api.env instanceof SandboxExecutionEnv
-              ? api.env.forCall(`${api.conversationId}-${api.callId}`)
-              : api.env,
-        },
-        context,
-      ),
-  };
-}
 
 const readTool = createReadTool();
 const otherCodingTools: readonly ToolRegistration[] = [
   createWriteTool(),
   createEditTool(),
-  restartSafeBash(),
+  createBashTool({
+    // The production sandbox adopts a command under its stable call key when Durable replays it.
+    replay: "safe",
+    executionEnvironment: ({ env, conversationId, callId }) =>
+      env instanceof SandboxExecutionEnv ? env.forCall(`${conversationId}-${callId}`) : env,
+  }),
 ];
 const codingTools = [readTool, ...otherCodingTools];
 const codingExtension = defineExtension({
@@ -55,30 +38,9 @@ const codingExtension = defineExtension({
   hooks: imageGuardHooks,
 });
 
-/** Code Mode receives structured output, not diagnostics. Keep pagination notices with the text they describe. */
-const scriptRead = wrapTool(readTool, (tool) => ({
-  ...tool,
+const scriptRead = wrapTool(readTool, () => ({
+  ...createReadTool({ structuredTextDiagnostics: true }),
   callers: ["tools"],
-  description:
-    `${tool.description} Text results have a text field and a diagnostics array. ` +
-    "Check diagnostics for a continuation offset before treating a read as complete. Pass an image result to image().",
-  structuredOutputSchema: union([
-    obj({ type: lit("text"), text: str(), diagnostics: arr(str()) }),
-    obj({ type: lit("image"), data: str(), mimeType: str() }, { open: true }),
-  ]),
-  async execute(args, api, context) {
-    const result = await tool.execute(args, api, context);
-    return typeof result.structuredOutput === "string"
-      ? {
-          ...result,
-          structuredOutput: {
-            type: "text",
-            text: result.structuredOutput,
-            diagnostics: (result.diagnostics ?? []).map(({ message }) => message),
-          },
-        }
-      : result;
-  },
 }));
 
 export type WorkerAgent = {

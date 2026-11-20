@@ -13,6 +13,9 @@ itself and rolls back when its version does not answer.
 - Auto-merge may use the agent's existing GitHub account, an owner-approved departure from DeepSeek; no separate
   merge token is required. Production runs `merge: auto`, which the owner asked for; the delivery policy still
   bounds it.
+- Follow [Pi-durable first](../AGENTS.md#pi-durable-first) before changing a conversation, transcript, storage,
+  task, recovery, or tool mechanism. Use pi-durable's primitives or pursue a missing generic capability upstream;
+  keep product policy, presentation, and platform integration here.
 - Deliver the requested outcome. Choose your tools and order of work, and make reversible decisions within scope.
   Use `pnpm install` when you need dependencies, and run `pnpm format` before a commit. Choose the smallest local
   check that could catch a defect in your change. Useful checks include lint, the relevant type check, and

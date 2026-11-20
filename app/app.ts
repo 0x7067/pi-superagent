@@ -20,11 +20,7 @@ import {
   splitParagraphs,
   transcriptRows,
 } from "./shared/client/transcript-rows.ts";
-import {
-  TranscriptWindow,
-  type EntryRequest,
-  type TranscriptGap,
-} from "./shared/client/transcript-window.ts";
+import { TranscriptRanges, type TranscriptRead } from "@earendil-works/pi-durable/transcript";
 import {
   activePhraseOf,
   type CapsuleToolInput,
@@ -90,10 +86,7 @@ const socketGrant = import.meta.env.FIXTURE_SOCKET_URL ?? "wss://backend.invalid
 const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
 export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data`;
 
-type PendingPage = { readonly conversationId: number } & (
-  | { readonly kind: "earlier"; readonly request: EntryRequest }
-  | { readonly kind: "gap"; readonly gap: TranscriptGap }
-);
+type PendingPage = { readonly conversationId: number; readonly read: TranscriptRead };
 
 type Connection =
   | { readonly kind: "connecting" }
@@ -114,7 +107,7 @@ type Runtime = {
   readonly instanceId: string;
   state: SessionState;
   views: Map<number, ConversationView>;
-  windows: Map<number, TranscriptWindow>;
+  windows: Map<number, TranscriptRanges>;
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
   chats: Map<string, { settle: (made: Made) => void }>;
@@ -387,13 +380,23 @@ const newRuntime = (
   draftSeen: "null",
 });
 
-const windowOf = (runtime: Runtime, conversationId: number): TranscriptWindow => {
+const windowOf = (runtime: Runtime, conversationId: number): TranscriptRanges => {
   let window = runtime.windows.get(conversationId);
   if (window === undefined) {
-    window = new TranscriptWindow();
+    window = new TranscriptRanges();
     runtime.windows.set(conversationId, window);
   }
   return window;
+};
+
+const openCommand = (runtime: Runtime, conversationId: number): ClientCommand => {
+  const fromEntryId = runtime.windows.get(conversationId)?.resume?.from;
+  return {
+    type: "conversation.open",
+    requestId: crypto.randomUUID(),
+    conversationId,
+    ...(fromEntryId === undefined ? {} : { fromEntryId }),
+  };
 };
 
 const showView = (runtime: Runtime, conversationId: number, view: ConversationView): void => {
@@ -484,29 +487,28 @@ const sendRetriable = (
   return false;
 };
 
-const requestPage = (
-  runtime: Runtime,
-  pending: PendingPage,
-  range: { minEntryId?: number; maxEntryId?: number; order: "ascending" | "descending" },
-): boolean => {
+const requestPage = (runtime: Runtime, conversationId: number, read: TranscriptRead): boolean => {
   const asked = [...runtime.pages.values()].some(
     (each) =>
-      each.conversationId === pending.conversationId &&
-      each.kind === pending.kind &&
-      (each.kind !== "gap" || (pending.kind === "gap" && each.gap.after === pending.gap.after)),
+      each.conversationId === conversationId &&
+      each.read.kind === read.kind &&
+      (each.read.kind !== "gap" ||
+        (read.kind === "gap" &&
+          each.read.gap.after === read.gap.after &&
+          each.read.gap.upTo === read.gap.upTo)),
   );
   if (asked) return true;
   const requestId = crypto.randomUUID();
   const sent = sendFrame(runtime, {
     type: "conversation.entries",
     requestId,
-    conversationId: pending.conversationId,
-    ...(range.minEntryId === undefined ? {} : { minEntryId: range.minEntryId }),
-    ...(range.maxEntryId === undefined ? {} : { maxEntryId: range.maxEntryId }),
-    order: range.order,
+    conversationId,
+    ...(read.query.minEntryId === undefined ? {} : { minEntryId: read.query.minEntryId }),
+    ...(read.query.maxEntryId === undefined ? {} : { maxEntryId: read.query.maxEntryId }),
+    order: read.query.order ?? "descending",
     limit: PAGE_SIZE,
   });
-  if (sent) runtime.pages.set(requestId, pending);
+  if (sent) runtime.pages.set(requestId, { conversationId, read });
   return sent;
 };
 
@@ -589,10 +591,7 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
       return;
     }
     const window = runtime.windows.get(pending.conversationId);
-    const view =
-      pending.kind === "earlier"
-        ? window?.addEarlier(parsed.page, pending.request)
-        : window?.addGap(pending.gap, parsed.page);
+    const view = window?.acceptPage(pending.read, parsed.page);
     if (view !== undefined)
       dispatch(runtime, { type: "view", conversationId: pending.conversationId, view });
     return;
@@ -631,13 +630,7 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
       runtime.selectedConversation = conversationId;
       if (conversationId !== ROOT_CONVERSATION_ID) {
         dispatch(runtime, { type: "select", conversationId });
-        socket.send(
-          JSON.stringify({
-            type: "conversation.open",
-            requestId: crypto.randomUUID(),
-            conversationId,
-          } satisfies ClientCommand),
-        );
+        socket.send(JSON.stringify(openCommand(runtime, conversationId)));
       }
     }
     runtime.outbox.replay((command) => socket.send(JSON.stringify(command)));
@@ -1822,9 +1815,12 @@ const follow = (
   current.username = username;
   const query = new URLSearchParams({ username });
   if (token !== "") query.set("token", token);
+  const from = current.windows.get(ROOT_CONVERSATION_ID)?.resume?.from;
+  if (from !== undefined) query.set("fromEntryId", String(from));
   return fetch(`${socketOrigin}${instanceApi(instance)}/sessions/repo?${query.toString()}`, {
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
+        current.pages.clear();
         current.generation = attempt;
         current.heard = false;
         current.connection = { kind: "open", socket };
@@ -2130,11 +2126,7 @@ const sources: Sources = {
     if (runtime === undefined) return ack(false, "The session is not connected");
     runtime.selectedConversation = conversationId;
     dispatch(runtime, { type: "select", conversationId });
-    const sent = sendFrame(runtime, {
-      type: "conversation.open",
-      requestId: crypto.randomUUID(),
-      conversationId,
-    });
+    const sent = sendFrame(runtime, openCommand(runtime, conversationId));
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   openRoutedConversation: ([id, routed]) => {
@@ -2150,11 +2142,7 @@ const sources: Sources = {
     }
     runtime.selectedConversation = conversationId;
     dispatch(runtime, { type: "select", conversationId });
-    const sent = sendFrame(runtime, {
-      type: "conversation.open",
-      requestId: crypto.randomUUID(),
-      conversationId,
-    });
+    const sent = sendFrame(runtime, openCommand(runtime, conversationId));
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   loadEarlier: ([id, conversationId]) => {
@@ -2162,17 +2150,17 @@ const sources: Sources = {
     const range = runtime?.windows.get(conversationId)?.earlierRequest();
     if (runtime === undefined) return ack(false, "The session is not connected");
     if (range === undefined) return ack(true);
-    const sent = requestPage(runtime, { kind: "earlier", conversationId, request: range }, range);
+    const sent = requestPage(runtime, conversationId, range);
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   fillGap: ([id, conversationId, after]) => {
     const runtime = runtimes.get(id);
     const window = runtime?.windows.get(conversationId);
     if (runtime === undefined) return ack(false, "The session is not connected");
-    const gap = window?.gaps.find((each) => each.after === after);
+    const gap = runtime.state.snapshots[conversationId]?.gaps.find((each) => each.after === after);
     const step = gap === undefined ? undefined : window?.gapRequest(gap);
     if (step === undefined) return ack(true);
-    const sent = requestPage(runtime, { kind: "gap", conversationId, gap: step.gap }, step.request);
+    const sent = requestPage(runtime, conversationId, step);
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   ensureEntry: ([id, conversationId, entryId]) => {
@@ -2186,28 +2174,20 @@ const sources: Sources = {
     const snapshot = runtime.state.snapshots[conversationId];
     if (snapshot?.entries.some((entry) => entry.id === entryId)) return done(true, false);
     const window = runtime.windows.get(conversationId);
-    const gap = window?.gaps.find((each) => each.after < entryId && entryId < each.upTo);
+    const gap = snapshot?.gaps.find((each) => each.after < entryId && entryId < each.upTo);
     if (gap !== undefined) {
       const step = window?.gapRequest(gap);
       if (step !== undefined) {
-        const sent = requestPage(
-          runtime,
-          { kind: "gap", conversationId, gap: step.gap },
-          step.request,
-        );
+        const sent = requestPage(runtime, conversationId, step);
         return done(sent, false, sent ? "" : (runtime.state.error ?? ""));
       }
     }
     const earlier = window?.earlierRequest();
     if (
       earlier !== undefined &&
-      (earlier.maxEntryId === undefined || entryId <= earlier.maxEntryId)
+      (earlier.query.maxEntryId === undefined || entryId <= earlier.query.maxEntryId)
     ) {
-      const sent = requestPage(
-        runtime,
-        { kind: "earlier", conversationId, request: earlier },
-        earlier,
-      );
+      const sent = requestPage(runtime, conversationId, earlier);
       return done(sent, false, sent ? "" : (runtime.state.error ?? ""));
     }
     return done(true, true);

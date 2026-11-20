@@ -19,7 +19,7 @@ import { guardExtension } from "./guard.ts";
 import type { SpendGate } from "./model-spend.ts";
 import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
-import { settledOrWait } from "./settle.ts";
+import { waitForSubmissionCheckpoint } from "@earendil-works/pi-durable";
 import { TASK_KIND } from "./protocol.ts";
 
 export const REPORT_TOOL_NAME = "report_to_parent";
@@ -451,10 +451,9 @@ export function createSubagentExtensions(
             },
             context,
           );
-          settled = await settledOrWait(
+          settled = await waitForSubmissionCheckpoint(
             runtime,
-            record.conversationId,
-            submission,
+            submission.id,
             task.state.checkpoint,
             context,
           );

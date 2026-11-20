@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@earendil-works/pi-durable@1.5.2': 9643ea2614b07e7e1ffe6d1769b0b425004d03475b7b91d0380422232b6936e2
+
 importers:
 
   .:
@@ -22,7 +25,7 @@ importers:
         version: 1.5.2
       '@earendil-works/pi-durable':
         specifier: 1.5.2
-        version: 1.5.2(@aws-sdk/credential-provider-node@3.972.94)(@smithy/signature-v4@5.7.5)(esbuild@0.28.2)(supports-color@10.2.2)(undici@7.30.1)(ws@8.21.0)(zod@4.6.6)
+        version: 1.5.2(patch_hash=9643ea2614b07e7e1ffe6d1769b0b425004d03475b7b91d0380422232b6936e2)(@aws-sdk/credential-provider-node@3.972.94)(@smithy/signature-v4@5.7.5)(esbuild@0.28.2)(supports-color@10.2.2)(undici@7.30.1)(ws@8.21.0)(zod@4.6.6)
       '@earendil-works/pi-schema':
         specifier: 1.5.2
         version: 1.5.2
@@ -2913,7 +2916,7 @@ snapshots:
     dependencies:
       quickjs-wasi: 3.6.2
 
-  '@earendil-works/pi-durable@1.5.2(@aws-sdk/credential-provider-node@3.972.94)(@smithy/signature-v4@5.7.5)(esbuild@0.28.2)(supports-color@10.2.2)(undici@7.30.1)(ws@8.21.0)(zod@4.6.6)':
+  '@earendil-works/pi-durable@1.5.2(patch_hash=9643ea2614b07e7e1ffe6d1769b0b425004d03475b7b91d0380422232b6936e2)(@aws-sdk/credential-provider-node@3.972.94)(@smithy/signature-v4@5.7.5)(esbuild@0.28.2)(supports-color@10.2.2)(undici@7.30.1)(ws@8.21.0)(zod@4.6.6)':
     dependencies:
       '@earendil-works/chord': 1.5.2(esbuild@0.28.2)(ws@8.21.0)
       '@earendil-works/pi-ai': 1.5.2(@aws-sdk/credential-provider-node@3.972.94)(@smithy/signature-v4@5.7.5)(supports-color@10.2.2)(undici@7.30.1)(ws@8.21.0)(zod@4.6.6)

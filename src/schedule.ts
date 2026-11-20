@@ -10,7 +10,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { formatScheduledInstruction, type ScheduledSummary, TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
-import { settledOrWait } from "./settle.ts";
+import { waitForSubmissionCheckpoint } from "@earendil-works/pi-durable";
 
 export type ScheduleCadence = {
   readonly unit: "minute" | "hour" | "day" | "week" | "month";
@@ -324,10 +324,9 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
             context,
           );
           waiting =
-            (await settledOrWait(
+            (await waitForSubmissionCheckpoint(
               runtime,
-              task.input.conversationId,
-              submission,
+              submission.id,
               task.state.checkpoint,
               context,
             )) === undefined;

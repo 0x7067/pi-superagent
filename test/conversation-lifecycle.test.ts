@@ -12,7 +12,6 @@ import { Harness, MemoryStorage, type ConversationId } from "@earendil-works/pi-
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { deleteConversations } from "../src/conversation-delete.ts";
 import { Anchor } from "../src/subagents.ts";
 import { admitPrompt, closeWorkItem, WorkItems } from "../src/workitems.ts";
 import { uniqueName } from "./names.ts";
@@ -183,16 +182,12 @@ it("offline deletion keeps a surviving fork and leaves the main chat and unrelat
         await first.close(context);
       }
       const [parent, fork, single, other] = ids;
-      const result = deleteConversations(state.storage, [1, parent, single], {
-        onlyRequested: true,
-      });
+      const reopened = await openDurableObjectSqliteStorage(state.storage);
+      const result = await reopened.removeConversationsBeforeOpen([1, parent, single], "exact");
+      expect((await reopened.removeConversationsBeforeOpen([single], "exact")).deleted).toEqual([]);
       expect(result.deleted).toEqual([single]);
       expect(result.kept.map(({ id }) => id)).toEqual([1, parent]);
-      const second = await Harness.open(
-        await openDurableObjectSqliteStorage(state.storage),
-        agent.options,
-        context,
-      );
+      const second = await Harness.open(reopened, agent.options, context);
       try {
         expect((await second.root(context)).id).toBe(1);
         expect(await second.conversation(single, context)).toBeUndefined();
@@ -201,6 +196,8 @@ it("offline deletion keeps a surviving fork and leaves the main chat and unrelat
             ?.items[0]?.data;
         expect(await read(fork)).toBe("inherited history");
         expect(await read(other)).toBe("unrelated history");
+        const next = await second.createConversation({ ownership: { kind: "ownerless" } }, context);
+        expect(next.id).toBeGreaterThan(Math.max(parent, fork, single, other));
       } finally {
         await second.close(context);
       }
