@@ -201,20 +201,6 @@ const forgetRepoTitle = (): Promise<void> =>
     state.storage.sql.exec(`UPDATE sessions SET title = NULL, named = 0 WHERE id = 'repo'`);
   });
 
-const configureOfflineModel = (sessionId: string, conversationId: number = 1): Promise<void> =>
-  seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
-    await harness.root(BACKGROUND_CONTEXT);
-    const conversation = await harness.conversation(
-      conversationId as ConversationId,
-      BACKGROUND_CONTEXT,
-    );
-    if (conversation === undefined) throw new Error(`Conversation ${conversationId} is missing`);
-    await conversation.configure(
-      { model: { provider: "offline", modelId: "offline" }, tools: [] },
-      BACKGROUND_CONTEXT,
-    );
-  });
-
 const seedUserEntry = (sessionId: string, content: string): Promise<number> => {
   const models = createModels();
   const faux = fauxProvider();
@@ -240,7 +226,6 @@ const seedUserEntry = (sessionId: string, content: string): Promise<number> => {
 describe("chat application", () => {
   it("shares attributed prompts between clients in one session", async () => {
     const sessionId = uniqueName("multiplayer-prompts");
-    await configureOfflineModel(sessionId);
     const aliceResponse = await fetchSession(
       sessionId,
       sessionSocketUrl(sessionId, "Alice", "alice-client"),
@@ -314,7 +299,6 @@ describe("chat application", () => {
   });
   it("cancels a scheduled instruction a person stops from Activity", async () => {
     const sessionId = uniqueName("schedule-cancel");
-    await configureOfflineModel(sessionId);
     await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
       const root = await harness.root(BACKGROUND_CONTEXT);
       await root.commit(
@@ -369,7 +353,6 @@ describe("chat application", () => {
 
   it("keeps drafts scoped to verified people even when their display names are identical", async () => {
     const sessionId = uniqueName("draft-principal");
-    await configureOfflineModel(sessionId);
     const stub = env.SESSIONS.getByName(sessionName(sessionId));
     const sockets: WebSocket[] = [];
     const connect = async (displayName: string, principal?: string) => {
@@ -437,7 +420,6 @@ describe("chat application", () => {
 
   it("binds the identity captured at the upgrade to the submission, and none for an unverified connection", async () => {
     const sessionId = uniqueName("prompt-identity");
-    await configureOfflineModel(sessionId);
     const stub = env.SESSIONS.getByName(sessionName(sessionId));
     const connect = async (client: string, identity?: string) => {
       const response = await stub.fetch(sessionSocketUrl(sessionId, client, client), {
@@ -488,7 +470,6 @@ describe("chat application", () => {
 
   it("keeps the heartbeat armed for the supervisor's next look once a submitted turn settles", async () => {
     const sessionId = uniqueName("heartbeat-armed");
-    await configureOfflineModel(sessionId);
     const stub = env.SESSIONS.getByName(sessionName(sessionId));
     const response = await fetchSession(
       sessionId,
@@ -552,7 +533,6 @@ describe("chat application", () => {
 
     // The Session logs it and says nothing back: the next command's result is the next frame of that kind.
     const sessionId = uniqueName("client-report");
-    await configureOfflineModel(sessionId);
     const response = await fetchSession(
       sessionId,
       sessionSocketUrl(sessionId, "Alice", "report-client"),
@@ -595,7 +575,6 @@ describe("chat application", () => {
 
   it("answers a person's search with the messages that contain the term, and refuses an empty one", async () => {
     const sessionId = uniqueName("person-search");
-    await configureOfflineModel(sessionId);
     const response = await fetchSession(
       sessionId,
       sessionSocketUrl(sessionId, "Alice", "search-client"),
@@ -656,7 +635,6 @@ describe("chat application", () => {
 
   it("deduplicates a retried prompt by request ID", async () => {
     const sessionId = uniqueName("retried-prompt");
-    await configureOfflineModel(sessionId);
     const response = await fetchSession(
       sessionId,
       sessionSocketUrl(sessionId, "Alice", "retry-client"),
@@ -851,7 +829,6 @@ describe("chat application", () => {
     type Listed = { id: string; url: string; title?: string; createdAt: number; activeAt: number };
     const sessionId = uniqueName("session-list");
     // The turn is answered by no model, so nothing but the session list changes.
-    await configureOfflineModel(sessionId);
     const list = async (): Promise<Listed[]> => {
       const response = await fetchSession(sessionId, "https://example.com/api/sessions");
       expect(response.status).toBe(200);
@@ -1128,7 +1105,7 @@ describe("chat application", () => {
         entries: [],
         docs: {
           "pi.agent": {
-            model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash" },
+            model: modelRef(env.MAIN_MODEL),
             thinkingLevel: "high",
             tools: [
               "schedule",
@@ -1202,7 +1179,7 @@ describe("chat application", () => {
       view: {
         docs: {
           "pi.agent": {
-            model: { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash" },
+            model: modelRef(env.MAIN_MODEL),
           },
         },
       },
@@ -1213,6 +1190,8 @@ describe("chat application", () => {
   it("moves other conversations on another provider to the worker model when the session opens", async () => {
     const sessionId = uniqueName("provider-change");
     const options = createChatHarnessOptions();
+    const workerModel = modelRef(env.WORKER_MODEL);
+    const chosen = { provider: workerModel.provider, modelId: "a-model-its-spawner-chose" };
     const [moved, kept] = await seedSession(sessionId, options, async (harness) => {
       const root = await harness.root(BACKGROUND_CONTEXT);
       const created: ConversationId[] = [];
@@ -1220,7 +1199,7 @@ describe("chat application", () => {
         // A provider an earlier deployment configured.
         { provider: "opendesign", modelId: "deepseek-v4.1-flash" },
         // The worker's provider, with a model its spawner chose.
-        { provider: "openrouter", modelId: "deepseek/deepseek-v4-pro" },
+        chosen,
       ]) {
         // Owned by a waiting task of the main conversation, as a worker is, so the session keeps it.
         created.push(
@@ -1266,10 +1245,7 @@ describe("chat application", () => {
         return models;
       }, BACKGROUND_CONTEXT),
     );
-    expect(models).toEqual([
-      { provider: "openrouter", modelId: "deepseek/deepseek-v4.1-flash" },
-      { provider: "openrouter", modelId: "deepseek/deepseek-v4-pro" },
-    ]);
+    expect(models).toEqual([workerModel, chosen]);
   });
 
   it("reads a model as <provider>/<model id>, splitting at the first slash", () => {
@@ -1301,7 +1277,6 @@ describe("chat application", () => {
     await messages.skipConnectFrames();
 
     await evictDurableObject(env.SESSIONS.getByName(sessionName(sessionId)));
-    await configureOfflineModel(sessionId);
     socket.send(
       JSON.stringify({
         type: "prompt.submit",
@@ -1369,7 +1344,6 @@ describe("chat application", () => {
   it("renames, archives and pins a chat of the person's own, and lists it that way after a restart", async () => {
     const sessionId = uniqueName("manage-chat-row");
     // The turn is answered by no model; nothing here prompts a chat.
-    await configureOfflineModel(sessionId);
     const response = await fetchSession(
       sessionId,
       sessionSocketUrl(sessionId, "Alice", "manage-row"),
@@ -2093,7 +2067,6 @@ describe("chat application", () => {
     const sessionId = uniqueName("widgets");
     const repo = `Acme/${sessionId}`;
     const served = { ...env, GITHUB_REPO: repo };
-    await configureOfflineModel(sessionId);
 
     const listed = await worker.fetch(new Request("https://example.com/api/sessions"), served);
     const { sessions } = await listed.json<{ sessions: Array<{ id: string; title?: string }> }>();
@@ -2727,7 +2700,6 @@ describe("images in a message", () => {
 
   it("reads the image back from the conversation's own record after an eviction", async () => {
     const sessionId = uniqueName("image-durable");
-    await configureOfflineModel(sessionId);
     const response = await fetchSession(
       sessionId,
       sessionSocketUrl(sessionId, "Alice", "image-client"),
@@ -2780,7 +2752,6 @@ describe("images in a message", () => {
 
   it("refuses an image a client sends over the socket, and keeps the conversation", async () => {
     const sessionId = uniqueName("image-refused");
-    await configureOfflineModel(sessionId);
     const response = await fetchSession(
       sessionId,
       sessionSocketUrl(sessionId, "Alice", "image-refused-client"),
