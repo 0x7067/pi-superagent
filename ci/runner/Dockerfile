@@ -40,7 +40,9 @@ RUN node sandbox/exact-setup.mjs .exact
 # fixture's port and some build state follow the checkout's path, so a job finds them warm. actions/checkout replaces
 # the directory, which holds no .git.
 WORKDIR /home/runner/_work/pi-superagent/pi-superagent
+# pnpm applies the patches pnpm-workspace.yaml names as it fetches, so they come with the lockfile.
 COPY --chown=runner:runner package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY --chown=runner:runner patches ./patches
 RUN pnpm fetch --frozen-lockfile
 
 # main's web app built as ci.yml's app-build job builds it, and one of its tests run, which fills Exact's build caches
