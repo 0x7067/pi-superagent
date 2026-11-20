@@ -1092,15 +1092,18 @@ Access, the deploy and the container platform. Follow
 
 ## CI
 
-CI (`.github/workflows/ci.yml`) runs on the owner's machine through
+CI (`.github/workflows/ci.yml`) runs on the owner's machines through
 [runner-up](https://github.com/kunchenguid/runner-up): each job asks for the pool `denguinho-ci` and gets a fresh
-container of the CI image, `pi-superagent-ci:latest`. The image (`ci/runner/Dockerfile`) is GitHub's runner image
+container of the CI image, `pi-superagent-ci:latest`. The pool's places are Docker containers on two machines: the
+server (x86-64), where runner-up's coordinator runs, and the `ci` Lima VM on Studio (arm64 Ubuntu), which the server
+reaches over SSH through Studio (`studio-ci` in the server's SSH config). Each machine builds its own image, for its
+own architecture. The image (`ci/runner/Dockerfile`) is GitHub's runner image
 with Node, pnpm, bun, the system libraries, rustup and Exact at `sandbox/EXACT_COMMIT` already installed, the lockfile's
 packages in pnpm's store, and main's web app built once, so Exact's build caches are warm. A job spends seconds on
 setup instead of minutes.
 
 `ci/runner/build.sh` builds the image from `origin/main` into the machine's Docker, and only when main moved. A
-systemd user timer on the runner machine runs it every 30 minutes. An image behind main costs time, never
+systemd user timer on each runner machine runs it every 30 minutes. An image behind main costs time, never
 correctness: a job installs what the lockfile added, and sets Exact up itself when `sandbox/EXACT_COMMIT` names another
 commit. To try a change to the Dockerfile before it merges, run `ci/runner/build.sh <commit>` on the runner machine;
 the timer's next run puts main's image back.
