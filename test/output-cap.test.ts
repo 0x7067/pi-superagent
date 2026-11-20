@@ -27,11 +27,17 @@ describe("the output limit of a request", () => {
     });
   });
 
-  it("leaves a request that set its own limit as it is", () => {
-    expect(capOutput(model("openai-completions", 943_718), { max_tokens: 40 })).toBeUndefined();
+  it("bounds a request that asked for the model's whole window, as pi-durable's generations do", () => {
+    expect(capOutput(model("openai-completions", 943_718), { max_tokens: 943_710 })).toEqual({
+      max_tokens: MAX_OUTPUT_TOKENS,
+    });
     expect(
-      capOutput(model("openai-completions", 943_718), { max_completion_tokens: 40 }),
-    ).toBeUndefined();
+      capOutput(model("openai-completions", 943_718), { max_completion_tokens: 943_718 }),
+    ).toEqual({ max_completion_tokens: MAX_OUTPUT_TOKENS });
+  });
+
+  it("leaves a request that asked for less than the bound as it is", () => {
+    expect(capOutput(model("openai-completions", 943_718), { max_tokens: 40 })).toBeUndefined();
   });
 
   it("leaves an API it does not know as it is", () => {
