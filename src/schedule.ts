@@ -9,6 +9,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { formatScheduledInstruction, type ScheduledSummary, TASK_KIND } from "./protocol.ts";
+import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { settledOrWait } from "./settle.ts";
 
 export type ScheduleCadence = {
@@ -30,7 +31,10 @@ export type ScheduledInstruction = {
   /** Unix timestamp in milliseconds. */
   readonly runAt: number;
   readonly recurrence?: ScheduleRecurrence;
-  /** Set on a follow-up: the id of the scheduled instruction whose run created it, so a chain reads back. */
+  /**
+   * Set on a follow-up and on a recurring instruction's next occurrence: the id of the scheduled instruction whose run
+   * created it, so a chain reads back and a look can tell whether a chain carried on.
+   */
   readonly from?: string;
   /** Set on a follow-up: how many follow-ups deep it is. Absent on an instruction a person scheduled: depth 0. */
   readonly followUpDepth?: number;
@@ -205,8 +209,8 @@ export function nextRecurrenceRunAt(
   throw new Error("recurrence deadline search exceeded its safety limit");
 }
 
-/** Deliveries currently running, so `schedule` can reject accidental recursion. */
-export const ScheduleDeliveries = defineDoc<{
+/** The deliveries as version 1 stored them: the one follow-up a run could create, in one field. */
+type ScheduleDeliveriesV1 = {
   active: Array<{
     scheduleId: string;
     conversationId: ConversationId;
@@ -214,14 +218,41 @@ export const ScheduleDeliveries = defineDoc<{
     runAt: number;
     recurrence?: ScheduleRecurrence;
     successor?: ScheduledInstruction;
-    /** The one follow-up this delivery's run created, so a second one in the same run is refused. */
     followUp?: ScheduledInstruction;
+    followUpDepth?: number;
+  }>;
+};
+
+type ScheduleDeliveriesState = {
+  active: Array<{
+    scheduleId: string;
+    conversationId: ConversationId;
+    instruction: string;
+    runAt: number;
+    recurrence?: ScheduleRecurrence;
+    /** The next occurrence a recurring instruction armed when this one started, so a replay arms it once. */
+    successor?: ScheduledInstruction;
+    /** The follow-ups this delivery's run created, so a run cannot multiply its own work. */
+    followUps?: ScheduledInstruction[];
     /** How many follow-ups deep this delivery's instruction is; absent at depth 0, the instruction a person scheduled. */
     followUpDepth?: number;
   }>;
-}>({
+};
+
+/** Deliveries currently running, so `schedule` can reject accidental recursion. */
+export const ScheduleDeliveries = defineDoc<ScheduleDeliveriesState>({
   kind: "app.schedule-deliveries",
-  version: 1,
+  version: 2,
+  // Version 2 lets a run create two follow-ups, so the single follow-up version 1 kept becomes the first of a list.
+  migrate: (value): ScheduleDeliveriesState => {
+    const stored = value as unknown as ScheduleDeliveriesV1;
+    return {
+      active: stored.active.map(({ followUp, ...entry }) => ({
+        ...entry,
+        ...(followUp === undefined ? {} : { followUps: [followUp] }),
+      })),
+    };
+  },
   scope: "session",
   initial: () => ({ active: [] }),
   // Changed by every delivery for the life of the session: store a small base whenever none is active, as the
@@ -250,6 +281,28 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
             ...(task.input.followUpDepth === undefined
               ? {}
               : { followUpDepth: task.input.followUpDepth }),
+          });
+        }
+        // Read back from the document: the entry it was pushed as is a copy, so the next occurrence is set on the
+        // document's own entry and stored with it.
+        const delivery = deliveries.active.find(({ scheduleId }) => scheduleId === task.input.id)!;
+        // A recurring instruction arms its next occurrence here, in code, and not by a model turn remembering to:
+        // the successor is stored beside the delivery and created in the same commit, so a replay of this phase arms
+        // it once and a chain cannot break because a run forgot to hand over.
+        if (delivery.recurrence !== undefined && delivery.successor === undefined) {
+          const successor: ScheduledInstruction = {
+            id: `${HOST_REQUEST_PREFIX.schedule}${task.id}`,
+            conversationId: delivery.conversationId,
+            instruction: delivery.instruction,
+            runAt: nextRecurrenceRunAt(delivery.runAt, delivery.recurrence, runtime.now()),
+            recurrence: delivery.recurrence,
+            from: delivery.scheduleId,
+          };
+          delivery.successor = successor;
+          await tx.createTask(DeliverScheduledInstruction, successor, {
+            ownership: { kind: "conversation" },
+            conversationId: delivery.conversationId,
+            background: true,
           });
         }
         return { status: "running", checkpoint: { phase: "deliver" } };
@@ -439,10 +492,51 @@ export async function endedDelivery(
   return undefined;
 }
 
+/** A delivery that ended: what it was, how it ended, and why its own outcome says so. */
+export type EndedDelivery = {
+  readonly instruction: ScheduledInstruction;
+  readonly outcome: "aborted" | "completed" | "failed" | "orphaned";
+  /** What the task's outcome recorded as the reason, when it recorded one. */
+  readonly reason?: string;
+};
+
+/**
+ * The deliveries that ended, newest first, as the supervisor reads them to notice a chain that stopped without
+ * handing over. Newest first with a page limit, so a session that has run for months costs one short read per look.
+ */
+export async function endedDeliveries(tx: Tx, limit: number): Promise<EndedDelivery[]> {
+  const page = await tx.scanTasks(
+    { kind: deliveryKind(), status: "terminal", order: "descending" },
+    limit,
+    undefined,
+  );
+  return page.items.flatMap((record) => {
+    if (record.kind !== deliveryKind()) return [];
+    const outcome = (
+      record.state as {
+        outcome?: { status?: string; error?: { message?: string }; reason?: string };
+      }
+    ).outcome;
+    const status = outcome?.status;
+    return [
+      {
+        instruction: record.input as ScheduledInstruction,
+        outcome:
+          status === "completed" || status === "aborted" || status === "orphaned"
+            ? status
+            : "failed",
+        ...(outcome?.error?.message === undefined && outcome?.reason === undefined
+          ? {}
+          : { reason: outcome.error?.message ?? outcome.reason }),
+      },
+    ];
+  });
+}
+
 /**
  * Stops one live delivery, so it never runs again and a recurring one has no successor: a waiting delivery's task ends
- * through its abort protocol, and a delivery already running loses its active entry, so no successor can be derived
- * from it — the run it started may finish.
+ * through its abort protocol, and a delivery already running loses its active entry and the next occurrence it armed
+ * when it started — the run it started may finish.
  */
 export async function stopDelivery(
   harness: Harness,
@@ -450,9 +544,23 @@ export async function stopDelivery(
   context: Context,
 ): Promise<void> {
   if (delivery.delivering) {
-    await harness.commit(async (tx) => {
-      removeDelivery(await tx.doc(ScheduleDeliveries), delivery.instruction.id);
+    const successor = await harness.commit(async (tx) => {
+      const deliveries = await tx.doc(ScheduleDeliveries);
+      const found = deliveries.active.find((entry) => entry.scheduleId === delivery.instruction.id);
+      removeDelivery(deliveries, delivery.instruction.id);
+      // A plain copy: the draft is settled when the commit returns, so the next occurrence is read out here.
+      return found?.successor === undefined ? undefined : { ...found.successor };
     }, context);
+    // The next occurrence was armed when this one started, so a cancelled chain stops with its successor too.
+    if (successor === undefined) return;
+    const next = await harness.commit(
+      async (tx) =>
+        (await liveDeliveries(tx)).find(
+          ({ instruction, cancelled }) => instruction.id === successor.id && !cancelled,
+        ),
+      context,
+    );
+    if (next !== undefined) await stopDelivery(harness, next, context);
     return;
   }
   await harness.abortTask(delivery.taskId, context);

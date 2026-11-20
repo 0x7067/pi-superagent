@@ -5,6 +5,11 @@ repository"), and its webhooks reaching the Worker: the forwarder from the skill
 for a deployed copy. Locally the repository is `0x7067/pi-superagent-local` and the bot `0x7067-superagent`. Run `gh`
 as yourself, not as the bot (`env -u GITHUB_TOKEN gh` in a shell that sourced `.dev.vars`).
 
+Before opening an issue, read the fixture's `.pi/superagent.yml` and validate the copy with
+`node scripts/config-check.mjs <copied-file>`; a fixture still using `dryRun` or boolean `triage` cannot admit work.
+For a run meant to prove delivery with CI, check that the fixture also has a pull request workflow and an available
+runner. A run on a fixture without checks exercises the no-CI path, not verified delivery through CI.
+
 ```sh
 R=<owner>/<test-repo>; BOT=<bot-login>
 N=$(gh issue create -R $R --title "greet() misspells Hello" --body "The test fails." | grep -o '[0-9]*$')
@@ -32,6 +37,9 @@ Pass:
 2. The bot's only comment reads `_This is by an automated agent, not a human._` and then `✅ PR: <url>`. The pull
    request from `superagent/<issue>` is authored by the bot and is no longer a draft. An unproven change ends in
    `🔎 … stays a draft`, and a question the comment only asked gets the worker's answer, with no prefix.
+   For a worker-brief change, also inspect the delivered diff and the worker transcript: the branch solves the
+   original request, evidence names what actually ran, and any wait for PR checks happens in the harness, not in a
+   worker shell call. Judge the behavior and the delivered artifact, not the wording of the worker prompt.
 3. A second mention on the same issue that asks for a concrete change ends in `✅ Updated the PR: <same url>`
    followed by the worker's summary, and adds a commit to that pull request.
 4. A comment without the mention gets nothing and answers `{"result":"skipped: no mention"}`.
