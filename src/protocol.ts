@@ -489,6 +489,8 @@ export type ClientCommand =
       readonly type: "conversation.open";
       readonly requestId: string;
       readonly conversationId: number;
+      /** Inclusive start of a resumed watch; omitted by clients without a held transcript. */
+      readonly fromEntryId?: number;
     }
   | {
       /** A chat of the person's own in this repository's session: a fresh transcript, no work item behind it. */
@@ -1108,12 +1110,15 @@ export function parseClientCommand(message: string): ClientCommand {
   // The host's own ids all contain a colon, so a client's id can never be one of them.
   if (requestId.includes(":")) throw new InvalidClientCommand("requestId may not contain a colon");
   switch (value.type) {
-    case "conversation.open":
+    case "conversation.open": {
+      const fromEntryId = optionalId(value.fromEntryId, "fromEntryId");
       return {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
+        ...(fromEntryId === undefined ? {} : { fromEntryId }),
       };
+    }
     case "conversation.create":
       return { type: value.type, requestId };
     case "conversation.manage": {

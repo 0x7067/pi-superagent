@@ -710,10 +710,15 @@ export class Session extends DurableObject<SessionEnv> {
       return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     }
 
+    const query = new URL(request.url).searchParams;
+    const from = query.get("fromEntryId");
+    const fromEntryId = from === null ? undefined : Number(from);
+    if (fromEntryId !== undefined && (!Number.isSafeInteger(fromEntryId) || fromEntryId < 1))
+      return json({ error: "fromEntryId must be a positive integer" }, 400);
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    const connectionId = new URL(request.url).searchParams.get("_pk") || crypto.randomUUID();
+    const connectionId = query.get("_pk") || crypto.randomUUID();
 
     this.ctx.acceptWebSocket(server);
     const identity = request.headers.get(IDENTITY_HEADER);
@@ -722,7 +727,7 @@ export class Session extends DurableObject<SessionEnv> {
       ...(identity === null || identity === "" ? {} : { identity }),
     });
     try {
-      await this.#connect(server);
+      await this.#connect(server, fromEntryId as EntryId | undefined);
     } catch (error) {
       reportError("Session WebSocket connection failed", error);
       try {
@@ -1109,10 +1114,10 @@ export class Session extends DurableObject<SessionEnv> {
     }
   }
 
-  async #connect(server: WebSocket): Promise<void> {
+  async #connect(server: WebSocket, from?: EntryId): Promise<void> {
     const root = await this.#harness.root(BACKGROUND_CONTEXT);
     await this.#sendSessionSnapshot(server);
-    await this.#watchConversation(server, root.id);
+    await this.#watchConversation(server, root.id, { from });
   }
 
   async #handleCommand(socket: WebSocket, command: ClientCommand): Promise<void> {
@@ -1138,7 +1143,9 @@ export class Session extends DurableObject<SessionEnv> {
         return;
       case "conversation.open":
         await this.#requireConversation(command.conversationId as ConversationId);
-        await this.#watchConversation(socket, command.conversationId as ConversationId);
+        await this.#watchConversation(socket, command.conversationId as ConversationId, {
+          from: command.fromEntryId as EntryId | undefined,
+        });
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -1573,7 +1580,10 @@ export class Session extends DurableObject<SessionEnv> {
   async #watchConversation(
     socket: WebSocket,
     conversationId: ConversationId,
-    restoreTyping = false,
+    {
+      typing = false,
+      from,
+    }: { readonly typing?: boolean; readonly from?: EntryId | undefined } = {},
   ): Promise<void> {
     this.#setTyping(socket, false);
     await this.#stopView(socket);
@@ -1584,12 +1594,15 @@ export class Session extends DurableObject<SessionEnv> {
     const conversation = await this.#requireConversation(conversationId);
     // A window over the transcript and the conversation's built-in documents: the run, the streamed answer, tool
     // progress, the queue, the agent, and usage. The client pages older entries with `conversation.entries`.
-    const view = await conversation.watch(BACKGROUND_CONTEXT);
+    const view = await conversation.watch(
+      BACKGROUND_CONTEXT,
+      from === undefined ? undefined : { from },
+    );
     this.#views.set(socket, view);
     setConnectionState(socket, {
       username,
       ...identified,
-      watching: { conversationId, typing: restoreTyping },
+      watching: { conversationId, typing },
     });
     this.#send(socket, { type: "conversation.view", conversationId, view: view.value });
     view.start(async (call) => {
@@ -1620,7 +1633,7 @@ export class Session extends DurableObject<SessionEnv> {
         socket.close(1012, "The conversation is no longer part of this session");
         continue;
       }
-      await this.#watchConversation(socket, conversationId, watching.typing);
+      await this.#watchConversation(socket, conversationId, { typing: watching.typing });
     }
   }
 

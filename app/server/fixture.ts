@@ -283,6 +283,7 @@ const resulting = (
 type Data = {
   id: string;
   username: string;
+  fromEntryId: number | undefined;
   entries: Map<number, number>;
   next: number;
   connection: number;
@@ -741,7 +742,24 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(8, 1, "Nothing to report."),
     ];
   }
-  if (socket.data.id === "s-history" && conversationId === 1) {
+  if (socket.data.id === "s-resume" && conversationId === 1) {
+    if (socket.data.connection === 1) {
+      entries = range(2, 3);
+    } else if (socket.data.fromEntryId === 4) {
+      // A reconnect whose two missed entries fit in Durable's watch window.
+      entries = range(4, 5);
+      before = 3;
+    } else {
+      entries = range(2, 5);
+      docs["pi.live"] = {
+        runFailure: { taskId: 5, reason: "faulted", detail: "No resume bound was sent" },
+      };
+    }
+  }
+  if (
+    (socket.data.id === "s-history" || socket.data.id === "s-page-lost") &&
+    conversationId === 1
+  ) {
     entries = range(20, 21);
     before = 19;
   }
@@ -1377,9 +1395,14 @@ const sessionOf = (socket: Socket): unknown => {
   };
 };
 
+let lostPage: { type: string; command: string; requestId: string } | undefined;
 const connect = (socket: Socket): void => {
   send(socket, { type: "session.snapshot", session: sessionOf(socket) });
   send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
+  if (socket.data.id === "s-page-lost" && socket.data.connection > 1 && lostPage !== undefined) {
+    send(socket, { ...lostPage, ok: true, page: { items: [user(2, 1, "Stale reply")] } });
+    lostPage = undefined;
+  }
   // Session s-alpha streams one more answer once connected.
   if (socket.data.id === "s-alpha") append(socket, 1, assistant(4, 1, "Streamed reply."));
   // The session `s-closing` loses its connection once it has said its piece.
@@ -1463,6 +1486,10 @@ const handle = (socket: Socket, raw: string): void => {
     return;
   }
   if (command.type === "conversation.entries") {
+    if (socket.data.id === "s-page-lost" && socket.data.connection === 1 && command.limit !== 1) {
+      lostPage = result;
+      return;
+    }
     // A page of the stored entries in the range asked for, as many as the limit allows.
     const maxStored = socket.data.id === "s-deep-history" ? 125 : 21;
     const from = Math.max(2, command.minEntryId ?? 2);
@@ -2000,6 +2027,7 @@ const server = Bun.serve<Data>({
           data: {
             id: mode.scenario,
             username,
+            fromEntryId: Number(url.searchParams.get("fromEntryId")) || undefined,
             entries: new Map(),
             next: 0,
             connection,
