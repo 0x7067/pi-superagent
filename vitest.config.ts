@@ -40,6 +40,12 @@ export default defineConfig({
           GITHUB_BOT_LOGIN: "",
           ACCESS_TEAM_DOMAIN: "",
           ACCESS_AUD: "",
+          // wrangler.jsonc names the live deployment's models, on OpenRouter. A Session configures its conversations
+          // with these as it opens, so with the live ones every prompt a test sends would ask the real OpenRouter. No
+          // provider serves `offline`: a turn ends at once without an answer, and a test that wants one installs a faux
+          // provider of its own.
+          MAIN_MODEL: "offline/offline",
+          WORKER_MODEL: "offline/offline",
         },
         // Tests give subagents an in-memory sandbox; nothing reaches the sandbox Worker. Its Durable Objects are
         // stand-ins that refuse every call, so a sandbox a test leaves behind fails at once instead of booting a real one.
