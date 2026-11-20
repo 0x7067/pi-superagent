@@ -47,6 +47,11 @@ export default defineConfig({
           MAIN_MODEL: "offline/offline",
           WORKER_MODEL: "offline/offline",
         },
+        // Tests reach no network. Every request a Worker sends to the internet is refused at once, with a status no
+        // provider or client retries, so a test that would depend on a live service fails where it asks instead of
+        // waiting on the internet and on how loaded the machine is.
+        outboundService: (request: Request) =>
+          new Response(`Tests reach no network: ${request.method} ${request.url}`, { status: 403 }),
         // Tests give subagents an in-memory sandbox; nothing reaches the sandbox Worker. Its Durable Objects are
         // stand-ins that refuse every call, so a sandbox a test leaves behind fails at once instead of booting a real one.
         durableObjects: {
