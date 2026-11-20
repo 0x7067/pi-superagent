@@ -12,10 +12,12 @@ ARG BUN_VERSION=1.4.4
 ARG PLAYWRIGHT_VERSION=1.65.1
 
 USER root
-# Exact's setup needs a C toolchain and rustup; the Chromium it downloads needs Playwright's system libraries.
+# Exact's setup needs a C toolchain and rustup; the Chromium it downloads needs Playwright's system libraries. Node's
+# build is the machine's own: runner machines are x86-64 (the server) and arm64 (Studio's ci VM).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev curl ca-certificates xz-utils unzip \
- && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+ && node_arch=$(dpkg --print-architecture | sed 's/^amd64$/x64/') \
+ && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
     | tar -xJ -C /usr/local --strip-components=1 --exclude='*.md' --exclude=LICENSE \
  && npm install -g "pnpm@${PNPM_VERSION}" \
  && npx --yes "playwright@${PLAYWRIGHT_VERSION}" install-deps chromium \
