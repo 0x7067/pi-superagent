@@ -64,6 +64,9 @@
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends
 // both again).
 //   GET  /test/cancelled/<id>               200 only when the last schedule.cancel names that instruction.
+// Drafts: s-draft starts with a stored draft for the person who connects (words, a quote and an image reference), and
+// every session keeps drafts per person, as the Worker does. POST /test/draft clears them; GET /test/draft reads the
+// last one saved and whose it was.
 // s-busy holds six pieces of work live at once, for a sheet watched while the session updates: POST /test/activity
 // {"tasks": "busy", "step": n} sends step n of busyGraph (2 changes only what no row shows, 3 what one row says, 4
 // puts a working row to sleep, 5 starts a second background subagent).
@@ -112,6 +115,12 @@ const usernames = new Set<string>();
 let lastPrompt: string | undefined;
 let lastPromptImages = 0;
 let lastOpened: number | undefined;
+/** Each person's draft, as the Worker keeps it under the person's name: what they were writing, not the session's. */
+const drafts = new Map<string, unknown>();
+/** The last draft a client saved, and whose it was, as `/test/draft` reads it back. */
+let lastDraft: unknown = null;
+let lastDraftOf = "";
+
 /** The last fork the app asked for, as `/test/forked/<conversation>/<entry>/<direction>` reads it. */
 let lastFork: { conversationId: number; entryId: number; direction: string } | undefined;
 // The conversations forked from a message in this run, and the work items a fork left behind: what every socket of a
@@ -1437,10 +1446,23 @@ const sessionOf = (socket: Socket): unknown => {
       : {}),
     ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
     ...(items.length === 0 ? {} : { workItems: items }),
+    // The person's own draft: what they were writing, and no one else's.
+    ...(drafts.has(socket.data.username) ? { draft: drafts.get(socket.data.username) } : {}),
   };
 };
 
 const connect = (socket: Socket): void => {
+  // The session `s-draft` holds this person's unsent message, as a session that outlived a reload does: words, the
+  // quote they were answering, and an image whose file the store no longer holds, so the restore must keep the words.
+  if (socket.data.id === "s-draft") {
+    drafts.set(socket.data.username, {
+      text: "Half a thought about the deploy",
+      quoteAuthor: "kim",
+      quoteText: "The deploy needs a second look",
+      conversationId: 1,
+      images: [{ path: "/tmp/gone.png", type: "image/png", name: "gone.png", bytes: 12 }],
+    });
+  }
   send(socket, { type: "session.snapshot", session: sessionOf(socket) });
   send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
   // Session s-alpha streams one more answer once connected.
@@ -1561,6 +1583,17 @@ const handle = (socket: Socket, raw: string): void => {
       if (each.data.id === socket.data.id)
         send(each, { type: "session.snapshot", session: sessionOf(each) });
     send(socket, { ...result, ok: true, conversationId: id });
+  } else if (command.type === "draft.save") {
+    // What the person is writing, under their own name: their snapshot carries it back, and nobody else's does.
+    lastDraft = command.draft;
+    lastDraftOf = socket.data.username;
+    drafts.set(socket.data.username, command.draft);
+    send(socket, { ...result, ok: true });
+  } else if (command.type === "draft.clear") {
+    drafts.delete(socket.data.username);
+    lastDraft = null;
+    lastDraftOf = socket.data.username;
+    send(socket, { ...result, ok: true });
   } else if (command.type === "conversation.manage") {
     // The four things a person may do to a chat of their own, as the Worker does them: the name the person's wins,
     // archive and pin are attributes of the row, and a delete is refused for a chat a fork still reads and removes the
@@ -1902,6 +1935,15 @@ const server = Bun.serve<Data>({
     if (counted !== null && request.method === "GET") {
       const holds = lastPromptImages === Number(counted[1]);
       return json({ holds }, holds ? 200 : 409);
+    }
+    if (url.pathname === "/test/draft") {
+      if (request.method === "POST") {
+        drafts.clear();
+        lastDraft = null;
+        lastDraftOf = "";
+        return json({ ok: true });
+      }
+      return json({ of: lastDraftOf, draft: lastDraft }, 200);
     }
     const cancelledId = /^\/test\/cancelled\/([^/]+)$/.exec(url.pathname);
     if (cancelledId !== null && request.method === "GET") {

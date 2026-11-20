@@ -287,6 +287,67 @@ test "a quoted reply carries the marked, shortened quote to the agent and shows 
   // The agent answers one message: the quote is marked, shortened, and carries the visible cut.
   request GET "/test/prompt/1/%3E%20Quoted%20from%20Agent%3A%20The%20image%20export%20needs%20about%209%20GB%2C%20and%20the%20runner%20starts%20with%2014%20GB%20free%2C%20but%20two%20earlier%20layers%20were%20still%20cached%2C%20so%20the%20export%20step%20in%20deploy.yml%20ran%20out%20of%20room%20and%20the%20job%20failed%20with%20exit%20code%E2%80%A6%0A%0AI'll%20add%20the%20cleanup%20step."
 
+test "what a person was writing comes back after a reload: words, quote and place, from the session"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // A pause writes the draft, and the session keeps it under the person's name.
+  type "composer" "Half a thought about the deploy"
+  clock +1000
+  clock settle
+  // Nothing about the draft shows: the composer simply still holds what they wrote after the page comes back.
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "composer" == "Half a thought about the deploy"
+
+test "a draft keeps the quote and the conversation it was written in"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-quote"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "quote-reply-3"
+  type "composer" "I'll add the cleanup step."
+  clock +1000
+  clock settle
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "composer" == "I'll add the cleanup step."
+  expect text "quote-draft-author" == "Quoted from Agent"
+  expect tree has "quote-draft"
+
+test "the session's own draft arrives without a file it no longer holds"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-draft"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "composer" == "Half a thought about the deploy"
+  expect text "quote-draft-text" == "The deploy needs a second look"
+  // The image the draft names is gone from the store, so the draft restores as the words it kept.
+  expect tree missing "shot-0"
+
+test "a sent message leaves no draft behind, and a reload brings back an empty composer"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  type "composer" "Send me, not save me"
+  clock +1000
+  clock settle
+  tap "send"
+  clock until state live.entries.3.text == "Send me, not save me" within 15000
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "composer" == ""
+  expect tree missing "quote-draft"
+
 test "a quoted reply survives a reload, quotes a teammate by name, and keeps the draft when dismissed"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-quote"}

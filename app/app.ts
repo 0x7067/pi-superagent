@@ -88,7 +88,7 @@ const origin = import.meta.env.FIXTURE_URL ?? "https://backend.invalid";
 const socketOrigin = origin.replace(/^http/, "ws");
 const socketGrant = import.meta.env.FIXTURE_SOCKET_URL ?? "wss://backend.invalid";
 const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
-export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp`;
+export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data`;
 
 type PendingPage = { readonly conversationId: number } & (
   | { readonly kind: "earlier"; readonly request: EntryRequest }
@@ -134,6 +134,10 @@ type Runtime = {
   selectedConversation: number;
   wanted: string;
   username: string;
+  /** Each distinct draft the session reports for this person arrives once; the composer takes it once. */
+  draftSeq: number;
+  /** That draft as last seen, so a snapshot repeating it is not a new arrival. */
+  draftSeen: string;
 };
 const runtimes = new Map<string, Runtime>();
 
@@ -379,6 +383,8 @@ const newRuntime = (
   selectedConversation: conversation,
   wanted,
   username,
+  draftSeq: 0,
+  draftSeen: "null",
 });
 
 const windowOf = (runtime: Runtime, conversationId: number): TranscriptWindow => {
@@ -599,6 +605,15 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   ) {
     endFor(runtime, parsed.error.message);
   }
+  // A draft the session reports counts as one arrival when it differs from the one before it: the composer takes what
+  // arrives once, and the snapshots that repeat it while the person types leave their sentence alone.
+  if (parsed.type === "session.snapshot") {
+    const seen = JSON.stringify(parsed.session.draft ?? null);
+    if (seen !== runtime.draftSeen) {
+      runtime.draftSeen = seen;
+      runtime.draftSeq += 1;
+    }
+  }
   dispatch(runtime, { type: "event", event: parsed });
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
     runtime.conversationOpened = true;
@@ -710,6 +725,12 @@ const emptyLive = (status: string): Result<"follow"> => ({
   itemHold: "",
   itemForkLabel: "",
   itemForkConv: 0,
+  draftText: "",
+  draftQuoteAuthor: "",
+  draftQuoteText: "",
+  draftConversation: 0,
+  draftImages: [],
+  draftSeq: 0,
   configKeys: "",
   configBy: "",
   configSince: 0,
@@ -774,6 +795,12 @@ const toBase64 = (bytes: Uint8Array): string => {
   return btoa(binary);
 };
 
+/**
+ * Where a prepared image lives: the app's durable store, not the temporary one. A message's image is read once, when it
+ * is sent, but a draft's image outlives the page that attached it, so the bytes wait where a reload cannot sweep them.
+ */
+const UPLOADS = "app:/data/uploads";
+
 const refusedShot = (error: string): Result<"prepareShot"> => ({
   ok: false,
   error,
@@ -811,13 +838,23 @@ const prepareSingleImage = async (
   const tooLarge =
     pixels === undefined || pixels.width > MAX_IMAGE_SIDE || pixels.height > MAX_IMAGE_SIDE;
   if (whole && !tooLarge && sendable !== undefined && bytes.length <= MAX_IMAGE_BYTES) {
-    return { ok: true, error: "", path, type: sendable, name, bytes: bytes.length };
+    // The bytes are already what the model takes, so the file is copied rather than re-encoded: the picked one belongs
+    // to the picker, and a draft must not point into it.
+    const kept = `${UPLOADS}/${crypto.randomUUID()}${sendable === "image/png" ? ".png" : ".jpg"}`;
+    try {
+      await storage.fs.mkdir(UPLOADS).catch(() => undefined);
+      await storage.fs.writeFile(kept, bytes);
+      return { ok: true, error: "", path: kept, type: sendable, name, bytes: bytes.length };
+    } catch {
+      // A store that cannot hold the copy still sends the message: the person's file is readable where it lies.
+      return { ok: true, error: "", path, type: sendable, name, bytes: bytes.length };
+    }
   }
   // The image the model gets is the re-encoded one: a smaller picture, in a type it takes, is what the message stores.
   const png = kind === "image/png";
-  const to = `app:/tmp/upload/${crypto.randomUUID()}${png ? ".png" : ".jpg"}`;
+  const to = `${UPLOADS}/${crypto.randomUUID()}${png ? ".png" : ".jpg"}`;
   try {
-    await storage.fs.mkdir("app:/tmp/upload").catch(() => undefined);
+    await storage.fs.mkdir(UPLOADS).catch(() => undefined);
     const out = await storage.fs.compressImage(path, to, {
       maxDimension: MAX_IMAGE_DIMENSION,
       maxBytes: MAX_IMAGE_BYTES,
@@ -1675,6 +1712,17 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemHold: detail?.hold ?? "",
     itemForkLabel: detail?.fork?.label ?? "",
     itemForkConv: detail?.fork?.conversationId ?? 0,
+    draftText: state.draft?.text ?? "",
+    draftQuoteAuthor: state.draft?.quoteAuthor ?? "",
+    draftQuoteText: state.draft?.quoteText ?? "",
+    draftConversation: state.draft?.conversationId ?? 0,
+    draftImages: (state.draft?.images ?? []).map((image) => ({
+      path: image.path,
+      type: image.type,
+      name: image.name,
+      bytes: image.bytes,
+    })),
+    draftSeq: runtime.draftSeq,
     configKeys: state.config?.keys.join(", ") ?? "",
     configBy: state.config?.by ?? "",
     configSince: state.config?.at ?? 0,
@@ -1975,6 +2023,53 @@ const sources: Sources = {
   },
   // A person cancelled a scheduled instruction from the Activity list: the session ends its delivery and sends the
   // list without it, so nothing is drawn away before the server has it.
+  /**
+   * What the person is writing, kept on the session so a reload, another device or tomorrow finds it. The answer says
+   * only that the frame left: the draft itself comes back in that person's own snapshot.
+   */
+  saveDraft: ([id, conversationId, text, quoteAuthor, quoteText, shots]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const sent = sendFrame(runtime, {
+      type: "draft.save",
+      requestId: crypto.randomUUID(),
+      draft: {
+        text,
+        quoteAuthor,
+        quoteText,
+        conversationId,
+        images: shots.map(({ path, type, name, bytes }) => ({ path, type, name, bytes })),
+      },
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  clearDraft: ([id]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const sent = sendFrame(runtime, { type: "draft.clear", requestId: crypto.randomUUID() });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  /**
+   * The images a restored draft names, read back from where they wait. One the store no longer holds is left out, so a
+   * draft whose file was swept restores as the words it kept.
+   */
+  readDraftImages: async ([images], _store, storage) => {
+    const shots = [];
+    for (const image of images) {
+      try {
+        await storage.fs.stat(image.path);
+        shots.push(image);
+      } catch {
+        // A file that is gone takes no message with it: the draft still restores without it.
+      }
+    }
+    return { shots };
+  },
+  /** Frees the bytes of images a draft or a sent message no longer needs; one already gone is nothing to do. */
+  forgetShots: async ([paths], _store, storage) => {
+    for (const path of paths) await storage.fs.rm(path).catch(() => undefined);
+    return { ok: true, error: "" };
+  },
   cancelSchedule: ([id, scheduleId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");

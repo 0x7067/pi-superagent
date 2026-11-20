@@ -16,6 +16,7 @@ import type {
 import {
   ROOT_CONVERSATION_ID,
   type ActivityGraph,
+  type Draft,
   parseScheduledInstruction,
   queuedInputs,
   personInput,
@@ -148,6 +149,11 @@ export interface SessionState {
   readonly workItems: readonly WorkItemSummary[];
   readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
+  /**
+   * What this person was writing when they left, as the session keeps it: their own draft, restored into the composer
+   * wherever they open the app. Absent while they have written nothing, or after they sent it.
+   */
+  readonly draft?: Draft;
   /** The config override in force over `.pi/superagent.yml`; absent while the file decides alone. */
   readonly config?: {
     readonly keys: readonly string[];
@@ -214,6 +220,9 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         scheduled: event.session.scheduled ?? [],
         // One line an override sets, one line clearing it clears: every snapshot says what is in force.
         config: event.session.config,
+        // The person's draft arrives with their snapshot and leaves with it: a snapshot without one means they have
+        // nothing waiting, and a restored draft is not re-reported as still unsent by an old snapshot.
+        draft: event.session.draft,
       };
     }
     case "session.scheduled":
