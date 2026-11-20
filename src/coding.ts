@@ -17,6 +17,8 @@ import {
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
 import { imageGuardHooks } from "./image-guard.ts";
+import { emptyAnswerHooks } from "./empty-answer.ts";
+import { outputCapHooks } from "./output-cap.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 
 const readTool = createReadTool();
@@ -35,7 +37,7 @@ const codingExtension = defineExtension({
   name: "coding",
   tools: codingTools,
   // A worker's conversation can carry a person's image, from a request handed on from the chat: check it, too.
-  hooks: imageGuardHooks,
+  hooks: [...imageGuardHooks, ...outputCapHooks, ...emptyAnswerHooks],
 });
 
 const scriptRead = wrapTool(readTool, () => ({
