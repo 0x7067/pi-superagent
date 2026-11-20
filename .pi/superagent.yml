@@ -13,7 +13,8 @@ maxConcurrent: 10
 record: false
 sandbox: linux
 # What a new issue does: ask offers it to a person first, start starts it, and off ignores it. Off since the owner
-# retired the coding agent (docs/adr/0001-bots.md): it acts on a mention only.
+# retired the coding agent (docs/adr/0001-bots.md): only a mention starts work. A work item already running still
+# answers its pull request's comments, reviews and checks until the work-item machinery leaves the core.
 triage: off
 # A person merges: the owner retired the coding agent (docs/adr/0001-bots.md), so no pull request merges itself.
 merge: person
