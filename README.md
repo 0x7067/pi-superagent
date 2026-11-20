@@ -59,6 +59,12 @@ request. Where requests come from, and the kinds without an issue, are under [St
   sentence. Before it says where work stands or what is waiting, it reads again — `work_items` for the items,
   `work_item_changes` for a pull request's state and checks — and rebuilds any list from that read instead of
   carrying an earlier one forward, so a stale claim is not made at all.
+- **The workspace's computer.** The session keeps one Nimbus sandbox of its own, `<session>-computer`
+  ([`src/computer.ts`](src/computer.ts), [ADR 0001](docs/adr/0001-bots.md)): every chat a person starts, and the main
+  conversation of a session that serves no repository, runs the workers' coding tools there (Code Mode over `read`,
+  `write`, `edit` and `bash`, behind the same guard), and they share its files across conversations, restarts and
+  days. No task releases it, and a fork of a conversation that runs on it runs on it too. A repository's main
+  conversation keeps none: it routes the work to workers and changes nothing itself.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the

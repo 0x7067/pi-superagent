@@ -1150,6 +1150,12 @@ describe("chat application", () => {
               "subagent_stop",
               "subagent_result",
               "conversation_manage",
+              // A session with no repository runs its main conversation on the workspace's computer (ADR 0001).
+              "codemode",
+              "read",
+              "write",
+              "edit",
+              "bash",
             ],
           },
         },

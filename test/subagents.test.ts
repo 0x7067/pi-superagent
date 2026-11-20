@@ -202,7 +202,8 @@ describe("background subagents", () => {
       ({ role, text }) => {
         if (text.includes("go")) return call("subagent_spawn", { task: "Create a.txt" });
         if (role === "toolResult" && text.startsWith("Spawned")) return say("ok");
-        if (text.includes("Create a.txt"))
+        // Only the subagent writes: the main agent, on a computer of its own, reads the task in the subagent's report.
+        if (role === "user" && text.includes("Create a.txt") && !text.startsWith("[subagent"))
           return call("write", { path: "src/a.txt", content: "A" });
         if (role === "toolResult") {
           written.push(...[...sandboxes.files.values()].flatMap((files) => [...files.keys()]));
@@ -287,7 +288,8 @@ describe("background subagents", () => {
         "codemode",
         "report_to_parent",
       ]);
-      expect((await main.agent(context)).tools.map(({ name }) => name)).not.toContain("codemode");
+      // The main agent runs Code Mode on the workspace's computer, apart from the worker's sandbox (ADR 0001).
+      expect((await main.agent(context)).tools.map(({ name }) => name)).toContain("codemode");
       expect(results).toHaveLength(1);
       expect(results[0]).toContain('"names":["bash","edit","read","write"]');
       expect(results[0]).toContain('"content":"probe"');
