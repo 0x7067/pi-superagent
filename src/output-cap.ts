@@ -34,7 +34,11 @@ export function capOutput(model: Model<Api>, payload: unknown): unknown {
   return asked === limit ? undefined : { ...body, [field]: limit };
 }
 
-/** Every generation of a conversation that selects it leaves with an output limit. */
+/**
+ * Every generation of a conversation that selects it leaves with an output limit. Each agent a conversation is given
+ * carries it: the `chat` extension (main conversation, chats), the `coding` one (workers, subagents) and the history
+ * search's own.
+ */
 export const outputCapHooks = [
   hook(GenerationTask, {
     beforeProviderRequest: ({ model, payload }) => {
