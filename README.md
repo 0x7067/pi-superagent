@@ -901,7 +901,8 @@ which no task and no work item reports to, marked by a document of its own so th
 searches it. It runs the same main agent as the main conversation, so work asked for in it becomes a work item with its
 own branch and pull request, and its first prompt names it as the main chat names the session
 (`app.name-chat`). Chats an earlier version let a person start or fork carry no such document: they are deleted, with
-what they own, when the session starts ([`src/conversation-delete.ts`](src/conversation-delete.ts)), unfinished tasks
+what they own, when the session starts (pi-durable's `removeConversationsBeforeOpen`, called from
+[`src/session.ts`](src/session.ts)), unfinished tasks
 included; one that a conversation the session holds was forked from stays and is not listed, opened, prompted or
 searched.
 
