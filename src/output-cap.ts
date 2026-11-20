@@ -18,20 +18,20 @@ const LIMIT_FIELDS: Partial<Record<Api, readonly string[]>> = {
 };
 
 /**
- * The request body with its output limit bounded: the limit it asked for, or the model's window when it asked for none,
- * and never more than `MAX_OUTPUT_TOKENS`. A request that asked for less (a title asks for 40) keeps its own; an API this
- * does not know goes as it is.
+ * The request body with its output limit bounded to `MAX_OUTPUT_TOKENS`. pi-ai's adapter always decides the limit: it
+ * asks for the model's window unless told less (`buildBaseOptions`), and leaves the field out where the endpoint rejects
+ * it (Sign in with ChatGPT, a gateway without `supportsMaxOutputTokens`). So only a limit the body carries is bounded; a
+ * body without one, a request that asked for less (a title asks for 40) and an API this does not know go as they are.
  */
 export function capOutput(model: Model<Api>, payload: unknown): unknown {
   const fields = LIMIT_FIELDS[model.api];
   if (fields === undefined) return undefined;
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
   const body = payload as Record<string, unknown>;
-  const field = fields.find((name) => typeof body[name] === "number") ?? fields[0]!;
-  const asked = body[field];
-  const window = model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY;
-  const limit = Math.min(typeof asked === "number" ? asked : window, MAX_OUTPUT_TOKENS);
-  return asked === limit ? undefined : { ...body, [field]: limit };
+  const field = fields.find((name) => typeof body[name] === "number");
+  if (field === undefined) return undefined;
+  const asked = body[field] as number;
+  return asked <= MAX_OUTPUT_TOKENS ? undefined : { ...body, [field]: MAX_OUTPUT_TOKENS };
 }
 
 /**
