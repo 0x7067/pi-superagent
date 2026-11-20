@@ -24,6 +24,14 @@ import { uniqueName } from "./names.ts";
 
 const context = BACKGROUND_CONTEXT;
 
+/**
+ * What a Session's cold open may take and still count as arming its look "when it opens": storage, harness and
+ * supervisor start on the object's own clock, which a loaded CI runner takes seconds to reach — the 1 s this bound
+ * once allowed left main's CI red whenever the runner was slow, with the alarm 4–6 s past it. The property guarded is
+ * that the look is one interval out; a missed re-arm would land two intervals out, ten times past this budget.
+ */
+const COLD_OPEN_MS = 30_000;
+
 const openStorage = (state: DurableObjectState) => openDurableObjectSqliteStorage(state.storage);
 
 /** The supervisor as a test seeds it: the task, without a session's GitHub side or rules. */
@@ -279,13 +287,13 @@ describe("session recovery", () => {
     // look, whose deadline the alarm carries, or an earlier heartbeat while the open still has work running.
     const first = await heartbeatAlarm(stub);
     expect(first).toBeGreaterThan(opened);
-    expect(first).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    expect(first).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + COLD_OPEN_MS);
     expect(await supervisorStates(stub)).toEqual(["sleeping"]);
 
     // A restart does not push the look a whole interval out: its deadline is the one the first instance armed.
     await evictDurableObject(stub);
     const after = await heartbeatAlarm(stub);
-    expect(after).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    expect(after).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + COLD_OPEN_MS);
     expect(await supervisorStates(stub)).toEqual(["sleeping"]);
 
     // An early alarm, before the look's time: the handler reports nothing to do and re-arms the look's own deadline,
@@ -301,7 +309,9 @@ describe("session recovery", () => {
     const stub = env.SESSIONS.getByName(uniqueName("early-platform-alarm"));
     const opened = Date.now();
     // A live, idle Session: its next look is armed, and `onWake` reports nothing to do.
-    expect(await heartbeatAlarm(stub)).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    expect(await heartbeatAlarm(stub)).toBeLessThanOrEqual(
+      opened + SUPERVISOR_INTERVAL_MS + COLD_OPEN_MS,
+    );
     const early = Date.now() + 30_000;
     await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(early));
 
@@ -309,7 +319,7 @@ describe("session recovery", () => {
     // The handler arms a heartbeat before resuming, then re-arms from the Harness, whose next look is still ahead.
     const rearmed = await rearmedAlarm(stub, early);
     expect(rearmed).not.toBe(early);
-    expect(rearmed).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    expect(rearmed).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + COLD_OPEN_MS);
   });
 
   it("repairs a heartbeat that a fault took, when the Session opens again", async () => {
@@ -323,7 +333,7 @@ describe("session recovery", () => {
     const opened = Date.now();
     const armed = await heartbeatAlarm(stub);
     expect(armed).toBeGreaterThan(opened);
-    expect(armed).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    expect(armed).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + COLD_OPEN_MS);
     expect((await supervisorStates(stub)).sort()).toEqual(["sleeping", "terminal"]);
   });
 });
