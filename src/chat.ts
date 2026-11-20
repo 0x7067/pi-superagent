@@ -25,6 +25,7 @@ import { fetchUrlTool } from "./fetch.ts";
 import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
 import { createRepositoryStateTools, stateGhRunner } from "./github/state.ts";
 import { imageGuardHooks } from "./image-guard.ts";
+import { emptyAnswerHooks } from "./empty-answer.ts";
 import { outputCapHooks } from "./output-cap.ts";
 import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
@@ -267,7 +268,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       fetchUrlTool,
     ],
     // This conversation is where a person's images arrive: each one is checked before a request carries it.
-    hooks: [...imageGuardHooks, ...outputCapHooks],
+    hooks: [...imageGuardHooks, ...outputCapHooks, ...emptyAnswerHooks],
     sections: [
       section(
         "preamble",
