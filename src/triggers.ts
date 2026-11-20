@@ -282,8 +282,9 @@ export type EventOutcome =
   | { readonly kind: "paused"; readonly until: number };
 
 /**
- * Whether the workspace may spend now: the gate every turn the session starts on its own reads. An event nobody is
- * watching is such a turn, so while it is closed an event is refused rather than admitted, and the sender retries.
+ * Whether the workspace may act now: the gate a work turn reads (a ceiling, a provider's refusal, a person's mute). An
+ * event nobody is watching starts such a turn, so while it is closed an event is refused rather than admitted, and the
+ * sender retries.
  */
 export type EventGate = () => { readonly until: number } | undefined;
 

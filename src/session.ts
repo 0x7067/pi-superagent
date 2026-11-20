@@ -1059,9 +1059,9 @@ export class Session extends DurableObject<SessionEnv> {
       return { kind: "unknown" };
     // Armed before admitting work, as for a prompt.
     await this.#arm({ ...this.#harness.wake(), active: true });
-    // The gate every turn the session starts on its own reads: a ceiling reached, a provider's refusal or a mute
-    // refuses the event, and the sender's retry after the pause finds it open.
-    return deliverWebhook(this.#harness, call, () => this.#agent.spend.spend(), BACKGROUND_CONTEXT);
+    // The gate a work turn reads: a ceiling reached, a provider's refusal or a person's mute (which means "act on
+    // nothing") refuses the event, and the sender's retry after the pause finds it open.
+    return deliverWebhook(this.#harness, call, () => this.#agent.spend.work(), BACKGROUND_CONTEXT);
   }
 
   /**
