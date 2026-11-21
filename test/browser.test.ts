@@ -367,11 +367,23 @@ class FakeContainer {
       if (method === "Runtime.evaluate") {
         if (params.expression === "location.href")
           return reply({ result: { value: this.tab.href } });
-        const field = /pick\["(\w+)"\]/u.exec(params.expression ?? "")?.[1];
-        if (field === undefined || !this.tab.fields.includes(field))
-          return reply({ result: { value: false } });
+        // The vault's fill: one call carrying the login's site, the field and its value, written only while the tab
+        // is on that site, as the script does in the page.
+        const call = /\)\((\{"site":.*\})\)$/su.exec(params.expression ?? "")?.[1];
+        if (call === undefined) return reply({ result: { value: false } });
+        const { site, field, value } = JSON.parse(call) as {
+          site: string;
+          field: string;
+          value: string;
+        };
+        const host = new URL(this.tab.href).hostname;
+        if (host !== site && !host.endsWith(`.${site}`))
+          return reply({ result: { value: { off: host } } });
+        if (!this.tab.fields.includes(field))
+          return reply({ result: { value: { filled: false } } });
         this.tab.focused = field;
-        return reply({ result: { value: true } });
+        this.tab.typed.push({ field, text: value });
+        return reply({ result: { value: { filled: true } } });
       }
       if (method === "Input.insertText") {
         this.tab.typed.push({ field: this.tab.focused, text: String(params.text) });
@@ -1042,7 +1054,7 @@ describe("the bots' browser tools", () => {
 });
 
 describe("the vault's logins in the workspace's browser", () => {
-  it("fills a saved login into the tab the bots drive, typed over DevTools inside the container", async () => {
+  it("fills a saved login into the tab the bots drive, written over DevTools inside the container", async () => {
     const password = "correct horse battery staple";
     const container = new FakeContainer();
     const core = new BrowserCore(container.host);
