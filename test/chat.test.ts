@@ -818,7 +818,10 @@ describe("chat application", () => {
       type: string;
       session: { conversations: Array<{ id: number }> };
     }>(({ type }) => type === "session.snapshot");
-    expect(swept.session.conversations).toEqual([{ id: 1 }, { id: chat }]);
+    expect(swept.session.conversations).toEqual([
+      { id: 1 },
+      { id: chat, picture: defaultBotPicture(chat) },
+    ]);
     const stored = await runInDurableObject(
       env.SESSIONS.getByName(sessionName(sessionId)),
       (_instance, state) =>
