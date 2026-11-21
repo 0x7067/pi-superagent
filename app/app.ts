@@ -15,7 +15,6 @@ import {
 } from "./shared/client/session-state.ts";
 import {
   carriesWords,
-  isClockNote,
   isRelay,
   splitParagraphs,
   transcriptRows,
@@ -1342,7 +1341,6 @@ const messagesOf = (
   const failingTurn =
     failure === undefined ? 0 : (rows.findLast((row) => row.turn !== undefined)?.turn?.number ?? 0);
   for (const row of rows) {
-    if (isClockNote(row)) continue;
     const gap = gaps[next];
     const gapBefore = gap !== undefined && gap.after < row.id ? gap.after : 0;
     if (gapBefore !== 0) next += 1;
@@ -1664,7 +1662,8 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
   const archived: Row[] = [];
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
   if (main !== undefined) {
-    const phrase = lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository";
+    // Main is the workspace's primary bot, with or without a repository: the person's first point of contact.
+    const phrase = lastSaid(state.snapshots[main.id]) || "Ask it anything, or hand it a job";
     rows.push({
       id: main.id,
       kind: "chat",

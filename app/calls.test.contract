@@ -268,19 +268,19 @@ test "a message handed to a worker is one quiet line, and a refused relay shows 
   tap "fold-4"
   expect text "tool-name-4-0" == "subagent_message"
 
-test "every kind of entry carries its label and its words, with blank lines splitting paragraphs"
+test "every kind of entry carries its label and its words, with blank lines splitting paragraphs, and the model's own context is none of them"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-kinds"}
   reload
   clock settle
-  clock until state live.entries.8.id == 10 within 15000
-  expect state live.entries.length == 9
+  clock until state live.entries.7.id == 10 within 15000
+  expect state live.entries.length == 8
   expect text "text-2-0" == "First paragraph"
   expect text "text-2-1" == "Second paragraph"
   expect text "text-3-0" == "Hello."
-  expect text "role-4" == "System"
-  expect text "text-4-0" == "Rules"
-  expect text "text-4-1" == "Be brief"
+  // Entry 4 is the model's system prompt: pi-durable keeps it in the transcript for the model, and no one reads it.
+  expect tree missing "role-4"
+  expect tree missing "text-4-0"
   expect text "role-5" == "Scheduled"
   expect text "text-5-0" == "Water the plants"
   expect text "role-6" == "Context summary"
@@ -298,14 +298,14 @@ test "human speaker cards and special entries carry inline timestamps when prese
   request POST "/test/mode" {"scenario": "s-kinds"}
   reload
   clock settle
-  clock until state live.entries.8.id == 10 within 15000
+  clock until state live.entries.7.id == 10 within 15000
   expect state live.entries.0.timeIso == "2023-11-14T22:15:20.000Z"
-  expect state live.entries.2.timeIso == "2023-11-14T22:17:20.000Z"
+  expect state live.entries.2.timeIso == "2023-11-14T22:18:20.000Z"
   // Speaker cards carry their inline timestamp without a duplicate centered divider right above them.
   expect tree missing "divider-2"
   expect tree has "time-2"
-  expect tree has "time-4"
-  expect state live.entries.5.timeIso == ""
+  expect tree has "time-5"
+  expect state live.entries.4.timeIso == ""
   expect tree missing "divider-7"
   expect tree missing "time-7"
   expect tree missing "time-8"
