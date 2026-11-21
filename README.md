@@ -151,9 +151,11 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   beside the Linux sandbox (see Deploy). The Linux sandbox is a container through
   [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet
   access, Node, Python, Go, pnpm, bun and uv preinstalled, and `mise` for everything else. Its files live in the
-  sandbox object's storage and survive the container, which stops after ten idle minutes. Nothing new is assigned one
-  since the work items left; it stays deployed for the sandboxes they ran on. Its git runs in the Worker: clone and
-  push add the bot's token on the way out, so the token never reaches the container.
+  sandbox object's storage and survive the container, which stops after ten idle minutes. It is retired: only the work
+  items ran in it, and nothing opens or assigns one any more. As a session opens it destroys every Linux sandbox its
+  records still name, through the sandbox's own `destroy`, and clears those assignments
+  ([`src/linux-erasure.ts`](src/linux-erasure.ts)). `GET /api/linux-sandboxes` with the admin token opens every
+  session this deployment lists and answers how many records still name one; the class is deleted once that is 0.
 
   The agent's own `gh` reads do not run in a sandbox: [`src/github/gh.ts`](src/github/gh.ts) is a read-only command
   path in the Worker that speaks GitHub's API with the bot token, so one look costs one request rather than a
@@ -321,8 +323,8 @@ that code exists any more. The session retires them as it opens ([`src/retired-w
   of what was done; a branch or pull request a work item left on GitHub is a person's to finish.
 
 Every step is idempotent, and the recovery test opens a session with work items in flight and finds it open without
-errors and the items retired. A sandbox a work item ran on is not destroyed: a Linux container stops by itself after
-ten idle minutes, and its files stay in the sandbox object's storage.
+errors and the items retired. The Linux sandboxes the work items ran on are destroyed by a pass of their own as the
+session opens (see "Two sandboxes").
 
 ## Run it locally
 

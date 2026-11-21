@@ -99,6 +99,16 @@ export default defineConfig({
                 fetch() {
                   return new Response("The Linux sandbox is not available in tests", { status: 503 });
                 }
+                async destroy(reason) {
+                  if (await this.ctx.storage.get("unavailable")) throw new Error("The Linux sandbox is unavailable");
+                  await this.ctx.storage.put("destroyed", [...((await this.ctx.storage.get("destroyed")) ?? []), reason]);
+                }
+                destroyed() {
+                  return this.ctx.storage.get("destroyed");
+                }
+                async unavailable(on) {
+                  await this.ctx.storage.put("unavailable", on);
+                }
               }
               export class BrowserComputer extends DurableObject {
                 run() { throw new Error("The browser is not available in tests"); }
