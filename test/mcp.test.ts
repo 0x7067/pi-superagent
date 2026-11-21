@@ -114,6 +114,50 @@ function docsServer(token: string | null = TOKEN) {
   };
 }
 
+/**
+ * A stateful Streamable HTTP server with one tool, `search`, reached through `sdkMcpPort`. It never answers the
+ * requests named in `hang` (a JSON-RPC method, or `DELETE` for the session's close); each of those ends only when the
+ * client aborts it, and `abandoned` lists the ones that did.
+ */
+function statefulServer(hang: readonly string[]) {
+  const seen: { what: string; abortedOnArrival: boolean }[] = [];
+  const aborted: string[] = [];
+  const waiting = new Map<string, () => void>();
+  const reached = (what: string) =>
+    seen.some((request) => request.what === what)
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => waiting.set(what, resolve));
+  const port = sdkMcpPort(async (request) => {
+    const message =
+      request.method === "POST" ? ((await request.json()) as Rpc) : { method: request.method };
+    const what = message.method;
+    seen.push({ what, abortedOnArrival: request.signal.aborted });
+    waiting.get(what)?.();
+    if (hang.includes(what))
+      return new Promise<Response>((_resolve, reject) =>
+        request.signal.addEventListener("abort", () => {
+          aborted.push(what);
+          reject(request.signal.reason);
+        }),
+      );
+    if (request.method !== "POST") return new Response(null, { status: 200 });
+    if (!("id" in message) || message.id === undefined) return new Response(null, { status: 202 });
+    const result =
+      what === "initialize"
+        ? {
+            protocolVersion: message.params?.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: "slow", version: "1.0.0" },
+          }
+        : { tools: [{ name: "search", inputSchema: { type: "object" } }] };
+    return Response.json(
+      { jsonrpc: "2.0", id: message.id, result },
+      { headers: { "mcp-session-id": "session-1" } },
+    );
+  });
+  return { port, seen, reached, abandoned: () => [...aborted] };
+}
+
 async function openWorkspace() {
   const server = docsServer();
   const faux = fauxProvider();
@@ -209,47 +253,43 @@ async function openWorkspace() {
 
 describe("custom MCP servers", () => {
   it("tells the server a call was cancelled, and closes its session, after the call's own signal fired", async () => {
-    // A stateful server whose tool never finishes: the call is aborted, and what the client sends afterwards must
-    // still reach it.
-    const seen: { what: string; aborted: boolean }[] = [];
-    let called = () => {};
-    const calling = new Promise<void>((resolve) => {
-      called = resolve;
-    });
-    const port = sdkMcpPort(async (request) => {
-      if (request.method !== "POST") {
-        seen.push({ what: request.method, aborted: request.signal.aborted });
-        return new Response(null, { status: 200 });
-      }
-      const message = (await request.json()) as Rpc;
-      seen.push({ what: message.method, aborted: request.signal.aborted });
-      if (message.id === undefined) return new Response(null, { status: 202 });
-      if (message.method === "initialize")
-        return Response.json(
-          {
-            jsonrpc: "2.0",
-            id: message.id,
-            result: {
-              protocolVersion: message.params?.protocolVersion,
-              capabilities: { tools: {} },
-              serverInfo: { name: "slow", version: "1.0.0" },
-            },
-          },
-          { headers: { "mcp-session-id": "session-1" } },
-        );
-      called();
-      return new Promise<Response>((_resolve, reject) =>
-        request.signal.addEventListener("abort", () => reject(request.signal.reason)),
-      );
-    });
+    // The tool never finishes: the call is aborted, and what the client sends afterwards must still reach the server.
+    const server = statefulServer(["tools/call"]);
     const stop = new AbortController();
-    const call = port.call("https://slow.example/mcp", "search", {}, stop.signal);
-    await calling;
+    const call = server.port.call("https://slow.example/mcp", "search", {}, stop.signal);
+    await server.reached("tools/call");
     stop.abort(new Error("the chat was deleted"));
     await expect(call).rejects.toThrow();
-    const after = seen.slice(seen.findIndex(({ what }) => what === "tools/call") + 1);
-    expect(after.map(({ what }) => what)).toContain("DELETE");
-    expect(after.every(({ aborted }) => !aborted)).toBe(true);
+    const after = server.seen.slice(server.seen.findIndex(({ what }) => what === "tools/call") + 1);
+    expect(after.map(({ what }) => what)).toEqual(["notifications/cancelled", "DELETE"]);
+    expect(after.every(({ abortedOnArrival }) => !abortedOnArrival)).toBe(true);
+  });
+
+  it("gives up a cancel notice the server never answers, and still closes the session", async () => {
+    const server = statefulServer(["tools/call", "notifications/cancelled"]);
+    const stop = new AbortController();
+    const call = server.port.call("https://slow.example/mcp", "search", {}, stop.signal);
+    await server.reached("tools/call");
+    stop.abort(new Error("the chat was deleted"));
+    await expect(call).rejects.toThrow();
+    expect(server.abandoned()).toEqual(["tools/call", "notifications/cancelled"]);
+  });
+
+  it("answers a call whose server never answers the session's close, and gives that close up", async () => {
+    const server = statefulServer(["DELETE"]);
+    await expect(server.port.list("https://slow.example/mcp")).resolves.toMatchObject({
+      tools: [{ name: "search" }],
+    });
+    expect(server.abandoned()).toEqual(["DELETE"]);
+  });
+
+  it("ends a call at its deadline while the server has answered initialize but not the notification after it", async () => {
+    const server = statefulServer(["notifications/initialized"]);
+    await expect(
+      server.port.list("https://slow.example/mcp", AbortSignal.timeout(200)),
+    ).rejects.toThrow();
+    expect(server.seen.map(({ what }) => what)).not.toContain("tools/list");
+    expect(server.abandoned()).toEqual(["notifications/initialized"]);
   });
 
   it("ends a call at its deadline while the server is listening but has not answered its initialize", async () => {

@@ -126,11 +126,55 @@ export interface McpPort {
 
 const CLIENT_INFO = { name: "pi-superagent", version: "1.0.0" };
 
+/** How long a connection's cleanup (its pending notices, then its session's close) may take once its call has ended. */
+const MCP_CLEANUP_MS = 2_000;
+
+/**
+ * `work`'s outcome, or `signal`'s reason if it fires first. `work` is then left to settle on its own, its outcome
+ * ignored; the caller ends it (here, by closing the transport whose request it waits on).
+ */
+function settledBy<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return work;
+  work.catch(() => undefined);
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+/**
+ * The SDK's transport, keeping the notices it is still sending: the SDK sends the one that cancels an aborted call
+ * without waiting for it, and closing the transport aborts whatever is still on its way. Requests are not kept: an
+ * aborted call's own request stays open until the transport closes.
+ */
+class SettlingTransport extends StreamableHTTPClientTransport {
+  readonly #notifying = new Set<Promise<void>>();
+
+  override send(...args: Parameters<StreamableHTTPClientTransport["send"]>): Promise<void> {
+    const sent = super.send(...args);
+    if (!("id" in args[0])) {
+      this.#notifying.add(sent);
+      void sent.catch(() => undefined).finally(() => this.#notifying.delete(sent));
+    }
+    return sent;
+  }
+
+  /** Once every notice sent so far, and any sent while waiting, has been answered or has failed. */
+  async notified(): Promise<void> {
+    while (this.#notifying.size > 0) await Promise.allSettled([...this.#notifying]);
+  }
+}
+
 /**
  * The SDK's client over Streamable HTTP, with `fetch` as its network: the workspace's signing fetch, so a server's
  * token is added on the way out like any other connector's. One connection per use: a call never depends on a session a
- * server may have dropped since. A call's `signal` bounds the connection's `initialize` as well as the call, so a server
- * that is listening but not yet answering (a command still installing its package) ends the call at its deadline.
+ * server may have dropped since. A call's `signal` bounds the whole connection setup (`initialize` and the
+ * `notifications/initialized` that follows it) as well as the call, so a server that is listening but not yet answering
+ * (a command still installing its package) ends the call at its deadline. After the call, its pending notices (the one
+ * that cancels an aborted call) and the session's close go out within `MCP_CLEANUP_MS` of their own, so a server that
+ * never answers them cannot hold an ended call open.
  */
 export function sdkMcpPort(fetch: FetchLike): McpPort {
   const connect = async <T>(
@@ -138,17 +182,25 @@ export function sdkMcpPort(fetch: FetchLike): McpPort {
     signal: AbortSignal | undefined,
     use: (client: Client) => Promise<T>,
   ): Promise<T> => {
-    // The transport's own requests keep their own signals: the notice that cancels an aborted call and the session's
-    // close go out after the call's signal has fired.
-    const transport = new StreamableHTTPClientTransport(new URL(url), {
+    // The transport's own requests keep their own signals, so what it sends after the call's signal fired still goes out.
+    const transport = new SettlingTransport(new URL(url), {
       fetch: (input, init) => fetch(new Request(input, init)),
     });
     const client = new Client(CLIENT_INFO);
-    await client.connect(transport, signal === undefined ? {} : { signal });
+    try {
+      // The SDK bounds only `initialize` by the signal; the race also bounds the notification it sends after it.
+      await settledBy(client.connect(transport, signal === undefined ? {} : { signal }), signal);
+    } catch (error) {
+      // Closing aborts the setup's requests still open.
+      await client.close();
+      throw error;
+    }
     try {
       return await use(client);
     } finally {
-      await transport.terminateSession().catch(() => undefined);
+      const cleanup = transport.notified().then(() => transport.terminateSession());
+      await settledBy(cleanup, AbortSignal.timeout(MCP_CLEANUP_MS)).catch(() => undefined);
+      // Closing aborts whatever cleanup did not finish in its time.
       await client.close();
     }
   };
