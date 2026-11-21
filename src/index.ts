@@ -1,8 +1,6 @@
-import { isInstanceRoute, sharedInstances } from "./instances.ts";
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
 import { REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
-import { sessionIndex } from "./session-index.ts";
-import { templateStore } from "./session-index.ts";
+import { retireInstances, sessionIndex, templateStore } from "./session-index.ts";
 import { templatePreview } from "./templates.ts";
 import { normalizeUsername } from "./identity.ts";
 import { spendRoute } from "./spend-route.ts";
@@ -39,11 +37,14 @@ const triggersRoute = /^\/api\/triggers(?:\/([^/]+))?\/?$/;
 const browserPrefix = `/api/${BROWSER_PATH}`;
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  // The context is absent where a test calls the handler directly.
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    // The retired shared instances are erased by their directory; a new version's first request asks it to.
+    ctx?.waitUntil(retireInstances(env));
 
     // A trigger's caller presents its bearer key, never an Access sign-in: Access must let this path through, as it
-    // does the webhooks below. It serves the repository's workspace and, with `?instance=`, a shared instance's.
+    // does the webhooks below. It serves the repository's workspace and, with `?workspace=`, a person's.
     // Slack's Events API signs its calls with the Slack app's signing secret, which the workspace checks (src/slack.ts).
     if (slackHookRoute.test(url.pathname)) return slackCall(request, env);
     const hook = hookRoute.exec(url.pathname);
@@ -52,13 +53,6 @@ export default {
     const page = PAGE_ROUTE.exec(url.pathname);
     if (page !== null) return servePage(request, env, page);
 
-    // A shared deployment hosts Ravn instances beside everything else: the instance router takes its own paths, and the
-    // rest of the API, a person's workspaces among it, answers as on any deployment, with or without a repository.
-    if (env.SHARED_INSTANCES === "true") {
-      if (url.pathname === "/" && request.method === "GET")
-        return new Response(null, { status: 303, headers: { Location: "/setup" } });
-      if (isInstanceRoute(url)) return sharedInstances(request, env);
-    }
     if (!url.pathname.startsWith("/api/")) {
       // The app's router matches a path only as written, and none of its routes ends in "/": `/ws/<id>/` would open
       // no workspace. Such a path is the same page without its slash (wrangler.jsonc sends it here before the shell).

@@ -1,10 +1,13 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId, Cursor, Harness } from "@earendil-works/pi-durable";
-import { instanceSessionName } from "./instances.ts";
-import type { InstanceId } from "./instances.ts";
-import { sessionIndex, workspaceDirectory } from "./session-index.ts";
+import { instanceDirectory, workspaceDirectory } from "./session-index.ts";
 import { SandboxAssignment } from "./subagents.ts";
-import { repoSessionName, type WorkspaceId, workspaceSessionName } from "./workspaces.ts";
+import {
+  repoSessionName,
+  RETIRED_INSTANCE_PREFIX,
+  type WorkspaceId,
+  workspaceSessionName,
+} from "./workspaces.ts";
 
 /**
  * The Linux sandbox is retired (ADR 0001): only the work items ran in it, and they left the core. Nothing opens or
@@ -118,8 +121,6 @@ export type LinuxSandboxReport = {
     readonly session: string;
     readonly remaining?: number;
     readonly error?: string;
-    /** Why the session was not asked: it cannot hold a Linux record. */
-    readonly skipped?: string;
   }[];
 };
 
@@ -130,39 +131,22 @@ type ReportEnv = Pick<Env, "GITHUB_REPO" | "SESSION_INDEX"> & {
 };
 
 /**
- * How many records still name a Linux sandbox, session by session: the served repository's session, every shared
- * instance and every workspace a person created, each opened (which runs its pass) and asked. The `LinuxSandbox` class
- * may be deleted once `remaining` is 0 and no session answered with an error.
- *
- * An instance whose setup never finished is not asked: its session refuses to open without the GitHub connection the
- * setup makes, and work items reached an instance only through that connection, so it holds no Linux record.
+ * How many records still name a Linux sandbox, session by session: the served repository's session, every workspace a
+ * person created, and every retired shared instance its directory still lists, each opened (which runs its pass, or,
+ * for an instance, opens it only to be erased) and asked. The `LinuxSandbox` class may be deleted once `remaining` is 0
+ * and no session answered with an error.
  */
 export async function linuxSandboxReport(env: ReportEnv): Promise<LinuxSandboxReport> {
-  const instances: readonly InstanceId[] =
-    await env.SESSION_INDEX.getByName("instance-directory").instanceIds();
+  const instances: readonly string[] = await instanceDirectory(env).instanceIds();
   const workspaces: readonly WorkspaceId[] = await workspaceDirectory(env).workspaceIds();
-  const unfinished = new Set<string>();
-  for (const id of instances) {
-    const index = sessionIndex(env, id);
-    try {
-      if ((await index.setupResult()) === undefined || (await index.instanceGitHub()) === undefined)
-        unfinished.add(instanceSessionName(id));
-    } catch {
-      // Not known to be unfinished: the session is asked below like any other, and answers or fails on its own row.
-    }
-  }
   const names = [
     ...(env.GITHUB_REPO === "" ? [] : [repoSessionName(env.GITHUB_REPO)]),
-    ...instances.map(instanceSessionName),
+    ...instances.map((id) => `${RETIRED_INSTANCE_PREFIX}${id}`),
     ...workspaces.map(workspaceSessionName),
   ];
   const sessions: LinuxSandboxReport["sessions"][number][] = [];
   let remaining = 0;
   for (const session of names) {
-    if (unfinished.has(session)) {
-      sessions.push({ session, skipped: "its setup never finished, so it never opened" });
-      continue;
-    }
     try {
       const count = await env.SESSIONS.getByName(session).linuxSandboxes();
       remaining += count.remaining;

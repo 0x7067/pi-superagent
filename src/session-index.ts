@@ -1,15 +1,4 @@
 import { DurableObject } from "cloudflare:workers";
-import type { InstanceId, InstanceOwner, InstanceSummary } from "./instances.ts";
-import type { GitHubSetup } from "./instance-github.ts";
-import { installationToken, type GitHubConnection } from "./github/app.ts";
-import {
-  durableCredentials,
-  instanceModels,
-  providerChoices,
-  ProviderSetup,
-  type InstanceModel,
-} from "./instance-inference.ts";
-import type { Credential } from "@earendil-works/pi-ai";
 import { KeyedSerialQueue } from "./serial.ts";
 import {
   DeviceDirectory,
@@ -20,6 +9,7 @@ import {
 } from "./devices.ts";
 import { newTemplateCode, parseTemplate, type TemplateStore } from "./templates.ts";
 import {
+  RETIRED_INSTANCE_PREFIX,
   type WorkspaceId,
   type WorkspaceOwner,
   type WorkspaceSummary,
@@ -89,12 +79,6 @@ export function namesAnotherRepository(title: string, repo: string): boolean {
   });
 }
 
-export type FinishedSetup = {
-  readonly selection: InstanceModel;
-  /** The pull request that added the repository's policy, for a setup finished before the policy left. */
-  readonly policyPull?: string;
-};
-
 /** A row of the index, as it is kept. */
 type StoredSession = {
   readonly title: string | null;
@@ -144,56 +128,6 @@ export class SessionIndex extends DurableObject<Env> {
     if (!columns.includes("named")) {
       ctx.storage.sql.exec(`ALTER TABLE sessions ADD COLUMN named INTEGER NOT NULL DEFAULT 0`);
     }
-  }
-
-  /** Only the directory object uses this table. Session titles stay in their own objects. */
-  #instanceDirectory() {
-    const sql = this.ctx.storage.sql;
-    sql.exec(`CREATE TABLE IF NOT EXISTS instances (
-      id TEXT PRIMARY KEY,
-      owner TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    )`);
-    sql.exec("CREATE INDEX IF NOT EXISTS instances_by_owner ON instances (owner, created_at)");
-    return sql;
-  }
-
-  createInstance(owner: InstanceOwner, id: InstanceId, at: number): InstanceSummary | undefined {
-    const sql = this.#instanceDirectory();
-    sql.exec(
-      "INSERT INTO instances (id, owner, created_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING",
-      id,
-      owner,
-      at,
-    );
-    return this.ownedInstance(owner, id);
-  }
-
-  ownedInstance(owner: InstanceOwner, id: InstanceId): InstanceSummary | undefined {
-    return this.#instanceDirectory()
-      .exec<InstanceSummary>(
-        "SELECT id, created_at AS createdAt FROM instances WHERE owner = ? AND id = ?",
-        owner,
-        id,
-      )
-      .toArray()[0];
-  }
-
-  listInstances(owner: InstanceOwner): InstanceSummary[] {
-    return this.#instanceDirectory()
-      .exec<InstanceSummary>(
-        "SELECT id, created_at AS createdAt FROM instances WHERE owner = ? ORDER BY created_at DESC, id",
-        owner,
-      )
-      .toArray();
-  }
-
-  /** Every instance's id, whoever owns it: what an operator's read across all sessions walks. */
-  instanceIds(): InstanceId[] {
-    return this.#instanceDirectory()
-      .exec<{ id: InstanceId }>("SELECT id FROM instances ORDER BY created_at, id")
-      .toArray()
-      .map(({ id }) => id);
   }
 
   #workspacesReady = false;
@@ -367,33 +301,115 @@ export class SessionIndex extends DurableObject<Env> {
     });
   }
 
-  /** Finishes the deletions a request could not, and comes back while any is left. */
+  /** Whether this object holds a table by this name: each directory keeps only its own. */
+  #holds(table: string): boolean {
+    return (
+      this.ctx.storage.sql
+        .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table)
+        .toArray().length === 1
+    );
+  }
+
+  /**
+   * Finishes what a request could not: the workspace deletions, and the erasure of the retired shared instances
+   * (`retireInstances`). Comes back while anything is left.
+   */
   override async alarm(): Promise<void> {
-    // Only the workspace directory sets an alarm; its table exists by then.
-    const marked = this.#workspaceDirectory()
-      .exec<{ id: WorkspaceId }>("SELECT id FROM workspaces WHERE deleting_at IS NOT NULL")
-      .toArray();
     let left = false;
-    for (const { id } of marked) if (!(await this.#finishDeletion(id))) left = true;
+    if (this.#holds("instances") && !(await this.#eraseInstances())) left = true;
+    if (this.#holds("workspaces")) {
+      const marked = this.#workspaceDirectory()
+        .exec<{ id: WorkspaceId }>("SELECT id FROM workspaces WHERE deleting_at IS NOT NULL")
+        .toArray();
+      for (const { id } of marked) if (!(await this.#finishDeletion(id))) left = true;
+    }
     if (left) await this.ctx.storage.setAlarm(Date.now() + DELETION_RETRY_MS);
   }
 
-  reserveInstanceRepository(id: string, repository: number): boolean {
-    const sql = this.#instanceDirectory();
-    sql.exec(`CREATE TABLE IF NOT EXISTS instance_repositories (
-      id TEXT PRIMARY KEY,
-      repository INTEGER NOT NULL UNIQUE
-    )`);
-    sql.exec(
-      "INSERT INTO instance_repositories (id, repository) VALUES (?, ?) ON CONFLICT DO NOTHING",
-      id,
-      repository,
-    );
+  /**
+   * Shared instances are retired: each was a workspace of its own (`instance:<uuid>`), bound to one repository through a
+   * GitHub App its person registered, and listed in the `instances` table of this object, the instance directory. Each
+   * one is erased as a person's deletion erases a workspace (`Session.eraseWorkspace`): its chats, memory, routines,
+   * triggers, pages and secrets, its computer, subagents' sandboxes and browser profile, the templates it published,
+   * its email address, and its own index (`instance:<uuid>`), which held its GitHub App's credentials and its model
+   * sign-ins. Its row goes after it, and once none is left this object is emptied. The Worker asks once per isolate
+   * (`retireInstances` below); the erasure runs on this object's alarm, so a failure is tried again.
+   *
+   * Answers how many instances are left to erase. A session named `instance:` opens only to be erased while its row is
+   * here (`instanceRetiring`), and opens nothing once it is gone.
+   */
+  async retireInstances(): Promise<number> {
+    if (!this.#holds("instances")) return 0;
+    const rows = this.ctx.storage.sql
+      .exec<{ id: string; created_at: number }>(
+        "SELECT id, created_at FROM instances ORDER BY created_at",
+      )
+      .toArray();
+    if (rows.length === 0) {
+      await this.#instancesErased();
+      return 0;
+    }
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      console.log(
+        JSON.stringify({
+          message: "Erasing the retired shared instances",
+          instances: rows.map(({ id, created_at }) => ({ id, createdAt: created_at })),
+        }),
+      );
+      await this.ctx.storage.setAlarm(Date.now());
+    }
+    return rows.length;
+  }
+
+  /** The ids of the retired shared instances still to be erased: what an operator's read across all sessions walks. */
+  instanceIds(): string[] {
+    if (!this.#holds("instances")) return [];
+    return this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM instances ORDER BY created_at, id")
+      .toArray()
+      .map(({ id }) => id);
+  }
+
+  /** Whether the shared instance `id` is still to be erased: its session opens only for that. */
+  instanceRetiring(id: string): boolean {
     return (
-      sql
-        .exec("SELECT 1 FROM instance_repositories WHERE id = ? AND repository = ?", id, repository)
-        .toArray().length === 1
+      this.#holds("instances") &&
+      this.ctx.storage.sql.exec("SELECT 1 FROM instances WHERE id = ?", id).toArray().length === 1
     );
+  }
+
+  /** Erases every listed instance, one at a time; false while one could not be, to be tried again. */
+  async #eraseInstances(): Promise<boolean> {
+    const ids = this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM instances ORDER BY created_at")
+      .toArray()
+      .map(({ id }) => id);
+    let done = true;
+    for (const id of ids) {
+      try {
+        await this.env.SESSIONS.getByName(`${RETIRED_INSTANCE_PREFIX}${id}`).eraseWorkspace();
+      } catch (error) {
+        done = false;
+        console.error(
+          JSON.stringify({
+            message: "Erasing a retired shared instance failed; the directory tries again",
+            instance: id,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        continue;
+      }
+      this.ctx.storage.sql.exec("DELETE FROM instances WHERE id = ?", id);
+      console.log(JSON.stringify({ message: "Erased a retired shared instance", instance: id }));
+    }
+    if (done) await this.#instancesErased();
+    return done;
+  }
+
+  /** The last instance is erased: the directory's tables go, the repositories they reserved with them. */
+  async #instancesErased(): Promise<void> {
+    await this.erase();
+    console.log(JSON.stringify({ message: "Retired the shared instances", left: 0 }));
   }
 
   /**
@@ -442,127 +458,6 @@ export class SessionIndex extends DurableObject<Env> {
     return this.#emailDirectory()
       .exec<{ session: string }>("SELECT session FROM email_addresses WHERE local = ?", local)
       .toArray()[0]?.session;
-  }
-
-  #installation: { token: string; expiresAt: number } | undefined;
-  readonly #githubOperations = new KeyedSerialQueue<string>();
-
-  githubSetup(): Promise<GitHubSetup | undefined> {
-    return this.ctx.storage.get("github-setup");
-  }
-
-  updateGitHubSetup(expected: string | undefined, next: GitHubSetup): Promise<boolean> {
-    return this.ctx.storage.transaction(async (tx) => {
-      const current = await tx.get<GitHubSetup>("github-setup");
-      if (current?.revision !== expected) return false;
-      await tx.put("github-setup", next);
-      return true;
-    });
-  }
-
-  instanceGitHub(): Promise<GitHubConnection | undefined> {
-    return this.githubSetup().then((setup) =>
-      setup?.kind === "connected" ? setup.connection : undefined,
-    );
-  }
-
-  instanceGitToken(): Promise<string> {
-    return this.#githubOperations.run("installation-token", async () => {
-      if (this.#installation !== undefined && this.#installation.expiresAt > Date.now() + 120_000)
-        return this.#installation.token;
-      const connection = await this.instanceGitHub();
-      if (connection === undefined) throw new Error("GitHub is not connected");
-      this.#installation = await installationToken(
-        connection.app,
-        connection.installation,
-        connection.repository,
-      );
-      return this.#installation.token;
-    });
-  }
-
-  readonly #credentials = durableCredentials(this.ctx.storage);
-  #models: ReturnType<typeof instanceModels> | undefined;
-  #providerSetup: ProviderSetup | undefined;
-  readonly #finish = new KeyedSerialQueue<string>();
-  #finishing = false;
-
-  setupResult(): Promise<FinishedSetup | undefined> {
-    return this.ctx.storage.get("finished-setup");
-  }
-
-  inferenceCredential(provider: string): Promise<Credential | undefined> {
-    return this.#credentials.read(provider);
-  }
-
-  inferenceCredentials() {
-    return this.#credentials.list();
-  }
-
-  deleteInferenceCredential(provider: string): Promise<void> {
-    return this.#credentials.delete(provider);
-  }
-
-  async writeInferenceCredential(provider: string, credential: Credential): Promise<void> {
-    await this.#credentials.modify(provider, async () => credential);
-  }
-
-  #inference() {
-    const models = (this.#models ??= instanceModels(this.#credentials));
-    return (this.#providerSetup ??= new ProviderSetup(models));
-  }
-
-  inferenceProviders() {
-    return providerChoices((this.#models ??= instanceModels(this.#credentials)));
-  }
-
-  availableModels(provider: string) {
-    return this.#finish.run("finish", async () =>
-      (await this.setupResult()) === undefined ? this.#inference().modelChoices(provider) : [],
-    );
-  }
-
-  async finishInstance(
-    selection: InstanceModel,
-    instance: string,
-  ): Promise<
-    | { readonly ok: true; readonly result: FinishedSetup }
-    | { readonly ok: false; readonly message: string }
-  > {
-    return this.#finish.run("finish", async () => {
-      const existing = await this.setupResult();
-      if (existing !== undefined) return { ok: true, result: existing };
-      const github = await this.instanceGitHub();
-      if (github === undefined) return { ok: false, message: "Connect a GitHub repository first." };
-      if (this.#inference().busy)
-        return { ok: false, message: "Wait for the provider sign-in to finish." };
-      this.#finishing = true;
-      try {
-        if (
-          !(await this.#inference()
-            .probe(selection, instance, AbortSignal.timeout(25_000))
-            .catch(() => false))
-        )
-          return {
-            ok: false,
-            message:
-              "The selected model did not respond. Check your provider account or choose another model.",
-          };
-        const reserved = await this.env.SESSION_INDEX.getByName(
-          "instance-directory",
-        ).reserveInstanceRepository(instance, github.repository.id);
-        if (!reserved)
-          return {
-            ok: false,
-            message: "This repository is already connected to a shared instance.",
-          };
-        const result = { selection };
-        await this.ctx.storage.put("finished-setup", result);
-        return { ok: true, result };
-      } finally {
-        this.#finishing = false;
-      }
-    });
   }
 
   #templatesReady = false;
@@ -660,43 +555,6 @@ export class SessionIndex extends DurableObject<Env> {
     return this.#deviceTables().revokeOthers(person, now, keep);
   }
 
-  override async fetch(request: Request): Promise<Response> {
-    const operation = new URL(request.url).pathname;
-    if (request.method !== "POST")
-      return Response.json({ error: "Method not allowed" }, { status: 405 });
-    const data: unknown = await request.json().catch(() => null);
-    if (typeof data !== "object" || data === null)
-      return Response.json({ error: "Invalid sign-in request" }, { status: 400 });
-    if (
-      operation === "/answer" &&
-      "flowId" in data &&
-      "promptId" in data &&
-      "answer" in data &&
-      typeof data.flowId === "string" &&
-      typeof data.promptId === "string" &&
-      typeof data.answer === "string" &&
-      data.answer.length <= 16_384
-    ) {
-      return this.#inference().answer(data.flowId, data.promptId, data.answer)
-        ? new Response(null, { status: 204 })
-        : Response.json({ error: "This sign-in prompt expired" }, { status: 409 });
-    }
-    if (
-      operation === "/start" &&
-      "provider" in data &&
-      "method" in data &&
-      "id" in data &&
-      typeof data.provider === "string" &&
-      typeof data.method === "string" &&
-      typeof data.id === "string"
-    ) {
-      if ((await this.setupResult()) !== undefined || this.#finishing)
-        return Response.json({ error: "Setup is complete or finishing" }, { status: 409 });
-      return this.#inference().start(data.provider, data.method, data.id);
-    }
-    return Response.json({ error: "Invalid sign-in request" }, { status: 400 });
-  }
-
   /**
    * Deletes everything this object holds: a deleted workspace's own index (`workspace:<id>`) goes with it. The empty
    * list stands again, so this object answers as a new one does.
@@ -780,11 +638,36 @@ export const workspaceDirectory = (
 ): DurableObjectStub<SessionIndex> => env.SESSION_INDEX.getByName("workspace-directory");
 
 /** The one index of this deployment. */
-export const sessionIndex = (
+export const sessionIndex = (env: Pick<Env, "SESSION_INDEX">): DurableObjectStub<SessionIndex> =>
+  env.SESSION_INDEX.getByName("index");
+
+/** The directory that listed the shared instances, until each is erased (`SessionIndex.retireInstances`). */
+export const instanceDirectory = (
   env: Pick<Env, "SESSION_INDEX">,
-  instance?: InstanceId,
-): DurableObjectStub<SessionIndex> =>
-  env.SESSION_INDEX.getByName(instance === undefined ? "index" : `instance:${instance}`);
+): DurableObjectStub<SessionIndex> => env.SESSION_INDEX.getByName("instance-directory");
+
+/** This isolate's ask: once it was answered, the directory's own alarm carries the erasure. */
+let instancesAsked: Promise<void> | undefined;
+
+/**
+ * Asks the instance directory, once per isolate, to erase the retired shared instances it still lists. A deploy's
+ * first request reaches every new version, so each one asks; an ask that fails is made again by the next request.
+ */
+export const retireInstances = (env: Pick<Env, "SESSION_INDEX">): Promise<void> =>
+  (instancesAsked ??= instanceDirectory(env)
+    .retireInstances()
+    .then(
+      () => undefined,
+      (error: unknown) => {
+        instancesAsked = undefined;
+        console.error(
+          JSON.stringify({
+            message: "Asking to erase the retired shared instances failed",
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      },
+    ));
 
 /**
  * The deployment's bot templates: one object of this class, apart from every index, so no workspace owns them. A store

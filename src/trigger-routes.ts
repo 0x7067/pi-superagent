@@ -1,6 +1,5 @@
-import { isInstanceId } from "./instances.ts";
 import { isWorkspaceId, repoSessionName, workspaceSessionName } from "./workspaces.ts";
-import { sessionIndex, workspaceDirectory } from "./session-index.ts";
+import { workspaceDirectory } from "./session-index.ts";
 import type { Session } from "./session.ts";
 import { MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
 import { SLACK_EVENTS_HOOK, type SlackEventOutcome, type SlackRequest } from "./slack.ts";
@@ -14,8 +13,8 @@ const reply = (body: unknown, status: number, headers?: HeadersInit): Response =
   Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
 /**
- * The public path a trigger's calls take: `/api/hooks/<id>`, with `?instance=<uuid>` for a shared instance and
- * `?workspace=<uuid>` for a workspace a person created.
+ * The public path a trigger's calls take: `/api/hooks/<id>`, with `?workspace=<uuid>` for a workspace a person
+ * created.
  */
 export const hookRoute = /^\/api\/hooks\/([^/]+)\/?$/u;
 
@@ -75,8 +74,7 @@ async function boundedText(request: Request, limit: number): Promise<string | un
 type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
 
 /**
- * The workspace a trigger call names: a workspace a person created (`?workspace=`), a shared instance that finished
- * its setup (`?instance=`), or the served repository's.
+ * The workspace a trigger call names: a workspace a person created (`?workspace=`), or the served repository's.
  */
 async function workspace(env: HookEnv, url: URL) {
   const created = url.searchParams.get("workspace");
@@ -85,16 +83,6 @@ async function workspace(env: HookEnv, url: URL) {
     if (!isWorkspaceId(created) || !(await workspaceDirectory(env).hasWorkspace(created)))
       return undefined;
     return env.SESSIONS.getByName(workspaceSessionName(created));
-  }
-  const instance = url.searchParams.get("instance");
-  if (instance !== null) {
-    if (!isInstanceId(instance)) return undefined;
-    // An instance's session opens only after its setup; a call for one that never finished it opens nothing.
-    const store = sessionIndex(env, instance);
-    const [setup, github] = await Promise.all([store.setupResult(), store.instanceGitHub()]);
-    return setup === undefined || github === undefined
-      ? undefined
-      : env.SESSIONS.getByName(`instance:${instance}`);
   }
   return env.GITHUB_REPO === ""
     ? undefined
