@@ -124,6 +124,8 @@ type OlderRow = {
   readonly cutoff: number | null;
   readonly last_used_at: number | null;
   readonly expires_at: number | null;
+  /** The newest issue among the tokens seen, so a token issued after the cutoff is listed to be revoked. */
+  readonly issued_at: number | null;
   readonly key_id: string;
 };
 
@@ -155,6 +157,7 @@ export class DeviceDirectory {
       cutoff INTEGER,
       last_used_at INTEGER,
       expires_at INTEGER,
+      issued_at INTEGER,
       key_id TEXT NOT NULL DEFAULT ''
     )`);
   }
@@ -218,17 +221,25 @@ export class DeviceDirectory {
     const key = `older:${device.person}`;
     const stale =
       now - (this.#written.get(key) ?? row?.last_used_at ?? 0) >= LAST_USED_GRANULARITY_MS;
-    if (stale || (row?.expires_at ?? 0) < device.expiresAt || row?.key_id !== device.key) {
+    if (
+      stale ||
+      (row?.expires_at ?? 0) < device.expiresAt ||
+      (row?.issued_at ?? 0) < device.issuedAt ||
+      row?.key_id !== device.key
+    ) {
       // A use under another secret than the last one seen starts the record again: what came before no longer signs in.
       this.#sql.exec(
-        `INSERT INTO older_devices (person, last_used_at, expires_at, key_id) VALUES (?, ?, ?, ?)
+        `INSERT INTO older_devices (person, last_used_at, expires_at, issued_at, key_id) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (person) DO UPDATE SET last_used_at = excluded.last_used_at,
            expires_at = CASE WHEN older_devices.key_id = excluded.key_id
              THEN max(coalesce(older_devices.expires_at, 0), excluded.expires_at) ELSE excluded.expires_at END,
+           issued_at = CASE WHEN older_devices.key_id = excluded.key_id
+             THEN max(coalesce(older_devices.issued_at, 0), excluded.issued_at) ELSE excluded.issued_at END,
            key_id = excluded.key_id`,
         device.person,
         now,
         device.expiresAt,
+        device.issuedAt,
         device.key,
       );
       this.#written.set(key, now);
@@ -243,8 +254,8 @@ export class DeviceDirectory {
   }
 
   /**
-   * The person's devices that still sign in, newest first, then the older devices while one of them was seen and
-   * none of them is cut off. A token signed with another secret than today's signs in no more, and is not listed.
+   * The person's devices that still sign in, newest first, then the older devices while one of them that still signs
+   * in was seen. A token signed with another secret than today's signs in no more, and is not listed.
    */
   list(person: string, now: number, viewer: DeviceViewer): DeviceListing[] {
     const { key, current } = viewer;
@@ -269,7 +280,9 @@ export class DeviceDirectory {
     const older = this.#older(person);
     const olderShown =
       older !== undefined &&
-      older.cutoff === null &&
+      // Listed while a token of theirs still signs in: none was cut off, or one issued after the cutoff (a version
+      // without ids minted it after a rollback) was used since.
+      (older.cutoff === null || (older.issued_at ?? 0) >= older.cutoff) &&
       older.key_id === key &&
       older.expires_at !== null &&
       older.expires_at > now;

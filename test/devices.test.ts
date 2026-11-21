@@ -482,5 +482,12 @@ describe("a person's devices", () => {
     expect(await forwarded(NOW - 1000)).toBe("closed 1008");
     expect(await forwarded()).toBe("closed 1008");
     expect(await signsIn(before)).toBe(false);
+    // The token minted after the cutoff is listed among the older devices, so it can be revoked in turn.
+    vi.setSystemTime(NOW + 120_000);
+    const alsoAlice = await signIn(email);
+    expect((await list(alsoAlice)).map(({ id }) => id)).toEqual(["older"]);
+    expect((await revoke(alsoAlice, "older")).status).toBe(200);
+    expect(await signsIn(after)).toBe(false);
+    expect(await list(alsoAlice)).toEqual([]);
   });
 });
