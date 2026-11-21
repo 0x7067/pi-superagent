@@ -57,8 +57,9 @@ test "the root opens the newest workspace, remembers the one a person opens, and
   clock until state scopeId == "ws:ws-a" within 15000
   clock until state live.status == "live" within 15000
   expect state lastSpace == "ws-a"
-  // Deleted, it leaves for the root, which lists what is left: the other workspace and the repository's.
-  back
+  // Deleted, it leaves for the root, which lists what is left: the other workspace and the repository's. A window
+  // tall enough for the settings sheet's Delete, which the sheet does not scroll to.
+  resize 1280x1200
   clock settle
   tap "workspace-menu-button"
   tap "menu-config"
