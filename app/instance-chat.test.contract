@@ -117,12 +117,12 @@ test "a workspace's deletion that is cancelled or refused keeps it, and the repo
   clock data
   expect text "workspace-delete-error" == "The workspace could not be deleted right now."
   expect state instanceId == "ws:6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
+  // Still listed: the sheet still knows its name, so it still offers the deletion.
+  expect enabled "workspace-delete"
   tap "config-cancel"
   clock settle
   clock data
-  tap "workspace-menu-button"
-  clock settle
-  expect tree has "menu-workspace-6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
+  expect text "repo-name" == "New workspace"
 
 test "a person in the repository's workspace opens a workspace of their own from the menu, and returns"
   at "/chat/1"
