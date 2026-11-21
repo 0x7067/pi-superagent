@@ -116,6 +116,5 @@ describe("the main agent's prompt", () => {
     const none = createAgent({ sessionKey: "test" });
     expect(connected.mainTools).toContain("gh");
     expect(none.mainTools).not.toContain("gh");
-    expect(none.chatTools).not.toContain("gh");
   });
 });

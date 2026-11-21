@@ -559,7 +559,7 @@ export class Session extends DurableObject<SessionEnv> {
             model?.provider !== agent.mainModel.provider ||
             model?.modelId !== agent.mainModel.modelId ||
             !Array.isArray(tools) ||
-            !agent.chatTools.every((name) => tools.includes(name))
+            !agent.mainTools.every((name) => tools.includes(name))
           ) {
             await agent.configureMain(tx, id);
           }

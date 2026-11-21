@@ -163,10 +163,11 @@ export type Agent = {
   readonly mainModel: ModelRef;
   /** The model of this session's subagents. */
   readonly workerModel: ModelRef;
-  /** Names of the tools a new main conversation of this session gets. */
+  /**
+   * Names of the tools the main conversation and every chat a person starts get: the main agent's, with the
+   * workspace's computer where there is one.
+   */
   readonly mainTools: readonly string[];
-  /** The tools every chat a person starts gets: the main agent's, with the workspace's computer where there is one. */
-  readonly chatTools: readonly string[];
   /** The thinking level a new main conversation of this session gets. */
   readonly mainThinking: string;
   /** The session's supervisor: one durable task that looks at the work in code, and the session starts it. */
@@ -311,10 +312,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const lifecycle =
     config.conversations === undefined ? undefined : conversationLifecycle(config.conversations);
   if (lifecycle !== undefined) registry.install(lifecycle.extension);
-  // The workspace's computer (ADR 0001): the conversations a person talks to run the workers' coding tools, behind
-  // the same guard, on one sandbox the session keeps. Without sandboxes there is no computer, and the tools could only
-  // fail. A repository's main conversation routes the work to workers and changes nothing itself (AGENTS.md), so it
-  // keeps no computer until the coding template moves the repository's work to a bot of its own.
+  // The workspace's computer (ADR 0001): every conversation a person talks to, the main one included in every
+  // workspace, runs the coding tools, behind the guard, on one sandbox the session keeps. Without sandboxes there is no
+  // computer, and the tools could only fail.
   const hasComputer = sandboxes !== undefined;
   // Skills are files on the computer: a conversation without one has nowhere to keep or read them.
   const computer = coding.agent([guardExtension, computerExtension, skillsExtension], skillTools);
@@ -350,26 +350,21 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),
     ],
   };
-  /** The main agent on the workspace's computer: every conversation a person talks to, but a repository's main one. */
-  const computerAgent = hasComputer
+  /** The main agent on the workspace's computer: every conversation a person talks to. */
+  const mainAgent = hasComputer
     ? {
         ...defaultAgent,
         extensions: [...defaultAgent.extensions, ...computer.extensions],
         tools: [...defaultAgent.tools, ...computer.tools],
       }
     : defaultAgent;
-  // Until the root conversation takes the computer too, a repository's main conversation keeps none.
-  const agentOf = (id: ConversationId) =>
-    config.github !== undefined && id === ROOT_CONVERSATION_ID ? defaultAgent : computerAgent;
-
   /** A conversation a person talks to: the main agent, on the workspace's computer. */
   const configureMain = async (
     tx: Tx,
     id: ConversationId = ROOT_CONVERSATION_ID,
   ): Promise<void> => {
-    const agent = agentOf(id);
-    await configure(tx, id, agent);
-    if (agent === computerAgent && hasComputer) await assignComputer(tx, id, sessionKey);
+    await configure(tx, id, mainAgent);
+    if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
 
   const options: HarnessOptions = {
@@ -404,8 +399,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     personChats,
     mainModel: defaultAgent.model,
     workerModel,
-    mainTools: agentOf(ROOT_CONVERSATION_ID).tools.map((tool) => tool.name),
-    chatTools: computerAgent.tools.map((tool) => tool.name),
+    mainTools: mainAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     upgradeIdleWorker: coding.upgradeIdle,
     spend,

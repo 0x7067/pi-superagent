@@ -66,11 +66,10 @@ request. Where requests come from, and the kinds without an issue, are under [St
   such as a person's name and time zone, are shared across the session. Memory is a document of the conversation, so
   it survives an eviction and goes when the conversation is deleted; it never holds a password, token or card number.
 - **The workspace's computer.** The session keeps one Nimbus sandbox of its own, `<session>-computer`
-  ([`src/computer.ts`](src/computer.ts), [ADR 0001](docs/adr/0001-bots.md)): every chat a person starts, and the main
-  conversation of a session that serves no repository, runs the workers' coding tools there (Code Mode over `read`,
-  `write`, `edit` and `bash`, behind the same guard), and they share its files across conversations, restarts and
-  days. No task releases it, and a fork of a conversation that runs on it runs on it too. A repository's main
-  conversation keeps none: it routes the work to workers and changes nothing itself.
+  ([`src/computer.ts`](src/computer.ts), [ADR 0001](docs/adr/0001-bots.md)): the main conversation and every chat a
+  person starts run the workers' coding tools there (Code Mode over `read`, `write`, `edit` and `bash`, behind the same
+  guard), in every workspace, a repository's included, and they share its files across conversations, restarts and
+  days. No task releases it, and a fork of a conversation that runs on it runs on it too.
 - **Skills.** A skill is a saved way of doing a task ([`src/skills.ts`](src/skills.ts),
   [ADR 0001](docs/adr/0001-bots.md)): a file on the workspace's computer, `skills/<name>/SKILL.md`, that a bot saves
   with `save_skill` when a person asks it to keep how it did something, and that any bot reads and follows when a
