@@ -1,4 +1,8 @@
 // A voice note: recorded in the composer, sent as audio, and shown as the person's words with its length.
+// The person has allowed the microphone. At the default `prompt`, the request waits on a permission ticket the test
+// never answers, and the microphone never opens.
+prefer permission.microphone granted
+
 test "a voice note is recorded, sent as audio, and arrives as the person's words marked with its length"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
@@ -33,7 +37,7 @@ test "a voice note the workspace cannot transcribe is refused in the Worker's wo
   clock until state recordingVoice == true within 15000
   clock +1000
   tap "voice-send"
-  clock until state voiceError != "" within 15000
+  clock until state voiceError == "Voice notes are not set up for this workspace." within 15000
   expect text "voice-error" == "Voice notes are not set up for this workspace."
   expect state live.entries.length == 3
   expect tree has "composer"
@@ -52,4 +56,20 @@ test "a discarded voice note is never sent"
   clock settle
   expect tree missing "voice-recording"
   expect state live.entries.length == 3
+  request GET "/test/received/voice-notes/0"
+
+test "a microphone the person refused is named, and the composer stays"
+  prefer permission.microphone denied
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "voice-record"
+  clock settle
+  expect refusal "voiceOpened"
+  clock until state voiceError == "The microphone is not available. Allow it for this app, or type the message." within 15000
+  expect text "voice-error" == "The microphone is not available. Allow it for this app, or type the message."
+  expect tree missing "voice-recording"
+  expect tree has "composer"
   request GET "/test/received/voice-notes/0"
