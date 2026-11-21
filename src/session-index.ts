@@ -31,6 +31,12 @@ const MAX_LISTED = 200;
 /** How long the directory waits before it tries again to finish a workspace's deletion that a request could not. */
 const DELETION_RETRY_MS = 5 * 60_000;
 
+/**
+ * How long after a new version first asks the instance directory its erasure begins: past the deploy's own check, so a
+ * version that fails it and is rolled back erases nothing. The rolled-back version's alarm reads no instance.
+ */
+const INSTANCE_ERASURE_DELAY_MS = 15 * 60_000;
+
 /** What became of a request to delete a workspace (`SessionIndex.deleteWorkspace`). */
 export type WorkspaceDeletion =
   /** Nothing of it is left. */
@@ -333,7 +339,8 @@ export class SessionIndex extends DurableObject<Env> {
    * triggers, pages and secrets, its computer, subagents' sandboxes and browser profile, the templates it published,
    * its email address, and its own index (`instance:<uuid>`), which held its GitHub App's credentials and its model
    * sign-ins. Its row goes after it, and once none is left this object is emptied. The Worker asks once per isolate
-   * (`retireInstances` below); the erasure runs on this object's alarm, so a failure is tried again.
+   * (`retireInstances` below); the erasure runs on this object's alarm, a while after the first ask
+   * (`INSTANCE_ERASURE_DELAY_MS`), so a failure is tried again.
    *
    * Answers how many instances are left to erase. A session named `instance:` opens only to be erased while its row is
    * here (`instanceRetiring`), and opens nothing once it is gone.
@@ -356,7 +363,7 @@ export class SessionIndex extends DurableObject<Env> {
           instances: rows.map(({ id, created_at }) => ({ id, createdAt: created_at })),
         }),
       );
-      await this.ctx.storage.setAlarm(Date.now());
+      await this.ctx.storage.setAlarm(Date.now() + INSTANCE_ERASURE_DELAY_MS);
     }
     return rows.length;
   }

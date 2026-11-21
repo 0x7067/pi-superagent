@@ -19,6 +19,8 @@ test "the root makes a person's first workspace and opens its Main, which greets
   // A first task goes into the composer, for the person to change and send.
   tap "starter-2"
   expect state message == "Find a 20-minute dinner I can cook from pantry staples, and save the recipe to the Library."
+  // With words in the composer, no first task is offered to replace them.
+  expect tree missing "starter-0"
   // Once Main has a conversation, the greeting gives way to it.
   tap "send"
   clock until state live.entries.length == 1 within 15000
@@ -79,6 +81,18 @@ test "the root opens the newest workspace, remembers the one a person opens, and
   clock settle
   clock until state live.status == "live" within 15000
   expect state scopeId == "ws:ws-b"
+
+test "a reload of Connect another device opens it again over the person's workspace"
+  at "/device"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "ws-a"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect state scopeId == "ws:ws-a"
+  expect tree has "device-screen"
 
 test "the repository's workspace lives under /repo, and an old link to one of its chats opens there"
   at "/chat/1"
