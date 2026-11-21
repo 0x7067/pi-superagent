@@ -104,6 +104,18 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   and keeps the profile, without caches, in the object's SQLite storage, and every start puts it back: sign-ins last
   across the 10-minute idle stop, restarts and days. A passkey stays on the person's own device and cannot be used
   through the screen. The image links x264 (GPL) and is never published.
+
+  **Teach a task** on the same page records a demonstration ([`src/sandbox/browser-record.ts`](src/sandbox/browser-record.ts),
+  [`src/teach.ts`](src/teach.ts)): the person says what they will show and does it once, for up to ten minutes. The
+  browser's object holds one DevTools connection to Chrome (relayed in the image on port 9223, which only the object
+  reaches): every tab gets a binding and a small script on each document that reports clicks, changes, submits and
+  Enter, with the value typed except in a password field or one named like a secret, and each page the person reaches
+  gets a JPEG picture. The steps and pictures are kept in the object's SQLite as they arrive, and a restart of the
+  object connects a new recorder. When the person stops (`POST …/computer/record/stop`), the recording becomes their
+  message to the main bot (or the one `?chat=<id>` names): the steps in words and up to four pictures, with all of it
+  on the computer under `demonstrations/`. The bot drafts a skill, shows it, and saves it with `save_skill` once the
+  person approves. No video and no paid service: Voxl's MP4 would need frames cut out of it, and gives no actions.
+
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the

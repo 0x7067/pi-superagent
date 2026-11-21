@@ -129,10 +129,14 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
     return new Response(null, { status: 308, headers: { Location: `${url.pathname}/` } });
   if (operation?.startsWith(BROWSER_PATH)) {
     return browserRoute(
-      request,
+      withVerifiedIdentity(request, authorization),
       env.BROWSER as DurableObjectNamespace<BrowserComputer>,
       env.SESSIONS.idFromName(sessionName(id)).toString(),
       operation.slice(BROWSER_PATH.length),
+      {
+        session: env.SESSIONS.getByName(sessionName(id)),
+        author: normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
+      },
     );
   }
   if (operation?.startsWith("github/")) {

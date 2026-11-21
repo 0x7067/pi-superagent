@@ -138,6 +138,7 @@ import {
 } from "./triggers.ts";
 import { searchConversations } from "./search.ts";
 import { secretBox } from "./secrets.ts";
+import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
 import { McpServers } from "./mcp.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
@@ -1291,6 +1292,33 @@ export class Session extends DurableObject<SessionEnv> {
       await this.#listPrompt(conversation.id, result.text);
       await dismissApprovals(this.#harness, conversation.id, note.author, BACKGROUND_CONTEXT);
     }
+    return result;
+  }
+
+  /**
+   * A demonstration a person recorded in the workspace's browser (src/teach.ts): admitted as their message in a bot's
+   * conversation, the main one when they name none, with its files on the workspace's computer.
+   */
+  async demonstrated(
+    conversationId: number | undefined,
+    input: DemonstrationInput,
+  ): Promise<DemonstrationResult> {
+    const conversation = await this.#sessionConversation(
+      (conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
+    );
+    if (conversation === undefined) return { ok: false, error: "No such conversation" };
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const result = await admitDemonstration(
+      {
+        harness: this.#harness,
+        conversation,
+        computer: this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+      },
+      input,
+      BACKGROUND_CONTEXT,
+    );
+    if (result.ok)
+      await dismissApprovals(this.#harness, conversation.id, input.author, BACKGROUND_CONTEXT);
     return result;
   }
 

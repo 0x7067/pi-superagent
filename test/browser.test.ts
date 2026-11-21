@@ -8,8 +8,13 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { type Conversation, Harness, MemoryStorage } from "@earendil-works/pi-durable";
-import { describe, expect, it } from "vitest";
+import {
+  type Conversation,
+  createRegistry,
+  Harness,
+  MemoryStorage,
+} from "@earendil-works/pi-durable";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserPort } from "../src/browser.ts";
 import { secretBox } from "../src/secrets.ts";
 import { saveLogin } from "../src/vault.ts";
@@ -20,6 +25,8 @@ import {
   type BrowserExecResult,
   type BrowserHost,
 } from "../src/sandbox/browser-core.ts";
+import type { DemonstrationFrame, DemonstrationStep } from "../src/sandbox/browser-record.ts";
+import { admitDemonstration } from "../src/teach.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -31,6 +38,103 @@ const textOf = (message: Message): string =>
   typeof message.content === "string"
     ? message.content
     : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+
+/** A 1x1 JPEG: a real image, as Chrome's screenshot of a page is one. */
+const JPEG = new Uint8Array([
+  0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xff,
+  0xd9,
+]);
+
+/**
+ * Chrome's DevTools on one connection, in memory: its tabs, the sessions attached to them and what they were told,
+ * and the person's actions, which a tab's recorder script reports through its binding.
+ */
+class FakeDevtools {
+  readonly listeners = {
+    message: [] as ((event: { data: unknown }) => void)[],
+    close: [] as (() => void)[],
+  };
+  readonly sent: { method: string; sessionId?: string; params: Record<string, unknown> }[] = [];
+  readonly pages = new Map<string, { url: string; title: string; session?: string }>();
+  open = true;
+
+  constructor(pages: Record<string, string>) {
+    for (const [id, url] of Object.entries(pages)) this.pages.set(id, { url, title: "" });
+  }
+
+  readonly socket = {
+    send: (text: string) => {
+      const { id, method, params, sessionId } = JSON.parse(text) as {
+        id: number;
+        method: string;
+        params: Record<string, unknown>;
+        sessionId?: string;
+      };
+      this.sent.push({ method, params, ...(sessionId === undefined ? {} : { sessionId }) });
+      const reply = (result: unknown = {}) => this.#emit({ id, result });
+      if (method === "Target.setDiscoverTargets") {
+        reply();
+        for (const [targetId, page] of this.pages)
+          this.#emit({
+            method: "Target.targetCreated",
+            params: { targetInfo: this.#info(targetId, page) },
+          });
+      } else if (method === "Target.attachToTarget") {
+        const targetId = String(params.targetId);
+        const page = this.pages.get(targetId)!;
+        page.session = `S-${targetId}`;
+        reply({ sessionId: page.session });
+        this.#emit({
+          method: "Target.attachedToTarget",
+          params: { sessionId: page.session, targetInfo: this.#info(targetId, page) },
+        });
+      } else if (method === "Page.captureScreenshot") {
+        reply({ data: btoa(String.fromCharCode(...JPEG)) });
+      } else reply();
+    },
+    close: () => {
+      if (!this.open) return;
+      this.open = false;
+      for (const listener of this.listeners.close) listener();
+    },
+    addEventListener: (type: string, listener: never) => {
+      if (type === "message") this.listeners.message.push(listener);
+      if (type === "close") this.listeners.close.push(listener);
+    },
+  };
+
+  #info(targetId: string, page: { url: string; title: string }) {
+    return { targetId, type: "page", url: page.url, title: page.title };
+  }
+
+  #emit(message: unknown): void {
+    if (!this.open) return;
+    const data = JSON.stringify(message);
+    queueMicrotask(() => {
+      for (const listener of this.listeners.message) listener({ data });
+    });
+  }
+
+  /** The person opens an address in a tab. */
+  navigate(targetId: string, url: string, title: string): void {
+    const page = this.pages.get(targetId)!;
+    page.url = url;
+    page.title = title;
+    this.#emit({
+      method: "Target.targetInfoChanged",
+      params: { targetInfo: this.#info(targetId, page) },
+    });
+  }
+
+  /** The tab's recorder script reports one of the person's actions. */
+  act(targetId: string, action: unknown): void {
+    this.#emit({
+      method: "Runtime.bindingCalled",
+      sessionId: this.pages.get(targetId)?.session,
+      params: { name: "__piDemonstration", payload: JSON.stringify(action) },
+    });
+  }
+}
 
 /**
  * A container as Cloudflare runs one, in memory: its disk is gone when it stops, and its Chrome holds new cookies in
@@ -52,6 +156,12 @@ class FakeContainer {
   failRestore = false;
   /** Chrome runs and does not answer. */
   hung = false;
+  /** Every DevTools connection opened to Chrome, the newest last. */
+  readonly devtools: FakeDevtools[] = [];
+  /** The tabs Chrome has open when a DevTools connection is made. */
+  tabs: Record<string, string> = { T1: "about:blank" };
+  /** The demonstration the object keeps. */
+  kept: { startedAt: number; steps: DemonstrationStep[]; frames: DemonstrationFrame[] } | undefined;
   readonly commands: string[] = [];
   /** The tab agent-browser drives: where it is, the sign-in fields it shows, and what was typed into which. */
   readonly tab = {
@@ -90,6 +200,28 @@ class FakeContainer {
           headers: { "Content-Type": "image/png" },
         });
       return new Response(`viewer ${path}`);
+    },
+    devtools: async () => {
+      if (!this.running || this.chrome === undefined) throw new Error("Chrome is not running");
+      const devtools = new FakeDevtools(this.tabs);
+      this.devtools.push(devtools);
+      return devtools.socket;
+    },
+    demonstration: {
+      started: () => this.kept?.startedAt,
+      begin: (at) => {
+        this.kept = { startedAt: at, steps: [], frames: [] };
+      },
+      step: (step) => this.kept?.steps.push(step),
+      frame: (frame) => this.kept?.frames.push(frame),
+      counts: () => ({
+        steps: this.kept?.steps.length ?? 0,
+        frames: this.kept?.frames.length ?? 0,
+      }),
+      read: () => this.kept,
+      clear: () => {
+        this.kept = undefined;
+      },
     },
     profile: {
       // In two chunks, as the object stores a large profile.
@@ -310,6 +442,152 @@ describe("the workspace's browser", () => {
     expect(container.running).toBe(false);
     container.failSave = false;
     expect((await browser.run(["cookies"])).output).toBe("a=1");
+  });
+});
+
+/** Lets the fake DevTools' messages land. */
+const settle = () => vi.advanceTimersByTimeAsync(0);
+
+describe("teaching a task by demonstration", () => {
+  // The recorder waits for a page to draw before its picture: the test moves that clock itself.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("records what the person does, keeps no secret, and hands the bot the steps and pictures for a skill", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    const { startedAt } = await browser.record();
+    await settle();
+    const chrome = container.devtools[0]!;
+    // Every tab is attached and gets the binding and the script that reports the person's actions.
+    expect(
+      chrome.sent.filter((each) => each.sessionId === "S-T1").map((each) => each.method),
+    ).toEqual([
+      "Runtime.enable",
+      "Page.enable",
+      "Runtime.addBinding",
+      "Page.addScriptToEvaluateOnNewDocument",
+      "Runtime.evaluate",
+    ]);
+
+    container.now += 3_000;
+    chrome.navigate("T1", "https://expenses.example/login", "Sign in");
+    await settle();
+    chrome.act("T1", {
+      kind: "input",
+      target: { tag: "input", label: "Email", name: "email" },
+      value: "ada@example.com",
+    });
+    chrome.act("T1", {
+      kind: "input",
+      target: { tag: "input", type: "password", name: "password" },
+      value: "hunter2",
+    });
+    chrome.act("T1", { kind: "click", target: { tag: "button", label: "Sign in" } });
+    await vi.advanceTimersByTimeAsync(1_700);
+    container.now += 4_000;
+    chrome.navigate("T1", "https://expenses.example/reports", "Reports");
+    await settle();
+    // The page's picture is taken once it has had time to draw.
+    await vi.advanceTimersByTimeAsync(1_700);
+    chrome.act("T1", {
+      kind: "click",
+      target: { tag: "a", label: "New report", href: "https://expenses.example/new" },
+    });
+    await settle();
+    expect(browser.status().recording).toEqual({ startedAt, steps: 6 });
+
+    container.now += 5_000;
+    const demonstration = await browser.stopRecording();
+    expect(chrome.open).toBe(false);
+    expect(browser.status().recording).toBeUndefined();
+    expect(demonstration?.steps.map((step) => step.kind)).toEqual([
+      "page",
+      "input",
+      "input",
+      "click",
+      "page",
+      "click",
+    ]);
+    // The password field's value is not kept, whatever the page reports.
+    expect(JSON.stringify(demonstration)).not.toContain("hunter2");
+    expect(demonstration?.steps[2]).not.toHaveProperty("value");
+    // A picture of each page once it has drawn, and one of the page the person ended on.
+    expect(demonstration?.frames.map((frame) => frame.url)).toEqual([
+      "https://expenses.example/login",
+      "https://expenses.example/reports",
+      "https://expenses.example/reports",
+    ]);
+
+    // The bot receives it as the person's message, with its files on the workspace's computer, once.
+    const sandboxes = new MemorySandboxes();
+    const computer = sandboxes.provider("test-computer");
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models: createModels(), registry: createRegistry() },
+      context,
+    );
+    const root = await harness.root(context);
+    const input = {
+      author: "ada",
+      description: "File this week's expense report",
+      demonstration: demonstration!,
+    };
+    const admitted = await admitDemonstration(
+      { harness, conversation: root, computer },
+      input,
+      context,
+    );
+    expect(admitted).toEqual({ ok: true, conversationId: root.id, steps: 6 });
+    expect(
+      await admitDemonstration({ harness, conversation: root, computer }, input, context),
+    ).toEqual(admitted);
+    const files = [...(sandboxes.files.get("test-computer")?.keys() ?? [])];
+    expect(files.filter((path) => path.startsWith("/home/user/demonstrations/"))).toHaveLength(4);
+    const entries = (
+      await harness.commit((tx) => tx.scanEntries({ conversationId: root.id }, 50), context)
+    ).items;
+    const inputs = entries.filter((entry) => entry.kind === "app.person-input");
+    expect(inputs).toHaveLength(1);
+    const content = JSON.stringify(entries);
+    expect(content).toContain("File this week's expense report");
+    expect(content).toContain('set field \\"Email\\" to \\"ada@example.com\\"');
+    expect(content).toContain("(a secret: not recorded)");
+    expect(content).toContain('clicked link \\"New report\\" → https://expenses.example/new');
+    expect(content).toContain("save_skill");
+    expect(content).toContain('"mimeType":"image/jpeg"');
+  });
+
+  it("records ten minutes at most, and connects again after its object restarts", async () => {
+    const container = new FakeContainer();
+    const first = new BrowserCore(container.host);
+    await first.record();
+    await settle();
+
+    // The object restarts while the person is still demonstrating: its next alarm connects a new recorder.
+    container.devtools[0]!.socket.close();
+    const again = new BrowserCore(container.host);
+    container.now += 60_000;
+    await again.alarm();
+    await settle();
+    expect(container.devtools).toHaveLength(2);
+    expect(container.alarm).toBe(container.now + 30_000);
+    container.devtools[1]!.act("T1", { kind: "click", target: { tag: "button", label: "Save" } });
+    await settle();
+
+    // Past ten minutes nothing more is recorded, and the alarm goes back to the idle stop.
+    container.now += 10 * 60_000;
+    container.devtools[1]!.act("T1", { kind: "click", target: { tag: "button", label: "Late" } });
+    await settle();
+    const recorded = await again.stopRecording();
+    expect(recorded?.steps.map((step) => step.kind === "click" && step.target.label)).toEqual([
+      "Save",
+    ]);
+    expect(await again.stopRecording()).toBeUndefined();
   });
 });
 

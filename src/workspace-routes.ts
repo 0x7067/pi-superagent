@@ -171,10 +171,14 @@ export async function workspaceApi(
     )
       return reply({ error: "Cross-origin request" }, 403);
     return browserRoute(
-      request,
+      withVerifiedIdentity(request, authorization),
       env.BROWSER as DurableObjectNamespace<BrowserComputer>,
       env.SESSIONS.idFromName(workspaceSessionName(id)).toString(),
       operation.slice(BROWSER_PATH.length),
+      {
+        session,
+        author: normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
+      },
     );
   }
   return reply({ error: "Not found" }, 404);

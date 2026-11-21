@@ -1,5 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
-import { BrowserCore, type BrowserStatus, type ProfileStore } from "./browser-core.ts";
+import {
+  BrowserCore,
+  type BrowserStatus,
+  type DemonstrationStore,
+  type ProfileStore,
+} from "./browser-core.ts";
+import type {
+  Demonstration,
+  DemonstrationFrame,
+  DemonstrationStep,
+  DevtoolsSocket,
+} from "./browser-record.ts";
 
 /**
  * The container keeps running for this long after this object goes inactive: a backstop for the idle stop
@@ -10,6 +21,8 @@ const INACTIVITY_TIMEOUT_MS = 30 * 60_000;
 const STOP_GRACE_MS = 15_000;
 /** How long one command may run in the container (`exec` has no deadline of its own). */
 const EXEC_TIMEOUT_MS = 120_000;
+/** Where the image relays Chrome's DevTools (browser/start.sh). */
+const DEVTOOLS_PORT = 9223;
 /** SQLite rows hold at most 2 MB: a profile is kept in chunks below that. */
 const CHUNK_BYTES = 1_000_000;
 
@@ -51,6 +64,63 @@ function sqlProfile(sql: SqlStorage): ProfileStore {
       sql
         .exec<{ at: number; bytes: number }>("SELECT at, bytes FROM browser_profile_saved")
         .toArray()[0],
+  };
+}
+
+/** The demonstration being recorded, in this object's SQLite storage: a step a row, a picture a row. */
+function sqlDemonstration(sql: SqlStorage): DemonstrationStore {
+  sql.exec("CREATE TABLE IF NOT EXISTS demonstration (started_at INTEGER NOT NULL)");
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS demonstration_step (seq INTEGER PRIMARY KEY AUTOINCREMENT, step TEXT NOT NULL)",
+  );
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS demonstration_frame (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, url TEXT NOT NULL, jpeg BLOB NOT NULL)",
+  );
+  const clear = () => {
+    sql.exec("DELETE FROM demonstration");
+    sql.exec("DELETE FROM demonstration_step");
+    sql.exec("DELETE FROM demonstration_frame");
+  };
+  const started = () =>
+    sql.exec<{ started_at: number }>("SELECT started_at FROM demonstration").toArray()[0]
+      ?.started_at;
+  return {
+    started,
+    begin: (at) => {
+      clear();
+      sql.exec("INSERT INTO demonstration (started_at) VALUES (?)", at);
+    },
+    step: (step) => {
+      sql.exec("INSERT INTO demonstration_step (step) VALUES (?)", JSON.stringify(step));
+    },
+    frame: (frame) => {
+      sql.exec(
+        "INSERT INTO demonstration_frame (at, url, jpeg) VALUES (?, ?, ?)",
+        frame.at,
+        frame.url,
+        frame.jpeg.slice().buffer,
+      );
+    },
+    counts: () => ({
+      steps: sql.exec<{ n: number }>("SELECT count(*) AS n FROM demonstration_step").one().n,
+      frames: sql.exec<{ n: number }>("SELECT count(*) AS n FROM demonstration_frame").one().n,
+    }),
+    read: (): Omit<Demonstration, "endedAt"> | undefined => {
+      const startedAt = started();
+      if (startedAt === undefined) return undefined;
+      const steps = sql
+        .exec<{ step: string }>("SELECT step FROM demonstration_step ORDER BY seq")
+        .toArray()
+        .map(({ step }) => JSON.parse(step) as DemonstrationStep);
+      const frames = sql
+        .exec<{ at: number; url: string; jpeg: ArrayBuffer }>(
+          "SELECT at, url, jpeg FROM demonstration_frame ORDER BY seq",
+        )
+        .toArray()
+        .map(({ at, url, jpeg }): DemonstrationFrame => ({ at, url, jpeg: new Uint8Array(jpeg) }));
+      return { startedAt, steps, frames };
+    },
+    clear,
   };
 }
 
@@ -122,7 +192,30 @@ export class BrowserComputer extends DurableObject<Env> {
         }
       },
       screen: (request) => container.getTcpPort(6901).fetch(request),
+      // Chrome's DevTools listen on the container's loopback only; the image relays them to port 9223, which only this
+      // object reaches. Chrome answers a Host of localhost.
+      devtools: async () => {
+        const port = container.getTcpPort(DEVTOOLS_PORT);
+        const version = await port.fetch(new Request("http://localhost/json/version"));
+        if (!version.ok)
+          throw new Error(`Chrome's DevTools did not answer: HTTP ${version.status}`);
+        const { webSocketDebuggerUrl } = (await version.json()) as {
+          webSocketDebuggerUrl?: string;
+        };
+        if (webSocketDebuggerUrl === undefined) throw new Error("Chrome named no DevTools socket");
+        const upgraded = await port.fetch(
+          new Request(`http://localhost${new URL(webSocketDebuggerUrl).pathname}`, {
+            headers: { Upgrade: "websocket" },
+          }),
+        );
+        const socket = upgraded.webSocket;
+        if (socket === null || socket === undefined)
+          throw new Error(`Chrome's DevTools refused the socket: HTTP ${upgraded.status}`);
+        socket.accept();
+        return socket as unknown as DevtoolsSocket;
+      },
       profile: sqlProfile(ctx.storage.sql),
+      demonstration: sqlDemonstration(ctx.storage.sql),
     });
   }
 
@@ -164,6 +257,14 @@ export class BrowserComputer extends DurableObject<Env> {
   }
   restart(): Promise<void> {
     return this.#core.restart();
+  }
+  /** Starts recording the person's demonstration of a task (src/sandbox/browser-record.ts). */
+  record(): Promise<{ readonly startedAt: number }> {
+    return this.#core.record();
+  }
+  /** Stops it and hands it over; `undefined` when nothing was recorded. */
+  stopRecording(): Promise<Demonstration | undefined> {
+    return this.#core.stopRecording();
   }
   stop(): Promise<void> {
     return this.#core.stop();

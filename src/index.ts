@@ -120,6 +120,10 @@ export default {
         env.BROWSER as DurableObjectNamespace<BrowserComputer>,
         env.SESSIONS.idFromName(repoSessionName(env.GITHUB_REPO)).toString(),
         url.pathname.slice(browserPrefix.length),
+        {
+          session: env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
+          author: normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
+        },
       );
     }
 
