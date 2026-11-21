@@ -21,7 +21,8 @@ import {
   type WatchHandle,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
+import { DEVICE_HEADER, DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
+import { deviceTag } from "./devices.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import type { SpendState, SpendUsage } from "./model-spend.ts";
@@ -1030,7 +1031,9 @@ export class Session extends DurableObject<SessionEnv> {
     const server = pair[1];
     const connectionId = query.get("_pk") || crypto.randomUUID();
 
-    this.ctx.acceptWebSocket(server);
+    // A socket opened with a device token carries its id, so revoking that device closes it (`closeDevice`).
+    const device = request.headers.get(DEVICE_HEADER);
+    this.ctx.acceptWebSocket(server, device === null || device === "" ? [] : [deviceTag(device)]);
     const identity = request.headers.get(IDENTITY_HEADER);
     const draftPrincipal = request.headers.get(DRAFT_PRINCIPAL_HEADER);
     setConnectionState(server, {
@@ -1725,6 +1728,22 @@ export class Session extends DurableObject<SessionEnv> {
     // Last: until here the record says what is left to release.
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+  }
+
+  /**
+   * Closes every socket a device token opened, once that device is revoked (src/device-routes.ts): the token no longer
+   * signs in, so the app's reconnection is refused. Answers how many it closed.
+   */
+  closeDevice(id: string): number {
+    const sockets = this.ctx.getWebSockets(deviceTag(id));
+    for (const socket of sockets) {
+      try {
+        socket.close(1008, "This device was signed out");
+      } catch {
+        // A socket that closed on its own needs nothing.
+      }
+    }
+    return sockets.length;
   }
 
   /** Stops everything the open session runs, closes its sockets, and records what is left outside it. */

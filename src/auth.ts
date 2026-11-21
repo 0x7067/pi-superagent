@@ -1,4 +1,6 @@
 import { sameSecret } from "./signatures.ts";
+import { deviceDirectory, deviceLabel, devicePerson, olderDevicesOf } from "./devices.ts";
+import type { SessionIndex } from "./session-index.ts";
 
 /** What the Worker needs to decide who may use the chat API. */
 export type AuthEnv = {
@@ -8,6 +10,8 @@ export type AuthEnv = {
   readonly ADMIN_TOKEN?: string;
   /** Signs device tokens that let a non-browser client act as a named person; empty disables them. */
   readonly PERSON_TOKEN_SECRET?: string;
+  /** Holds the device directory (src/devices.ts), without which no device token signs in. */
+  readonly SESSION_INDEX?: DurableObjectNamespace<SessionIndex>;
   /** Cloudflare Access team domain, such as `example.cloudflareaccess.com`. */
   readonly ACCESS_TEAM_DOMAIN?: string;
   /** Audience tag of the Access application in front of this Worker. */
@@ -25,6 +29,8 @@ export type Authorization =
       readonly email?: string;
       /** The stable Cloudflare Access identity, when the assertion represents a person. */
       readonly subject?: string;
+      /** The id of the device token that signed in, when one with an id did (src/devices.ts). */
+      readonly device?: string;
     }
   | { readonly ok: false; readonly reason: string };
 
@@ -67,37 +73,64 @@ const personKey = (secret: string, usage: "sign" | "verify"): Promise<CryptoKey>
     usage,
   ]);
 
-/**
- * Issues a device token naming `email`, valid until `PERSON_TOKEN_TTL_SECONDS` after `nowSeconds`. The secret must not
- * be empty: WebCrypto refuses an empty HMAC key.
- */
-export async function issuePersonToken(
-  secret: string,
-  email: string,
-  nowSeconds: number,
-): Promise<{ token: string; expiresAt: number }> {
-  const expiresAt = nowSeconds + PERSON_TOKEN_TTL_SECONDS;
-  const payload = base64UrlEncode(encoder.encode(JSON.stringify({ email, exp: expiresAt })));
+const signPersonToken = async (secret: string, claims: object): Promise<string> => {
+  const payload = base64UrlEncode(encoder.encode(JSON.stringify(claims)));
   const mac = await crypto.subtle.sign(
     "HMAC",
     await personKey(secret, "sign"),
     encoder.encode(payload),
   );
-  return {
-    token: `${PERSON_TOKEN_PREFIX}${payload}.${base64UrlEncode(new Uint8Array(mac))}`,
-    expiresAt,
-  };
-}
+  return `${PERSON_TOKEN_PREFIX}${payload}.${base64UrlEncode(new Uint8Array(mac))}`;
+};
+
+/** What issuing a device token needs: the secret that signs it and the directory that records it. */
+export type DeviceTokenEnv = {
+  readonly PERSON_TOKEN_SECRET: string;
+  readonly SESSION_INDEX: DurableObjectNamespace<SessionIndex>;
+};
 
 /**
- * The person a device token names, or `null` when it is not a valid, unexpired token signed with `secret`. An empty
- * secret admits nothing.
+ * Issues a device token naming `email`, valid until `PERSON_TOKEN_TTL_SECONDS` after `nowSeconds`. Its id is recorded
+ * in the device directory first, so no token is handed out that the directory cannot list and revoke. The secret must
+ * not be empty: WebCrypto refuses an empty HMAC key.
+ */
+export async function issuePersonToken(
+  env: DeviceTokenEnv,
+  email: string,
+  nowSeconds: number,
+  label?: unknown,
+): Promise<{ token: string; id: string; expiresAt: number }> {
+  const id = crypto.randomUUID();
+  const expiresAt = nowSeconds + PERSON_TOKEN_TTL_SECONDS;
+  await deviceDirectory(env).recordDevice(
+    devicePerson(email),
+    id,
+    deviceLabel(label),
+    nowSeconds * 1000,
+    expiresAt * 1000,
+  );
+  const token = await signPersonToken(env.PERSON_TOKEN_SECRET, { email, exp: expiresAt, jti: id });
+  return { token, id, expiresAt };
+}
+
+/** What a device token claims, once its signature and expiry check out. */
+export type PersonClaims = {
+  readonly email: string;
+  /** Its expiry, in seconds since the epoch. */
+  readonly expiresAt: number;
+  /** Its id; absent on a token issued before tokens carried one. */
+  readonly id?: string;
+};
+
+/**
+ * What a device token claims, or `null` when it is not a valid, unexpired token signed with `secret`. An empty
+ * secret admits nothing. Whether the token is still in force is the device directory's to say (`authorize`).
  */
 export async function verifyPersonToken(
   secret: string,
   token: string,
   nowSeconds: number,
-): Promise<{ email: string } | null> {
+): Promise<PersonClaims | null> {
   if (secret === "" || !token.startsWith(PERSON_TOKEN_PREFIX)) return null;
   const parts = token.slice(PERSON_TOKEN_PREFIX.length).split(".");
   if (parts.length !== 2) return null;
@@ -123,11 +156,57 @@ export async function verifyPersonToken(
   } catch {
     return null;
   }
-  if (claims === undefined || Object.keys(claims).length !== 2) return null;
-  const { email, exp } = claims;
+  if (claims === undefined) return null;
+  // A token issued before ids carries its email and expiry alone; every token since carries its id too.
+  const keys = Object.keys(claims).sort().join(",");
+  if (keys !== "email,exp" && keys !== "email,exp,jti") return null;
+  const { email, exp, jti } = claims;
   if (typeof email !== "string" || email === "") return null;
   if (typeof exp !== "number" || !Number.isFinite(exp)) return null;
-  return exp > nowSeconds ? { email } : null;
+  if (jti !== undefined && (typeof jti !== "string" || jti === "")) return null;
+  if (exp <= nowSeconds) return null;
+  return { email, expiresAt: exp, ...(jti === undefined ? {} : { id: jti }) };
+}
+
+/**
+ * The ids of device tokens this isolate saw refused. A refusal never turns into an admission (a revoked id stays
+ * revoked, and an id the directory does not know was never issued), so a refused device that keeps calling, as an app
+ * reconnecting every second does, is answered here without asking the directory. Admissions are never remembered:
+ * each one asks the directory, so a revocation holds on the next request in every isolate.
+ */
+const refusedDevices = new Set<string>();
+const REFUSALS_KEPT = 4096;
+
+const rememberRefusal = (id: string): void => {
+  if (refusedDevices.size >= REFUSALS_KEPT) {
+    const oldest = refusedDevices.values().next();
+    if (oldest.done !== true) refusedDevices.delete(oldest.value);
+  }
+  refusedDevices.add(id);
+};
+
+/** Whether the device directory still admits a device token whose signature and expiry checked out. */
+async function deviceAdmitted(
+  env: AuthEnv,
+  claims: PersonClaims,
+  agent: string | null,
+  nowMs: number,
+): Promise<boolean> {
+  if (env.SESSION_INDEX === undefined) return false;
+  if (claims.id !== undefined && refusedDevices.has(claims.id)) return false;
+  const expiresAt = claims.expiresAt * 1000;
+  const admitted = await deviceDirectory({ SESSION_INDEX: env.SESSION_INDEX }).admitDevice(
+    {
+      person: devicePerson(claims.email),
+      ...(claims.id === undefined ? {} : { id: claims.id }),
+      expiresAt,
+      issuedAt: expiresAt - PERSON_TOKEN_TTL_SECONDS * 1000,
+      ...(agent === null ? {} : { agent }),
+    },
+    nowMs,
+  );
+  if (!admitted && claims.id !== undefined) rememberRefusal(claims.id);
+  return admitted;
 }
 
 /** Verifies the JWT Cloudflare Access adds to every request it lets through. */
@@ -231,9 +310,22 @@ export async function authorize(
     if (await sameSecret(presented, env.ADMIN_TOKEN)) return { ok: true, via: "token" };
   }
   if (presented !== undefined) {
-    const nowSeconds = Math.floor((options.now ?? Date.now()) / 1000);
-    const person = await verifyPersonToken(env.PERSON_TOKEN_SECRET ?? "", presented, nowSeconds);
-    if (person !== null) return { ok: true, via: "person", email: person.email };
+    const nowMs = options.now ?? Date.now();
+    const person = await verifyPersonToken(
+      env.PERSON_TOKEN_SECRET ?? "",
+      presented,
+      Math.floor(nowMs / 1000),
+    );
+    if (person !== null) {
+      if (!(await deviceAdmitted(env, person, request.headers.get("User-Agent"), nowMs)))
+        return { ok: false, reason: "This device was signed out" };
+      return {
+        ok: true,
+        via: "person",
+        email: person.email,
+        ...(person.id === undefined ? {} : { device: person.id }),
+      };
+    }
   }
 
   // Access adds the header to a request it lets through. On a path it is told to bypass (so that a native app's
@@ -268,6 +360,9 @@ export const IDENTITY_HEADER = "x-superagent-identity";
 /** The authenticated person for private draft storage, separate from the GitHub execution identity. */
 export const DRAFT_PRINCIPAL_HEADER = "x-superagent-draft-principal";
 
+/** The id of the device token the request signed in with, so the session can close its socket when it is revoked. */
+export const DEVICE_HEADER = "x-superagent-device";
+
 /**
  * A copy of the request for the session: client-sent identity headers are discarded. The admin token can act as a
  * service, but only a signed-in person can own a private draft.
@@ -276,7 +371,13 @@ export function withVerifiedIdentity(request: Request, authorization: Authorizat
   const headers = new Headers(request.headers);
   headers.delete(IDENTITY_HEADER);
   headers.delete(DRAFT_PRINCIPAL_HEADER);
+  headers.delete(DEVICE_HEADER);
   if (authorization.ok) {
+    if (authorization.via === "person" && authorization.email !== undefined)
+      headers.set(
+        DEVICE_HEADER,
+        authorization.device ?? olderDevicesOf(devicePerson(authorization.email)),
+      );
     const identity = authorization.via === "token" ? "admin token" : authorization.email;
     if (identity !== undefined) headers.set(IDENTITY_HEADER, identity);
     if (

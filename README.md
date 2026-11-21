@@ -401,7 +401,7 @@ by the Linux sandbox image during the transition.
 - The same app builds for macOS and iOS with `AGENT_URL=<origin> pnpm app:exact mac` or `ios` on a Mac with Xcode
   27.1 or newer. A
   native build has no Cloudflare Access cookie, so it asks for a device token on first launch. Its calls reach the
-  Worker through the Access bypass on `/api/sessions`, `/api/identity` and `/api/workspaces` (see Deploy), where the Worker itself
+  Worker through the Access bypass on `/api/sessions`, `/api/identity`, `/api/workspaces` and `/api/devices` (see Deploy), where the Worker itself
   checks the device token.
 
 ## Deploy
@@ -462,8 +462,8 @@ Put Cloudflare Access in front of the agent Worker:
 
 1. A self-hosted application for the Worker's hostname, with an allow policy for the people who may chat and, for
    scripts, a service-auth policy for a service token.
-2. A second self-hosted application for the chat API paths `<hostname>/api/sessions`, `<hostname>/api/identity`
-   and `<hostname>/api/workspaces`, with a bypass policy for everyone. On those paths the Worker is the gate: it
+2. A second self-hosted application for the chat API paths `<hostname>/api/sessions`, `<hostname>/api/identity`,
+   `<hostname>/api/workspaces` and `<hostname>/api/devices`, with a bypass policy for everyone. On those paths the Worker is the gate: it
    accepts a device token, the admin token, or the sign-in cookie Access gave the browser, and refuses everything else
    with 401. Creating a device token (`/api/tokens`) and the app's pages stay behind the first application.
 3. Add `<hostname>/api/hooks` to the bypassed paths too: an event trigger's sender presents the trigger's bearer key,
@@ -936,9 +936,22 @@ The chat API refuses every request that carries neither a valid Cloudflare Acces
 admin token.
 
 A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access,
-choose **Connect another device** in the workspace menu, and paste the token into the client. A token expires 90
-days after it is issued, and a device token cannot create another one. Rotating `PERSON_TOKEN_SECRET` revokes
-every device token at once.
+choose **Devices** in the workspace menu, then **Connect another device**, and paste the token into the client. A
+token expires 90 days after it is issued, and a device token cannot create another one.
+
+Each token carries an id the Worker records when it issues it ([`src/devices.ts`](src/devices.ts)): the **Devices**
+sheet lists yours with when each was connected, last used and expires, and **Revoke** signs one device out at once,
+closing the sockets it holds open, while your other devices stay signed in. Tokens issued before tokens carried an id
+stay valid until they expire; they are listed together as **Older devices** once one is used, and **Revoke all older
+devices** refuses every one of yours. The same calls serve scripts (`GET /api/devices`, `DELETE /api/devices/<id>`,
+`DELETE /api/devices/older`, `POST /api/devices/revoke-others`; see [`src/device-routes.ts`](src/device-routes.ts)),
+and the admin token reaches anyone's with `?person=<email>`:
+
+```sh
+curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" "$AGENT_URL/api/devices/older?person=ana@example.com"
+```
+
+Rotating `PERSON_TOKEN_SECRET` still revokes every device token at once.
 
 The app tells the Worker of its own failures, since the Worker cannot see a browser's error: an uncaught error goes
 over the session's socket as `client.report` and into the Worker's log as "Client reported a failure", with the
@@ -947,6 +960,7 @@ build's commit and the location. Each distinct failure is told once, ten at most
 ## Layout
 
 - [`src/index.ts`](src/index.ts): the Worker's routes: sessions, identity, tokens, triggers, email and the socket.
+- [`src/devices.ts`](src/devices.ts), [`device-routes.ts`](src/device-routes.ts): the device directory every device token is checked against, and the routes that list and revoke a person's devices.
 - [`src/workspaces.ts`](src/workspaces.ts), [`workspace-routes.ts`](src/workspace-routes.ts): the kinds of workspace and their names, and the routes of a workspace a person creates.
 - [`src/settings.ts`](src/settings.ts): a workspace's settings, the spend ceiling and the mute.
 - [`src/chat.ts`](src/chat.ts): models, extensions and the default agent.

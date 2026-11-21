@@ -11,6 +11,12 @@ import {
 } from "./instance-inference.ts";
 import type { Credential } from "@earendil-works/pi-ai";
 import { KeyedSerialQueue } from "./serial.ts";
+import {
+  DeviceDirectory,
+  type DeviceListing,
+  type PresentedDevice,
+  type Revocation,
+} from "./devices.ts";
 import { newTemplateCode, parseTemplate, type TemplateStore } from "./templates.ts";
 import {
   type WorkspaceId,
@@ -609,6 +615,34 @@ export class SessionIndex extends DurableObject<Env> {
     this.#templates().exec("DELETE FROM templates WHERE source = ?", source);
   }
 
+  #devices: DeviceDirectory | undefined;
+
+  /** Only the device directory object (`deviceDirectory`) uses these tables: src/devices.ts. */
+  #deviceTables(): DeviceDirectory {
+    this.#devices ??= new DeviceDirectory(this.ctx.storage.sql);
+    return this.#devices;
+  }
+
+  recordDevice(person: string, id: string, label: string, issuedAt: number, expiresAt: number) {
+    this.#deviceTables().record(person, id, label, issuedAt, expiresAt);
+  }
+
+  admitDevice(device: PresentedDevice, now: number): boolean {
+    return this.#deviceTables().admit(device, now);
+  }
+
+  listDevices(person: string, now: number, current?: string): DeviceListing[] {
+    return this.#deviceTables().list(person, now, current);
+  }
+
+  revokeDevice(person: string | undefined, id: string, now: number, current?: string): Revocation {
+    return this.#deviceTables().revoke(person, id, now, current);
+  }
+
+  revokeOtherDevices(person: string, now: number, keep?: string): string[] {
+    return this.#deviceTables().revokeOthers(person, now, keep);
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const operation = new URL(request.url).pathname;
     if (request.method !== "POST")
@@ -655,6 +689,7 @@ export class SessionIndex extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
     this.#workspacesReady = false;
     this.#templatesReady = false;
+    this.#devices = undefined;
     this.#sessionsTable();
   }
 

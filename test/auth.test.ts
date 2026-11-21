@@ -1,54 +1,12 @@
 import { env as bindings, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
-import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS, type Fetch } from "../src/auth.ts";
+import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS } from "../src/auth.ts";
+import { accessIssuer, encode } from "./access.ts";
 
 const TEAM = "team.cloudflareaccess.com";
 const AUD = "aud-tag";
 const NOW = 1_800_000_000_000;
-
-const encode = (value: object | ArrayBuffer): string => {
-  const bytes =
-    value instanceof ArrayBuffer
-      ? new Uint8Array(value)
-      : new TextEncoder().encode(JSON.stringify(value));
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
-};
-
-/** Signs tokens as Cloudflare Access does and serves the matching public key. */
-async function accessIssuer() {
-  const pair = (await crypto.subtle.generateKey(
-    {
-      name: "RSASSA-PKCS1-v1_5",
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: "SHA-256",
-    },
-    true,
-    ["sign", "verify"],
-  )) as CryptoKeyPair;
-  const jwk = {
-    ...((await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey),
-    kid: "key-1",
-  };
-  const sign = async (claims: object): Promise<string> => {
-    const body = `${encode({ alg: "RS256", kid: "key-1" })}.${encode(claims)}`;
-    const signature = await crypto.subtle.sign(
-      "RSASSA-PKCS1-v1_5",
-      pair.privateKey,
-      new TextEncoder().encode(body),
-    );
-    return `${body}.${encode(signature)}`;
-  };
-  const certs: Fetch = async (input) => {
-    expect(String(input)).toBe(`https://${TEAM}/cdn-cgi/access/certs`);
-    return Response.json({ keys: [jwk] });
-  };
-  return { sign, certs };
-}
 
 const request = (headers: Record<string, string> = {}, query = "") =>
   new Request(`https://agent.example/api/sessions/repo${query}`, { headers });
@@ -219,6 +177,8 @@ describe("chat API authorization", () => {
 
 const PERSON_SECRET = "person-secret";
 const NOW_SECONDS = NOW / 1000;
+/** What issuing a device token and checking one needs: the secret, and the directory that records each token. */
+const DEVICES = { PERSON_TOKEN_SECRET: PERSON_SECRET, SESSION_INDEX: bindings.SESSION_INDEX };
 const refused = { ok: false, reason: "authentication required" };
 
 /** Signs a payload the way a device token does, so a test can shape the claims. */
@@ -237,9 +197,9 @@ async function signedPersonToken(secret: string, claims: object): Promise<string
 
 describe("per-person tokens", () => {
   it("accepts a device token as a bearer header or a socket query, with its email", async () => {
-    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
-    const env = { PERSON_TOKEN_SECRET: PERSON_SECRET };
-    const alice = { ok: true, via: "person", email: "alice@example.com" };
+    const { token, id } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
+    const env = DEVICES;
+    const alice = { ok: true, via: "person", email: "alice@example.com", device: id };
     expect(
       await authorize(request({ Authorization: `Bearer ${token}` }), env, { now: NOW }),
     ).toEqual(alice);
@@ -247,24 +207,29 @@ describe("per-person tokens", () => {
   });
 
   it("refuses a device token from its expiry on, and accepts it the second before", async () => {
-    const { token, expiresAt } = await issuePersonToken(
-      PERSON_SECRET,
+    const { token, id, expiresAt } = await issuePersonToken(
+      DEVICES,
       "alice@example.com",
       NOW_SECONDS,
     );
-    const env = { PERSON_TOKEN_SECRET: PERSON_SECRET };
+    const env = DEVICES;
     const headers = { Authorization: `Bearer ${token}` };
     expect(expiresAt).toBe(NOW_SECONDS + PERSON_TOKEN_TTL_SECONDS);
     expect(await authorize(request(headers), env, { now: (expiresAt - 1) * 1000 })).toEqual({
       ok: true,
       via: "person",
       email: "alice@example.com",
+      device: id,
     });
     expect(await authorize(request(headers), env, { now: expiresAt * 1000 })).toEqual(refused);
   });
 
   it("refuses a device token signed with another secret", async () => {
-    const { token } = await issuePersonToken("other-secret", "alice@example.com", NOW_SECONDS);
+    const { token } = await issuePersonToken(
+      { ...DEVICES, PERSON_TOKEN_SECRET: "other-secret" },
+      "alice@example.com",
+      NOW_SECONDS,
+    );
     expect(
       await authorize(
         request({ Authorization: `Bearer ${token}` }),
@@ -275,7 +240,7 @@ describe("per-person tokens", () => {
   });
 
   it("refuses a device token whose payload was changed under its signature", async () => {
-    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
+    const { token } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
     const signature = token.split(".")[1]!;
     const forged = `pst_${encode({
       email: "mallory@example.com",
@@ -306,12 +271,43 @@ describe("per-person tokens", () => {
   });
 
   it("refuses every device token while the secret is empty or missing", async () => {
-    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
+    const { token } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
     const headers = { Authorization: `Bearer ${token}` };
     expect(await authorize(request(headers), { PERSON_TOKEN_SECRET: "" }, { now: NOW })).toEqual(
       refused,
     );
     expect(await authorize(request(headers), {}, { now: NOW })).toEqual(refused);
+  });
+
+  it("refuses a well-signed token the device directory never issued, and every token without the directory", async () => {
+    const unknown = await signedPersonToken(PERSON_SECRET, {
+      email: "alice@example.com",
+      exp: NOW_SECONDS + 60,
+      jti: "never-issued",
+    });
+    expect(
+      await authorize(request({ Authorization: `Bearer ${unknown}` }), DEVICES, { now: NOW }),
+    ).toEqual({ ok: false, reason: "This device was signed out" });
+    const { token } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
+    expect(
+      await authorize(
+        request({ Authorization: `Bearer ${token}` }),
+        { PERSON_TOKEN_SECRET: PERSON_SECRET },
+        { now: NOW },
+      ),
+    ).toEqual({ ok: false, reason: "This device was signed out" });
+  });
+
+  it("refuses a token whose id another person's token was issued under", async () => {
+    const { id } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
+    const borrowed = await signedPersonToken(PERSON_SECRET, {
+      email: "mallory@example.com",
+      exp: NOW_SECONDS + 60,
+      jti: id,
+    });
+    expect(
+      await authorize(request({ Authorization: `Bearer ${borrowed}` }), DEVICES, { now: NOW }),
+    ).toEqual({ ok: false, reason: "This device was signed out" });
   });
 
   it("still accepts the admin token while person tokens are enabled", async () => {
@@ -363,19 +359,15 @@ describe("POST /api/tokens", () => {
     const response = await mint(await accessCaller());
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    const body: { token: string; expiresAt: number } = await response.json();
+    const body: { token: string; id: string; expiresAt: number } = await response.json();
     expect(body.expiresAt).toBe(NOW_SECONDS + PERSON_TOKEN_TTL_SECONDS);
     expect(
-      await authorize(
-        request({ Authorization: `Bearer ${body.token}` }),
-        { PERSON_TOKEN_SECRET: PERSON_SECRET },
-        { now: NOW },
-      ),
-    ).toEqual({ ok: true, via: "person", email: "alice@example.com" });
+      await authorize(request({ Authorization: `Bearer ${body.token}` }), DEVICES, { now: NOW }),
+    ).toEqual({ ok: true, via: "person", email: "alice@example.com", device: body.id });
   });
 
   it("refuses a device token caller, so a token cannot renew itself", async () => {
-    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
+    const { token } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
     const response = await mint({ Authorization: `Bearer ${token}` });
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({
