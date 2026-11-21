@@ -129,7 +129,10 @@ export class MemorySandboxes {
           return { kind: "directory", size: 0, mtimeMs: 1 };
         const bytes = files().get(path);
         if (bytes !== undefined) return { kind: "file", size: bytes.byteLength, mtimeMs: 1 };
-        const isDirectory = [...files().keys()].some((file) => file.startsWith(`${path}/`));
+        // A parent of a file, or of a directory `mkdir` made, is a directory too.
+        const isDirectory = [...files().keys(), ...(this.directories.get(id)?.keys() ?? [])].some(
+          (file) => file.startsWith(`${path}/`),
+        );
         return isDirectory || path === "/home/user" || path === "/workspace"
           ? { kind: "directory", size: 0, mtimeMs: 1 }
           : null;

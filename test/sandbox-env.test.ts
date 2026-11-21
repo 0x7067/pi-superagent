@@ -110,6 +110,7 @@ describe("sandbox execution environment", () => {
     // An empty directory, as the sandbox lists it.
     const port = sandboxes.provider("box");
     expect(await port.list?.(second.value)).toEqual([]);
+    expect((await port.stat("/tmp"))?.kind).toBe("directory");
     expect(await port.list?.("/tmp")).toContainEqual(
       expect.objectContaining({ name: second.value.slice("/tmp/".length), kind: "directory" }),
     );
