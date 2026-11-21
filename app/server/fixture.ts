@@ -73,7 +73,7 @@
 // notice that it is not live (see platform.test.contract). The shot takes it by name.
 // s-said holds Main and a bot, "Release notes", that each answered in Markdown: the snapshot lists each with one line
 // of the last thing it said, as plain text, as the Worker lists it (src/said.ts). A message to Main there is answered in
-// Markdown, and every socket is sent conversation.said with that answer's line, as the Worker sends it.
+// Markdown, and every socket is sent Main's row with that answer's line (conversation.created), as the Worker sends it.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
 // prompts, the speaker named in front as the host writes it, and a message handed to a retired work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
@@ -1671,6 +1671,17 @@ const sessionOf = (socket: Socket): unknown => ({
   ...(drafts.has(socket.data.username) ? { draft: drafts.get(socket.data.username) } : {}),
 });
 
+/** A bot said something: every socket of the scenario is sent the bot's row with the line, as the Worker sends it. */
+const sayInRow = (socket: Socket, conversationId: number, said: string): void => {
+  for (const each of sockets) {
+    if (each.data.id !== socket.data.id) continue;
+    const { conversations } = sessionOf(each) as { conversations: { id: number }[] };
+    const row = conversations.find(({ id }) => id === conversationId);
+    if (row !== undefined)
+      send(each, { type: "conversation.created", conversation: { ...row, said } });
+  }
+};
+
 let lostPage: { type: string; command: string; requestId: string } | undefined;
 const connect = (socket: Socket): void => {
   // The session `s-draft` holds this person's unsent message, as a session that outlived a reload does: words, the
@@ -2037,13 +2048,7 @@ const handle = (socket: Socket, raw: string): void => {
           "**Shipped** the _fix_, see [the PR](https://x.example/9).",
         ),
       );
-      for (const each of sockets)
-        if (each.data.id === socket.data.id)
-          send(each, {
-            type: "conversation.said",
-            conversationId: 1,
-            said: "Shipped the fix, see the PR.",
-          });
+      sayInRow(socket, 1, "Shipped the fix, see the PR.");
       send(socket, { ...result, ok: true, submissionId: 1 });
       return;
     }
@@ -2065,11 +2070,7 @@ const handle = (socket: Socket, raw: string): void => {
           at: stamp(300),
         },
       });
-      send(socket, {
-        type: "conversation.said",
-        conversationId: command.conversationId,
-        said: "I can take this one.",
-      });
+      sayInRow(socket, command.conversationId, "I can take this one.");
       send(socket, { ...result, ok: true, conversationId: command.conversationId });
       return;
     }
@@ -2083,11 +2084,7 @@ const handle = (socket: Socket, raw: string): void => {
         if (each.data.id === socket.data.id)
           send(each, { type: "session.snapshot", session: sessionOf(each) });
       append(socket, command.conversationId, assistant(200, command.conversationId, "On it."));
-      send(socket, {
-        type: "conversation.said",
-        conversationId: command.conversationId,
-        said: "On it.",
-      });
+      sayInRow(socket, command.conversationId, "On it.");
     }
     send(socket, { ...result, ok: true, submissionId: 1 });
   } else if (command.type === "fork.submit") {

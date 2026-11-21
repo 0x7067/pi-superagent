@@ -827,6 +827,34 @@ describe("session state", () => {
     expect(state.conversations).toEqual([{ id: 1 }, { id: 7, owner: { conversationId: 1 } }]);
   });
 
+  it("takes a row's last line from the frame every app version reads, and keeps it when only the row's name changes", () => {
+    const at = (state: SessionState, frame: unknown) =>
+      sessionReducer(state, { type: "event", event: event(frame) });
+    let state = at(initialSessionState, {
+      type: "session.snapshot",
+      session: {
+        conversations: [
+          { id: 1, said: "Deployed." },
+          { id: 4, title: "Notes" },
+        ],
+      },
+    });
+    // A bot said something: its row comes again with the line, as a change of the row.
+    state = at(state, {
+      type: "conversation.created",
+      conversation: { id: 4, title: "Notes", picture: "🦉", said: "Drafted the notes." },
+    });
+    // The person renamed it: the row's attributes change, and the line stays.
+    state = at(state, {
+      type: "conversation.created",
+      conversation: { id: 4, title: "Release notes", picture: "🦉" },
+    });
+    expect(state.conversations).toEqual([
+      { id: 1, said: "Deployed." },
+      { id: 4, title: "Release notes", picture: "🦉", said: "Drafted the notes." },
+    ]);
+  });
+
   it("rejects command results without a valid command discriminator", () => {
     expect(() =>
       event({

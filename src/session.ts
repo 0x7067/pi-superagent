@@ -985,16 +985,13 @@ export class Session extends DurableObject<SessionEnv> {
               }
               continue;
             }
-            // A bot said something: its row shows the line now, on every client. A client lists no row for the
-            // conversation of a subagent and leaves the line unread.
+            // A bot said something: its row shows the line now, on every client.
             if (change.type === "entry") {
               const said = entrySaid(change.value);
               if (said !== undefined)
-                this.#broadcast({
-                  type: "conversation.said",
-                  conversationId: change.value.conversationId,
-                  said,
-                });
+                void this.#sayInRow(change.value.conversationId, said).catch((error: unknown) =>
+                  reportError("Sending a row's last line failed", error),
+                );
               continue;
             }
             if (change.type !== "conversation" || change.value.owner === undefined) continue;
@@ -2761,6 +2758,37 @@ export class Session extends DurableObject<SessionEnv> {
       conversations.push(said === "" ? summary : { ...summary, said });
     }
     return conversations;
+  }
+
+  /**
+   * Sends a row the last thing its bot said, as the row it is: every attribute it lists with, and the line. A row change
+   * is the frame every client takes (`conversation.created`), whatever version it runs. A conversation no row shows, a
+   * subagent's, sends nothing.
+   */
+  async #sayInRow(conversationId: ConversationId, said: string): Promise<void> {
+    if (this.#deleting.has(conversationId)) return;
+    const { record, forkTitle } = await this.#harness.commit(
+      async (tx) => ({
+        record: await tx.conversation(conversationId),
+        forkTitle: (await tx.doc(MadeForks)).forks[String(conversationId)]?.title,
+      }),
+      BACKGROUND_CONTEXT,
+    );
+    if (record === undefined) return;
+    const chat = await this.#harness.snapshot(PersonChat, conversationId, BACKGROUND_CONTEXT);
+    const row: RowAttributes | undefined =
+      chat?.chat === true
+        ? chatSummary(chat, conversationId)
+        : conversationId === ROOT_CONVERSATION_ID
+          ? {}
+          : forkTitle === undefined
+            ? undefined
+            : { title: forkTitle };
+    if (row === undefined) return;
+    this.#broadcast({
+      type: "conversation.created",
+      conversation: { ...conversationSummary(record, row), said },
+    });
   }
 
   /** The last thing a conversation's bot said, as its row shows it, from the newest entries back; "" for nothing. */

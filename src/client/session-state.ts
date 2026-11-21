@@ -250,7 +250,7 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
     case "session.forms":
       return { ...state, forms: event.forms };
     case "conversation.created": {
-      // A row's attributes changed; the last thing its bot said is its own event's, and stays.
+      // A row changed. A change of its attributes alone carries no line: the last thing its bot said stays.
       const said = state.conversations.find(({ id }) => id === event.conversation.id)?.said;
       const conversations = [
         ...state.conversations.filter(({ id }) => id !== event.conversation.id),
@@ -259,17 +259,6 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
           : event.conversation,
       ].sort((left, right) => left.id - right.id);
       return { ...state, conversations };
-    }
-    case "conversation.said": {
-      if (!state.conversations.some(({ id }) => id === event.conversationId)) return state;
-      return {
-        ...state,
-        conversations: state.conversations.map((conversation) =>
-          conversation.id === event.conversationId
-            ? { ...conversation, said: event.said }
-            : conversation,
-        ),
-      };
     }
     case "session.activity":
       return { ...state, activity: event.activity };

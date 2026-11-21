@@ -33,6 +33,13 @@ describe("the last thing a bot said, as its row reads it", () => {
     ["Keep snake_case_names and 2*3*4 as they are", "Keep snake_case_names and 2*3*4 as they are"],
     ["~~old~~ new, \\*literal\\*", "old new, *literal*"],
     ["Above\n\n---\n\nBelow", "Above Below"],
+    ["See [`deploy.ts`](https://example.com/deploy.ts).", "See deploy.ts."],
+    ["**Run `make`** first", "Run make first"],
+    ["Escaped \\`ticks\\` stay", "Escaped `ticks` stay"],
+    ["See [the guide](https://example.com/API_(v2)/setup).", "See the guide."],
+    ["```sh\nnpm run build > build.log\n```", "npm run build > build.log"],
+    ["a | b\n---|---\n1 | 2", "a b 1 2"],
+    ["Code keeps `**stars**` and `[a](b)`", "Code keeps **stars** and [a](b)"],
     [
       "Mail <mailto:kim@acme.example> or <https://acme.example>",
       "Mail mailto:kim@acme.example or https://acme.example",

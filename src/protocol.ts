@@ -969,12 +969,6 @@ export type ServerEvent =
       readonly conversation: ConversationSummary;
     }
   | {
-      /** A bot said something in a conversation: the line its row shows now (`ConversationSummary.said`). */
-      readonly type: "conversation.said";
-      readonly conversationId: number;
-      readonly said: string;
-    }
-  | {
       readonly type: "session.activity";
       readonly activity: ActivityGraph;
     }
@@ -2013,11 +2007,6 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
       return { type: value.type, forms: parseForms(value.forms) };
     case "conversation.created":
       return { type: value.type, conversation: parseConversationSummary(value.conversation) };
-    case "conversation.said": {
-      const conversationId = requireId(value.conversationId, "conversationId");
-      if (typeof value.said !== "string") throw new Error("Conversation said is invalid");
-      return { type: value.type, conversationId, said: value.said };
-    }
     case "session.activity":
       return { type: value.type, activity: parseActivityGraph(value.activity) };
     case "conversation.view": {
