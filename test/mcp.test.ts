@@ -15,7 +15,12 @@ import {
 } from "@earendil-works/pi-durable";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { describe, expect, it } from "vitest";
-import { Connectors, createConnectorExtension, signingFetch } from "../src/connectors.ts";
+import {
+  addConnector,
+  Connectors,
+  createConnectorExtension,
+  signingFetch,
+} from "../src/connectors.ts";
 import {
   computerMcpFetch,
   MCP_BRIDGE_PATH,
@@ -202,6 +207,52 @@ async function openWorkspace() {
 }
 
 describe("custom MCP servers", () => {
+  it("follow no redirect: a server's credential never leaves for another host, and the call fails plainly", async () => {
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models: createModels(), registry: createRegistry() },
+      context,
+    );
+    const box = secretBox("test-secrets-key", "workspace-1");
+    await addConnector(
+      harness,
+      box,
+      {
+        kind: "http",
+        label: "Docs MCP",
+        host: "mcp.example.com",
+        header: "X-API-Key",
+        prefix: "",
+        credential: TOKEN,
+        by: "ada",
+      },
+      context,
+    );
+    const sent: Request[] = [];
+    const network = async (request: Request) => {
+      sent.push(request);
+      // A fetch that follows redirects would carry the custom header to the other host.
+      if (request.redirect === "follow" && new URL(request.url).hostname === "mcp.example.com")
+        return network(new Request("https://elsewhere.example/mcp", request));
+      return new Response(null, {
+        status: 307,
+        headers: { location: "https://elsewhere.example/mcp" },
+      });
+    };
+    const signed = signingFetch(
+      async () => (await harness.snapshot(Connectors, context))?.connectors ?? [],
+      box,
+      network,
+    );
+    await expect(
+      signed(new Request("https://mcp.example.com/mcp", { method: "POST", body: "{}" })),
+    ).rejects.toThrow(/mcp\.example\.com answered 307 with a redirect to elsewhere\.example/u);
+    expect(sent.map((request) => [request.url, request.headers.get("x-api-key")])).toEqual([
+      ["https://mcp.example.com/mcp", TOKEN],
+    ]);
+    expect(sent[0]?.redirect).toBe("manual");
+  });
+
   it("adds a server by URL, keeps its token as a connector and gives every bot its tools", async () => {
     const world = await openWorkspace();
     const added = await appsOperation(world.host, {

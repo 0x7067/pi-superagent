@@ -346,14 +346,32 @@ export type FetchLike = (request: Request) => Promise<Response>;
 
 /**
  * A fetch that signs each request with the workspace's connectors as they are now: a connector removed a moment ago
- * signs nothing more. A redirect is never followed with a credential: it is answered as it is.
+ * signs nothing more. It follows no redirect: a credential in a custom header (an MCP server's `X-API-Key`) would
+ * follow one to any host, since only `Authorization` is dropped on a cross-origin redirect. A redirect fails the call,
+ * naming where it pointed, so a person gives the server's final address instead.
  */
 export function signingFetch(
   read: () => Promise<readonly Connector[]>,
   box: SecretBox,
   fetcher: FetchLike = (request) => fetch(request),
 ): FetchLike {
-  return async (request) => fetcher(await signRequest(request, await read(), box));
+  return async (request) => {
+    const signed = await signRequest(request, await read(), box);
+    const response = await fetcher(new Request(signed, { redirect: "manual" }));
+    if (response.status < 300 || response.status > 399) return response;
+    await response.body?.cancel();
+    const location = response.headers.get("location");
+    let target = "";
+    try {
+      target = location === null ? "" : ` to ${new URL(location, signed.url).host}`;
+    } catch {
+      // A Location that does not parse names no host.
+    }
+    throw new Error(
+      `${new URL(signed.url).host} answered ${response.status} with a redirect${target}; a request that may carry ` +
+        "the workspace's credential follows none, so give the address it finally answers at",
+    );
+  };
 }
 
 const TEXT =
