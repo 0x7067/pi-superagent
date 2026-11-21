@@ -562,6 +562,44 @@ describe("teaching a task by demonstration", () => {
     expect(content).toContain('"mimeType":"image/jpeg"');
   });
 
+  it("keeps a typed key out of the recording when its field's name says it is one", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    await browser.record();
+    await settle();
+    const chrome = container.devtools[0]!;
+    chrome.navigate("T1", "https://dashboard.example/keys", "API keys");
+    await settle();
+    const secrets = ["sk_live_snake", "sk_live_camel", "sk_live_kebab", "pin-4821"];
+    chrome.act("T1", {
+      kind: "input",
+      target: { tag: "input", name: "api_key" },
+      value: secrets[0],
+    });
+    chrome.act("T1", {
+      kind: "input",
+      target: { tag: "input", id: "accessKey" },
+      value: secrets[1],
+    });
+    chrome.act("T1", {
+      kind: "input",
+      target: { tag: "input", name: "x-api-key" },
+      value: secrets[2],
+    });
+    chrome.act("T1", {
+      kind: "input",
+      target: { tag: "input", name: "card_pin" },
+      value: secrets[3],
+    });
+    // A field whose name only contains the letters keeps its value.
+    chrome.act("T1", { kind: "input", target: { tag: "input", name: "keyword" }, value: "monkey" });
+    await settle();
+    const demonstration = await browser.stopRecording();
+    const recorded = JSON.stringify(demonstration);
+    for (const secret of secrets) expect(recorded).not.toContain(secret);
+    expect(recorded).toContain("monkey");
+  });
+
   it("records ten minutes at most, and connects again after its object restarts", async () => {
     const container = new FakeContainer();
     const first = new BrowserCore(container.host);
