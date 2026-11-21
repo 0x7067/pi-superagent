@@ -90,10 +90,22 @@ import {
   userInputText,
   type ClientCommand,
   type ConversationSummary,
+  type ScheduledRun,
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
-import { cancelInstruction, DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
+import {
+  cancelInstruction,
+  DeliverScheduledInstruction,
+  PausedSchedules,
+  pausedInstructions,
+  pauseInstruction,
+  resumeInstruction,
+  routineOf,
+  RoutineRuns,
+  type ScheduledInstruction,
+  ScheduledList,
+} from "./schedule.ts";
 import {
   createTrigger,
   deleteTrigger,
@@ -701,7 +713,26 @@ export class Session extends DurableObject<SessionEnv> {
             // A work item opened, moved to another status or got its pull request: a person's chat that the
             // naming task titled is a change of the list too.
             if (change.type === "document") {
+              // A routine's run started or ended, or a cancel retired its history with it.
+              if (
+                change.record.kind === RoutineRuns.definition.kind &&
+                change.record.key !== undefined
+              ) {
+                const runs =
+                  change.kind === "change"
+                    ? (change.value as unknown as { runs: ScheduledRun[] }).runs
+                    : [];
+                scheduledChanged =
+                  this.#scheduled.runs(change.record.key, runs) || scheduledChanged;
+                continue;
+              }
               if (change.kind !== "change") continue;
+              // A paused or resumed instruction: the list a person sees marks it, or no longer does.
+              if (change.record.kind === PausedSchedules.definition.kind) {
+                const { paused } = change.value as unknown as { paused: ScheduledInstruction[] };
+                scheduledChanged = this.#scheduled.pause(paused) || scheduledChanged;
+                continue;
+              }
               // A chat a person started, named by its first message or by the person: the row and the open heading
               // take the name, and the row takes the attributes the person set on it.
               if (change.record.kind === PERSON_CHAT_KIND) {
@@ -734,7 +765,10 @@ export class Session extends DurableObject<SessionEnv> {
             });
           }
           if (scheduledChanged) {
-            this.#broadcast({ type: "session.scheduled", scheduled: this.#scheduled.list() });
+            this.#broadcast({
+              type: "session.scheduled",
+              scheduled: this.#scheduled.list(),
+            });
           }
         },
         end: () => {},
@@ -1421,10 +1455,27 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
-      case "schedule.cancel": {
+      case "schedule.cancel":
+      case "schedule.pause":
+      case "schedule.resume": {
         // A person's cancel from Activity, the same stop the agent's cancel_schedule makes: the delivery's task ends
-        // through its abort protocol, and the list a person sees loses the row as that commit publishes.
-        await cancelInstruction(this.#harness, command.scheduleId, BACKGROUND_CONTEXT);
+        // through its abort protocol, and the list a person sees loses the row as that commit publishes. A pause and a
+        // resume are the agent's own too, each one commit, and the row's mark follows the paused document.
+        if (command.type === "schedule.cancel") {
+          await cancelInstruction(this.#harness, command.scheduleId, BACKGROUND_CONTEXT);
+        } else if (command.type === "schedule.pause") {
+          await this.#harness.commit(
+            (tx) => pauseInstruction(tx, command.scheduleId),
+            BACKGROUND_CONTEXT,
+          );
+        } else {
+          const now = Date.now();
+          await this.#harness.commit(
+            (tx) => resumeInstruction(tx, command.scheduleId, now),
+            BACKGROUND_CONTEXT,
+          );
+          await this.#arm({ ...this.#harness.wake(), active: true });
+        }
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -1756,10 +1807,22 @@ export class Session extends DurableObject<SessionEnv> {
     this.#broadcast(await this.#sessionSnapshotEvent());
   }
 
-  /** Reads the instructions already waiting, as an earlier instance left them. */
+  /**
+   * Reads the instructions already waiting or running, the paused ones and their routines' recent runs, as an earlier
+   * instance left them.
+   */
   async #loadScheduled(): Promise<void> {
+    const routines = new Map<string, ConversationId>();
+    const note = (instruction: ScheduledInstruction): void => {
+      if (instruction.recurrence !== undefined) {
+        routines.set(routineOf(instruction), instruction.conversationId);
+      }
+    };
     await this.#harness.commit(async (tx) => {
-      for (const status of ["pending", "sleeping"] as const) {
+      const paused = await pausedInstructions(tx);
+      this.#scheduled.pause(paused);
+      paused.forEach(note);
+      for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
         let cursor: Cursor | undefined;
         do {
           const page = await tx.scanTasks(
@@ -1767,11 +1830,24 @@ export class Session extends DurableObject<SessionEnv> {
             CONVERSATION_PAGE_SIZE,
             cursor,
           );
-          for (const task of page.items) this.#scheduled.track(task);
+          for (const task of page.items) {
+            this.#scheduled.track(task);
+            note(task.input as ScheduledInstruction);
+          }
           cursor = page.next;
         } while (cursor !== undefined);
       }
     }, BACKGROUND_CONTEXT);
+    // One small document per routine: a bot holds 50 at most.
+    for (const [routine, conversationId] of routines) {
+      const history = await this.#harness.snapshot(
+        RoutineRuns,
+        conversationId,
+        routine,
+        BACKGROUND_CONTEXT,
+      );
+      if (history !== undefined) this.#scheduled.runs(routine, history.runs);
+    }
   }
 
   /** The graph with its tasks' conversations, after every graph tagged before it. */

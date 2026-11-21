@@ -62,7 +62,8 @@
 // Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
 // conversation they work for, a stuck one, plumbing), the four work items behind them and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends
-// both again).
+// both again). Its recurring instruction carries its routine's two last runs, one succeeded and one failed;
+// schedule.pause and schedule.resume mark or unmark a row as the Worker does.
 //   GET  /test/cancelled/<id>               200 only when the last schedule.cancel names that instruction.
 // Approvals: s-approvals holds two calls parked at the approvals gate in the main conversation, as the Worker's activity
 // graph carries them: a worker's GitHub comment a person asked for (no deadline, Always allow offered), and a message
@@ -1229,14 +1230,28 @@ const shotProposals = (): unknown[] => [
 
 /** Two scheduled instructions: one that recurs and one that happens once. */
 const scheduledTwo = (): unknown[] => [
-  { id: "sch1", title: "Dependency check", nextAt: 1_700_086_400_000, every: "weekday" },
-  { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000 },
+  {
+    id: "sch1",
+    title: "Dependency check",
+    nextAt: 1_700_086_400_000,
+    every: "weekday",
+    // Its third occurrence: the routine keeps the first one's id, and its last two runs under it.
+    routine: "sch-1",
+    runs: routineRuns(),
+  },
+  { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000, routine: "sch2" },
 ];
 
 /** The instructions a person cancelled in this test, as the Worker would drop them from the list. */
 const scheduledCancelled = new Set<string>();
+/** The instructions a person paused in this test, as the Worker marks them in the list. */
+const scheduledPaused = new Set<string>();
 const scheduledLeft = (): unknown[] =>
-  scheduledTwo().filter((each) => !scheduledCancelled.has((each as { id: string }).id));
+  scheduledTwo()
+    .filter((each) => !scheduledCancelled.has((each as { id: string }).id))
+    .map((each) =>
+      scheduledPaused.has((each as { id: string }).id) ? { ...each, paused: true } : each,
+    );
 let lastCancelled = "";
 /** The last approval.decide a client sent, and the calls answered in this test. */
 let lastDecided: { taskId: number; decision: string; body?: string } | undefined;
@@ -1301,6 +1316,17 @@ const approvalGraph = (): unknown => ({
       .map((each) => [String((each as { id: number }).id), each]),
   ),
 });
+
+/** The last runs of s-activity's routine, newest first: one that succeeded and one that failed, saying why. */
+const routineRuns = (): unknown[] => [
+  { id: "sch0", at: 1_699_999_000_000, outcome: "succeeded" },
+  {
+    id: "sch-1",
+    at: 1_699_912_600_000,
+    outcome: "failed",
+    reason: "400 The request was invalid",
+  },
+];
 
 const task = (id: number, kind: string, conversationId: number, fields: object): unknown => ({
   id,
@@ -1684,6 +1710,14 @@ const handle = (socket: Socket, raw: string): void => {
     send(socket, { ...result, ok: true });
     for (const each of sockets)
       send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
+  } else if (command.type === "schedule.pause" || command.type === "schedule.resume") {
+    // As the Worker does: the paused document changes, and the session sends its list with the row marked or not.
+    const id = String(command.scheduleId);
+    if (command.type === "schedule.pause") scheduledPaused.add(id);
+    else scheduledPaused.delete(id);
+    send(socket, { ...result, ok: true });
+    for (const each of sockets)
+      send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
   } else if (command.type === "conversation.create") {
     // The Worker makes an ownerless conversation the session lists: s-chats and s-long-repo are where a test drives it.
     if (socket.data.id !== "s-chats" && socket.data.id !== "s-long-repo") {
@@ -1961,6 +1995,7 @@ const server = Bun.serve<Data>({
             if (body.tokens !== undefined) mode.tokens = body.tokens;
             if (body.scenario !== undefined) {
               scheduledCancelled.clear();
+              scheduledPaused.clear();
               lastCancelled = "";
               decidedTasks.clear();
               lastDecided = undefined;

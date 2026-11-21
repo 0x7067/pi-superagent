@@ -513,12 +513,38 @@ export interface ScheduledSummary {
   readonly nextAt: number;
   /** For a recurring instruction: its cadence, such as `day` or `2 weeks`. */
   readonly every?: string;
+  /** A person or the agent paused it: it does not run until resumed. */
+  readonly paused?: true;
+  /**
+   * The routine it is an occurrence of: the id its first occurrence had, which every later occurrence keeps, while the
+   * occurrence's own `id` changes each run. A one-off is its own routine.
+   */
+  readonly routine: string;
+  /** A recurring instruction's most recent runs, newest first; absent while it has not run. */
+  readonly runs?: readonly ScheduledRun[];
 }
+
+/** How a scheduled instruction's run went: one a person can read back in Activity. */
+export type ScheduledRunOutcome = "running" | "succeeded" | "failed";
+
+/** One run of a routine, as its run history shows it. */
+export interface ScheduledRun {
+  /** The id of the occurrence that ran. */
+  readonly id: string;
+  /** When it started (while running) or ended, in Unix milliseconds. */
+  readonly at: number;
+  readonly outcome: ScheduledRunOutcome;
+  /** Why a failed run failed, in the engine's words. */
+  readonly reason?: string;
+}
+
+/** How many runs a routine's history keeps: its most recent, as Grok Bot keeps 20 run records for each routine. */
+export const MAX_SCHEDULED_RUNS = 20;
 
 /** The longest term `session.search` takes. */
 export const MAX_SEARCH_TERM_CHARACTERS = 200;
 
-/** The longest schedule id `schedule.cancel` takes. */
+/** The longest schedule id `schedule.cancel`, `schedule.pause` and `schedule.resume` take. */
 export const MAX_SCHEDULE_ID_CHARACTERS = 200;
 
 /** One message that contains the searched term, with the text around it. */
@@ -621,8 +647,11 @@ export type ClientCommand =
       readonly term: string;
     }
   | {
-      /** Cancel one scheduled instruction of the session, by the id the Activity list shows. */
-      readonly type: "schedule.cancel";
+      /**
+       * Cancel, pause or resume one scheduled instruction of the session, by the id the Activity list shows. A paused
+       * instruction does not run until resumed; a recurring one resumes at its next occurrence after now.
+       */
+      readonly type: "schedule.cancel" | "schedule.pause" | "schedule.resume";
       readonly requestId: string;
       readonly scheduleId: string;
     }
@@ -718,7 +747,7 @@ export type ServerEvent =
       };
     }
   | {
-      /** The session's scheduled instructions after one was added, delivered or cancelled. */
+      /** The session's scheduled instructions, each with its recent runs, after one was added, run, paused or cancelled. */
       readonly type: "session.scheduled";
       readonly scheduled: readonly ScheduledSummary[];
     }
@@ -933,6 +962,8 @@ const commandTypes = new Set<ClientCommandType>([
   "fork.submit",
   "session.search",
   "schedule.cancel",
+  "schedule.pause",
+  "schedule.resume",
   "draft.save",
   "draft.clear",
   "approval.decide",
@@ -1167,6 +1198,31 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
 const isWorkStatus = (value: unknown): value is WorkStatus =>
   WORK_STATUSES.some((status) => status === value);
 
+const RUN_OUTCOMES: readonly ScheduledRunOutcome[] = ["running", "succeeded", "failed"];
+
+const parseRuns = (value: unknown): ScheduledRun[] => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error("Scheduled runs payload is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      typeof item.at !== "number" ||
+      !Number.isFinite(item.at) ||
+      !RUN_OUTCOMES.includes(item.outcome as ScheduledRunOutcome) ||
+      (item.reason !== undefined && typeof item.reason !== "string")
+    ) {
+      throw new Error("Scheduled run is invalid");
+    }
+    return {
+      id: item.id,
+      at: item.at,
+      outcome: item.outcome as ScheduledRunOutcome,
+      ...(item.reason === undefined ? {} : { reason: item.reason }),
+    };
+  });
+};
+
 const parseScheduled = (value: unknown): ScheduledSummary[] => {
   if (!Array.isArray(value)) throw new Error("Scheduled payload is invalid");
   return value.map((item: unknown) => {
@@ -1176,15 +1232,22 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       typeof item.title !== "string" ||
       typeof item.nextAt !== "number" ||
       !Number.isFinite(item.nextAt) ||
-      (item.every !== undefined && typeof item.every !== "string")
+      (item.every !== undefined && typeof item.every !== "string") ||
+      (item.paused !== undefined && item.paused !== true) ||
+      (item.routine !== undefined && typeof item.routine !== "string")
     ) {
       throw new Error("Scheduled item is invalid");
     }
+    const runs = parseRuns(item.runs);
     return {
       id: item.id,
       title: item.title,
       nextAt: item.nextAt,
       ...(item.every === undefined ? {} : { every: item.every }),
+      ...(item.paused === true ? { paused: true as const } : {}),
+      // An older Worker sent no routine: the occurrence's id is the best it has.
+      routine: typeof item.routine === "string" ? item.routine : item.id,
+      ...(runs.length === 0 ? {} : { runs }),
     };
   });
 };
@@ -1463,7 +1526,9 @@ export function parseClientCommand(message: string): ClientCommand {
       }
       return { type: value.type, requestId, term: value.term };
     }
-    case "schedule.cancel": {
+    case "schedule.cancel":
+    case "schedule.pause":
+    case "schedule.resume": {
       if (typeof value.scheduleId !== "string" || value.scheduleId.trim().length === 0) {
         throw new InvalidClientCommand("scheduleId must name a scheduled instruction");
       }
@@ -1599,7 +1664,10 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
       };
     }
     case "session.scheduled":
-      return { type: value.type, scheduled: parseScheduled(value.scheduled) };
+      return {
+        type: value.type,
+        scheduled: parseScheduled(value.scheduled),
+      };
     case "session.work-items":
       return {
         type: value.type,

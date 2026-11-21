@@ -137,8 +137,12 @@ everything else stays quiet and legible without competing for attention.
   while the work it stands for stays in its section and only moves when that work moves to another one, an update
   that changes nothing a person sees draws nothing, and a graph that empties for a moment neither blanks the sheet
   nor blinks the pulse away — the empty line and the idle foot come once the gap outlasts its grace. A scheduled
-  row's long press (a right click on the web) opens the platform's own menu with `Cancel instruction`: it stops
-  there and then, with no confirmation, because scheduling the instruction again undoes it.
+  row's long press (a right click on the web) opens the platform's own menu with `Pause instruction` (or
+  `Resume instruction` on a paused row, which says `Paused` where its next time was) and `Cancel instruction`: each
+  acts there and then, with no confirmation, because scheduling the instruction again undoes a cancel. A recurring
+  row that has run folds its own `Recent runs (N)` under it: the routine's last 20 runs, newest first, each `Running`,
+  `Succeeded` or `Failed` with its reason, and when it ran. The history belongs to the routine, so it stays under the
+  row through each new occurrence, a pause and a change of time, and goes with a cancel.
 
 ### Conversation Header and Editorial Thread
 

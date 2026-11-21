@@ -16,9 +16,13 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { formatScheduledInstruction } from "../src/protocol.ts";
+import { drain } from "./drain.ts";
 import {
   DeliverScheduledInstruction,
+  PausedSchedules,
   ScheduleDeliveries,
+  RoutineRuns,
+  routineOf,
   ScheduledList,
   type ScheduleRecurrence,
   type ScheduledInstruction,
@@ -29,6 +33,8 @@ import {
   listSchedulesTool,
   MAX_FOLLOW_UP_DEPTH,
   nothingToReportTool,
+  pauseScheduleTool,
+  resumeScheduleTool,
   scheduleTool,
 } from "../src/tools.ts";
 
@@ -830,6 +836,8 @@ describe("scheduled instructions", () => {
         recurrence,
         // The next occurrence is armed by the delivery itself, so a chain reads back to the instruction it follows.
         from: "schedule:recurring",
+        // And it stays an occurrence of the same routine, whose run history it shares.
+        routine: "schedule:recurring",
       });
       // One minute after the deadline it follows, not after the moment it ran.
       expect(next.runAt).toBe(now - 1 + 60_000);
@@ -1059,9 +1067,21 @@ describe("the list of scheduled instructions", () => {
     ).toBe(true);
 
     expect(list.list()).toEqual([
-      { id: "schedule:a", title: "Check the oven", nextAt: NOW + 1_000, every: "day" },
-      { id: "schedule:b", title: "Check the oven", nextAt: NOW + 2_000 },
-      { id: "schedule:c", title: "Check the oven", nextAt: NOW + 3_000, every: "2 weeks" },
+      {
+        id: "schedule:a",
+        title: "Check the oven",
+        nextAt: NOW + 1_000,
+        every: "day",
+        routine: "schedule:a",
+      },
+      { id: "schedule:b", title: "Check the oven", nextAt: NOW + 2_000, routine: "schedule:b" },
+      {
+        id: "schedule:c",
+        title: "Check the oven",
+        nextAt: NOW + 3_000,
+        every: "2 weeks",
+        routine: "schedule:c",
+      },
     ]);
   });
 
@@ -1123,6 +1143,8 @@ async function openScheduleTools() {
     // The session hands its open Harness in, as `createAgent` does; the tools that end a task need it.
     createCancelScheduleTool(() => session),
     createChangeScheduleTool(() => session),
+    pauseScheduleTool,
+    resumeScheduleTool,
   ];
   const registry = createRegistry();
   registry.install(
@@ -1598,5 +1620,439 @@ describe("the schedule tools", () => {
     } finally {
       await session.close(context);
     }
+  });
+});
+
+describe("routines: limits, pause and resume, and the run history", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const kind = DeliverScheduledInstruction.definition.name;
+
+  /** Every delivery task the session holds, ended ones included, as the run history reads them on open. */
+  const allDeliveries = (session: Harness) =>
+    session.commit(async (tx) => (await tx.scanTasks({ kind }, 200)).items, context);
+
+  it("refuses a recurrence tighter than five minutes and keeps one of five", async () => {
+    const { faux, session, ask, results, live } = await openScheduleTools();
+    const every = (interval: number) =>
+      fauxToolCall("schedule", {
+        instruction: "Check the queue",
+        delaySeconds: 600,
+        recurrence: { cadence: { unit: "minute", interval }, timezone: "UTC" },
+      });
+    faux.setResponses([
+      fauxAssistantMessage([every(1)], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("That is too often.")]),
+      fauxAssistantMessage([every(5)], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("Every five minutes, then.")]),
+    ]);
+    try {
+      await ask("Check the queue every minute");
+      expect((await results()).at(-1)?.isError).toBe(true);
+      expect(await live()).toEqual([]);
+
+      await ask("Every five minutes then");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      expect((await live()).map((task) => (task.input as ScheduledInstruction).recurrence)).toEqual(
+        [{ cadence: { unit: "minute", interval: 5 }, timezone: "UTC" }],
+      );
+    } finally {
+      await session.close(context);
+    }
+  });
+
+  it("holds at most fifty instructions per conversation, paused ones included, and counts each conversation alone", async () => {
+    const { faux, session, main, deliver, ask, results, live } = await openScheduleTools();
+    const scheduleOne = (id: string) =>
+      fauxAssistantMessage(
+        [fauxToolCall("schedule", { instruction: `Reminder ${id}`, delaySeconds: 3600 }, { id })],
+        { stopReason: "toolUse" },
+      );
+    faux.setResponses([
+      scheduleOne("fiftieth"),
+      fauxAssistantMessage([fauxText("Scheduled.")]),
+      fauxAssistantMessage([fauxToolCall("pause_schedule", { id: "schedule:0" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Paused.")]),
+      scheduleOne("fifty-first"),
+      fauxAssistantMessage([fauxText("Too many.")]),
+      fauxAssistantMessage([fauxToolCall("cancel_schedule", { id: "schedule:0" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Cancelled.")]),
+      scheduleOne("after-cancel"),
+      fauxAssistantMessage([fauxText("Scheduled.")]),
+    ]);
+    try {
+      // Another bot's instructions are its own: fifty of them leave this conversation's room untouched.
+      const other = await session.createConversation({ ownership: { kind: "ownerless" } }, context);
+      for (let index = 0; index < 50; index++) {
+        await other.commit(
+          (tx) =>
+            tx.createTask(
+              DeliverScheduledInstruction,
+              {
+                id: `schedule:other-${index}`,
+                conversationId: other.id,
+                instruction: `Other ${index}`,
+                runAt: NOW + DAY,
+              },
+              { ownership: { kind: "conversation" }, background: true },
+            ),
+          context,
+        );
+      }
+      for (let index = 0; index < 49; index++) {
+        await deliver({ id: `schedule:${index}`, instruction: `Mine ${index}`, runAt: NOW + DAY });
+      }
+
+      await ask("Remind me in an hour");
+      expect((await results()).at(-1)?.isError).toBe(false);
+
+      // A paused instruction still holds its place.
+      await ask("Pause the first one");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      await ask("And one more reminder");
+      const refused = (await results()).at(-1)!;
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain("50");
+      const mine = (await live()).filter(
+        (task) => (task.input as ScheduledInstruction).conversationId === main.id,
+      );
+      expect(mine).toHaveLength(50);
+
+      await ask("Cancel the paused one");
+      expect(await session.snapshot(PausedSchedules, context)).toEqual({ paused: [] });
+      await ask("Now the reminder");
+      expect((await results()).at(-1)?.isError).toBe(false);
+    } finally {
+      await session.close(context);
+    }
+  });
+
+  it("pauses a recurring instruction so its deadline passes with no run and no successor, and resumes it at its next occurrence under the same id", async () => {
+    const { faux, session, main, deliver, ask, results, answers, live, setClock } =
+      await openScheduleTools();
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("pause_schedule", { id: "schedule:oven" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Paused.")]),
+      fauxAssistantMessage([fauxToolCall("list_schedules", {})], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("It is paused.")]),
+      fauxAssistantMessage([fauxToolCall("resume_schedule", { id: "schedule:oven" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Resumed.")]),
+      // The resumed instruction's own run, at its next occurrence.
+      fauxAssistantMessage([fauxText("The oven is off.")]),
+    ]);
+    try {
+      const oven = await deliver({
+        id: "schedule:oven",
+        instruction: "Check the oven",
+        runAt: NOW + 60_000,
+        recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+      });
+
+      await ask("Pause the oven check");
+      expect((await results()).at(-1)).toEqual({
+        isError: false,
+        text: 'Paused "schedule:oven". It does not run until resumed.',
+      });
+
+      // Its deadline passes while paused: the delivery ends without running and arms nothing.
+      setClock(NOW + 120_000);
+      session.resume();
+      await session.waitForTask(oven, context);
+      await drain(session);
+      expect(await live()).toEqual([]);
+      expect(await answers()).toEqual(["Paused."]);
+      expect(await session.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+      // The paused delivery never ran, so its routine has no run yet.
+      expect(
+        await session.snapshot(RoutineRuns, main.id, "schedule:oven", context),
+      ).toBeUndefined();
+
+      await ask("What is scheduled?");
+      expect((await results()).at(-1)?.text).toContain(
+        '- schedule:oven: "Check the oven" — every day, paused.',
+      );
+
+      await ask("Resume it");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      const [resumed] = await live();
+      // The same id, at the first occurrence after now: the one it missed while paused is skipped.
+      expect(resumed?.input).toMatchObject({ id: "schedule:oven", runAt: NOW + 60_000 + DAY });
+      expect(await session.snapshot(PausedSchedules, context)).toEqual({ paused: [] });
+
+      setClock(NOW + 120_000 + DAY);
+      session.resume();
+      await session.waitForTask(resumed!.id, context);
+      await drain(session);
+      expect((await answers()).at(-1)).toBe("The oven is off.");
+      expect(await session.snapshot(RoutineRuns, main.id, "schedule:oven", context)).toEqual({
+        // When the run ended, on the session's clock.
+        runs: [{ id: "schedule:oven", at: NOW + 120_000 + DAY, outcome: "succeeded" }],
+      });
+    } finally {
+      await session.close(context);
+    }
+  });
+
+  it("pauses the next occurrence of a recurring instruction that is running now, and resumes a one-off whose time passed at once", async () => {
+    const { faux, session, main, deliver, ask, results, answers, live, setClock } =
+      await openScheduleTools();
+    faux.setResponses([
+      // The routine's own run pauses itself: the run goes on, and the occurrence it armed waits paused.
+      fauxAssistantMessage([fauxToolCall("pause_schedule", { id: "schedule:oven" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Pausing after this check.")]),
+      fauxAssistantMessage([fauxToolCall("pause_schedule", { id: "schedule:water" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Paused the plants.")]),
+      fauxAssistantMessage([fauxToolCall("resume_schedule", { id: "schedule:water" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Resumed.")]),
+      fauxAssistantMessage([fauxText("Water the plants now.")]),
+    ]);
+    try {
+      const oven = await deliver({
+        id: "schedule:oven",
+        instruction: "Check the oven",
+        runAt: NOW - 1,
+        recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+      });
+      await session.waitForTask(oven, context);
+      const paused = (await session.snapshot(PausedSchedules, context))?.paused ?? [];
+      expect(paused).toHaveLength(1);
+      expect(paused[0]).toMatchObject({ from: "schedule:oven", runAt: NOW - 1 + DAY });
+      expect((await results()).at(-1)?.text).toBe(
+        `Paused ${JSON.stringify(paused[0]!.id)}. It does not run until resumed.`,
+      );
+
+      const water = await deliver({
+        id: "schedule:water",
+        instruction: "Water the plants",
+        runAt: NOW + 60_000,
+      });
+      await ask("Pause the plants");
+      setClock(NOW + 120_000);
+      session.resume();
+      await session.waitForTask(water, context);
+      expect((await answers()).at(-1)).toBe("Paused the plants.");
+
+      await ask("Resume the plants");
+      // Its time passed while paused, so it runs at once.
+      await drain(session);
+      expect((await answers()).at(-1)).toBe("Water the plants now.");
+      expect(
+        (await live()).filter(
+          (task) =>
+            (task.input as ScheduledInstruction).conversationId === main.id &&
+            (task.input as ScheduledInstruction).id === "schedule:water",
+        ),
+      ).toEqual([]);
+    } finally {
+      await session.close(context);
+    }
+  });
+
+  it("records each run's outcome: an answered instruction succeeded, one whose run failed says why", async () => {
+    const { faux, session, main, deliver } = await openScheduleTools();
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("The oven is off.")]),
+      // An error the engine does not retry: the run fails, and its input is left unanswered.
+      fauxAssistantMessage([], {
+        stopReason: "error",
+        errorMessage: "400 The request was invalid",
+      }),
+    ]);
+    const daily = { cadence: { unit: "day" as const, interval: 1 }, timezone: "UTC" };
+    try {
+      const good = await deliver({
+        id: "schedule:good",
+        instruction: "Check the oven",
+        runAt: NOW,
+        recurrence: daily,
+      });
+      await session.waitForTask(good, context);
+      const bad = await deliver({
+        id: "schedule:bad",
+        instruction: "Check the door",
+        runAt: NOW,
+        recurrence: daily,
+      });
+      await session.waitForTask(bad, context);
+      // A one-off is no routine to look back at: it keeps no history.
+      const once = await deliver({ id: "schedule:once", instruction: "Say hi", runAt: NOW });
+      await session.waitForTask(once, context);
+
+      expect(await session.snapshot(RoutineRuns, main.id, "schedule:good", context)).toEqual({
+        runs: [{ id: "schedule:good", at: NOW, outcome: "succeeded" }],
+      });
+      expect(await session.snapshot(RoutineRuns, main.id, "schedule:bad", context)).toEqual({
+        runs: [
+          { id: "schedule:bad", at: NOW, outcome: "failed", reason: "400 The request was invalid" },
+        ],
+      });
+      expect(
+        await session.snapshot(RoutineRuns, main.id, "schedule:once", context),
+      ).toBeUndefined();
+    } finally {
+      await session.close(context);
+    }
+  });
+
+  it("keeps a routine's twenty latest runs under one stable id across its occurrences, a change and a resume, until a cancel drops them", async () => {
+    const { faux, session, main, deliver, ask, results, live, setClock } =
+      await openScheduleTools();
+    const runs = 22;
+    faux.setResponses([
+      ...Array.from({ length: runs }, (_, index) =>
+        fauxAssistantMessage([fauxText(`Run ${index}`)]),
+      ),
+    ]);
+    const history = async () =>
+      (await session.snapshot(RoutineRuns, main.id, "schedule:plants", context))?.runs;
+    /** The routine's one occurrence waiting for its time. */
+    const waiting = async () => {
+      const found = (await live()).filter(
+        (task) => routineOf(task.input as ScheduledInstruction) === "schedule:plants",
+      );
+      expect(found).toHaveLength(1);
+      return found[0]!;
+    };
+    try {
+      await deliver({
+        id: "schedule:plants",
+        instruction: "Water the plants",
+        runAt: NOW,
+        recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+      });
+      const seen = new Set<string>();
+      for (let index = 0; index < runs; index++) {
+        const next = await waiting();
+        const input = next.input as ScheduledInstruction;
+        seen.add(input.id);
+        setClock(input.runAt);
+        session.resume();
+        await session.waitForTask(next.id, context);
+        await drain(session);
+      }
+      // Every occurrence had an id of its own; the routine's history is under the first one's.
+      expect(seen.size).toBe(runs);
+      const kept = (await history())!;
+      expect(kept).toHaveLength(20);
+      expect(kept.every(({ outcome }) => outcome === "succeeded")).toBe(true);
+      // Newest first, the oldest two dropped.
+      expect(kept.map(({ at }) => at)).toEqual(
+        Array.from({ length: 20 }, (_, index) => NOW + (runs - 1 - index) * DAY),
+      );
+
+      // A change gives the occurrence a new id and keeps the routine's.
+      const before = (await waiting()).input as ScheduledInstruction;
+      faux.setResponses([
+        fauxAssistantMessage(
+          [fauxToolCall("change_schedule", { id: before.id, delaySeconds: 3600 })],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage([fauxText("Moved.")]),
+        fauxAssistantMessage([fauxToolCall("cancel_schedule", { id: "schedule:plants" })], {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage([fauxText("No such id.")]),
+      ]);
+      await ask("Water them an hour from now instead");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      await drain(session);
+      const changed = (await waiting()).input as ScheduledInstruction;
+      expect(changed.id).not.toBe(before.id);
+      expect(changed.routine).toBe("schedule:plants");
+      expect(await history()).toHaveLength(20);
+
+      // The routine's own id names no occurrence now, so a cancel by it finds nothing and drops nothing.
+      await ask("Cancel schedule:plants");
+      expect((await results()).at(-1)?.isError).toBe(true);
+      expect(await history()).toHaveLength(20);
+
+      faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("cancel_schedule", { id: changed.id })], {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage([fauxText("Cancelled.")]),
+      ]);
+      await ask("Cancel the plants");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      await drain(session);
+      expect(await history()).toBeUndefined();
+    } finally {
+      await session.close(context);
+    }
+  });
+
+  it("lists a paused instruction once, as paused, and each row with its own routine's runs", () => {
+    const list = new ScheduledList();
+    const daily = { cadence: { unit: "day" as const, interval: 1 }, timezone: "UTC" };
+    list.track({
+      kind,
+      input: { id: "schedule:a", instruction: "Check the oven", runAt: NOW + 1_000 },
+      state: { status: "sleeping", checkpoint: { phase: "mark" } },
+    });
+    // A later occurrence of a routine: its own id, its routine's stable one.
+    list.track({
+      kind,
+      input: {
+        id: "schedule:b-3",
+        instruction: "Water the plants",
+        runAt: NOW + 2_000,
+        recurrence: daily,
+        routine: "schedule:b",
+      },
+      state: { status: "sleeping", checkpoint: { phase: "mark" } },
+    });
+    expect(
+      list.pause([
+        {
+          id: "schedule:a",
+          conversationId: 0 as never,
+          instruction: "Check the oven",
+          runAt: NOW + 1_000,
+        },
+      ]),
+    ).toBe(true);
+    const ran = { id: "schedule:b-2", at: NOW, outcome: "succeeded" } as const;
+    expect(list.runs("schedule:b", [ran])).toBe(true);
+    expect(list.runs("schedule:b", [ran])).toBe(false);
+    expect(list.list()).toEqual([
+      {
+        id: "schedule:a",
+        title: "Check the oven",
+        nextAt: NOW + 1_000,
+        paused: true,
+        routine: "schedule:a",
+      },
+      {
+        id: "schedule:b-3",
+        title: "Water the plants",
+        nextAt: NOW + 2_000,
+        every: "day",
+        routine: "schedule:b",
+        runs: [ran],
+      },
+    ]);
+    expect(list.pause([])).toBe(true);
+    expect(list.list()[0]).toEqual({
+      id: "schedule:a",
+      title: "Check the oven",
+      nextAt: NOW + 1_000,
+      routine: "schedule:a",
+    });
+    // A retired history leaves the row with no runs.
+    expect(list.runs("schedule:b", [])).toBe(true);
+    expect(list.list()[1]?.runs).toBeUndefined();
   });
 });

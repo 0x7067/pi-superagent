@@ -978,7 +978,9 @@ chats and every work item's conversation.
 The session's events carry what the app shows first: each work item says when it is `held` (the worker gave up or
 failed, so automatic feedback waits for a person), its `holds` (each person who asked to wait, with what lifts it)
 and when its pull request is `prReady` (the worker finished and the pull request is ready for review, not a draft). The snapshot and `session.scheduled` carry the instructions
-waiting to be delivered, each with its `title`, `nextAt` and, for a recurring one, `every`.
+waiting to be delivered, each with its `title`, `nextAt`, for a recurring one `every`, `paused` for one that is
+paused, its `routine` (the stable id below), and for a recurring one that has run `runs`: its routine's 20 most recent
+runs, newest first, each the occurrence's `id`, `running`, `succeeded` or `failed` (with its `reason`) and its time.
 
 A scheduled instruction is the session's own reminder: at its deadline the conversation resumes with the instruction as
 its input, carries it out, and either answers in the conversation or, by calling `nothing_to_report` on its own, ends
@@ -993,6 +995,25 @@ follow-up is an ordinary instruction: `session.scheduled` lists it while it wait
 conversation like any other waiting task. When a chain cannot continue — a cancelled instruction, or a delivery that
 failed or was orphaned before it armed its next occurrence — the session says once, in one sentence, which
 instruction stopped and why.
+
+Scheduled instructions are a bot's routines, held to Grok Bot's bounds
+([Grok Bot: manage routines](https://docs.x.ai/grok-bot/skills-routines-and-automations#manage-routines)): a recurring
+one repeats at most every 5 minutes, and one conversation — the main one or a person's chat, each a bot — holds at most
+50, paused ones included. Each is delivered to the conversation that scheduled it. `pause_schedule` and
+`resume_schedule` (and Pause and Resume in a row's menu in Activity, through `schedule.pause` and `schedule.resume`)
+pause and resume one by id. A pause is one commit to a session document (`app.schedule-paused`): a paused
+instruction's delivery that wakes ends without running and arms nothing, so no wake slips between a pause and its
+effect, and a recurring instruction running right now pauses at the next occurrence it armed. A resume runs it again
+under the same id: a recurring one at its next occurrence after now, skipping the ones it missed, and a one-off whose
+time passed at once.
+
+A routine keeps one stable id across its occurrences, as Grok Bot keeps the 20 most recent run records for each
+routine: an occurrence's own id changes every run, so each one carries `routine`, the id its first occurrence had
+(absent on that first one), and a change of its time or cadence keeps it too. Its run history is a small conversation
+document keyed by that id (`app.routine-runs`): the commit that starts a run writes it as running, and the commit that
+ends the run writes how it went, keeping the 20 latest. A cancel retires the history with the routine, and a one-off,
+which runs once and leaves no row, keeps none. The session reads one document per listed routine when it opens and
+follows their commits after that.
 
 ### A message with an image
 
