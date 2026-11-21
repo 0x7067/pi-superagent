@@ -78,13 +78,16 @@ type ProviderOptions = {
  * the redirect (RFC 9207), refresh tokens that rotate and are spent once used (OAuth 2.1), and revocation (RFC 7009).
  */
 function provider(options: ProviderOptions = {}, now: () => number) {
-  const clients = new Map<string, { redirect_uris: string[]; application_type?: string }>();
+  const clients = new Map<
+    string,
+    { redirect_uris: string[]; application_type?: string; scope?: string }
+  >();
   const codes = new Map<
     string,
     { client: string; challenge: string; redirect: string; resource: string | null; scope: string }
   >();
   const access = new Map<string, { client: string; expires: number; who: string; scope: string }>();
-  const refresh = new Map<string, { client: string }>();
+  const refresh = new Map<string, { client: string; scope: string }>();
   const spent = new Set<string>();
   const seen = {
     registrations: [] as Record<string, unknown>[],
@@ -105,13 +108,13 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       who: "ana@example.com",
       scope,
     });
-    refresh.set(renewal, { client });
+    refresh.set(renewal, { client, scope });
     return Response.json({
       access_token: token,
       token_type: "Bearer",
       expires_in: options.expiresIn ?? 3600,
       ...(options.noRefresh === true ? {} : { refresh_token: renewal }),
-      scope,
+      ...(options.stepUp ? {} : { scope }),
       id_token: `e30.${base64url(new TextEncoder().encode(JSON.stringify({ email: "ana@example.com" })))}.sig`,
     });
   };
@@ -152,7 +155,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
         return new Response(JSON.stringify({ error: "invalid_token" }), {
           status: 401,
           headers: {
-            "WWW-Authenticate": `Bearer resource_metadata="${options.advertisedMetadata === true ? ADVERTISED_METADATA : RESOURCE_METADATA}", scope="read"`,
+            "WWW-Authenticate": `Bearer resource_metadata="${options.advertisedMetadata === true ? ADVERTISED_METADATA : RESOURCE_METADATA}"${options.stepUp ? "" : ', scope="read"'}`,
           },
         });
       if (
@@ -203,6 +206,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
         grant_types_supported: ["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported: ["none"],
         authorization_response_iss_parameter_supported: true,
+        ...(options.stepUp ? { scopes_supported: ["read"] } : {}),
         ...(options.challengeMethods === null
           ? {}
           : { code_challenge_methods_supported: options.challengeMethods ?? ["S256"] }),
@@ -212,6 +216,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       const body = (await request.json()) as {
         redirect_uris: string[];
         application_type?: string;
+        scope?: string;
       };
       seen.registrations.push(body);
       const id = `dcr_${seen.registrations.length}`;
@@ -223,7 +228,8 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       seen.authorizations.push(params);
       const client = params.get("client_id") ?? "";
       const redirect = params.get("redirect_uri") ?? "";
-      let allowed = clients.get(client)?.redirect_uris;
+      const registered = clients.get(client);
+      let allowed = registered?.redirect_uris;
       // A client ID metadata document: the server fetches it from the client id, which is its URL.
       if (allowed === undefined && client.startsWith("https://")) {
         const document = (await fetch(new Request(client))).json() as Promise<{
@@ -235,6 +241,15 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       }
       if (allowed === undefined || !allowed.includes(redirect))
         return oauthError("invalid_request");
+      if (
+        options.stepUp &&
+        registered !== undefined &&
+        (params.get("scope") ?? "")
+          .split(" ")
+          .some((scope) => !registered.scope?.split(" ").includes(scope))
+      )
+        return oauthError("invalid_scope");
+
       if (params.get("code_challenge_method") !== "S256" || params.get("response_type") !== "code")
         return oauthError("invalid_request");
       const back = new URL(redirect);
@@ -278,7 +293,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
         if (grant === undefined || spent.has(token)) return oauthError("invalid_grant");
         // A rotating refresh token works once.
         spent.add(token);
-        return issue(grant.client);
+        return issue(grant.client, grant.scope);
       }
       return oauthError("unsupported_grant_type");
     }
@@ -679,6 +694,7 @@ describe("an app's OAuth tokens", () => {
       id: account.id,
       status: "disconnected",
     });
+    const pending = await startDocs(world, { label: "other account" });
     const { signIn: retry } = await startDocs(world, { account: account.id });
     expect((await world.browse(retry.url)).page.status).toBe(200);
     expect(world.network.seen.authorizations.at(-1)?.get("scope")?.split(" ").sort()).toEqual([
@@ -691,6 +707,16 @@ describe("an app's OAuth tokens", () => {
     ]);
     expect(state?.accounts[0]?.requiredScope).toBeUndefined();
     expect((await call()).structuredContent).toEqual({ nested: [{ "[credential]": "found" }] });
+    expect(world.network.seen.registrations.map((registration) => registration.scope)).toEqual([
+      "read",
+      "read write",
+    ]);
+    expect((await world.browse(pending.signIn.url)).page.status).toBe(200);
+    expect(world.network.seen.authorizations.at(-1)?.get("client_id")).toBe("dcr_1");
+    const refreshes = world.refreshes();
+    world.later(3_550_000);
+    expect((await call()).structuredContent).toEqual({ nested: [{ "[credential]": "found" }] });
+    expect(world.refreshes()).toBe(refreshes + 1);
   });
 
   it("without a refresh token work until they expire, and then the account is Disconnected", async () => {

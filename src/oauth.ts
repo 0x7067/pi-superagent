@@ -122,6 +122,8 @@ export type SignInRecord = {
   readonly authorizeUrl: string;
   /** The PKCE verifier, sealed for `sign-in:<id>`. */
   readonly verifier: string;
+  /** The exact OAuth client used to create this authorization URL, sealed for the sign-in. */
+  readonly client?: string;
   /** What discovery found (RFC 9728, RFC 8414), so the callback checks the same authorization server. */
   readonly discovery: JsonObject;
   /** SHA-256 of the browser's binding cookie, once the start link opened. */
@@ -146,6 +148,7 @@ type ClientRecord = {
   readonly redirectUri: string;
   /** The client information, as JSON, sealed for `oauth-client:<issuer> <redirect URI>`. */
   readonly info: string;
+  readonly scope?: string;
   readonly at: number;
 };
 
@@ -269,7 +272,7 @@ async function customClient(
  */
 class SignInProvider implements OAuthClientProvider {
   staged: {
-    client?: { issuer: string; info: OAuthClientInformationMixed };
+    client?: { issuer: string; info: OAuthClientInformationMixed; cached?: true };
     verifier?: string;
     authorizeUrl?: URL;
     discovery?: OAuthDiscoveryState;
@@ -280,14 +283,14 @@ class SignInProvider implements OAuthClientProvider {
   private readonly redirectUri: string;
   private readonly own: OAuthClientInformationMixed | undefined;
   private readonly stateValue: string | undefined;
-  private readonly kept: { verifier?: string; discovery?: OAuthDiscoveryState };
+  private readonly kept: { verifier?: string; discovery?: OAuthDiscoveryState; scope?: string };
 
   constructor(
     host: OAuthHost,
     redirectUri: string,
     own: OAuthClientInformationMixed | undefined,
     stateValue: string | undefined,
-    kept: { verifier?: string; discovery?: OAuthDiscoveryState } = {},
+    kept: { verifier?: string; discovery?: OAuthDiscoveryState; scope?: string } = {},
   ) {
     this.host = host;
     this.redirectUri = redirectUri;
@@ -334,9 +337,17 @@ class SignInProvider implements OAuthClientProvider {
       await this.host.harness.snapshot(OAuthClients, this.host.context)
     )?.clients.find((each) => each.issuer === ctx.issuer && each.redirectUri === this.redirectUri);
     if (record === undefined) return undefined;
-    return JSON.parse(
+    const info = JSON.parse(
       await this.host.box.open(clientAad(record.issuer, record.redirectUri), record.info),
     ) as OAuthClientInformationMixed;
+    if (
+      this.kept.scope !== undefined &&
+      info.client_id !== this.clientMetadataUrl &&
+      this.kept.scope.split(" ").some((scope) => !record.scope?.split(" ").includes(scope))
+    )
+      return undefined;
+    this.staged.client = { issuer: record.issuer, info, cached: true };
+    return info;
   }
 
   saveClientInformation(info: OAuthClientInformationMixed, ctx?: { issuer: string }): void {
@@ -480,18 +491,27 @@ export async function startSignIn(
     throw new SignInRefusal(`${app.title} already has ${MAX_ACCOUNTS_PER_APP} accounts`);
   const redirectUri = `${start.origin}${CALLBACK_PATH}`;
   const state = `${selectorTag(start.selector)}.${randomHex(32)}`;
-  const provider = new SignInProvider(host, redirectUri, await customClient(host, app), state);
+  const own = await customClient(host, app);
+  let provider: SignInProvider;
   let result: string;
   try {
     const challenge = await challengeOf(host.fetch, url);
-    const scope =
+    const expandedScope =
       previous?.auth === "oauth" && previous.requiredScope !== undefined
         ? scopesOf(
             challenge.scope,
             (await openTokenSet(host.box, previous)).scope,
             previous.requiredScope,
           )
-        : challenge.scope;
+        : undefined;
+    const scope = expandedScope ?? challenge.scope;
+    provider = new SignInProvider(
+      host,
+      redirectUri,
+      own,
+      state,
+      expandedScope === undefined ? {} : { scope: expandedScope },
+    );
     result = await auth(provider, {
       ...challenge,
       serverUrl: url,
@@ -511,6 +531,8 @@ export async function startSignIn(
   )
     throw new SignInRefusal(`${app.title}'s sign-in server did not ask for a sign-in`);
   const id = `${selectorTag(start.selector)}.${randomHex(16)}`;
+  const chosen = own ?? client?.info;
+  const requestedScope = authorizeUrl.searchParams.get("scope");
   const record: SignInRecord = {
     id,
     state: await sha256(state),
@@ -521,6 +543,9 @@ export async function startSignIn(
     redirectUri,
     authorizeUrl: authorizeUrl.href,
     verifier: await host.box.seal(`sign-in:${id}`, verifier),
+    ...(chosen === undefined
+      ? {}
+      : { client: await host.box.seal(`sign-in:${id}:client`, JSON.stringify(chosen)) }),
     discovery: JSON.parse(JSON.stringify(discovery)) as JsonObject,
     ...(start.card === undefined ? {} : { card: start.card }),
     expiresAt: now + SIGN_IN_MS,
@@ -528,7 +553,7 @@ export async function startSignIn(
   };
   // Kept even when it is this deployment's document: the callback hands the SDK the client the sign-in started with.
   const sealedClient =
-    client === undefined
+    client === undefined || client.cached === true
       ? undefined
       : {
           issuer: client.issuer,
@@ -537,6 +562,7 @@ export async function startSignIn(
             clientAad(client.issuer, redirectUri),
             JSON.stringify(client.info),
           ),
+          ...(requestedScope === null ? {} : { scope: requestedScope }),
           at: now,
         };
   await host.harness.commit(async (tx) => {
@@ -707,7 +733,12 @@ export async function finishSignIn(host: OAuthHost, callback: Callback): Promise
     return failed(`${app.title} sent no authorization code.`);
   const url = serverUrl(app, host.catalog);
   if (url === undefined) return failed(`${app.title} has no server to sign in to.`);
-  const own = await customClient(host, app);
+  const own =
+    record.client === undefined
+      ? await customClient(host, app)
+      : (JSON.parse(
+          await host.box.open(`sign-in:${record.id}:client`, record.client),
+        ) as OAuthClientInformationMixed);
   const provider = new SignInProvider(host, record.redirectUri, own, undefined, {
     verifier: await host.box.open(`sign-in:${record.id}`, record.verifier),
     discovery: discoveryOf(record),
@@ -734,11 +765,12 @@ export async function finishSignIn(host: OAuthHost, callback: Callback): Promise
   const client = own ?? (await provider.clientInformation({ issuer: metadata?.issuer ?? "" }));
   if (tokens === undefined || metadata === undefined || client === undefined)
     return failed(`${app.title} gave no token.`);
+  const grantedScope = tokens.scope ?? new URL(record.authorizeUrl).searchParams.get("scope");
   const set: TokenSet = {
     access_token: tokens.access_token,
     ...(tokens.refresh_token === undefined ? {} : { refresh_token: tokens.refresh_token }),
     ...(tokens.token_type === undefined ? {} : { token_type: tokens.token_type }),
-    ...(tokens.scope === undefined ? {} : { scope: tokens.scope }),
+    ...(grantedScope === null ? {} : { scope: grantedScope }),
     ...(tokens.expires_in === undefined ? {} : { expires_at: now + tokens.expires_in * 1000 }),
     issuer: metadata.issuer,
     authorization_server: discovery.authorizationServerUrl,
