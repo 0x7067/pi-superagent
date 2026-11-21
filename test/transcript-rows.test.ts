@@ -407,7 +407,6 @@ describe("every kind of entry the reducer makes", () => {
     expect(rows.map(({ id, label, text }) => [id, label, text])).toEqual([
       [2, "User", "Hello"],
       [3, "Assistant", "Hi"],
-      [4, "System", "Rules\n\nBe brief"],
       [5, "Scheduled", "Water the plants"],
       [6, "Context summary", "Earlier work."],
       [7, "Context reset", "Context reset"],
@@ -415,7 +414,17 @@ describe("every kind of entry the reducer makes", () => {
       [9, "Event", "app.bare"],
       [10, "Assistant", "The model failed"],
     ]);
-    expect(rows[2]?.paragraphs).toEqual(["Rules", "Be brief"]);
+  });
+
+  // pi-durable writes the model's system prompt, and each change to it, into the transcript for the model. The chat
+  // shows people's words and the bots' answers (PRODUCT.md), so none of it is a row: not the prompt that opens a new
+  // bot's conversation, and not the clock that moves on between two requests.
+  it("leaves the model's system prompt and its updates out of the chat", () => {
+    const snapshot = conversationSnapshot(1, view(entries));
+    expect(snapshot.entries.find((each) => each.id === 4)?.role).toBe("context");
+    const rows = transcriptRows(snapshot.entries, [], false, options);
+    expect(rows.flatMap((row) => row.entryIds)).not.toContain(4);
+    expect(rows.some((row) => row.text.includes("Be brief"))).toBe(false);
   });
 });
 

@@ -29,6 +29,7 @@ const ROLE_LABEL: Readonly<Record<TranscriptEntry["role"], string>> = {
   reset: "Context reset",
   failure: "Work stopped",
   event: "Event",
+  context: "Context",
 };
 
 export const roleLabel = (role: TranscriptEntry["role"]): string => ROLE_LABEL[role];
@@ -290,6 +291,8 @@ export function transcriptRows(
 
   for (const entry of entries) {
     if (groupedResultIds.has(entry.id)) continue;
+    // The model's system prompt and its updates are the model's context, not the chat: a person reads none of it.
+    if (entry.role === "context") continue;
     const time = timeOf(
       entry.timestamp,
       options.now,
@@ -391,25 +394,20 @@ const gapBetween = (
   gaps: readonly { readonly after: number; readonly upTo: number }[],
 ): boolean => gaps.some((gap) => gap.after >= before && gap.upTo <= after);
 
+export const isRelay = ({ name, status }: ExecutionRow): boolean =>
+  (name === "work_item_message" || name === "subagent_message") && status !== "failed";
+
 /**
  * True for a row a reader keeps when its turn folds: the person's own input, a note the product writes, or an
  * answer with words or images in it. A row that is nothing but work folds with the work.
  */
-export const isClockNote = (row: TranscriptRow): boolean =>
-  row.role === "system" &&
-  row.paragraphs.every((text) => /^Current time: \S+\.?$/.test(text.trim()));
-
-export const isRelay = ({ name, status }: ExecutionRow): boolean =>
-  (name === "work_item_message" || name === "subagent_message") && status !== "failed";
-
 export const carriesWords = (row: TranscriptRow): boolean =>
-  !isClockNote(row) &&
-  (row.role === "user" ||
-    row.role === "scheduled" ||
-    row.role === "failure" ||
-    row.text !== "" ||
-    row.images.length > 0 ||
-    row.executions.some(isRelay));
+  row.role === "user" ||
+  row.role === "scheduled" ||
+  row.role === "failure" ||
+  row.text !== "" ||
+  row.images.length > 0 ||
+  row.executions.some(isRelay);
 
 const opensTurn = (row: TranscriptRow | undefined): boolean =>
   row?.role === "user" || row?.role === "scheduled";
@@ -439,14 +437,12 @@ function withTurns(
     // The tally sits on the last row that stays readable when the turn folds: a row that is nothing but work
     // would take its footer into the fold with it.
     const members = marked.slice(from, index);
-    const answer = members.slice(1).filter((row) => !isClockNote(row));
+    const answer = members.slice(1);
     const soleCapsule = answer.length === 1 && answer[0]?.executions.length ? answer[0] : undefined;
     // A lone capsule is the answer to a person. Keep its one-tap inspection rather than wrapping it in a second
     // disclosure. Scheduled checks have their own quiet completion line in place of an answer.
     const ends =
-      (first.role === "user" ? soleCapsule : undefined) ??
-      members.findLast(carriesWords) ??
-      members.findLast((row) => !isClockNote(row));
+      (first.role === "user" ? soleCapsule : undefined) ?? members.findLast(carriesWords) ?? last;
     // A live run answers the last turn until it stops: that turn has no end to time or fold, and every one of
     // its rows stays open as it arrives.
     const running = runActive && index === marked.length;

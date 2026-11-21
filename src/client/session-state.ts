@@ -71,7 +71,12 @@ export interface TranscriptEntry {
     | "compaction"
     | "reset"
     | "failure"
-    | "event";
+    | "event"
+    /**
+     * The model's own context: its system prompt and each change to it (a section re-rendered, the clock moved on).
+     * pi-durable keeps them in the transcript for the model, and they are no one's words in the chat.
+     */
+    | "context";
   readonly text: string;
   /** What the assistant message reported about itself, when it is one: the tokens and cost a turn sums. */
   readonly usage?: Readonly<{ tokens: number; cost: number }>;
@@ -524,8 +529,9 @@ function messageRole(message: Message | undefined): TranscriptEntry["role"] {
   switch (message?.role) {
     case "user":
     case "assistant":
-    case "system":
       return message.role;
+    case "system":
+      return "context";
     case "toolResult":
       return "tool";
     default:

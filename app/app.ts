@@ -15,7 +15,6 @@ import {
 } from "./shared/client/session-state.ts";
 import {
   carriesWords,
-  isClockNote,
   isRelay,
   splitParagraphs,
   transcriptRows,
@@ -1342,7 +1341,6 @@ const messagesOf = (
   const failingTurn =
     failure === undefined ? 0 : (rows.findLast((row) => row.turn !== undefined)?.turn?.number ?? 0);
   for (const row of rows) {
-    if (isClockNote(row)) continue;
     const gap = gaps[next];
     const gapBefore = gap !== undefined && gap.after < row.id ? gap.after : 0;
     if (gapBefore !== 0) next += 1;
