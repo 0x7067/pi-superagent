@@ -125,6 +125,10 @@ test "the chat picker keeps a draft in the bot it was written to"
   clock until state live.status == "live" within 15000
   clock settle
   type "composer" "Only for Main"
+  tap "attach"
+  pick "attach" "fixtures/photo.png"
+  clock until state shots.length == 1 within 15000
+  expect tree has "shot-0"
   tap "new-bot"
   clock settle
   tap "picker-bot-40"
@@ -132,6 +136,7 @@ test "the chat picker keeps a draft in the bot it was written to"
   clock until state live.active == 40 within 15000
   clock settle
   expect state message == ""
+  expect tree missing "shot-0"
   expect state parkedDrafts.length == 1
   expect state parkedDrafts.0.conversation == 1
   tap "new-bot"
@@ -141,6 +146,7 @@ test "the chat picker keeps a draft in the bot it was written to"
   clock until state live.active == 1 within 15000
   clock settle
   expect state message == "Only for Main"
+  expect tree has "shot-0"
   reload
   clock settle
   clock until state live.status == "live" within 15000
@@ -149,3 +155,24 @@ test "the chat picker keeps a draft in the bot it was written to"
   clock until state live.loaded == true within 15000
   clock settle
   expect state message == "Only for Main"
+  clock data
+  expect tree has "shot-0"
+  type "composer" ""
+  tap "shot-remove-0"
+  tap "new-bot"
+  clock settle
+  tap "picker-bot-40"
+  clock settle
+  clock until state live.active == 40 within 15000
+  clock settle
+  tap "row-title-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  clock settle
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  expect state live.active == 1
+  expect state message == ""
+  expect tree missing "shot-0"
