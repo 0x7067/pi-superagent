@@ -20,6 +20,7 @@ import {
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { shellCommands, simpleCommands } from "./guard.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
+import { dismissForms } from "./vault.ts";
 import {
   type ApprovalCard,
   type ApprovalKind,
@@ -904,10 +905,11 @@ export async function decideApproval(
 
 /**
  * The person sent a new message instead of answering: every card open in that conversation closes, and its call
- * returns that it was not done, so the run goes on to read the message.
+ * returns that it was not done, so the run goes on to read the message. A Secure Form waiting there is such a card too
+ * (src/vault.ts).
  */
 export async function dismissApprovals(
-  harness: Pick<Harness, "commit" | "signal">,
+  harness: Pick<Harness, "commit" | "signal" | "snapshot">,
   conversationId: ConversationId,
   by: string,
   context: Context,
@@ -924,5 +926,5 @@ export async function dismissApprovals(
     );
     if (result === "delivered") closed += 1;
   }
-  return closed;
+  return closed + (await dismissForms(harness, conversationId, context));
 }

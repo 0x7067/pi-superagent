@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { dismissApprovals } from "../src/approvals.ts";
 import { Connectors, createConnectorExtension } from "../src/connectors.ts";
 import { secretBox } from "../src/secrets.ts";
 import {
@@ -342,5 +343,34 @@ describe("the vault", () => {
     });
     expect((await world.harness.snapshot(Vault, context))?.forms).toEqual([]);
     expect((await world.harness.snapshot(Connectors, context))?.connectors ?? []).toEqual([]);
+  });
+
+  it("closes the form when the person writes a new message instead, so the bot reads it now and not in a day", async () => {
+    const world = await openWorkspace();
+    world.faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("request_secret", {
+            kind: "secret",
+            host: "api.linear.app",
+            label: "Linear API key",
+            reason: "To file the issue",
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Understood.")]),
+    ]);
+    const opened = formWaits(world.harness);
+    const submission = await world.root.submit({ type: "input", content: "File it" }, context);
+    await opened;
+    // What the session does with a person's new message in a conversation: every card waiting there closes.
+    await dismissApprovals(world.harness, world.root.id, "ada", context);
+    expect((await submission.wait(context)).status).toBe("done");
+    expect((await world.results())[0]).toEqual({
+      text: "The person wrote a new message instead of filling in the form for Linear API key. Read it.",
+      isError: true,
+    });
+    expect((await world.harness.snapshot(Vault, context))?.forms).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
+  type ConversationId,
   defineDoc,
   defineExtension,
   defineSignal,
@@ -80,7 +81,7 @@ export const VAULT_KIND = "app.vault";
 export const SecureFormAnswered = defineSignal({
   name: "app.secure-form",
   version: 1,
-  schema: obj({ outcome: oneOf(["saved", "declined"]), id: opt(str()) }),
+  schema: obj({ outcome: oneOf(["saved", "declined", "dismissed"]), id: opt(str()) }),
 });
 
 export const USE_LOGIN_TOOL_NAME = "use_login";
@@ -501,6 +502,11 @@ export function createRequestSecretTool(): ToolRegistration<object, null, FormCh
           );
         if (state.value.outcome === "declined")
           return answer(`The person declined to give ${args.label}.`, true);
+        if (state.value.outcome === "dismissed")
+          return answer(
+            `The person wrote a new message instead of filling in the form for ${args.label}. Read it.`,
+            true,
+          );
         return answer(
           args.kind === "login"
             ? `The person saved a login for ${args.host} in the vault. Call use_login with that site on its sign-in page; you never see it.`
@@ -546,6 +552,32 @@ export function createRequestSecretTool(): ToolRegistration<object, null, FormCh
       }, context);
     },
   };
+}
+
+/**
+ * The person sent a new message in a conversation instead of filling in its forms: each form waiting there closes, and
+ * its call returns, so the run goes on to read the message instead of waiting a day behind a form nobody fills in. The
+ * call's own wake removes the form.
+ */
+export async function dismissForms(
+  harness: Pick<Harness, "signal" | "snapshot">,
+  conversationId: ConversationId,
+  context: Context,
+): Promise<number> {
+  const forms = (await harness.snapshot(Vault, context))?.forms ?? [];
+  let closed = 0;
+  for (const form of forms) {
+    if (form.conversationId !== conversationId) continue;
+    const result = await harness.signal(
+      form.taskId as TaskId,
+      SecureFormAnswered,
+      "answer",
+      { outcome: "dismissed" },
+      context,
+    );
+    if (result === "delivered") closed += 1;
+  }
+  return closed;
 }
 
 /** What the person answers a form with: the login, the key, or a refusal. */
