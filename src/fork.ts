@@ -111,7 +111,8 @@ async function forkInTx(
   });
   // A fork runs what its parent runs now, not the agent stored as of the message it forks from: an extension or tool
   // the parent gained since (a deploy's, say) reaches the fork too.
-  const current = structuredClone(await tx.doc(AgentDoc, parent));
+  // A document is a live proxy: copy its JSON value.
+  const current = JSON.parse(JSON.stringify(await tx.doc(AgentDoc, parent))) as object;
   Object.assign(await tx.doc(AgentDoc, fork.id), current);
   await inheritComputer(tx, parent, fork.id);
   const made = await tx.doc(ConversationForks, requestId, null);
