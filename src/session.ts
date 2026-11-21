@@ -312,6 +312,7 @@ const LINUX_SANDBOXES_ERASED = "linux-sandboxes-erased";
 /** What a deleted workspace answers, and the reason its sockets close with. */
 const ERASED = "This workspace was deleted";
 type Erasure = {
+  readonly resetId?: string;
   readonly sandboxes: readonly { readonly id: string; readonly kind: SandboxKind }[];
   readonly templates: readonly string[];
 };
@@ -513,6 +514,8 @@ export class Session extends DurableObject<SessionEnv> {
   #linuxErasure: Promise<LinuxErasure | Error | undefined> = Promise.resolve(undefined);
   /** The erasure under way, which a second request for it joins. */
   #erasure: Promise<void> | undefined;
+  #repositoryReset: { id: string; pending: Promise<boolean> } | undefined;
+  #reopenAfterReset = false;
   /**
    * The workspace's deletion began before this object opened, and its erasure has not stopped it yet: it opens only to
    * be read for the erasure, and runs nothing, arms nothing and claims nothing meanwhile.
@@ -576,6 +579,13 @@ export class Session extends DurableObject<SessionEnv> {
         return;
       }
       this.#deletionBegun = state === "deleting";
+    }
+    if (
+      this.#servesOwnCode &&
+      (await this.ctx.storage.get<Erasure>(ERASURE))?.resetId !== undefined
+    ) {
+      this.#erased = true;
+      return;
     }
     const index = this.#index;
     const setup = this.#instance === undefined ? undefined : await index.setupResult();
@@ -1719,13 +1729,34 @@ export class Session extends DurableObject<SessionEnv> {
     return this.#erasure;
   }
 
-  async #erase(): Promise<void> {
+  /** An operator can erase the served repository's workspace and reopen it with its deployment defaults. */
+  resetRepository(id: string): Promise<boolean> {
+    if (!this.#servesOwnCode) return Promise.resolve(false);
+    const running = this.#repositoryReset;
+    if (running !== undefined) return running.id === id ? running.pending : Promise.resolve(false);
+    const pending = this.#resetRepository(id).finally(() => {
+      this.#repositoryReset = undefined;
+    });
+    this.#repositoryReset = { id, pending };
+    return pending;
+  }
+
+  async #resetRepository(id: string): Promise<boolean> {
+    const erasure = await this.ctx.storage.get<Erasure>(ERASURE);
+    if (erasure !== undefined && erasure.resetId !== id) return false;
+    if (erasure === undefined && (await this.#index.repositoryResetCompleted(id))) return true;
+    if (this.#reopenAfterReset) return false;
+    await this.#erase(id);
+    return true;
+  }
+
+  async #erase(resetId?: string): Promise<void> {
     let erasure = await this.ctx.storage.get<Erasure>(ERASURE);
     if (erasure === undefined) {
       // Erased before, by this object or before it opened: nothing is left.
       if (this.#erased) return;
       // A failure here resets the object, which opens again as it was and is erased by the next request.
-      erasure = await this.ctx.blockConcurrencyWhile(() => this.#stopForErasure());
+      erasure = await this.ctx.blockConcurrencyWhile(() => this.#stopForErasure(resetId));
     }
     // What other people reach goes first, so a release below that fails leaves none of it: a template's link stops
     // working (a bot someone imported from it is their own copy and stays theirs), and mail to the address is refused,
@@ -1735,7 +1766,7 @@ export class Session extends DurableObject<SessionEnv> {
     for (const code of erasure.templates) await templates.delete(code);
     await deleteTemplatesFrom(this.env, name);
     await sessionIndex(this.env).forgetEmailAddress(name);
-    await this.#index.erase();
+    if (resetId === undefined) await this.#index.erase();
     // A call to the computer or the browser under way when the work stopped settles before they are released.
     await this.#reach.settled();
     const key = this.ctx.id.toString();
@@ -1746,9 +1777,14 @@ export class Session extends DurableObject<SessionEnv> {
     await sandboxes(computerId(key)).destroy(ERASED);
     // The browser stops without saving, and its saved profile goes: sign-ins, cookies, a demonstration it kept.
     await this.env.BROWSER.getByName(computerId(key)).reset();
-    // Last: until here the record says what is left to release.
+    // Write the receipt first. A retry still finishes a reset whose erasure record survived.
+    if (resetId !== undefined) await this.#index.completeRepositoryReset(resetId);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    if (resetId !== undefined) {
+      this.#reopenAfterReset = true;
+      await this.ctx.storage.setAlarm(Date.now() + 1000);
+    }
   }
 
   /**
@@ -1768,7 +1804,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /** Stops everything the open session runs, closes its sockets, and records what is left outside it. */
-  async #stopForErasure(): Promise<Erasure> {
+  async #stopForErasure(resetId?: string): Promise<Erasure> {
     this.#erased = true;
     for (const socket of this.ctx.getWebSockets()) {
       try {
@@ -1777,7 +1813,10 @@ export class Session extends DurableObject<SessionEnv> {
         // A socket that closed on its own needs nothing.
       }
     }
-    const erasure = await this.#heldOutside();
+    const erasure = {
+      ...(await this.#heldOutside()),
+      ...(resetId === undefined ? {} : { resetId }),
+    };
     await this.#activity.stop();
     for (const view of this.#views.values()) await view.stop();
     this.#views.clear();
@@ -1820,6 +1859,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async alarm(): Promise<void> {
+    if (this.#reopenAfterReset) this.ctx.abort("Reopen the reset repository workspace");
     if (this.#erased || this.#deletionBegun) return;
     if (this.#pendingDeletion && !this.#harness.wake().active) {
       // Raw conversation removal runs only before opening a Harness. Do not interrupt unrelated running work.

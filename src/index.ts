@@ -1,6 +1,6 @@
 import { isInstanceRoute, sharedInstances } from "./instances.ts";
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
-import { REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
+import { isWorkspaceId, REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
 import { sessionIndex } from "./session-index.ts";
 import { templateStore } from "./session-index.ts";
 import { templatePreview } from "./templates.ts";
@@ -54,11 +54,8 @@ export default {
 
     // A shared deployment hosts Ravn instances beside everything else: the instance router takes its own paths, and the
     // rest of the API, a person's workspaces among it, answers as on any deployment, with or without a repository.
-    if (env.SHARED_INSTANCES === "true") {
-      if (url.pathname === "/" && request.method === "GET")
-        return new Response(null, { status: 303, headers: { Location: "/setup" } });
-      if (isInstanceRoute(url)) return sharedInstances(request, env);
-    }
+    if (env.SHARED_INSTANCES === "true" && isInstanceRoute(url))
+      return sharedInstances(request, env);
     if (!url.pathname.startsWith("/api/")) {
       // The app's router matches a path only as written, and none of its routes ends in "/": `/ws/<id>/` would open
       // no workspace. Such a path is the same page without its slash (wrangler.jsonc sends it here before the shell).
@@ -109,6 +106,25 @@ export default {
         },
         200,
       );
+    }
+
+    if (url.pathname === "/api/sessions/repo/reset") {
+      if (request.method !== "POST")
+        return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
+      if (authorization.via !== "token" || !request.headers.has("Authorization"))
+        return json({ error: "Only the admin token resets the repository workspace" }, 403);
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      const input = (await verified.json().catch(() => null)) as {
+        repository?: unknown;
+        requestId?: unknown;
+      } | null;
+      if (input?.repository !== env.GITHUB_REPO || !isWorkspaceId(input.requestId))
+        return json({ error: "Confirm the exact repository and supply a UUID request ID" }, 400);
+      const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
+      const reset = await session.resetRepository(input.requestId);
+      return reset
+        ? json({ reset: true }, 200, { "Cache-Control": "no-store" })
+        : json({ error: "Another repository reset is in progress" }, 409);
     }
 
     // How many records still name a retired Linux sandbox, in every session (src/linux-erasure.ts): the check before the
