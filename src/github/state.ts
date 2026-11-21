@@ -76,8 +76,8 @@ export type DeployStanding = {
 };
 
 /**
- * How production's build stands to a commit, read the same way by the `deploy_state` tool and by the supervisor's own
- * deploy alarm, so the two cannot disagree: both run `gh api … /compare` through the session's one gh runner.
+ * How production's build stands to a commit, as the `deploy_state` tool reads it: `gh api … /compare` through the
+ * session's one gh runner.
  *
  * GitHub's own comparison answers with the commits one side has that the other lacks, and which side is ahead:
  * `behind` means the build contains the commit — the deploy landed — `ahead` means the commit is newer than the
@@ -369,8 +369,7 @@ export const createBaseChecksTool = (deps: RepositoryStateDeps) =>
  * Read whether the deployed build landed: the commit this Worker's deployment reports, placed against the base
  * branch's head (or a commit the caller names, such as a merge) by ancestry, and the workflow runs covering it.
  *
- * The comparison is {@link deployStanding}, the same function the supervisor's deploy alarm calls, so the tool and
- * the alarm cannot disagree. An unreadable tag, a refused comparison or two lines that contain neither is reported
+ * The comparison is {@link deployStanding}. An unreadable tag, a refused comparison or two lines that contain neither is reported
  * as no evidence, with the command's own words; a repository with no workflow for the deployed commit is named as
  * such, so the version tag is the only evidence there is.
  */

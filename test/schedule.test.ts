@@ -1283,56 +1283,6 @@ describe("the schedule tools", () => {
     }
   });
 
-  it("refuses a recurring instruction that would look at this session's work a model turn at a time", async () => {
-    const { faux, session, ask, results, live } = await openScheduleTools();
-    faux.setResponses([
-      fauxAssistantMessage(
-        [
-          fauxToolCall(
-            "schedule",
-            {
-              instruction:
-                "Read work_items and each open pull request, and decide what needs attention.",
-              recurrence: { cadence: { unit: "hour", interval: 1 }, timezone: "UTC" },
-            },
-            { id: "supervise" },
-          ),
-        ],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage([fauxText("The harness does that itself.")]),
-      // The same words as a one-off report are a person's own reminder, and are kept.
-      fauxAssistantMessage(
-        [
-          fauxToolCall(
-            "schedule",
-            {
-              instruction:
-                "Read work_items and each open pull request, and decide what needs attention.",
-              delaySeconds: 600,
-            },
-            { id: "report" },
-          ),
-        ],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage([fauxText("One report in ten minutes.")]),
-    ]);
-    try {
-      await ask("Supervise yourself hourly");
-      const refused = (await results()).at(-1)!;
-      expect(refused.isError).toBe(true);
-      expect(refused.text).toContain("supervises its own work itself");
-      expect(await live()).toEqual([]);
-
-      await ask("And tell me in ten minutes what is open");
-      expect((await results()).at(-1)!.isError).toBe(false);
-      expect(await live()).toHaveLength(1);
-    } finally {
-      await session.close(context);
-    }
-  });
-
   it("cancels a one-off instruction, says it was already cancelled when asked again, and refuses a stranger's id", async () => {
     const { faux, session, deliver, ask, results, live } = await openScheduleTools();
     faux.setResponses([

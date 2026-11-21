@@ -147,7 +147,7 @@ export type AgentConfig = {
   readonly version?: string;
   /**
    * The commit the deployed Worker runs, read each time it is needed: a deploy reaches a live session's object without
-   * reopening it, so the supervisor asks rather than keeping the value it saw first.
+   * reopening it, so `deploy_state` asks rather than keeping the value it saw first.
    */
   readonly deployedVersion?: () => string;
   /**
@@ -244,9 +244,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     tools: [versionTool],
   });
   /**
-   * The session's one gh runner: the read-only command path the `gh` tool, the state tools below and the
-   * supervisor's deploy watch all go through, so every read of CI, checks and deploys is one seam, and a fix or a
-   * bound in it is a fix in all three. It is offered even where GitHub is not configured, because a read that cannot
+   * The session's one gh runner: the read-only command path the `gh` tool and the state tools below go through, so
+   * every read of CI, checks and deploys is one seam, and a fix or a bound in it is a fix in both. It is offered even where GitHub is not configured, because a read that cannot
    * run must say so plainly rather than leave the agent to infer there is no CI.
    */
   const gh: GhRunner = stateGhRunner({ github: config.workItems?.github, repo: config.repo });
@@ -265,13 +264,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   });
   const supervisor = createSupervisorExtension({
     workItems,
-    // The session's GitHub side is what reading a pull request needs, and it is the port, not the repository's name,
-    // that says whether the session has one. The deploy watch reads through the gh path as the tools do, and without
-    // a repository name it claims nothing rather than calling a path that refuses.
-    ...(config.workItems?.github === undefined ? {} : { github: config.workItems.github }),
-    ...(config.repo === undefined ? {} : { gh, repo: config.repo }),
     ...(sandboxes === undefined ? {} : { sandboxes }),
-    deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
     ...(config.harness === undefined ? {} : { harness: config.harness }),
     spend,
   });

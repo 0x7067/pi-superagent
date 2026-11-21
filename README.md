@@ -491,8 +491,7 @@ session that finds nothing armed repairs that itself at the next opportunity and
 sentence that it has stopped watching: a session that watches nothing never looks healthy. It looks every five
 minutes, the session's own default rather than a setting: a look reads about 18 pieces of the session's own state
 and writes the one commit that sleeps it to the next, and arming the next look reads about 4 more, so an idle session
-costs 288 wakes and about 6,300 storage reads a day, with no GitHub request and no model turn. No cap ends it, and only a merge, a close, a drop or a
-person's stop ends a watched item's part of it.
+costs 288 wakes and about 6,300 storage reads a day, with no GitHub request and no model turn. No cap ends it.
 
 Each look, in code:
 
@@ -505,25 +504,9 @@ Each look, in code:
   back and how many of the session's nudges were followed by a change. A nudge the work moved past while it still
   waited in the worker's conversation is withdrawn instead of answered later. An item on hold is left alone, and so is
   a worker that already has requests waiting: another question would only join that backlog;
-- reads each open or draft pull request of the watched items, what production's build is, and — for a merge it has
-  left to confirm — how that build stands to the merge;
-- hands a branch that conflicts with its base back to its worker as its next step, once per head; when a person's hold
-  or a stop keeps the worker from updating it, a person hears why instead, once;
-- hands a check that stayed red on a resting item back to its worker, once per head, with the checks that failed;
-- gives a ready, proven, green pull request under `merge: auto` the delivery turn the delivery policy names, once per
-  head. It arms no auto-merge itself: the policy's own turn reads the head, the proof, the checks and the review
-  state, and the item asks GitHub for the merge itself, once per head commit;
-- closes an item whose pull request merged while it rested, the repository's own way, releasing its sandbox;
-- says once, to the main conversation, when a merge has not become the deployed build 15 minutes after it was seen,
-  and once per build and deployed version. It asks GitHub how the build serving now stands to the merge first, and speaks
-  only where that build is older than the merge — the one state a deploy that did not land, or one that was rolled back,
-  leaves behind. A build on top of the merge is the deploy that landed, since the merge after this one replaces it
-  minutes later; a commit GitHub cannot read, and one on a line that contains neither, say nothing. A merge the build
-  serving now contains takes an earlier report of it back in one line;
 - corrects an ended item whose own record still reports a failure, a wait or a hold it no longer has, clearing the
   flags and the summary with it;
-- cancels a recurring scheduled instruction that asks a turn to read `work_items` and the pull requests those items
-  opened, which is the work this task does in code, and the later of two instructions that would do the same thing:
+- cancels the later of two scheduled instructions that would do the same thing:
   the same words, in the same conversation, on the same cadence in the same timezone, or due at the same instant when
   one-off reminders. Two reminders with the same words at different hours are two jobs, and both wait. A chain's own
   next occurrence is a job of its own, so the routine it belongs to keeps running. A cancellation the session makes
@@ -533,16 +516,11 @@ Each look, in code:
   deploy no longer carries its kind of task and nothing is armed for it — naming the instruction and why. A chain that
   carried on through a failed run says nothing.
 
-Everything it decides comes from state the session already stores and the pull requests it reads, and everything it
-did is recorded in session storage: a look that finds the same condition again, and an instance restarted in the
-middle, act nothing twice and wake nobody twice. It writes one quiet machine line when it acted, and nothing at all
-when nothing was wrong. `schedule` refuses a new recurring instruction of that supervisory kind in one sentence.
-
-The item and the supervisor divide the work and check nothing twice: a work item's own run watches the pull request it
-opened while it works — its checks, its verification and its delivery turn — and the supervisor looks one level up, at
-what no run owns: items that came to rest, merges that never deployed, branches that now conflict, stale records and
-the session's own instructions. It never re-runs a verification and never waits for a check a run is already waiting
-for.
+Everything it decides comes from state the session already stores, and everything it did is recorded in session
+storage: a look that finds the same condition again, and an instance restarted in the middle, act nothing twice and
+wake nobody twice. It writes one quiet machine line when it acted, and nothing at all when nothing was wrong. It reads
+no pull request and no deploy: the pull request watch left with the coding agent (ADR 0001), and a pull request that
+rests is a person's to merge.
 
 This is a default, not a setting: a team that wants none removes the `ensure` call from
 [`src/session.ts`](src/session.ts), which nothing else depends on, and the cadence is `SUPERVISOR_INTERVAL_MS` in
@@ -1152,7 +1130,7 @@ records no person.
 - [`src/workitems.ts`](src/workitems.ts): GitHub work items: dispatch, the durable run task, close.
 - [`src/github/`](src/github): the config file, dispatch rules, webhook verification and the REST client.
 - [`src/github/gh.ts`](src/github/gh.ts): the one read-only `gh` path: the command allowlist and its refusals, the bounded answers, and the `gh` tool.
-- [`src/github/state.ts`](src/github/state.ts): the thin `ci_runs`, `base_checks` and `deploy_state` wrappers over that path, and `deployStanding`, the commit comparison the supervisor's deploy alarm and the `deploy_state` tool share.
+- [`src/github/state.ts`](src/github/state.ts): the thin `ci_runs`, `base_checks` and `deploy_state` wrappers over that path, and `deployStanding`, the commit comparison `deploy_state` makes.
 - [`src/slack/`](src/slack): Slack event verification, requests and channel triage, and the bot's client.
 - [`src/grant.ts`](src/grant.ts): why a request was accepted, written once when its job is created.
 - [`src/schedule.ts`](src/schedule.ts), [`tools.ts`](src/tools.ts): scheduled instructions, the `schedule` tool and the `deployed_version` tool, which reports the commit the deployed Worker runs.

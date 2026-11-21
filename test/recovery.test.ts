@@ -29,7 +29,6 @@ const openStorage = (state: DurableObjectState) => openDurableObjectSqliteStorag
 /** The supervisor as a test seeds it: the task, without a session's GitHub side or rules. */
 const supervisor = createSupervisorExtension({
   workItems: createWorkItemExtension(undefined),
-  deployedVersion: () => "",
 });
 
 /** Write state as an earlier process would have, beside the live Session's harness, then evict the Session. */

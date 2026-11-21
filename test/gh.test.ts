@@ -7,6 +7,7 @@ import {
   GH_TOOL_NAME,
   MAX_GH_OUTPUT_CHARS,
   type GhResult,
+  sameCommit,
 } from "../src/github/gh.ts";
 
 /** GitHub's own answers, stubbed at the one place a command reads: the API call. */
@@ -372,5 +373,13 @@ describe("the gh tool", () => {
         stderr: "gh: Not Found (HTTP 404)",
       }),
     ).toBe("$ gh api /x\nexit 1\ngh: Not Found (HTTP 404)");
+  });
+});
+
+describe("commit names", () => {
+  it("compares commit names as one commit, abbreviated or not", () => {
+    expect(sameCommit("abc1234def", "abc1234")).toBe(true);
+    expect(sameCommit("abc1234", "def5678")).toBe(false);
+    expect(sameCommit("", "abc1234")).toBe(false);
   });
 });
