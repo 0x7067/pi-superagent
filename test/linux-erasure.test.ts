@@ -213,7 +213,7 @@ describe("retired Linux sandboxes", () => {
     } as Partial<Env>;
     // Issued at a fixed instant in 2100, so it has not expired whenever the test runs.
     const { token } = await issuePersonToken(
-      "the-person-secret",
+      { PERSON_TOKEN_SECRET: "the-person-secret", SESSION_INDEX: env.SESSION_INDEX },
       "someone@example.com",
       4_102_444_800,
     );
