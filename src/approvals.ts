@@ -24,7 +24,11 @@ import {
   type ApprovalCard,
   type ApprovalKind,
   type ApprovalOperation,
+  type ApprovalRulesChange,
+  type ApprovalRulesSummary,
   MAX_APPROVAL_BODY_CHARACTERS,
+  MAX_APPROVAL_RULE_CHARACTERS,
+  MAX_APPROVAL_RULES,
 } from "./protocol.ts";
 
 export type { ApprovalCard };
@@ -40,8 +44,8 @@ export type { ApprovalCard };
  */
 
 /** Grok Bot's limits: 20 rules of each kind, each up to 1,000 characters of the person's words. */
-export const MAX_RULES = 20;
-export const MAX_RULE_CHARACTERS = 1_000;
+export const MAX_RULES = MAX_APPROVAL_RULES;
+export const MAX_RULE_CHARACTERS = MAX_APPROVAL_RULE_CHARACTERS;
 /** An approval raised by work no person is in expires after 30 minutes. */
 export const BACKGROUND_EXPIRY_MS = 30 * 60_000;
 /** The longest message body a person's edit may carry in a decision; a signal value lives in its task's record. */
@@ -352,6 +356,13 @@ export function describeCommand(command: string): Operation | undefined {
   };
 }
 
+/**
+ * Whether a change of the rules lets more run without asking: an Allow rule, a removal, or Auto Review off. The chat
+ * tool's call of such a change parks at the gate, and the app's asks the person to confirm it first.
+ */
+export const loosensRules = (change: ApprovalRulesChange): boolean =>
+  describeRuleChange(change as unknown as Args) !== undefined;
+
 /** A change to the rules that lets more run without asking: it asks first itself. */
 function describeRuleChange(args: Args): Operation | undefined {
   if (args.action === "auto_review" && args.on === false) {
@@ -619,6 +630,56 @@ export function approvalGate(options: ApprovalsOptions) {
   });
 }
 
+/**
+ * Makes one change to the rules, as the chat tool and the app both make it: the refusal in the person's words, or
+ * undefined once it is made. A guard on loosening is the caller's (the gate for the tool, a confirmation for the app).
+ */
+export function changeRules(
+  state: ApprovalRulesState,
+  change: ApprovalRulesChange,
+  now: number,
+  by?: string,
+): string | undefined {
+  switch (change.action) {
+    case "auto_review":
+      if (change.on) delete state.autoReview;
+      else state.autoReview = false;
+      return undefined;
+    case "remove": {
+      const before = state.rules.length;
+      state.rules = state.rules.filter((rule) => rule.id !== change.id);
+      return state.rules.length === before ? `No rule ${change.id}.` : undefined;
+    }
+    case "add": {
+      const added = addRule(state, {
+        effect: change.effect,
+        when: change.when,
+        tool: change.tool,
+        ...(change.operation === undefined ? {} : { action: change.operation }),
+        ...(change.target === undefined ? {} : { target: change.target }),
+        ...(change.contains === undefined ? {} : { contains: change.contains }),
+        at: now,
+        ...(by === undefined ? {} : { by }),
+      });
+      return "error" in added ? added.error : undefined;
+    }
+  }
+}
+
+/** The rules as a person reads them in the app: Auto Review's state and each rule, in the order kept. */
+export const rulesSummary = (state: ApprovalRulesState | undefined): ApprovalRulesSummary => ({
+  autoReview: state?.autoReview !== false,
+  rules: (state?.rules ?? []).map((rule) => ({
+    id: rule.id,
+    effect: rule.effect,
+    when: rule.when,
+    tool: rule.tool,
+    ...(rule.action === undefined ? {} : { operation: rule.action }),
+    ...(rule.target === undefined ? {} : { target: rule.target }),
+    ...(rule.contains === undefined ? {} : { contains: rule.contains }),
+  })),
+});
+
 const result = (message: string) => ({ output: [{ type: "text" as const, text: message }] });
 
 const describeRule = (rule: ApprovalRule): string =>
@@ -672,33 +733,27 @@ export const approvalRulesTool: ToolRegistration = {
           (state.rules.length === 0
             ? "No rules."
             : `Rules:\n${state.rules.map(describeRule).join("\n")}`);
-        switch (input.action) {
-          case "list":
-            return listing();
-          case "auto_review":
-            if (input.on === false) state.autoReview = false;
-            else delete state.autoReview;
-            return listing();
-          case "remove": {
-            const before = state.rules.length;
-            state.rules = state.rules.filter((rule) => rule.id !== input.id);
-            return state.rules.length === before ? `No rule ${input.id ?? ""}.` : listing();
-          }
-          case "add": {
-            if (input.effect === undefined || input.when === undefined || input.tool === undefined)
-              return "A rule needs effect, when and tool.";
-            const added = addRule(state, {
-              effect: input.effect,
-              when: input.when,
-              tool: input.tool,
-              ...(input.operation === undefined ? {} : { action: input.operation }),
-              ...(input.target === undefined ? {} : { target: input.target }),
-              ...(input.contains === undefined ? {} : { contains: input.contains }),
-              at: api.now(),
-            });
-            return "error" in added ? added.error : listing();
-          }
-        }
+        const change: ApprovalRulesChange | string =
+          input.action === "list"
+            ? "list"
+            : input.action === "auto_review"
+              ? { action: "auto_review", on: input.on !== false }
+              : input.action === "remove"
+                ? { action: "remove", id: input.id ?? "" }
+                : input.effect === undefined || input.when === undefined || input.tool === undefined
+                  ? "A rule needs effect, when and tool."
+                  : {
+                      action: "add",
+                      effect: input.effect,
+                      when: input.when,
+                      tool: input.tool,
+                      ...(input.operation === undefined ? {} : { operation: input.operation }),
+                      ...(input.target === undefined ? {} : { target: input.target }),
+                      ...(input.contains === undefined ? {} : { contains: input.contains }),
+                    };
+        if (change === "list") return listing();
+        if (typeof change === "string") return change;
+        return changeRules(state, change, api.now()) ?? listing();
       }, context),
     );
   },

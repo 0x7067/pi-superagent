@@ -57,6 +57,9 @@ import {
   parseServerEventEnvelope,
   type ActivityGraph,
   type ApprovalCard,
+  type ApprovalRuleSummary,
+  type ApprovalRulesChange,
+  type ApprovalRulesSummary,
   type ChatManageAction,
   type ClientCommand,
   type ConversationSummary,
@@ -112,6 +115,8 @@ type Runtime = {
    * socket drops.
    */
   manages: Map<string, { settle: (managed: Managed) => void }>;
+  /** Reads and changes of the approval rules a person asked for, by request id, until the Worker answers. */
+  rules: Map<string, (answered: RulesView) => void>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
   outbox: CommandOutbox;
   /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
@@ -639,6 +644,7 @@ const newRuntime = (conversation: number, username: string, instanceId: string):
   searches: new Map(),
   chats: new Map(),
   manages: new Map(),
+  rules: new Map(),
   forks: new Map(),
   outbox: new CommandOutbox(),
   probes: new Set(),
@@ -843,6 +849,20 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     if (pending === undefined) return;
     pending.settle(
       parsed.ok ? { ok: true, error: "" } : { ok: false, error: parsed.error.message },
+    );
+    return;
+  }
+  if (parsed.type === "command.result" && parsed.command === "approval.rules") {
+    const settle = runtime.rules.get(parsed.requestId);
+    runtime.rules.delete(parsed.requestId);
+    if (settle === undefined) return;
+    settle(
+      parsed.ok
+        ? rulesViewOf(parsed.rules)
+        : {
+            ...rulesRefused(parsed.error.message),
+            confirm: parsed.error.code === "confirm",
+          },
     );
     return;
   }
@@ -1190,6 +1210,8 @@ const failChats = (runtime: Runtime): void => {
     settle({ ok: false, error: "The session is not connected" });
   }
   runtime.manages.clear();
+  for (const settle of runtime.rules.values()) settle(rulesRefused("The session is not connected"));
+  runtime.rules.clear();
 };
 
 /** Settles every fork waiting for an answer with the reason it got none: a lost socket answers none of them. */
@@ -1917,6 +1939,105 @@ const BAD_LINK = "not a conversation";
 
 const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
 
+/** The approval rules as the sheet shows them, or why a read or a change was refused. */
+type RulesView = Result<"readRules">;
+
+const rulesRefused = (error: string): RulesView => ({
+  ok: false,
+  error,
+  confirm: false,
+  autoReview: true,
+  asks: [],
+  allows: [],
+});
+
+/** What narrows a rule beyond its tool, in one line: "gh pr comment · #12 · contains “deploy”". */
+const ruleDetail = (rule: ApprovalRuleSummary): string =>
+  [
+    rule.tool,
+    rule.operation ?? "",
+    rule.target ?? "",
+    rule.contains === undefined ? "" : `contains “${rule.contains}”`,
+  ]
+    .filter((part) => part !== "")
+    .join(" · ");
+
+const rulesViewOf = (rules: ApprovalRulesSummary): RulesView => {
+  const row = (rule: ApprovalRuleSummary) => ({
+    id: rule.id,
+    when: rule.when,
+    detail: ruleDetail(rule),
+  });
+  return {
+    ok: true,
+    error: "",
+    confirm: false,
+    autoReview: rules.autoReview,
+    asks: rules.rules.filter(({ effect }) => effect === "ask").map(row),
+    allows: rules.rules.filter(({ effect }) => effect === "allow").map(row),
+  };
+};
+
+/**
+ * Reads the rules, or makes one change to them: the Worker answers with the rules after it, or refuses. A change that
+ * lets more run without asking is refused with `confirm` until the person confirms it and it is sent `confirmed`.
+ */
+const askRules = (
+  runtime: Runtime | undefined,
+  change: ApprovalRulesChange | undefined,
+  confirmed: boolean,
+): Promise<RulesView> => {
+  if (runtime === undefined) return Promise.resolve(rulesRefused("The session is not connected"));
+  const requestId = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const sent = sendFrame(runtime, {
+      type: "approval.rules",
+      requestId,
+      ...(change === undefined ? {} : { change }),
+      ...(confirmed ? { confirmed: true as const } : {}),
+    });
+    if (!sent) {
+      resolve(rulesRefused(runtime.state.error ?? "The session is not connected"));
+      return;
+    }
+    runtime.rules.set(requestId, resolve);
+  });
+};
+
+/** A change as the sheet names it: its action, and the fields that action takes. */
+const rulesChange = (
+  action: string,
+  effect: string,
+  when: string,
+  tool: string,
+  operation: string,
+  target: string,
+  contains: string,
+  id: string,
+  on: boolean,
+): ApprovalRulesChange | string => {
+  switch (action) {
+    case "add":
+      if (when.trim() === "" || tool.trim() === "")
+        return "Say when the rule applies, and its tool.";
+      return {
+        action: "add",
+        effect: effect === "allow" ? "allow" : "ask",
+        when: when.trim(),
+        tool: tool.trim(),
+        ...(operation.trim() === "" ? {} : { operation: operation.trim() }),
+        ...(target.trim() === "" ? {} : { target: target.trim() }),
+        ...(contains === "" ? {} : { contains }),
+      };
+    case "remove":
+      return { action: "remove", id };
+    case "auto_review":
+      return { action: "auto_review", on };
+    default:
+      return `Nothing to change as ${action}.`;
+  }
+};
+
 /** A chat the Worker made: its conversation id, or why it made none. */
 type Made = Result<"createChat">;
 
@@ -2514,6 +2635,25 @@ const sources: Sources = {
     return done(true, true);
   },
   createToken: () => createToken(),
+  readRules: ([id]) => askRules(runtimes.get(id), undefined, false),
+  changeRules: ([
+    id,
+    action,
+    effect,
+    when,
+    tool,
+    operation,
+    target,
+    contains,
+    ruleId,
+    on,
+    confirmed,
+  ]) => {
+    const change = rulesChange(action, effect, when, tool, operation, target, contains, ruleId, on);
+    return typeof change === "string"
+      ? rulesRefused(change)
+      : askRules(runtimes.get(id), change, confirmed);
+  },
   searchSession: ([id, term]) => {
     const runtime = runtimes.get(id);
     const failed = (error: string): Found => ({ term, error, truncated: false, results: [] });

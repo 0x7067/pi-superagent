@@ -98,7 +98,8 @@ everything else stays quiet and legible without competing for attention.
   `New chat` compose action in the app's accent (the platform's own create affordance, in the header row beside the
   `⋯` menu, on every host a 44-point target; the search field keeps its row beneath and `Needs you` keeps its
   place), and a trailing `⋯` menu (44 points on a phone, 32 on a wide window). The menu shows the signed-in display name,
-  opens `Activity & Schedules`, `Open the computer's screen` (the workspace's live browser, in a tab of its own),
+  opens `Activity & Schedules`, `Approval rules` (Auto Review on or off, and its Ask first and Allow automatically
+  rules, where a change that lets more run without asking is confirmed first), `Open the computer's screen` (the workspace's live browser, in a tab of its own),
   `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
 - **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a

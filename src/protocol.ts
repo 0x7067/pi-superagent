@@ -119,6 +119,37 @@ export type ApprovalCard = ApprovalOperation & {
 /** The longest message a person's edit on an approval card may carry. */
 export const MAX_APPROVAL_BODY_CHARACTERS = 20_000;
 
+/** Grok Bot's limits on Auto Review rules: 20 of each kind, each up to 1,000 characters of the person's words. */
+export const MAX_APPROVAL_RULES = 20;
+export const MAX_APPROVAL_RULE_CHARACTERS = 1_000;
+
+/**
+ * One Auto Review rule as a person reads and edits it: Ask first or Allow automatically, the person's words, and the
+ * call it matches (a tool, and optionally an operation such as `gh pr comment`, a target such as `#12`, and text the
+ * call's arguments contain).
+ */
+export interface ApprovalRuleSummary {
+  readonly id: string;
+  readonly effect: "ask" | "allow";
+  readonly when: string;
+  readonly tool: string;
+  readonly operation?: string;
+  readonly target?: string;
+  readonly contains?: string;
+}
+
+/** The workspace's Auto Review: whether it is on, and its rules. */
+export interface ApprovalRulesSummary {
+  readonly autoReview: boolean;
+  readonly rules: readonly ApprovalRuleSummary[];
+}
+
+/** A change a person makes to the rules, the same three the chat's `approval_rules` tool makes. */
+export type ApprovalRulesChange =
+  | ({ readonly action: "add" } & Omit<ApprovalRuleSummary, "id">)
+  | { readonly action: "remove"; readonly id: string }
+  | { readonly action: "auto_review"; readonly on: boolean };
+
 /** Every live task of the session, keyed by its decimal id, as the Activity tab reads them. */
 export interface ActivityGraph {
   readonly tasks: Readonly<Record<string, ActivityTask>>;
@@ -734,6 +765,17 @@ export type ClientCommand =
       readonly taskId: number;
       readonly decision: "allow" | "always" | "deny";
       readonly body?: string;
+    }
+  | {
+      /**
+       * A person reads the workspace's Auto Review rules, or changes them, from the app. A change that lets more run
+       * without asking (an Allow rule, a removal, Auto Review off) is refused with code `confirm` unless `confirmed`
+       * says the person confirmed it, as the chat tool's change asks first.
+       */
+      readonly type: "approval.rules";
+      readonly requestId: string;
+      readonly change?: ApprovalRulesChange;
+      readonly confirmed?: true;
     };
 export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing" | "client.report">;
 
@@ -755,8 +797,12 @@ export type CommandResult =
             readonly matches: readonly SearchMatch[];
             readonly truncated?: boolean;
           }
+        | { readonly command: "approval.rules"; readonly rules: ApprovalRulesSummary }
         | {
-            readonly command: Exclude<ClientCommandType, "conversation.entries" | "session.search">;
+            readonly command: Exclude<
+              ClientCommandType,
+              "conversation.entries" | "session.search" | "approval.rules"
+            >;
           }
       ))
   | {
@@ -1034,6 +1080,7 @@ const commandTypes = new Set<ClientCommandType>([
   "draft.save",
   "draft.clear",
   "approval.decide",
+  "approval.rules",
 ]);
 
 const requireCommandType = (value: unknown): ClientCommandType => {
@@ -1663,10 +1710,84 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(value.body === undefined ? {} : { body: value.body as string }),
       };
     }
+    case "approval.rules": {
+      if (value.confirmed !== undefined && value.confirmed !== true) {
+        throw new InvalidClientCommand("confirmed must be true when present");
+      }
+      return {
+        type: value.type,
+        requestId,
+        ...(value.change === undefined ? {} : { change: parseRulesChange(value.change) }),
+        ...(value.confirmed === true ? { confirmed: true as const } : {}),
+      };
+    }
     default:
       throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   }
 }
+
+/** Optional text of a rule: absent, or words within the rule's bound. */
+const ruleText = (value: unknown, name: string): string | undefined => {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.length > MAX_APPROVAL_RULE_CHARACTERS) {
+    throw new InvalidClientCommand(
+      `${name} must be text of at most ${MAX_APPROVAL_RULE_CHARACTERS} characters`,
+    );
+  }
+  return value;
+};
+
+const parseRulesChange = (value: unknown): ApprovalRulesChange => {
+  if (!isRecord(value)) throw new InvalidClientCommand("change must be an object");
+  switch (value.action) {
+    case "add": {
+      if (value.effect !== "ask" && value.effect !== "allow") {
+        throw new InvalidClientCommand("effect must be ask or allow");
+      }
+      const when = ruleText(value.when, "when")?.trim() ?? "";
+      const tool = ruleText(value.tool, "tool")?.trim() ?? "";
+      if (when === "" || tool === "") throw new InvalidClientCommand("a rule needs when and tool");
+      const operation = ruleText(value.operation, "operation")?.trim();
+      const target = ruleText(value.target, "target")?.trim();
+      const contains = ruleText(value.contains, "contains");
+      return {
+        action: "add",
+        effect: value.effect,
+        when,
+        tool,
+        ...(operation === undefined || operation === "" ? {} : { operation }),
+        ...(target === undefined || target === "" ? {} : { target }),
+        ...(contains === undefined || contains === "" ? {} : { contains }),
+      };
+    }
+    case "remove":
+      if (typeof value.id !== "string" || value.id === "") {
+        throw new InvalidClientCommand("id must name a rule");
+      }
+      return { action: "remove", id: value.id };
+    case "auto_review":
+      if (typeof value.on !== "boolean") throw new InvalidClientCommand("on must be a boolean");
+      return { action: "auto_review", on: value.on };
+    default:
+      throw new InvalidClientCommand("action must be add, remove or auto_review");
+  }
+};
+
+const isRulesSummary = (value: unknown): value is ApprovalRulesSummary =>
+  isRecord(value) &&
+  typeof value.autoReview === "boolean" &&
+  Array.isArray(value.rules) &&
+  value.rules.every(
+    (rule) =>
+      isRecord(rule) &&
+      typeof rule.id === "string" &&
+      (rule.effect === "ask" || rule.effect === "allow") &&
+      typeof rule.when === "string" &&
+      typeof rule.tool === "string" &&
+      ["operation", "target", "contains"].every(
+        (key) => rule[key] === undefined || typeof rule[key] === "string",
+      ),
+  );
 
 const isSearchMatches = (value: unknown): value is SearchMatch[] =>
   Array.isArray(value) &&
@@ -1841,6 +1962,10 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
             matches: value.matches,
             ...(value.truncated === true ? { truncated: true } : {}),
           };
+        }
+        if (command === "approval.rules") {
+          if (!isRulesSummary(value.rules)) throw new Error("Approval rules are invalid");
+          return { ...receipt, command, rules: value.rules };
         }
         return { ...receipt, command };
       }

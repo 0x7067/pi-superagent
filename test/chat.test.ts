@@ -481,6 +481,130 @@ describe("chat application", () => {
     expect(still.map(({ taskId: id }) => id)).toEqual([taskId]);
   });
 
+  it("reads and changes the approval rules from the app, and a loosening change waits for the person's confirmation", async () => {
+    const sessionId = uniqueName("approval-rules");
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const connect = async (client: string, identity?: string, principal?: string) => {
+      const response = await stub.fetch(sessionSocketUrl(sessionId, client, client), {
+        headers: {
+          Upgrade: "websocket",
+          ...(identity === undefined ? {} : { "x-superagent-identity": identity }),
+          ...(principal === undefined ? {} : { "x-superagent-draft-principal": principal }),
+        },
+      });
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      return { socket, messages };
+    };
+    type Rules = {
+      autoReview: boolean;
+      rules: { id: string; effect: string; when: string; tool: string; operation?: string }[];
+    };
+    const ask = async (
+      client: Awaited<ReturnType<typeof connect>>,
+      requestId: string,
+      fields: object = {},
+    ) => {
+      client.socket.send(JSON.stringify({ type: "approval.rules", requestId, ...fields }));
+      return client.messages.nextMatching<{
+        type: string;
+        requestId?: string;
+        ok?: boolean;
+        rules?: Rules;
+        error?: { code: string; message: string };
+      }>((message) => message.type === "command.result" && message.requestId === requestId);
+    };
+    const person = await connect("kim", "kim@example.com", "kim%40example.com");
+    // A workspace starts with Auto Review on and no rules.
+    expect(await ask(person, "read")).toMatchObject({
+      ok: true,
+      rules: { autoReview: true, rules: [] },
+    });
+    // Asking first is stricter: it is made at once, with the person's words.
+    const ask1 = await ask(person, "ask-first", {
+      change: { action: "add", effect: "ask", when: "Before any payment", tool: "http_request" },
+    });
+    expect(ask1).toMatchObject({
+      ok: true,
+      rules: {
+        autoReview: true,
+        rules: [{ effect: "ask", when: "Before any payment", tool: "http_request" }],
+      },
+    });
+    const askId = ask1.rules!.rules[0]!.id;
+    // An Allow rule, a removal and Auto Review off each let more run without asking: refused until confirmed.
+    for (const change of [
+      {
+        action: "add",
+        effect: "allow",
+        when: "Comments",
+        tool: "bash",
+        operation: "gh pr comment",
+      },
+      { action: "remove", id: askId },
+      { action: "auto_review", on: false },
+    ]) {
+      expect(await ask(person, `unconfirmed-${change.action}`, { change })).toMatchObject({
+        ok: false,
+        error: { code: "confirm" },
+      });
+    }
+    expect((await ask(person, "unchanged")).rules?.rules).toHaveLength(1);
+    // Confirmed, they are made.
+    const allowed = await ask(person, "allow", {
+      change: {
+        action: "add",
+        effect: "allow",
+        when: "Comments",
+        tool: "bash",
+        operation: "gh pr comment",
+      },
+      confirmed: true,
+    });
+    expect(allowed.rules?.rules).toEqual([
+      expect.objectContaining({ id: askId, effect: "ask" }),
+      expect.objectContaining({ effect: "allow", tool: "bash", operation: "gh pr comment" }),
+    ]);
+    expect(
+      await ask(person, "off", { change: { action: "auto_review", on: false }, confirmed: true }),
+    ).toMatchObject({ ok: true, rules: { autoReview: false } });
+    // Turning it back on is stricter, and asks nothing.
+    expect(await ask(person, "on", { change: { action: "auto_review", on: true } })).toMatchObject({
+      ok: true,
+      rules: { autoReview: true },
+    });
+    expect(
+      await ask(person, "remove", { change: { action: "remove", id: askId }, confirmed: true }),
+    ).toMatchObject({ ok: true, rules: { rules: [expect.objectContaining({ effect: "allow" })] } });
+    // A rule that is not there is refused in words, and a 21st Ask first rule is refused as the tool refuses it.
+    expect(
+      await ask(person, "gone", { change: { action: "remove", id: askId }, confirmed: true }),
+    ).toMatchObject({ ok: false, error: { code: "refused", message: `No rule ${askId}.` } });
+    for (let index = 0; index < 20; index += 1) {
+      await ask(person, `fill-${index}`, {
+        change: { action: "add", effect: "ask", when: `Rule ${index}`, tool: `tool_${index}` },
+      });
+    }
+    expect(
+      await ask(person, "over", {
+        change: { action: "add", effect: "ask", when: "One more", tool: "send_email" },
+      }),
+    ).toMatchObject({ ok: false, error: { code: "refused" } });
+    // Only a verified person reads or changes them: not a connection with no identity, and not the admin token.
+    const stranger = await connect("guest");
+    expect(await ask(stranger, "stranger")).toMatchObject({ ok: false });
+    const service = await connect("ops", "admin token");
+    expect(
+      await ask(service, "service", {
+        change: { action: "auto_review", on: false },
+        confirmed: true,
+      }),
+    ).toMatchObject({ ok: false });
+    expect((await ask(person, "after")).rules?.autoReview).toBe(true);
+    for (const client of [person, stranger, service]) client.socket.close(1000, "test complete");
+  });
+
   it("pauses and resumes a scheduled instruction from Activity, with its routine's runs under it", async () => {
     const sessionId = uniqueName("schedule-pause");
     const farAway = Date.parse("2100-01-01T00:00:00.000Z");

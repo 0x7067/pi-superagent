@@ -66,3 +66,67 @@ test "Needs you lists each parked call first and opens its card"
   clock settle
   expect tree has "attention-strip"
   expect text "row-title-1" == "Main"
+
+test "the approval rules sheet adds an Ask first rule at once, and confirms an Allow rule, a removal and Auto Review off"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  clock settle
+  tap "menu-rules"
+  clock settle
+  clock data
+  expect tree has "rules-screen"
+  expect text "rules-auto-state" == "On: outward actions ask first"
+  expect text "rules-asks-heading" == "Ask first (0 of 20)"
+  expect tree has "rules-allows-empty"
+  // Asking first is stricter: it is made at once.
+  type "rules-add-when" "Before any payment"
+  type "rules-add-tool" "http_request"
+  tap "rules-add-submit"
+  clock data
+  expect text "rules-asks-heading" == "Ask first (1 of 20)"
+  expect text "rule-when-1" == "Before any payment"
+  expect text "rule-detail-1" == "http_request"
+  expect text "rules-add-when" == ""
+  // An Allow rule lets more run without asking: the platform's own alert asks first, and Cancel leaves the rules.
+  tap "rules-add-allow"
+  type "rules-add-when" "Comments on pull requests"
+  type "rules-add-tool" "bash"
+  type "rules-add-operation" "gh pr comment"
+  tap "rules-add-submit"
+  clock data
+  clock settle
+  expect text "rules-confirm-message" == "Calls this rule matches will run without asking you first."
+  tap "rules-confirm-cancel"
+  clock settle
+  expect text "rules-allows-heading" == "Allow automatically (0 of 20)"
+  tap "rules-add-submit"
+  clock data
+  clock settle
+  tap "rules-confirm-ok"
+  clock data
+  expect text "rules-allows-heading" == "Allow automatically (1 of 20)"
+  expect text "rule-detail-2" == "bash · gh pr comment"
+  // A removal asks first too.
+  tap "rule-remove-1"
+  clock data
+  clock settle
+  expect text "rules-confirm-message" == "Removing this rule changes what asks you first."
+  tap "rules-confirm-ok"
+  clock data
+  expect text "rules-asks-heading" == "Ask first (0 of 20)"
+  // Turning Auto Review off asks first; turning it back on asks nothing.
+  tap "rules-auto-toggle"
+  clock data
+  clock settle
+  expect text "rules-confirm-message" == "With Auto Review off, your bots send, post and write without asking you first."
+  tap "rules-confirm-ok"
+  clock data
+  expect text "rules-auto-state" == "Off: outward actions run without asking"
+  tap "rules-auto-toggle"
+  clock data
+  expect text "rules-auto-state" == "On: outward actions ask first"

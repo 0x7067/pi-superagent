@@ -149,7 +149,15 @@ import {
 } from "./workspace-apps.ts";
 import type { SessionTitlePort } from "./session-title.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
-import { decideApproval, dismissApprovals, selectApprovals } from "./approvals.ts";
+import {
+  ApprovalRules,
+  changeRules,
+  decideApproval,
+  dismissApprovals,
+  loosensRules,
+  rulesSummary,
+  selectApprovals,
+} from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -1666,6 +1674,45 @@ export class Session extends DurableObject<SessionEnv> {
                 ? "This card does not offer that answer."
                 : "This request is no longer waiting: it expired, or the work moved on.",
           },
+        });
+        return;
+      }
+      case "approval.rules": {
+        // The rules a person reads and edits from the app. Only a verified person changes them, and a change that lets
+        // more run without asking waits for their confirmation, as the chat tool's call of it waits at the gate.
+        const connection = connectionState(socket);
+        if (connection?.draftPrincipal === undefined || connection.identity === undefined)
+          throw new Error("Sign in as a person to read or change the approval rules");
+        const { change } = command;
+        const refuse = (code: string, message: string): void =>
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: false,
+            error: { code, message },
+          });
+        if (change !== undefined && loosensRules(change) && command.confirmed !== true) {
+          refuse("confirm", "This lets more run without asking: confirm it first.");
+          return;
+        }
+        const by = connection.username || connection.identity;
+        const outcome = await this.#harness.commit(async (tx) => {
+          const state = await tx.doc(ApprovalRules);
+          const refused =
+            change === undefined ? undefined : changeRules(state, change, Date.now(), by);
+          return { refused, rules: rulesSummary(state) };
+        }, BACKGROUND_CONTEXT);
+        if (outcome.refused !== undefined) {
+          refuse("refused", outcome.refused);
+          return;
+        }
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          rules: outcome.rules,
         });
         return;
       }

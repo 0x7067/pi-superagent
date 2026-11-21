@@ -303,6 +303,22 @@ shape Lib
   open: string
   shared: string
 
+// One Auto Review rule as its sheet lists it: the person's words, and the call it covers in one line.
+shape Rule
+  id: string
+  when: string
+  detail: string
+
+// The workspace's Auto Review: on or off, and its Ask first and Allow automatically rules. `confirm` says the Worker
+// held a change that lets more run without asking until the person confirms it.
+shape Rules
+  ok: bool
+  error: string
+  confirm: bool
+  autoReview: bool
+  asks: Rule[]
+  allows: Rule[]
+
 // One connected app, MCP server or saved login, as the Settings sheet lists it: never a credential.
 shape AppItem
   id: string
@@ -438,6 +454,7 @@ routes nav
     profile "/profile"
     config "/config"
     apps "/apps"
+    rules "/rules"
     instanceHome "/i/:instance"
       instanceChat "/i/:instance/chat/:id"
       instanceActivity "/i/:instance/activity"
@@ -445,6 +462,7 @@ routes nav
       instanceProfile "/i/:instance/profile"
       instanceConfig "/i/:instance/config"
       instanceApps "/i/:instance/apps"
+      instanceRules "/i/:instance/rules"
     workspaceHome "/ws/:workspace"
       workspaceChat "/ws/:workspace/chat/:id"
       workspaceActivity "/ws/:workspace/activity"
@@ -452,6 +470,7 @@ routes nav
       workspaceConfig "/ws/:workspace/config"
       workspaceLibrary "/ws/:workspace/library"
       workspaceApps "/ws/:workspace/apps"
+      workspaceRules "/ws/:workspace/rules"
 
 component App
   state token = "" persist
@@ -534,6 +553,27 @@ component App
   state addHost = ""
   state addSecret = ""
   state addExtra = ""
+  // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
+  // they confirm it.
+  state rulesError = ""
+  state rulesAuto = true
+  state rulesAsks: Rule[] = []
+  state rulesAllows: Rule[] = []
+  state ruleEffect = "ask"
+  state ruleWhen = ""
+  state ruleTool = ""
+  state ruleOperation = ""
+  state ruleTarget = ""
+  state ruleContains = ""
+  state heldAction = ""
+  state heldEffect = ""
+  state heldWhen = ""
+  state heldTool = ""
+  state heldOperation = ""
+  state heldTarget = ""
+  state heldContains = ""
+  state heldId = ""
+  state heldOn = true
   // The Secure Form open above the composer: its fields, which go to the Worker over HTTPS and never into the chat.
   state formFirst = ""
   state formSecond = ""
@@ -626,6 +666,8 @@ component App
   mutation appsRead as shape Apps then afterAppsRead
   mutation appsChanged as shape Apps then afterAppsChange
   mutation formAnswered as shape Apps then afterFormAnswer
+  mutation rulesRead as shape Rules then afterRulesRead
+  mutation rulesChanged as shape Rules then afterRulesChange
   mutation found as shape Found
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
@@ -1160,6 +1202,67 @@ component App
           addExtra = ""
       case none
         appsError = ""
+  action openRules
+    rulesError = ""
+    nav = push(nav, instancePath(instanceId, "/rules"))
+    if not pending(rulesRead)
+      send rulesRead = readRules(openId)
+  action afterRulesRead
+    match rulesRead
+      case some(r)
+        rulesError = r.ok ? "" : r.error
+        if r.ok
+          rulesAuto = r.autoReview
+          rulesAsks = r.asks
+          rulesAllows = r.allows
+      case none
+        rulesError = ""
+  action chooseRuleEffect(v: string)
+    ruleEffect = v
+  action editRuleWhen(v: string)
+    ruleWhen = v
+  action editRuleTool(v: string)
+    ruleTool = v
+  action editRuleOperation(v: string)
+    ruleOperation = v
+  action editRuleTarget(v: string)
+    ruleTarget = v
+  action editRuleContains(v: string)
+    ruleContains = v
+  // Every change goes as the chat tool's would: one the Worker holds as loosening comes back asking to be confirmed,
+  // and the platform's own alert asks the person before it is sent again, confirmed.
+  action changeRule(action: string, id: string, turnOn: bool)
+    rulesError = ""
+    heldAction = action
+    heldEffect = ruleEffect
+    heldWhen = ruleWhen
+    heldTool = ruleTool
+    heldOperation = ruleOperation
+    heldTarget = ruleTarget
+    heldContains = ruleContains
+    heldId = id
+    heldOn = turnOn
+    send rulesChanged = changeRules(openId, action, ruleEffect, ruleWhen, ruleTool, ruleOperation, ruleTarget, ruleContains, id, turnOn, false)
+  action confirmRuleChange
+    send rulesChanged = changeRules(openId, heldAction, heldEffect, heldWhen, heldTool, heldOperation, heldTarget, heldContains, heldId, heldOn, true)
+  action afterRulesChange
+    match rulesChanged
+      case some(r)
+        rulesError = r.ok or r.confirm ? "" : r.error
+        if r.confirm
+          showModal("rules-confirm")
+        if r.ok
+          rulesAuto = r.autoReview
+          rulesAsks = r.asks
+          rulesAllows = r.allows
+          if heldAction == "add"
+            ruleWhen = ""
+            ruleTool = ""
+            ruleOperation = ""
+            ruleTarget = ""
+            ruleContains = ""
+      case none
+        rulesError = ""
   action editFormFirst(v: string)
     formFirst = v
   action editFormSecond(v: string)
@@ -1259,7 +1362,7 @@ component App
   action follow(url: string)
     nearEnd = true
     targetEntry = 0
-    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps"
+    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "rules"
     let base = inModal ? back(nav) : nav
     let onDetail = routeView(top(base).name) == "chat"
     nav = onDetail and url.startsWith(instancePath(instanceId, "/chat/")) ? replace(base, url) : go(base, url)
@@ -1805,6 +1908,8 @@ component App
                   text "Workspace settings"
                 button press=openApps popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-apps"
                   text "Connected apps & vault"
+                button press=openRules popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-rules"
+                  text "Approval rules"
                 hr
                 // Every workspace of the person's, the repository's first, and a new one: where a person switches.
                 if spaceRepo != "" and instanceId != ""
@@ -2560,6 +2665,53 @@ component App
                   button press=clearConfigOverride buttonStyle="bordered" disabled=(configInForce == "") testId="config-clear"
                     text "Clear override"
 
+          // The workspace's Auto Review and its rules, read and changed as the chat's approval_rules tool does: up to 20
+          // Ask first and 20 Allow automatically rules. A change that lets more run without asking asks first.
+          if routeView(e.name) == "rules"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="rules-screen"
+              header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+                button id="back" press=back buttonStyle="glass" aria-label="Close" testId="rules-close"
+                  image "symbol:close"
+                text "Approval rules" font-size=17 font-weight=600 role="heading" aria-level=1
+                row width=36
+              scroll flex=1 min-height=0
+                column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
+                  text "Auto Review asks you before a bot acts outward: sends a message, writes to GitHub, uses a connected app. Ask first rules always ask; Allow automatically rules let a matching call run. Ask first wins." font-size=14 color="text.secondary" testId="rules-caption"
+                  if rulesError != ""
+                    text rulesError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="rules-error"
+                  row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="rules-auto"
+                    column flex=1 min-width=0 gap=2
+                      text "Auto Review" font-weight=500
+                      text (rulesAuto ? "On: outward actions ask first" : "Off: outward actions run without asking") font-size=12 color=(rulesAuto ? "text.secondary" : "signal.wait") testId="rules-auto-state"
+                    button press=changeRule("auto_review", "", not rulesAuto) disabled=(pending(rulesChanged) or live.status != "live") buttonStyle="bordered" testId="rules-auto-toggle"
+                      text (rulesAuto ? "Turn off" : "Turn on")
+                  column gap=6 testId="rules-asks"
+                    text `Ask first (${rulesAsks.length} of 20)` font-size=12 font-weight=600 color="text.secondary" testId="rules-asks-heading"
+                    if rulesAsks.length == 0
+                      text "None yet." font-size=13 color="text.tertiary" testId="rules-asks-empty"
+                    for r in rulesAsks key=r.id
+                      RuleRow(r=r, remove=changeRule("remove", r.id, true), busy=(pending(rulesChanged) or live.status != "live"))
+                  column gap=6 testId="rules-allows"
+                    text `Allow automatically (${rulesAllows.length} of 20)` font-size=12 font-weight=600 color="text.secondary" testId="rules-allows-heading"
+                    if rulesAllows.length == 0
+                      text "None yet." font-size=13 color="text.tertiary" testId="rules-allows-empty"
+                    for r in rulesAllows key=r.id
+                      RuleRow(r=r, remove=changeRule("remove", r.id, true), busy=(pending(rulesChanged) or live.status != "live"))
+                  column gap=8 padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="rules-add"
+                    text "Add a rule" font-size=12 font-weight=600 color="text.secondary"
+                    row gap=6 flex-wrap="wrap" role="group" aria-label="What the rule does"
+                      button press=chooseRuleEffect("ask") buttonStyle=(ruleEffect == "ask" ? "bordered-prominent" : "bordered") aria-pressed=(ruleEffect == "ask") testId="rules-add-ask"
+                        text "Ask first"
+                      button press=chooseRuleEffect("allow") buttonStyle=(ruleEffect == "allow" ? "bordered-prominent" : "bordered") aria-pressed=(ruleEffect == "allow") testId="rules-add-allow"
+                        text "Allow automatically"
+                    input value=ruleWhen input=editRuleWhen placeholder="When, in your words: before any payment" aria-label="When" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-when"
+                    input value=ruleTool input=editRuleTool placeholder="Tool, such as bash or send_email" aria-label="Tool" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-tool"
+                    input value=ruleOperation input=editRuleOperation placeholder="Operation (optional), such as gh pr comment" aria-label="Operation" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-operation"
+                    input value=ruleTarget input=editRuleTarget placeholder="Target (optional), such as #12" aria-label="Target" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-target"
+                    input value=ruleContains input=editRuleContains placeholder="Contains (optional): text the call's arguments hold" aria-label="Contains" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-contains"
+                    button press=changeRule("add", "", true) buttonStyle="bordered-prominent" align-self="flex-start" disabled=(ruleWhen.trim() == "" or ruleTool.trim() == "" or pending(rulesChanged) or live.status != "live") testId="rules-add-submit"
+                      text "Add rule"
+
           // The workspace's apps: connected apps, MCP servers and vault logins, every bot's. Credentials are typed here,
           // sent over HTTPS and kept sealed by the Worker; this sheet lists names and hosts, never a value.
           if routeView(e.name) == "apps"
@@ -2690,6 +2842,13 @@ component App
           text "Delete"
         button commandfor="chat-delete" command="close" testId="chat-delete-cancel"
           text "Cancel"
+      // The platform's own confirmation for a change that lets more run without asking, as the chat tool's asks first.
+      dialog id="rules-confirm" role="alertdialog" aria-label="Let more run without asking?"
+        text (heldAction == "auto_review" ? "With Auto Review off, your bots send, post and write without asking you first." : (heldAction == "remove" ? "Removing this rule changes what asks you first." : "Calls this rule matches will run without asking you first.")) testId="rules-confirm-message"
+        button press=confirmRuleChange commandfor="rules-confirm" command="close" testId="rules-confirm-ok"
+          text "Confirm"
+        button commandfor="rules-confirm" command="close" testId="rules-confirm-cancel"
+          text "Cancel"
       // The platform's own alert that only tells: what the Worker said when it refused one of the four verbs.
       dialog id="chat-error" role="alertdialog" aria-label="This chat was not changed"
         text chatError testId="chat-error-message"
@@ -2790,6 +2949,19 @@ component NeedCard
       button press=open appearance="none" width="100%" text-align="left" display="flex" flex-direction="column" gap=3 padding=0 background-color="transparent" testId=`need-${n.key}`
         text n.sentence width="100%" font-size=13 font-weight=600 line-height="18px" color="text.primary" line-clamp=2 testId=`need-text-${n.key}`
         text n.sub width="100%" font-size=12 color="text.secondary" line-clamp=1 testId=`need-sub-${n.key}`
+
+component RuleRow
+  props
+    r: Rule
+    remove: action
+    busy: bool
+  view
+    row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`rule-${r.id}`
+      column flex=1 min-width=0 gap=2
+        text r.when font-weight=500 overflow-wrap="anywhere" testId=`rule-when-${r.id}`
+        text r.detail font-family="Ioskeley Mono" font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`rule-detail-${r.id}`
+      button press=remove disabled=busy buttonStyle="bordered" destructive=true testId=`rule-remove-${r.id}`
+        text "Remove"
 
 component SkeletonCard
   view

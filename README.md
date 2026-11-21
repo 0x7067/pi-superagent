@@ -198,8 +198,9 @@ so the call runs with exactly the arguments the person saw.
   instead of an answer closes the conversation's open cards, and the run goes on to read it.
 - **Rules** live in one session document, up to 20 Ask first and 20 Allow automatically rules: the person's words,
   the tool, and optionally the operation, the target and text the arguments contain. The person sets them in chat
-  (`approval_rules`, which asks first before it adds an Allow rule, removes one or turns Auto Review off) or with
-  Always allow on a card. Ask first wins over Allow automatically. Auto Review is on by default.
+  (`approval_rules`, which asks first before it adds an Allow rule, removes one or turns Auto Review off), in the
+  app's `Approval rules` sheet (the `approval.rules` command, which refuses the same loosening changes with code
+  `confirm` until the person confirms them in the platform's own alert), or with Always allow on a card. Ask first wins over Allow automatically. Auto Review is on by default.
 
 ### The session supervises its own work
 

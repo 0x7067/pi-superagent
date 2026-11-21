@@ -73,6 +73,8 @@
 // both again). Its recurring instruction carries its routine's two last runs, one succeeded and one failed;
 // schedule.pause and schedule.resume mark or unmark a row as the Worker does.
 //   GET  /test/cancelled/<id>               200 only when the last schedule.cancel names that instruction.
+// Approval rules: approval.rules reads and changes the workspace's Auto Review and its rules, kept here per scenario;
+// a change that loosens them answers code "confirm" until it is sent confirmed, as the Worker does.
 // Approvals: s-approvals holds two calls parked at the approvals gate in the main conversation, as the Worker's activity
 // graph carries them: a worker's GitHub comment a person asked for (no deadline, Always allow offered), and a message
 // a routine drafted (expires, its words editable). approval.decide drops the call it answers from the graph, as a call
@@ -1153,6 +1155,18 @@ let lastCancelled = "";
 /** The last approval.decide a client sent, and the calls answered in this test. */
 let lastDecided: { taskId: number; decision: string; body?: string } | undefined;
 const decidedTasks = new Set<number>();
+/** The workspace's Auto Review and its rules, as the Worker keeps them; every scenario starts with it on and none. */
+const approvalRules = {
+  autoReview: true,
+  next: 0,
+  rules: [] as {
+    id: string;
+    effect: "ask" | "allow";
+    when: string;
+    tool: string;
+    operation?: string;
+  }[],
+};
 
 const GATE = {
   status: "sleeping",
@@ -1583,6 +1597,46 @@ const handle = (socket: Socket, raw: string): void => {
     for (const each of sockets)
       if (each.data.id === "s-approvals")
         send(each, { type: "session.activity", activity: approvalGraph() });
+  } else if (command.type === "approval.rules") {
+    // As the Worker does: a change that lets more run without asking (an Allow rule, a removal, Auto Review off) is
+    // held until the person confirms it, and every answer carries the rules after it.
+    const change = command.change as
+      | { action: "add"; effect: "ask" | "allow"; when: string; tool: string; operation?: string }
+      | { action: "remove"; id: string }
+      | { action: "auto_review"; on: boolean }
+      | undefined;
+    const loosens =
+      change !== undefined &&
+      ((change.action === "add" && change.effect === "allow") ||
+        change.action === "remove" ||
+        (change.action === "auto_review" && !change.on));
+    if (loosens && command.confirmed !== true) {
+      send(socket, {
+        ...result,
+        ok: false,
+        error: { code: "confirm", message: "This lets more run without asking: confirm it first." },
+      });
+      return;
+    }
+    if (change?.action === "add") {
+      approvalRules.next += 1;
+      approvalRules.rules.push({
+        id: String(approvalRules.next),
+        effect: change.effect,
+        when: change.when,
+        tool: change.tool,
+        ...(change.operation === undefined ? {} : { operation: change.operation }),
+      });
+    } else if (change?.action === "remove") {
+      approvalRules.rules = approvalRules.rules.filter(({ id }) => id !== change.id);
+    } else if (change?.action === "auto_review") {
+      approvalRules.autoReview = change.on;
+    }
+    send(socket, {
+      ...result,
+      ok: true,
+      rules: { autoReview: approvalRules.autoReview, rules: approvalRules.rules },
+    });
   } else if (command.type === "schedule.cancel") {
     // As the Worker does: the instruction's delivery ends, and the session sends its list without it.
     lastCancelled = String(command.scheduleId);
@@ -1873,6 +1927,9 @@ const server = Bun.serve<Data>({
               lastCancelled = "";
               decidedTasks.clear();
               lastDecided = undefined;
+              approvalRules.autoReview = true;
+              approvalRules.next = 0;
+              approvalRules.rules = [];
               library = libraryThree();
               lastLibrary = "";
               libraryShares = 0;
