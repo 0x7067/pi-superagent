@@ -1120,6 +1120,7 @@ describe("chat application", () => {
               "forget",
               "bots",
               "message_bot",
+              "send_email",
               "deployed_version",
               "create_trigger",
               "list_triggers",
