@@ -2389,6 +2389,33 @@ describe("routines on chosen days of the week", () => {
     }
   });
 
+  it("stores a timezone alias under its canonical name", async () => {
+    const { faux, session, ask, results, live } = await openScheduleTools();
+    faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("schedule", {
+            instruction: "Stretch",
+            at: "2026-01-05T13:00:00+00:00",
+            recurrence: weekdays("US/Eastern"),
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Every weekday at 8:00.")]),
+    ]);
+    try {
+      await ask("Every weekday at 8:00 AM Eastern, remind me to stretch.");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      expect((await live())[0]?.input).toMatchObject({
+        runAt: at("2026-01-05T13:00:00Z"),
+        recurrence: { timezone: "America/New_York", time: "08:00" },
+      });
+    } finally {
+      await session.close(context);
+    }
+  });
+
   it("runs on Monday, Wednesday and Friday only, and catches up to the next listed day after a gap", () => {
     const monWedFri: ScheduleRecurrence = {
       cadence: { unit: "day", interval: 1 },

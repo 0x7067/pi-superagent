@@ -140,15 +140,18 @@ function validateRecurrence(
       `A recurring instruction repeats at most every ${MIN_RECURRENCE_MINUTES} minutes; ask for an interval of ${MIN_RECURRENCE_MINUTES} minutes or more`,
     );
   }
+  let timezone: string;
   try {
-    new Intl.DateTimeFormat("en", { timeZone: recurrence.timezone }).format(0);
+    // The zone's canonical name, so an alias such as US/Eastern is stored, compared and shown as America/New_York.
+    timezone = new Intl.DateTimeFormat("en", { timeZone: recurrence.timezone }).resolvedOptions()
+      .timeZone;
   } catch (error) {
     throw new Error("recurrence.timezone must be a valid IANA timezone", { cause: error });
   }
   const problem = daysProblem(recurrence);
   if (problem !== undefined) throw new Error(problem);
   // A routine's time comes from its deadline (`anchorRecurrence`), never from the call's own recurrence.
-  const { time: _time, ...copy } = copyRecurrence(recurrence);
+  const { time: _time, ...copy } = copyRecurrence({ ...recurrence, timezone });
   return copy;
 }
 
