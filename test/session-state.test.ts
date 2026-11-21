@@ -143,6 +143,105 @@ describe("session state", () => {
     });
   });
 
+  // A bot takes a turn for a group in its own conversation; its own chat shows none of it as it runs or fails, but a
+  // card only the person acts on stays there, where the person can reach it.
+  it("keeps a group's turn out of a bot's own chat, live and failed, but for a card the person acts on", () => {
+    const relay = {
+      id: 4,
+      conversationId: 1,
+      kind: "app.group-relay",
+      data: { group: 9, hop: 1, from: "kim", text: "Make a webhook" },
+      model: [
+        { role: "user", content: "[group Ops · id 9 · hop 1] kim:\nMake a webhook", timestamp: 4 },
+      ],
+    };
+    const trigger = {
+      id: 5,
+      conversationId: 1,
+      kind: "pi.assistant",
+      model: [
+        {
+          ...assistant("Making it."),
+          content: [
+            { type: "text", text: "Making the webhook for Ops." },
+            { type: "toolCall", id: "t1", name: "create_trigger", arguments: {} },
+            { type: "toolCall", id: "r1", name: "read", arguments: { path: "a.md" } },
+          ],
+          stopReason: "toolUse",
+        },
+      ],
+    };
+    const made = {
+      id: 6,
+      conversationId: 1,
+      kind: "pi.tool-result",
+      model: [
+        {
+          role: "toolResult",
+          toolCallId: "t1",
+          toolName: "create_trigger",
+          content: [{ type: "text", text: "Made." }],
+          isError: false,
+          timestamp: 6,
+        },
+      ],
+      data: { diagnostics: [] },
+    };
+    const compaction = {
+      id: 7,
+      conversationId: 1,
+      kind: "pi.compaction",
+      model: [{ role: "user", content: "<summary>\nearlier\n</summary>", timestamp: 7 }],
+    };
+    const posted = {
+      id: 8,
+      conversationId: 1,
+      kind: "pi.assistant",
+      model: [assistant("Posted it in Ops.")],
+    };
+    const running = show(
+      initialSessionState,
+      viewOf(
+        [
+          user(2, "[kim]\nMorning"),
+          { ...user(3, "x"), kind: "pi.assistant", model: [assistant("Morning.")] },
+          relay,
+          trigger,
+          made,
+          compaction,
+          posted,
+        ],
+        {
+          "pi.live": {
+            run: { taskId: 9, inputs: [1], turns: 1, first: 4 },
+            generation: { attempt: 1, message: assistant("Also posting") },
+          },
+        },
+      ),
+    );
+    expect(running.snapshots[1]?.entries.map(({ id }) => id)).toEqual([2, 3, 5, 6]);
+    // The card's call alone: the group's words and any call beside it stay with the group.
+    expect(running.snapshots[1]?.entries[2]).toMatchObject({ role: "assistant", text: "" });
+    expect(running.snapshots[1]?.entries[2]?.toolCalls?.map(({ name }) => name)).toEqual([
+      "create_trigger",
+    ]);
+    expect(running.snapshots[1]?.live).toBeNull();
+    expect(running.snapshots[1]?.partial).toBeUndefined();
+    const failed = show(
+      initialSessionState,
+      viewOf([user(2, "[kim]\nMorning"), relay], {
+        "pi.live": { runFailure: { taskId: 9, inputs: [1], reason: "model_error", first: 4 } },
+      }),
+    );
+    expect(failed.snapshots[1]?.failure).toBeUndefined();
+    // A group's message stored before it had a kind of its own is told by its first line.
+    const legacy = show(
+      initialSessionState,
+      viewOf([user(2, "[group Ops · id 9 · hop 1] kim:\nMake a webhook"), posted]),
+    );
+    expect(legacy.snapshots[1]?.entries).toEqual([]);
+  });
+
   it("renders a late join and the streamed answer from view operations", () => {
     const frame = event({
       type: "conversation.view",
@@ -825,6 +924,34 @@ describe("session state", () => {
     });
 
     expect(state.conversations).toEqual([{ id: 1 }, { id: 7, owner: { conversationId: 1 } }]);
+  });
+
+  it("takes a row's last line from the frame every app version reads, and keeps it when only the row's name changes", () => {
+    const at = (state: SessionState, frame: unknown) =>
+      sessionReducer(state, { type: "event", event: event(frame) });
+    let state = at(initialSessionState, {
+      type: "session.snapshot",
+      session: {
+        conversations: [
+          { id: 1, said: "Deployed." },
+          { id: 4, title: "Notes" },
+        ],
+      },
+    });
+    // A bot said something: its row comes again with the line, as a change of the row.
+    state = at(state, {
+      type: "conversation.created",
+      conversation: { id: 4, title: "Notes", picture: "🦉", said: "Drafted the notes." },
+    });
+    // The person renamed it: the row's attributes change, and the line stays.
+    state = at(state, {
+      type: "conversation.created",
+      conversation: { id: 4, title: "Release notes", picture: "🦉" },
+    });
+    expect(state.conversations).toEqual([
+      { id: 1, said: "Deployed." },
+      { id: 4, title: "Release notes", picture: "🦉", said: "Drafted the notes." },
+    ]);
   });
 
   it("rejects command results without a valid command discriminator", () => {

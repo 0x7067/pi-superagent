@@ -1626,8 +1626,9 @@ const messagesOf = (
     const relayStrings: string[] = [];
     // The bot handed the person the browser's screen: the row offers Take over, with what to do there.
     let takeOver: string | undefined;
-    // A trigger the bot made: its URL, and the key and email address the result's details carry for the person alone.
-    let trigger: { readonly url: string; readonly key: string; readonly email: string } | undefined;
+    // The triggers the bot made: each one's URL, and the key and email address its result's details carry for the person
+    // alone.
+    const triggers: Result<"follow">["entries"][number]["triggers"] = [];
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -1648,11 +1649,12 @@ const messagesOf = (
       if (execution.name === CREATE_TRIGGER_TOOL && execution.status === "completed") {
         const made = recordOf(execution.details);
         if (typeof made.url === "string" && typeof made.key === "string" && made.key !== "")
-          trigger ??= {
+          triggers.push({
+            card: `${row.id}-${triggers.length}`,
             url: made.url,
             key: made.key,
             email: typeof made.email === "string" ? made.email : "",
-          };
+          });
       }
       const idx = tools.length;
       const summary = toolTarget(args);
@@ -1699,6 +1701,8 @@ const messagesOf = (
       photos: photosOf(`m-${row.id}`, row.images),
       voice: row.voice === undefined ? "" : voiceLength(row.voice.seconds),
       author,
+      speakerName: row.speaker?.name ?? "",
+      speakerPicture: row.speaker?.picture ?? "",
       initial: initialChar(author === "" ? who : author),
       mine: role === "user" && (author === "" || author === who),
       tools,
@@ -1726,7 +1730,7 @@ const messagesOf = (
         !carriesWords(row) &&
         row.turn === undefined &&
         takeOver === undefined &&
-        trigger === undefined,
+        triggers.length === 0,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -1743,9 +1747,7 @@ const messagesOf = (
       forkable,
       takeOver: takeOver !== undefined,
       takeOverReason: takeOver ?? "",
-      triggerUrl: trigger?.url ?? "",
-      triggerKey: trigger?.key ?? "",
-      triggerEmail: trigger?.email ?? "",
+      triggers,
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
@@ -1856,11 +1858,6 @@ const detailsOf = (
 
 type Row = Result<"follow">["rows"][number];
 
-const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
-  const entry = snapshot?.entries.findLast((each) => each.role === "assistant" && each.text !== "");
-  return entry === undefined ? "" : firstLine(entry.text.replace(/\s+/g, " "), 90);
-};
-
 /**
  * Where a chat sorts among the person's own: pinned chats first, in the order they were pinned, then the rest newest
  * first. Unpinning puts a chat back where its id places it, and a change to another row moves nothing pinned.
@@ -1902,7 +1899,9 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
   if (main !== undefined) {
     // Main is the workspace's primary bot, with or without a repository: the person's first point of contact.
-    const phrase = lastSaid(state.snapshots[main.id]) || "Ask it anything, or hand it a job";
+    // A row says one line of the last thing its bot said, as plain text, which the Worker lists with the row
+    // (src/said.ts) and sends again whenever the bot says something.
+    const phrase = main.said ?? "Ask it anything, or hand it a job";
     rows.push({
       id: main.id,
       kind: "chat",
@@ -1932,9 +1931,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
           ? "New group"
           : "New bot"
         : chat.title;
-    const phrase =
-      lastSaid(state.snapshots[chat.id]) ||
-      (group ? `${chat.members?.length ?? 0} bots` : "Give it its job");
+    const phrase = chat.said ?? (group ? `${chat.members?.length ?? 0} bots` : "Give it its job");
     const row: Row = {
       id: chat.id,
       kind: "chat",
@@ -1956,7 +1953,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
   for (const conversation of state.conversations) {
     if (conversation.title === undefined || conversation.owner === undefined) continue;
     const title = conversationLabel(conversation, true);
-    const phrase = lastSaid(state.snapshots[conversation.id]) || "Forked conversation";
+    const phrase = conversation.said ?? "Forked conversation";
     forks.push({
       id: conversation.id,
       kind: "fork",

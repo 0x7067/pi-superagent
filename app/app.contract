@@ -154,6 +154,9 @@ shape Message
   author: string
   initial: string
   mine: bool
+  // The bot that said it in a group chat, by name and picture; "" for anything else.
+  speakerName: string
+  speakerPicture: string
   tools: Execution[]
   toolsRunning: bool
   toolsFailed: bool
@@ -184,11 +187,16 @@ shape Message
   // The bot handed the person the browser's screen (browser_take_over): what it asks them to do there.
   takeOver: bool
   takeOverReason: string
-  // A trigger the bot made (create_trigger): its URL and its key, which only the person sees; "" for any other row.
-  triggerUrl: string
-  triggerKey: string
-  // The trigger's own email address, a secret like its key; "" while the workspace takes no email.
-  triggerEmail: string
+  // The triggers the bot made in this row (create_trigger), each on a card of its own.
+  triggers: TriggerCard[]
+
+// A trigger the bot made: its URL and its key, which only the person sees, and its own email address, a secret like its
+// key ("" while the workspace takes no email). `card` names the card: the message's id and the trigger's place in it.
+shape TriggerCard
+  card: string
+  url: string
+  key: string
+  email: string
 
 shape Forked
   ok: bool
@@ -594,8 +602,8 @@ component App
   state composing = false
   state floatH = 0
   state copiedReply = 0
-  // The message whose trigger key was copied last.
-  state copiedTrigger = 0
+  // The trigger card whose key was copied last.
+  state copiedTrigger = ""
   state tokenCopied = false
   state configDraft = ""
   state configFileKeys = ""
@@ -937,7 +945,7 @@ component App
     after(2000, clearLibraryCopied)
   task uncopyingReply when copiedReply != 0 key=`reply-${copiedReply}`
     after(2000, clearCopiedReply)
-  task uncopyingTrigger when copiedTrigger != 0 key=`trigger-${copiedTrigger}`
+  task uncopyingTrigger when copiedTrigger != "" key=`trigger-${copiedTrigger}`
     after(2000, clearCopiedTrigger)
   task untokenCopying when tokenCopied key="tok-copy"
     after(2000, clearTokenCopied)
@@ -1087,13 +1095,13 @@ component App
       haptic("success")
   action clearCopiedReply
     copiedReply = 0
-  action copyTriggerKey(id: number, key: string)
+  action copyTriggerKey(card: string, key: string)
     if key != ""
       copyText(key)
-      copiedTrigger = id
+      copiedTrigger = card
       haptic("success")
   action clearCopiedTrigger
-    copiedTrigger = 0
+    copiedTrigger = ""
   derive selText = sortBy(selParts, p => p.line).map(p => p.text).join("\n")
   derive selShown = selParts.length > 0 and selText.trim() != ""
 
@@ -2515,6 +2523,14 @@ component App
                                 text p.text overflow-wrap="break-word" min-width=0 testId=`text-${m.id}-${p.idx}`
                         if m.role != "user" and m.role != "note" and m.label != ""
                           column gap=8 padding="0 14px" testId=`prose-${m.id}`
+                            // In a group chat, each answer wears the name and picture of the bot that gave it.
+                            if m.role == "assistant" and m.speakerName != ""
+                              row align-items="center" gap=8 testId=`speaker-${m.id}`
+                                text m.speakerPicture font-size=18 line-height="22px" aria-hidden=true testId=`speaker-picture-${m.id}`
+                                text m.speakerName font-size=13 font-weight=600 color="text.primary" testId=`speaker-name-${m.id}`
+                                if m.at != 0
+                                  row font-size=12 color="text.tertiary"
+                                    Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
                             if m.role != "assistant"
                               row align-items="center" gap=8
                                 text m.label font-size=12 font-weight=600 color="text.secondary" padding="2px 8px" border-radius="radius.pill" background-color="surface.chip" testId=`role-${m.id}`
@@ -2536,7 +2552,7 @@ component App
                                     background-color="surface.well"
                                   Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
                                   text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
-                                button press=quoteReply("Agent", m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.72 transition="opacity 140ms ease, background-color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
+                                button press=quoteReply((m.speakerName != "" ? m.speakerName : "Agent"), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.72 transition="opacity 140ms ease, background-color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
                                   :hover
                                     opacity=1
                                     background-color="surface.well"
@@ -2549,28 +2565,28 @@ component App
                                       color="text.primary"
                                     Icon(kind="ellipsis", size=13)
                             if selShown and selEntry == m.id
-                              SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection("Agent"), dismiss=clearSelection, hold=holdSelection)
+                              SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.speakerName != "" ? m.speakerName : "Agent")), dismiss=clearSelection, hold=holdSelection)
                         if m.tools.length > 0
                           WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
-                        // A trigger the bot made: its URL, and the key the bot never sees, with the one button that copies it.
-                        if m.triggerKey != ""
-                          column gap=8 padding="10px 14px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`trigger-${m.id}`
+                        // Each trigger the bot made: its URL, and the key the bot never sees, with the one button that copies it.
+                        for t in m.triggers key=t.card
+                          column gap=8 padding="10px 14px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`trigger-${t.card}`
                             text "Event trigger" font-size=12 font-weight=600 color="text.secondary"
                             column gap=2
                               text "URL" font-size=11 font-weight=600 color="text.tertiary"
-                              text m.triggerUrl user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-url-${m.id}`
+                              text t.url user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-url-${t.card}`
                             column gap=2
                               text "Key" font-size=11 font-weight=600 color="text.tertiary"
-                              text m.triggerKey user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-key-${m.id}`
-                            if m.triggerEmail != ""
+                              text t.key user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-key-${t.card}`
+                            if t.email != ""
                               column gap=2
                                 text "Email" font-size=11 font-weight=600 color="text.tertiary"
-                                text m.triggerEmail user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-email-${m.id}`
+                                text t.email user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-email-${t.card}`
                             row gap=10 align-items="center" flex-wrap="wrap"
-                              button press=copyTriggerKey(m.id, m.triggerKey) appearance="none" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId=`trigger-copy-${m.id}`
-                                Icon(kind=(copiedTrigger == m.id ? "check" : "copy"), size=12)
-                                text (copiedTrigger == m.id ? "Copied key" : "Copy key") testId=`trigger-copy-label-${m.id}`
-                              text (m.triggerEmail != "" ? "Mail to this address fires the trigger too. Your bot never sees the key or the address; a lost one means making another trigger." : "Your bot never sees this key. A lost key means making another trigger.") flex=1 min-width=0 font-size=12 color="text.tertiary" testId=`trigger-note-${m.id}`
+                              button press=copyTriggerKey(t.card, t.key) appearance="none" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId=`trigger-copy-${t.card}`
+                                Icon(kind=(copiedTrigger == t.card ? "check" : "copy"), size=12)
+                                text (copiedTrigger == t.card ? "Copied key" : "Copy key") testId=`trigger-copy-label-${t.card}`
+                              text (t.email != "" ? "Mail to this address fires the trigger too. Your bot never sees the key or the address; a lost one means making another trigger." : "Your bot never sees this key. A lost key means making another trigger.") flex=1 min-width=0 font-size=12 color="text.tertiary" testId=`trigger-note-${t.card}`
                         // The bot handed the person its browser's screen: one button opens it, beside what to do there.
                         if m.takeOver
                           row gap=10 align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`take-over-${m.id}`

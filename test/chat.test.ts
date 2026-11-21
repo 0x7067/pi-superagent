@@ -50,9 +50,9 @@ import { PNG_IMAGE } from "./images.ts";
 import { DeliverScheduledInstruction, RoutineRuns } from "../src/schedule.ts";
 import { SUPERVISOR_INTERVAL_MS } from "../src/supervisor.ts";
 import { Anchor, BACKGROUND, SandboxAssignment, Subagents } from "../src/subagents.ts";
-import { PersonChat } from "../src/person-chat.ts";
+import { createChat, PersonChat } from "../src/person-chat.ts";
 import { BotMemory, SharedMemory } from "../src/memory.ts";
-import { defaultBotPicture } from "../src/protocol.ts";
+import { defaultBotPicture, PERSON_INPUT_KIND } from "../src/protocol.ts";
 import { PromptIdentitiesDoc } from "../src/prompt-identity.ts";
 import { parkedApprovals } from "../src/approvals.ts";
 
@@ -1976,6 +1976,54 @@ describe("chat application", () => {
     againSocket.close(1000, "test complete");
   });
 
+  it("lists each chat with one line of the last thing its bot said, as plain text, after a restart", async () => {
+    const sessionId = uniqueName("chat-said");
+    // What an earlier process left: a bot that answered in Markdown and was thanked after, and Main's own answer.
+    const chat = await seedSession(
+      sessionId,
+      { models: createModels(), registry: createRegistry() },
+      async (harness) => {
+        await openRoot(harness, { model: { provider: "faux", modelId: "faux-1" }, tools: [] });
+        return harness.commit(async (tx) => {
+          const made = await createChat(tx, { name: "Deploys" });
+          await tx.appendEntry(made.id, {
+            kind: "pi.assistant",
+            model: [
+              fauxAssistantMessage([fauxText("**Done.** See [the PR](https://x.example/1).")]),
+            ],
+          });
+          await tx.appendEntry(made.id, {
+            kind: PERSON_INPUT_KIND,
+            data: { author: "Alice", text: "Thanks", images: [], at: 1 },
+          });
+          await tx.appendEntry(ROOT_CONVERSATION_ID, {
+            kind: "pi.assistant",
+            model: [fauxAssistantMessage([fauxText("## Status\n- all green")])],
+          });
+          return made.id;
+        }, BACKGROUND_CONTEXT);
+      },
+    );
+    const response = await fetchSession(sessionId, sessionSocketUrl(sessionId, "Alice", "said"), {
+      headers: { Upgrade: "websocket" },
+    });
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const snapshot = await messages.nextMatching<{
+      type: string;
+      session: { conversations: { id: number; said?: string }[] };
+    }>(({ type }) => type === "session.snapshot");
+    const said = Object.fromEntries(
+      snapshot.session.conversations.map(({ id, said }) => [id, said]),
+    );
+    expect(said).toEqual({
+      [ROOT_CONVERSATION_ID]: "Status all green",
+      [chat]: "Done. See the PR.",
+    });
+    socket.close(1000, "test complete");
+  });
+
   it("makes a group chat of two to six bots, and hands what a person writes there to each of them", async () => {
     const sessionId = uniqueName("group-chat");
     const response = await fetchSession(
@@ -2660,7 +2708,8 @@ describe("chat application", () => {
         type: string;
         session: { conversations: Array<{ id: number }> };
       }>(({ type }) => type === "session.snapshot");
-      expect(snapshot.session.conversations).toEqual([{ id: 1 }]);
+      // Main is the one row left, with the last thing it said.
+      expect(snapshot.session.conversations).toEqual([{ id: 1, said: "Main answer" }]);
       socket.close(1000, "test complete");
     });
 

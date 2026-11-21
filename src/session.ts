@@ -11,6 +11,8 @@ import {
   type ConversationRecord,
   type ConversationView,
   type Cursor,
+  type EntryRecord,
+  type Page,
   type Storage,
   type EntryId,
   Harness,
@@ -201,6 +203,7 @@ import {
   selectApprovals,
 } from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
+import { entrySaid, lastSaidBack } from "./said.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
@@ -228,6 +231,12 @@ const reportError = (
 /** While work can run, the alarm stays this far ahead, so an evicted instance is woken to resume it. */
 const HEARTBEAT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
+/**
+ * How a row's last line is found: the newest entries a page at a time, and no further back than this many, since a
+ * bot's words are seldom more than one turn of work behind its last entry.
+ */
+const SAID_PAGE_SIZE = 20;
+const SAID_SCAN_LIMIT = 200;
 const CONVERSATION_DELETIONS = "pending-conversation-deletions";
 
 /** Chats from older builds have neither ownership nor the durable marker for a person's chat. */
@@ -971,6 +980,15 @@ export class Session extends DurableObject<SessionEnv> {
                 this.#broadcast({ type: "session.forms", forms: vault.forms.map(formSummary) });
                 continue;
               }
+              continue;
+            }
+            // A bot said something: its row shows its last line now, on every client. A line it said in a turn for a
+            // group is the group's, so the row reads its own chat for the line.
+            if (change.type === "entry") {
+              if (entrySaid(change.value) !== undefined)
+                void this.#sayInRow(change.value.conversationId).catch((error: unknown) =>
+                  reportError("Sending a row's last line failed", error),
+                );
               continue;
             }
             if (change.type !== "conversation" || change.value.owner === undefined) continue;
@@ -2768,16 +2786,81 @@ export class Session extends DurableObject<SessionEnv> {
       if (this.#deleting.has(record.id)) continue;
       const chat = await this.#harness.snapshot(PersonChat, record.id, BACKGROUND_CONTEXT);
       if (!inSession(record) && chat?.chat !== true) continue;
-      conversations.push(
-        conversationSummary(
-          record,
-          chat?.chat === true
-            ? chatSummary(chat, record.id)
-            : { title: forkTitles[String(record.id)] },
-        ),
+      const summary = conversationSummary(
+        record,
+        chat?.chat === true
+          ? chatSummary(chat, record.id)
+          : { title: forkTitles[String(record.id)] },
       );
+      // A row shows the last thing its bot said: Main, a person's chat or group, and a fork. A subagent's has no row.
+      const shown =
+        record.id === ROOT_CONVERSATION_ID ||
+        chat?.chat === true ||
+        forkTitles[String(record.id)] !== undefined;
+      const said = shown ? await this.#lastSaid(record.id) : "";
+      conversations.push(said === "" ? summary : { ...summary, said });
     }
     return conversations;
+  }
+
+  /**
+   * Sends a row the last thing its bot said, as the row it is: every attribute it lists with, and the line. A row change
+   * is the frame every client takes (`conversation.created`), whatever version it runs. A conversation no row shows, a
+   * subagent's, sends nothing.
+   */
+  async #sayInRow(conversationId: ConversationId): Promise<void> {
+    if (this.#deleting.has(conversationId)) return;
+    const { record, forkTitle } = await this.#harness.commit(
+      async (tx) => ({
+        record: await tx.conversation(conversationId),
+        forkTitle: (await tx.doc(MadeForks)).forks[String(conversationId)]?.title,
+      }),
+      BACKGROUND_CONTEXT,
+    );
+    if (record === undefined) return;
+    const chat = await this.#harness.snapshot(PersonChat, conversationId, BACKGROUND_CONTEXT);
+    const row: RowAttributes | undefined =
+      chat?.chat === true
+        ? chatSummary(chat, conversationId)
+        : conversationId === ROOT_CONVERSATION_ID
+          ? {}
+          : forkTitle === undefined
+            ? undefined
+            : { title: forkTitle };
+    if (row === undefined) return;
+    const said = await this.#lastSaid(conversationId);
+    if (said === "") return;
+    this.#broadcast({
+      type: "conversation.created",
+      conversation: { ...conversationSummary(record, row), said },
+    });
+  }
+
+  /**
+   * The last thing a conversation's bot said in its own chat, as its row shows it, from the newest entries back; ""
+   * for nothing (src/said.ts).
+   */
+  async #lastSaid(conversationId: ConversationId): Promise<string> {
+    return this.#harness.commit(async (tx) => {
+      let page: Page<EntryRecord, Cursor> | undefined;
+      let index = 0;
+      let read = 0;
+      return lastSaidBack(async () => {
+        if (page === undefined || index === page.items.length) {
+          if (read >= SAID_SCAN_LIMIT || (page !== undefined && page.next === undefined))
+            return undefined;
+          page = await tx.scanEntries(
+            { conversationId, order: "descending" },
+            SAID_PAGE_SIZE,
+            page?.next,
+          );
+          index = 0;
+          read += page.items.length;
+          if (page.items.length === 0) return undefined;
+        }
+        return page.items[index++];
+      });
+    }, BACKGROUND_CONTEXT);
   }
 
   async #watchConversation(
