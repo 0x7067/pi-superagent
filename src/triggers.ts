@@ -15,7 +15,8 @@ import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
  * one conversation — a bot, the main conversation or a chat a person keeps — and lives in that conversation's own
  * document, so it goes when the bot goes. Only the key's SHA-256 is stored with the trigger: the key is shown to the
  * person when it is made, and never to a model (`create_trigger` puts it in its result's details, which only the app
- * reads).
+ * reads). A trigger's email alias is a second secret of the same kind: mail to `<local>+<alias>@<domain>` fires it
+ * (src/email.ts), kept hashed and shown once with the key, since the trigger's id is in its public URL.
  *
  * A call's body reaches the bot as a follow-up input with the trigger's instruction, framed as untrusted data, under a
  * request id derived from the sender's delivery id (or the body's hash), so a sender's retry lands once.
@@ -37,14 +38,19 @@ export type Trigger = {
   readonly instruction: string;
   /** SHA-256 of the bearer key, lowercase hex. The key itself is never stored. */
   readonly keyHash: string;
+  /**
+   * SHA-256 of the email alias that fires it, lowercase hex. The alias itself is never stored. Absent on a trigger
+   * made before triggers had one: no mail fires it.
+   */
+  readonly emailAliasHash?: string;
   /** Unix milliseconds. */
   readonly createdAt: number;
   /** Who made it: a person's name, or `agent` when a bot made it with its tool. */
   readonly by: string;
 };
 
-/** A trigger as a list shows it: everything but the key's hash. */
-export type TriggerSummary = Omit<Trigger, "keyHash">;
+/** A trigger as a list shows it: everything but its secrets' hashes. */
+export type TriggerSummary = Omit<Trigger, "keyHash" | "emailAliasHash">;
 
 /** A bot's triggers. Conversation scope: deleting the bot deletes them. */
 export const Triggers = defineDoc<{ triggers: Trigger[] }>({
@@ -87,11 +93,38 @@ export const triggerConversation = (id: string): ConversationId | undefined => {
 /** A new bearer key: 32 random bytes, prefixed so a leaked one is recognizable in a log. */
 const newKey = (): string => `pst_${randomHex(32)}`;
 
-/** The summary a list shows. */
-const summaryOf = ({ keyHash: _hash, ...summary }: Trigger): TriggerSummary => summary;
+/**
+ * A new email alias: the conversation it fires in, so mail finds the bot's document without a lookup, and 16 random
+ * bytes, lowercase because an address's local part is read without case.
+ */
+const newEmailAlias = (conversationId: ConversationId): string =>
+  `${conversationId}-${randomHex(16)}`;
 
-/** A trigger just made: its summary, and the key, which is shown this once. */
-export type MadeTrigger = { readonly trigger: TriggerSummary; readonly key: string };
+/** A trigger's two secrets and their hashes: what is shown once, and what is stored. */
+async function newSecrets(conversationId: ConversationId) {
+  const key = newKey();
+  const emailAlias = newEmailAlias(conversationId);
+  return {
+    shown: { key, emailAlias },
+    hashes: { keyHash: await sha256(key), emailAliasHash: await sha256(emailAlias) },
+  };
+}
+
+type SecretHashes = Pick<Trigger, "keyHash"> & { readonly emailAliasHash: string };
+
+/** The summary a list shows. */
+const summaryOf = ({
+  keyHash: _key,
+  emailAliasHash: _alias,
+  ...summary
+}: Trigger): TriggerSummary => summary;
+
+/** A trigger just made: its summary, and its key and email alias, which are shown this once. */
+export type MadeTrigger = {
+  readonly trigger: TriggerSummary;
+  readonly key: string;
+  readonly emailAlias: string;
+};
 
 /** Why a trigger could not be made, in words a person or the model reads. */
 export class TriggerRefusal extends Error {}
@@ -109,7 +142,7 @@ const validInstruction = (instruction: string): string => {
 
 /**
  * Makes a trigger in one commit. `reuse` names a trigger this same request made before (a replayed tool call): it gets
- * a fresh key instead of a second trigger appearing, because the first key was never seen.
+ * a fresh key and email alias instead of a second trigger appearing, because the first ones were never seen.
  */
 async function makeTrigger(
   tx: Tx,
@@ -120,12 +153,13 @@ async function makeTrigger(
     readonly now: number;
     readonly reuse?: string;
   },
-  keyHash: string,
+  hashes: SecretHashes,
 ): Promise<Trigger> {
   const doc = await tx.doc(Triggers, input.conversationId);
   const existing = doc.triggers.find(({ id }) => id === input.reuse);
   if (existing !== undefined) {
-    existing.keyHash = keyHash;
+    existing.keyHash = hashes.keyHash;
+    existing.emailAliasHash = hashes.emailAliasHash;
     return { ...existing };
   }
   if (doc.triggers.length >= MAX_TRIGGERS_PER_CONVERSATION)
@@ -136,7 +170,7 @@ async function makeTrigger(
     id: `${input.conversationId}-${randomHex(16)}`,
     conversationId: input.conversationId,
     instruction: validInstruction(input.instruction),
-    keyHash,
+    ...hashes,
     createdAt: input.now,
     by: input.by,
   };
@@ -158,16 +192,15 @@ export async function createTrigger(
   isBot: BotCheck,
   context: Context,
 ): Promise<MadeTrigger> {
-  const key = newKey();
-  const keyHash = await sha256(key);
+  const { shown, hashes } = await newSecrets(input.conversationId);
   if (!(await isBot(input.conversationId)))
     throw new TriggerRefusal(`Conversation ${input.conversationId} is not a bot of this workspace`);
   const trigger = await harness.commit(async (tx) => {
     if ((await tx.conversation(input.conversationId)) === undefined)
       throw new TriggerRefusal(`Conversation ${input.conversationId} is gone`);
-    return makeTrigger(tx, { ...input, now: Date.now() }, keyHash);
+    return makeTrigger(tx, { ...input, now: Date.now() }, hashes);
   }, context);
-  return { trigger: summaryOf(trigger), key };
+  return { trigger: summaryOf(trigger), ...shown };
 }
 
 /** What reads a bot's triggers: a Harness, or a tool's own API. Reads never draft a document. */
@@ -198,6 +231,25 @@ async function findTrigger(
   const doc = await reader.snapshot(Triggers, conversationId, context);
   const found = doc?.triggers.find((trigger) => trigger.id === id);
   return found === undefined ? undefined : { ...found };
+}
+
+/**
+ * The trigger an email alias fires: undefined for anything else, a trigger's public id included. Mail is matched to a
+ * trigger only by the alias's hash, as a webhook call is by its key's.
+ */
+export async function triggerForEmailAlias(
+  reader: TriggerReader,
+  alias: string,
+  context: Context,
+): Promise<TriggerSummary | undefined> {
+  const conversationId = triggerConversation(alias);
+  if (conversationId === undefined) return undefined;
+  const hash = await sha256(alias);
+  const doc = await reader.snapshot(Triggers, conversationId, context);
+  const found = doc?.triggers.find(
+    (trigger) => trigger.emailAliasHash !== undefined && sameHash(hash, trigger.emailAliasHash),
+  );
+  return found === undefined ? undefined : summaryOf(found);
 }
 
 /** Deletes a trigger by id: true when one was deleted, false when none had that id. */
@@ -376,10 +428,16 @@ export const CREATE_TRIGGER_TOOL_NAME = "create_trigger";
 export const LIST_TRIGGERS_TOOL_NAME = "list_triggers";
 export const DELETE_TRIGGER_TOOL_NAME = "delete_trigger";
 
-/** What the trigger tools need from the session: the URL a trigger's calls go to. */
+/** What the trigger tools need from the session: the URL a trigger's calls go to, and the address mail fires it at. */
 export type TriggerToolsConfig = {
   /** The full URL of a trigger, when the session knows the address it is served at; else its path. */
   readonly url: (id: string) => string;
+  /** The address that fires a trigger by its email alias; undefined while the workspace takes no email. */
+  readonly emailAddress?: (
+    alias: string,
+    reader: TriggerReader,
+    context: Context,
+  ) => Promise<string | undefined>;
 };
 
 /** The three tools a bot manages its own triggers with. They act only on the calling conversation's triggers. */
@@ -402,8 +460,7 @@ export function createTriggerTools(config: TriggerToolsConfig): ToolRegistration
     }),
     replay: "safe",
     execute: async ({ instruction }: { instruction: string }, api, context) => {
-      const key = newKey();
-      const keyHash = await sha256(key);
+      const { shown, hashes } = await newSecrets(api.conversationId);
       const trigger = await api.commit(async (tx) => {
         const intent = await tx.doc(TriggerIntent, api.taskId);
         const made = await makeTrigger(
@@ -415,14 +472,16 @@ export function createTriggerTools(config: TriggerToolsConfig): ToolRegistration
             now: api.now(),
             ...(intent.id === undefined ? {} : { reuse: intent.id }),
           },
-          keyHash,
+          hashes,
         );
         intent.id = made.id;
         return made;
       }, context);
       const url = config.url(trigger.id);
-      // The key is a credential: it goes in the details, which the app shows the person and no model reads, and never
-      // in the output, which is the model's context, the transcript's search and what other bots are told.
+      const email = await config.emailAddress?.(shown.emailAlias, api, context);
+      // The key and the email alias are credentials: they go in the details, which the app shows the person and no
+      // model reads, and never in the output, which is the model's context, the transcript's search and what other
+      // bots are told.
       return {
         output: [
           {
@@ -431,10 +490,20 @@ export function createTriggerTools(config: TriggerToolsConfig): ToolRegistration
               `Made trigger ${trigger.id}. A sender POSTs to ${url} with the header "Authorization: Bearer <key>", or ` +
               "adds key=<key> to the URL's query when it cannot set headers. The key is shown to the person once, on " +
               "this trigger's card in the app, and never to you: tell them to copy it from there. A lost key means " +
-              "deleting the trigger and making another.",
+              "deleting the trigger and making another." +
+              (email === undefined
+                ? ""
+                : " Mail to the trigger's own email address fires it too; that address is shown to the person with " +
+                  "the key, and never to you."),
           },
         ],
-        details: { id: trigger.id, url, key, instruction: trigger.instruction },
+        details: {
+          id: trigger.id,
+          url,
+          ...shown,
+          ...(email === undefined ? {} : { email }),
+          instruction: trigger.instruction,
+        },
       };
     },
   };

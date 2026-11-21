@@ -88,7 +88,12 @@ import {
   scheduleTool,
 } from "./tools.ts";
 import { memoryExtension, memoryTools } from "./memory.ts";
-import { createEmailExtension, type EmailSender, emailOutward } from "./email.ts";
+import {
+  createEmailExtension,
+  type EmailSender,
+  emailOutward,
+  triggerEmailAddress,
+} from "./email.ts";
 import { personOfTurn } from "./prompt-identity.ts";
 
 /**
@@ -298,7 +303,10 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     ...(config.sendEmail === undefined ? {} : { send: config.sendEmail }),
   });
   const changeScheduleTool = createChangeScheduleTool(sessionHarness);
-  const triggers = createTriggerExtension({ url: config.triggerUrl ?? ((id) => triggerPath(id)) });
+  const triggers = createTriggerExtension({
+    url: config.triggerUrl ?? ((id) => triggerPath(id)),
+    emailAddress: triggerEmailAddress,
+  });
   const deployedVersionExtension = defineExtension({
     name: "deployed-version",
     tools: [versionTool],

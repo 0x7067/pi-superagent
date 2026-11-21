@@ -173,9 +173,18 @@ describe("event triggers", () => {
       await world.ask("Make a trigger for Sentry");
       const made = (await world.results(world.root.id)).at(-1)!;
       expect(made.isError).toBe(false);
-      const { id, key, url } = made.details as { id: string; key: string; url: string };
+      const { id, key, url, emailAlias } = made.details as {
+        id: string;
+        key: string;
+        url: string;
+        emailAlias: string;
+      };
       expect(url).toBe(`https://agent.example/api/hooks/${id}`);
       expect(key).toMatch(/^pst_[0-9a-f]{64}$/u);
+      // Mail fires the trigger only at its own secret alias, which its public URL does not give away.
+      expect(emailAlias).toMatch(new RegExp(`^${world.root.id}-[0-9a-f]{32}$`, "u"));
+      expect(emailAlias).not.toBe(id);
+      expect(made.text).not.toContain(emailAlias);
 
       // The bot's document holds the hash and never the key.
       const stored = await world.harness.snapshot(Triggers, world.root.id, context);
@@ -185,15 +194,18 @@ describe("event triggers", () => {
           conversationId: world.root.id,
           instruction: "Triage the new Sentry issue",
           keyHash: await sha256(key),
+          emailAliasHash: await sha256(emailAlias),
           by: "agent",
         }),
       ]);
       expect(JSON.stringify(stored)).not.toContain(key);
+      expect(JSON.stringify(stored)).not.toContain(emailAlias);
 
       await world.ask("Which triggers are there?");
       const listed = (await world.results(world.root.id)).at(-1)!;
       expect(listed.text).toContain(id);
       expect(listed.text).not.toContain(key);
+      expect(listed.text).not.toContain(emailAlias);
 
       // Another bot cannot delete it, and does not see it.
       world.faux.setResponses([

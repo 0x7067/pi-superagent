@@ -714,7 +714,9 @@ A trigger starts a bot's work when something outside calls it, as Grok Bot's web
 (the main conversation or a chat a person keeps) and carries an instruction: what to do each time it fires. It has a
 URL, `https://<worker>/api/hooks/<id>` (with `?instance=<uuid>` on a shared instance, `?workspace=<uuid>` on a workspace a person created), and a bearer key. The key is
 shown once, when the trigger is made; the bot's document stores only its SHA-256, so a lost key means deleting the
-trigger and making another. A trigger lives in its bot's own document and goes with the bot.
+trigger and making another. Its email alias, which mail to `<address>+<alias>` fires it by (see Email below), is a
+second secret kept the same way and shown with the key, since the trigger's id is in its public URL. A trigger lives
+in its bot's own document and goes with the bot.
 
 - **Make one** by asking the bot ("when Sentry reports a new issue, triage it here"): its `create_trigger` tool
   answers the URL to the bot and puts the key only in the result's details, which the app shows the person on the
@@ -726,7 +728,8 @@ trigger and making another. A trigger lives in its bot's own document and goes w
   `/api/triggers` (`/api/instances/<uuid>/triggers` on a shared instance, `/api/workspaces/<uuid>/triggers` on a
   workspace): `GET` lists them, `POST
   {"instruction": "...", "conversationId": 2}` makes one on that bot (the main conversation when none is named) and
-  answers `{trigger, key, url}` once, `DELETE /api/triggers/<id>` deletes one.
+  answers `{trigger, key, emailAlias, url}` once, with `email`, the address the alias makes, while the workspace takes
+  email; `DELETE /api/triggers/<id>` deletes one.
 - **Call it** with an HTTP `POST` and `Authorization: Bearer <key>`; a sender that cannot set a header adds
   `?key=<key>` to the URL instead (a key in a URL reaches the sender's logs, so prefer the header where it is
   offered). The body, up to 64 KiB, reaches the bot as its next input after the work it is doing (a follow-up), with
@@ -776,8 +779,8 @@ prompt reads it.
   passed DMARC, with the body inside a boundary the sender cannot know. It lands once per Message-ID (request id
   `email:<SHA-256>`). Up to ten attachments of up to 10 MB each are saved on the workspace's computer, under
   `email/<date>-<hash>/`. A workspace-wide record of each Message-ID (`app.email-deliveries`) makes a
-  redelivery a no-op. Mail to `<address>+<trigger id>` fires that event trigger, with the email as its payload, as
-  Grok Bot's routine watches an alias. While the workspace may not spend (the trigger gate: a ceiling, a provider's
+  redelivery a no-op. Mail to `<address>+<email alias>` fires that event trigger, with the email as its payload, as
+  Grok Bot's routine watches an alias; the trigger's id, which its URL carries, fires nothing. While the workspace may not spend (the trigger gate: a ceiling, a provider's
   refusal, a mute), mail is kept in the bot's conversation as context (`app.email-held`) and read on its next turn.
 - **Out.** A bot sends with `send_email`, from its own `+tag` so an answer comes back to it, threaded under the email
   it answers. A person reviews every email first: the approvals gate parks the call on a card that shows the

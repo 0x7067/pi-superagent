@@ -25,7 +25,13 @@ import { DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import type { SpendState, SpendUsage } from "./model-spend.ts";
-import { deliverEmail, type EmailSender, type InboundEmail, WorkspaceEmail } from "./email.ts";
+import {
+  deliverEmail,
+  type EmailSender,
+  type InboundEmail,
+  triggerEmailAddress,
+  WorkspaceEmail,
+} from "./email.ts";
 import {
   admitVoiceNote,
   type RecordedNote,
@@ -1148,7 +1154,8 @@ export class Session extends DurableObject<SessionEnv> {
 
   /**
    * A person makes a trigger on one of the workspace's bots, the main conversation when they name none. The answer
-   * carries the key, which nothing stores: this is the one time it is shown.
+   * carries the key and the email alias (with the address it makes, while the workspace takes email), which nothing
+   * stores: this is the one time they are shown.
    */
   async createTrigger(input: {
     readonly origin: string;
@@ -1156,7 +1163,10 @@ export class Session extends DurableObject<SessionEnv> {
     readonly instruction: string;
     readonly by: string;
   }): Promise<
-    | { readonly ok: true; readonly made: MadeTrigger & { readonly url: string } }
+    | {
+        readonly ok: true;
+        readonly made: MadeTrigger & { readonly url: string; readonly email?: string };
+      }
     | { readonly ok: false; readonly error: string }
   > {
     await this.#noteOrigin(input.origin);
@@ -1171,7 +1181,15 @@ export class Session extends DurableObject<SessionEnv> {
         (id) => this.#isBot(id),
         BACKGROUND_CONTEXT,
       );
-      return { ok: true, made: { ...made, url: this.#triggerUrl(made.trigger.id) } };
+      const email = await triggerEmailAddress(made.emailAlias, this.#harness, BACKGROUND_CONTEXT);
+      return {
+        ok: true,
+        made: {
+          ...made,
+          url: this.#triggerUrl(made.trigger.id),
+          ...(email === undefined ? {} : { email }),
+        },
+      };
     } catch (error) {
       if (error instanceof TriggerRefusal) return { ok: false, error: error.message };
       throw error;

@@ -299,9 +299,9 @@ describe("mail that comes again, names a trigger, or arrives while the workspace
     await world.harness.close(context);
   });
 
-  it("fires the event trigger its +tag names, with the email as the trigger's payload", async () => {
+  it("fires an event trigger by its own email alias, with the email as its payload, and never by its public id", async () => {
     const world = await openWorkspace();
-    const { trigger } = await createTrigger(
+    const { trigger, emailAlias } = await createTrigger(
       world.harness,
       {
         conversationId: world.chat.id,
@@ -311,10 +311,25 @@ describe("mail that comes again, names a trigger, or arrives while the workspace
       async () => true,
       context,
     );
+    expect(emailAlias).not.toContain(trigger.id.split("-")[1]);
+    // The trigger's id is in its public URL: mail to it is ordinary mail for the main bot, and fires nothing.
+    const byId = await deliverEmail(
+      world.harness,
+      world.computer,
+      email({ to: ADDRESS.replace("@", `+${trigger.id}@`), messageId: "<by-id@example.com>" }),
+      open,
+      context,
+    );
+    await drain(world.harness);
+    expect(byId).toMatchObject({ kind: "delivered", conversationId: world.root.id });
+    expect(await inputs(world.harness, world.chat)).toEqual([]);
+    const [ordinary] = await inputs(world.harness, world.root);
+    expect(ordinary).not.toContain("Event trigger");
+
     const delivery = await deliverEmail(
       world.harness,
       world.computer,
-      email({ to: ADDRESS.replace("@", `+${trigger.id}@`) }),
+      email({ to: ADDRESS.replace("@", `+${emailAlias.toUpperCase()}@`) }),
       open,
       context,
     );
@@ -324,7 +339,7 @@ describe("mail that comes again, names a trigger, or arrives while the workspace
     expect(fired).toContain(`Event trigger ${trigger.id} fired by a email call`);
     expect(fired).toContain("File each receipt in the expenses sheet.");
     expect(fired).toContain("Subject: Your invoice");
-    expect(await inputs(world.harness, world.root)).toEqual([]);
+    expect(await inputs(world.harness, world.root)).toHaveLength(1);
     await world.harness.close(context);
   });
 
