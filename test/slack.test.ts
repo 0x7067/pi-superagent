@@ -14,6 +14,7 @@ import {
   Harness,
   MemoryStorage,
   ROOT_CONVERSATION_ID,
+  type TaskId,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
@@ -116,35 +117,32 @@ const textOf = (message: Message): string =>
  * a model that answers each message by quoting its last line, or reacts in Slack through `http_request` when asked to.
  */
 async function openWorkspace() {
-  /** Every system prompt the model was given, in order. */
+  /** Every request the model was given, prompt and messages, in order. */
   const prompts: string[] = [];
   /** What Slack answers each post with, in turn; `{ok: true}` once these run out. */
   const slackAnswers: Response[] = [];
   let clock = NOW * 1000;
   const faux = fauxProvider();
   faux.setResponses(
-    Array.from(
-      { length: 60 },
-      () => (transcript: { systemPrompt?: string; messages: readonly Message[] }) => {
-        prompts.push(transcript.systemPrompt ?? "");
-        const last = transcript.messages.at(-1);
-        if (last?.role === "toolResult") return fauxAssistantMessage([fauxText("Reacted.")]);
-        const said = last === undefined ? "" : textOf(last);
-        if (said.includes("react please"))
-          return fauxAssistantMessage(
-            [
-              fauxToolCall("http_request", {
-                method: "POST",
-                url: "https://slack.com/api/reactions.add",
-                body: '{"name":"eyes"}',
-              }),
-            ],
-            { stopReason: "toolUse" },
-          );
-        const lines = said.split("\n");
-        return fauxAssistantMessage([fauxText(`Answer to: ${lines.at(-2) ?? said}`)]);
-      },
-    ),
+    Array.from({ length: 60 }, () => (transcript: { messages: readonly Message[] }) => {
+      prompts.push(JSON.stringify(transcript.messages));
+      const last = transcript.messages.at(-1);
+      if (last?.role === "toolResult") return fauxAssistantMessage([fauxText("Reacted.")]);
+      const said = last === undefined ? "" : textOf(last);
+      if (said.includes("react please"))
+        return fauxAssistantMessage(
+          [
+            fauxToolCall("http_request", {
+              method: "POST",
+              url: "https://slack.com/api/reactions.add",
+              body: '{"name":"eyes"}',
+            }),
+          ],
+          { stopReason: "toolUse" },
+        );
+      const lines = said.split("\n");
+      return fauxAssistantMessage([fauxText(`Answer to: ${lines.at(-2) ?? said}`)]);
+    }),
   );
   const models = createModels();
   models.setProvider(faux.provider);
@@ -220,6 +218,28 @@ async function openWorkspace() {
     research,
     agent,
   };
+}
+
+/** The reply task once it sleeps, looking again at each commit. */
+async function sleepingReply(harness: Harness): Promise<TaskId> {
+  for (;;) {
+    const next = new Promise<void>((resolve) => {
+      const observation = harness.observeCommits({
+        advance: () => {
+          observation.detach();
+          resolve();
+        },
+        end: () => resolve(),
+      });
+    });
+    const asleep = await harness.commit(
+      (tx) => tx.scanTasks({ kind: "app.slack-reply" }, 10),
+      context,
+    );
+    const found = asleep.items.find((task) => task.state.status === "sleeping");
+    if (found !== undefined) return found.id;
+    await next;
+  }
 }
 
 /** The messages a conversation's model was given from outside it, oldest first. */
@@ -511,11 +531,11 @@ describe("a bot in Slack", () => {
       ),
     );
     await world.receive(await signed(mention("Ev55", "1800000250.000650", "busy channel")));
-    await drain(world.harness);
-    // Refused once, and asleep until Slack's wait is over.
+    // Refused once, and asleep until Slack's wait is over: the thread stays busy with it meanwhile.
+    const reply = await sleepingReply(world.harness);
     expect(world.posted).toHaveLength(1);
     world.advance(7_000);
-    await drain(world.harness);
+    await world.harness.waitForTask(reply, context);
     expect(world.posted.map(({ body }) => body)).toEqual([
       {
         channel: "C0GENERAL",
