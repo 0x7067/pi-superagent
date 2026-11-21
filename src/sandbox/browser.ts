@@ -366,6 +366,10 @@ export class BrowserComputer extends DurableObject<Env> {
   stopRecording(): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
     return this.#core.stopRecording();
   }
+  /** Drops the demonstration that started at `startedAt` without handing it over; true when it was dropped. */
+  cancelRecording(startedAt: number): Promise<boolean> {
+    return this.#core.cancelRecording(startedAt);
+  }
   /** Forgets the demonstration that started at `startedAt`, once the bot has it. */
   forgetRecording(startedAt: number): Promise<void> {
     return this.#core.forgetRecording(startedAt);

@@ -287,7 +287,8 @@ async function chatOf(request: Request): Promise<{ readonly body: unknown; reado
  * `{"chat"}`) puts one in front. `record` (POST `{"chat"?}`) starts recording a demonstration on that bot's screen, the
  * main one's by default, and `record/stop` (POST `{"description"}`) stops it and gives it to the bot it was recorded
  * for (src/teach.ts); its `chat` names the bot only for a recording kept from before screens per bot.
- * `record/cancel` (POST) stops it and forgets it, handing the bot nothing.
+ * `record/cancel` (POST `{"startedAt"}`) drops the demonstration that started then, recording or kept, handing the bot
+ * nothing.
  */
 export async function browserRoute(
   request: Request,
@@ -336,10 +337,14 @@ export async function browserRoute(
     return json(result, result.ok ? 200 : 422);
   }
   if (rest === "record/cancel" && request.method === "POST") {
-    // The person changed their mind: what was recorded goes, and no bot is told. With nothing recording it is the same
-    // answer, so a Cancel pressed twice, or after the ten minutes ran out, never fails.
-    const stopped = await stub.stopRecording();
-    if (stopped !== undefined) await stub.forgetRecording(stopped.startedAt);
+    // The person changed their mind about the demonstration their page shows, named by when it started: it goes, and
+    // no bot is told. One started since, on another page, stays. A Cancel pressed twice, or for a demonstration already
+    // gone, answers the same, so it never fails.
+    const { body } = await chatOf(request);
+    const startedAt = field(body, "startedAt");
+    if (typeof startedAt !== "number" || !Number.isFinite(startedAt))
+      return json({ ok: false, error: "Name the recording to cancel by when it started" }, 400);
+    await stub.cancelRecording(startedAt);
     return json({ ok: true });
   }
   if (rest === "status" && request.method === "GET")
@@ -440,6 +445,13 @@ function takeOverPage(): Response {
     const under = status.recording && Date.now() < status.recording.startedAt + LIMIT ? status.recording : undefined;
     show(Number((under && under.bot) || params.get("chat") || 1)).then(listScreens, listScreens);
     if (under) recording(under.startedAt);
+    // A demonstration stopped but never handed over, as a failed Stop & save leaves it, or one whose ten minutes ran
+    // out with no page open to stop it: Stop & save hands it over, and Cancel drops it.
+    else if (status.unsaved || status.recording) {
+      demonstration = (status.unsaved || status.recording).startedAt;
+      enter("recording");
+      note.textContent = "A recording was not saved yet. Stop & save hands it to your bot; Cancel drops it.";
+    }
   }, () => show(Number(params.get("chat") || 1)).then(listScreens, listScreens));
   async function act(name, doing, done) {
     for (const button of document.querySelectorAll("button")) button.disabled = true;
@@ -471,7 +483,10 @@ function takeOverPage(): Response {
   const IDLE = "Your bots' browser. Sign in or answer the page, then tell the bot you are done.";
   let state = "browsing";
   let busy = false;
+  // When the clock started, for its ticking; and when the demonstration this page shows started, which names it to a
+  // Cancel, so a Cancel never drops one another page started since.
   let started = 0;
+  let demonstration = 0;
   let ticking = 0;
   const clock = (ms) => Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0");
   function enter(next, waiting = false) {
@@ -498,6 +513,7 @@ function takeOverPage(): Response {
   }
   function recording(at) {
     started = at;
+    demonstration = at;
     enter("recording");
     note.textContent = "Recording what you do in the browser. Do the task once, then Stop & save. Keep passwords for the bot's secure forms.";
     tick();
@@ -554,6 +570,7 @@ function takeOverPage(): Response {
   async function cancelTeaching() {
     if (busy) return;
     if (state === "describing") {
+      task.value = "";
       enter("browsing");
       note.textContent = IDLE;
       return;
@@ -563,7 +580,11 @@ function takeOverPage(): Response {
     enter("recording", true);
     note.textContent = "Cancelling the recording…";
     try {
-      const response = await fetch("record/cancel", { method: "POST" });
+      const response = await fetch("record/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ startedAt: demonstration }),
+      });
       if (!response.ok) throw new Error("HTTP " + response.status);
       task.value = "";
       enter("browsing");

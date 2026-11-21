@@ -135,6 +135,15 @@ export type BrowserStatus = {
     /** The bot whose screen it is recorded on. */
     readonly bot?: number;
   };
+  /**
+   * A demonstration stopped but not yet handed to its bot, as a hand-off that failed leaves it: the next stop hands
+   * it over, and a cancel drops it.
+   */
+  readonly unsaved?: {
+    readonly startedAt: number;
+    readonly steps: number;
+    readonly bot?: number;
+  };
 };
 
 const decoder = new TextDecoder();
@@ -361,6 +370,22 @@ export class BrowserCore {
         endedAt: this.#host.demonstration.ended() ?? this.#host.now(),
         ...(bot === undefined ? {} : { bot }),
       };
+    });
+  }
+
+  /**
+   * Drops the demonstration that started at `startedAt`, recording or kept, without handing it to anyone: a person's
+   * Cancel. Another one, started since, stays as it is. True when it was dropped.
+   */
+  cancelRecording(startedAt: number): Promise<boolean> {
+    return this.#touch(async () => {
+      if (this.#host.demonstration.started() !== startedAt) return false;
+      const recorder = this.#recorder;
+      this.#recorder = undefined;
+      if (recorder !== undefined)
+        await Promise.race([recorder.stop(), wait(LAST_FRAME_MS).then(() => recorder.close())]);
+      this.#host.demonstration.clear();
+      return true;
     });
   }
 
@@ -600,20 +625,23 @@ export class BrowserCore {
   status(): BrowserStatus {
     const saved = this.#host.profile.saved();
     const started = this.#host.demonstration.started();
+    const bot = this.#host.demonstration.bot();
+    const demonstration =
+      started === undefined
+        ? undefined
+        : {
+            startedAt: started,
+            steps: this.#host.demonstration.counts().steps,
+            ...(bot === undefined ? {} : { bot }),
+          };
     return {
       running: this.#host.running(),
       ...(saved === undefined ? {} : { saved }),
-      ...(started === undefined || this.#host.demonstration.ended() !== undefined
+      ...(demonstration === undefined
         ? {}
-        : {
-            recording: {
-              startedAt: started,
-              steps: this.#host.demonstration.counts().steps,
-              ...(this.#host.demonstration.bot() === undefined
-                ? {}
-                : { bot: this.#host.demonstration.bot() }),
-            },
-          }),
+        : this.#host.demonstration.ended() === undefined
+          ? { recording: demonstration }
+          : { unsaved: demonstration }),
     };
   }
 
