@@ -32,10 +32,19 @@ const declared = Object.keys(
   JSON.parse(readFileSync(resolve(appDir, "package.json"), "utf8")).dependencies ?? {},
 );
 if (declared.some((name) => !existsSync(resolve(appDir, "node_modules", name, "package.json")))) {
-  const install = spawnSync("pnpm", ["install", "--ignore-workspace", "--frozen-lockfile"], {
-    cwd: appDir,
-    stdio: ["inherit", "inherit", "inherit"],
-  });
+  // Without the machine's global virtual store: these are `file:` directories, which the store cannot hash (pnpm
+  // 11.15.1 throws "Cannot read properties of undefined (reading 'split')" in formatGlobalVirtualStorePath), and a
+  // local directory gains nothing from sharing. Workaround for that pnpm bug; drop it once pnpm hashes directories.
+  const install = spawnSync(
+    "pnpm",
+    [
+      "install",
+      "--ignore-workspace",
+      "--frozen-lockfile",
+      "--config.enable-global-virtual-store=false",
+    ],
+    { cwd: appDir, stdio: ["inherit", "inherit", "inherit"] },
+  );
   if (install.error) throw install.error;
   if (install.status !== 0) process.exit(install.status ?? 1);
 }
