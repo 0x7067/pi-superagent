@@ -46,7 +46,7 @@ import {
 import { IMAGE_PROBLEMS } from "../src/image.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { PNG_IMAGE } from "./images.ts";
-import { DeliverScheduledInstruction } from "../src/schedule.ts";
+import { DeliverScheduledInstruction, RoutineRuns } from "../src/schedule.ts";
 import { SUPERVISOR_INTERVAL_MS } from "../src/supervisor.ts";
 import { Anchor, BACKGROUND, SandboxAssignment, Subagents } from "../src/subagents.ts";
 import { PersonChat } from "../src/person-chat.ts";
@@ -350,6 +350,83 @@ describe("chat application", () => {
         ),
     );
     expect(deliveries.every((record) => record.abortRequested === true)).toBe(true);
+  });
+
+  it("pauses and resumes a scheduled instruction from Activity, with its routine's runs under it", async () => {
+    const sessionId = uniqueName("schedule-pause");
+    const farAway = Date.parse("2100-01-01T00:00:00.000Z");
+    const failedRun = {
+      id: "schedule:plants-1",
+      at: 1_700_000_000_000,
+      outcome: "failed",
+      reason: "400 The request was invalid",
+    } as const;
+    await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      const root = await harness.root(BACKGROUND_CONTEXT);
+      await root.commit(async (tx) => {
+        // The routine's third occurrence, waiting: its earlier run, under the routine's own id, failed.
+        await tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            id: "schedule:plants-2",
+            conversationId: root.id,
+            instruction: "Water the plants",
+            runAt: farAway,
+            recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+            routine: "schedule:plants",
+          },
+          { ownership: { kind: "conversation" }, background: true },
+        );
+        (await tx.doc(RoutineRuns, root.id, "schedule:plants", null)).runs.push(failedRun);
+      }, BACKGROUND_CONTEXT);
+    });
+
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const response = await stub.fetch(sessionSocketUrl(sessionId, "kim", "pause-client"), {
+      headers: { Upgrade: "websocket" },
+    });
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const snapshot = await messages.nextMatching<{
+      type: string;
+      session: { scheduled?: unknown };
+    }>(({ type }) => type === "session.snapshot");
+    const plants = {
+      id: "schedule:plants-2",
+      title: "Water the plants",
+      nextAt: farAway,
+      every: "day",
+      routine: "schedule:plants",
+      runs: [failedRun],
+    };
+    // Read back after an eviction: the row is the routine's, with the runs kept under its stable id.
+    expect(snapshot.session.scheduled).toEqual([plants]);
+
+    const command = async (type: "schedule.pause" | "schedule.resume") => {
+      const requestId = `${type}-plants`;
+      socket.send(JSON.stringify({ type, requestId, scheduleId: "schedule:plants-2" }));
+      // The list a person sees and the command's answer, in whichever order they arrive.
+      let listed: unknown;
+      let answered: boolean | undefined;
+      while (listed === undefined || answered === undefined) {
+        const message = await messages.next<{
+          type: string;
+          requestId?: string;
+          ok?: boolean;
+          scheduled?: unknown;
+        }>();
+        if (message.type === "session.scheduled") listed = message.scheduled;
+        if (message.type === "command.result" && message.requestId === requestId) {
+          answered = message.ok === true;
+        }
+      }
+      expect(answered).toBe(true);
+      return listed;
+    };
+    expect(await command("schedule.pause")).toEqual([{ ...plants, paused: true }]);
+    expect(await command("schedule.resume")).toEqual([plants]);
+    socket.close(1000, "test complete");
   });
 
   it("keeps drafts scoped to verified people even when their display names are identical", async () => {
@@ -1113,6 +1190,8 @@ describe("chat application", () => {
               "list_schedules",
               "cancel_schedule",
               "change_schedule",
+              "pause_schedule",
+              "resume_schedule",
               "nothing_to_report",
               "search_history",
               "fetch_url",
@@ -2384,7 +2463,13 @@ describe("chat application", () => {
       session: { scheduled?: unknown };
     }>(({ type }) => type === "session.snapshot");
     expect(snapshot.session.scheduled).toEqual([
-      { id: "schedule:daily", title: "Check the oven", nextAt: farAway, every: "day" },
+      {
+        id: "schedule:daily",
+        title: "Check the oven",
+        nextAt: farAway,
+        every: "day",
+        routine: "schedule:daily",
+      },
     ]);
     socket.close(1000, "test complete");
   });

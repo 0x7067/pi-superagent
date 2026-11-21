@@ -54,6 +54,8 @@ import {
 import { createPersonChatTitles, type PersonChatTitles } from "./person-chat.ts";
 import {
   createCancelScheduleTool,
+  pauseScheduleTool,
+  resumeScheduleTool,
   createChangeScheduleTool,
   DEPLOYED_VERSION_TOOL_NAME,
   deployedVersionTool,
@@ -278,6 +280,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       listSchedulesTool,
       cancelScheduleTool,
       changeScheduleTool,
+      pauseScheduleTool,
+      resumeScheduleTool,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,
@@ -385,6 +389,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       listSchedulesTool,
       cancelScheduleTool,
       changeScheduleTool,
+      pauseScheduleTool,
+      resumeScheduleTool,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,

@@ -64,6 +64,7 @@ import {
   type ImageType,
   type PromptImage,
   type ProposalSummary,
+  type ScheduledRun,
   type SearchMatch,
   type WorkItemSummary,
   type WorkStage,
@@ -1613,6 +1614,16 @@ const decisionsOf = (
 const cadenceOf = (every: string | undefined): string =>
   every === undefined ? "Once" : `Every ${every}`;
 
+/** How a run went, in the words its row shows: a failed run says why. */
+const runLabelOf = (run: ScheduledRun): string =>
+  run.outcome === "running"
+    ? "Running"
+    : run.outcome === "succeeded"
+      ? "Succeeded"
+      : run.reason === undefined || run.reason === ""
+        ? "Failed"
+        : `Failed: ${run.reason}`;
+
 const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   if (runtime === undefined) return emptyLive("connecting");
   const state = runtime.state;
@@ -1726,6 +1737,14 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       title: each.title,
       nextAt: each.nextAt,
       cadence: cadenceOf(each.every),
+      paused: each.paused === true,
+      routine: each.routine,
+      runs: (each.runs ?? []).map((run) => ({
+        id: run.id,
+        at: run.at,
+        outcome: run.outcome,
+        label: runLabelOf(run),
+      })),
     })),
     pulseLabel: pulseOf(activity.units),
   };
@@ -2071,6 +2090,18 @@ const sources: Sources = {
     if (runtime === undefined) return ack(false, "The session is not connected");
     const sent = sendFrame(runtime, {
       type: "schedule.cancel",
+      requestId: crypto.randomUUID(),
+      scheduleId,
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  // A person paused or resumed a scheduled instruction from the Activity list: the session marks the row once the
+  // pause is committed, so the mark is never drawn before the server has it.
+  pauseSchedule: ([id, scheduleId, pause]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const sent = sendFrame(runtime, {
+      type: pause ? "schedule.pause" : "schedule.resume",
       requestId: crypto.randomUUID(),
       scheduleId,
     });

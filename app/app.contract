@@ -235,6 +235,17 @@ shape Sched
   title: string
   nextAt: number
   cadence: string
+  paused: bool
+  // The routine it is an occurrence of: the same id across its runs, while the occurrence's own id changes.
+  routine: string
+  runs: Run[]
+
+// One run of a routine: when it started (running) or ended, and how it went.
+shape Run
+  id: string
+  at: number
+  outcome: string
+  label: string
 
 shape Work
   id: number
@@ -431,6 +442,9 @@ component App
   state highlighted = 0
   state lightboxSrc = ""
   state scheduleAimed = ""
+  state scheduleAimedPaused = false
+  // The routine whose recent runs are open under its row in Activity; none while "".
+  state runsOpen = ""
   state clock = 0
   // What the Activity sheet showed last, kept through a momentary gap in the session's tasks so the tab never blanks.
   state heldWork: Work[] = []
@@ -463,6 +477,7 @@ component App
   mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
   mutation typed as shape Ack queue
   mutation cancelled as shape Ack
+  mutation pausedSchedule as shape Ack
   mutation opened as shape Ack then afterOpened
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
@@ -901,11 +916,19 @@ component App
   action openActivity
     nav = push(nav, instancePath(instanceId, "/activity"))
   // A scheduled row's long press (a right click elsewhere) opens the platform's menu for that one instruction.
-  action aimSchedule(id: string)
+  action aimSchedule(id: string, paused: bool)
     scheduleAimed = id
+    scheduleAimedPaused = paused
+  action toggleRuns(routine: string)
+    runsOpen = runsOpen == routine ? "" : routine
   action cancelScheduled
     if scheduleAimed != ""
       send cancelled = cancelSchedule(openId, scheduleAimed)
+      scheduleAimed = ""
+  // A pause keeps the instruction and its cadence; a resume runs it again at its next time.
+  action pauseScheduled
+    if scheduleAimed != ""
+      send pausedSchedule = pauseSchedule(openId, scheduleAimed, not scheduleAimedPaused)
       scheduleAimed = ""
   action openDevice
     shownToken = ""
@@ -1982,18 +2005,38 @@ component App
                   if sheetScheduled.length > 0
                     column gap=6 testId="scheduled"
                       text "Scheduled" font-size=12 font-weight=600 color="text.secondary" testId="scheduled-heading"
-                      for s in sheetScheduled key=s.id
-                        row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimSchedule(s.id) contextPopover="scheduled-menu" testId=`scheduled-${s.id}`
-                          row width=32 height=32 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
-                            Icon(kind="clock", size=16)
-                          column flex=1 min-width=0 gap=2
-                            text s.title font-weight=500 testId=`scheduled-title-${s.id}`
-                            text s.cadence font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
-                          row font-size=12 color="text.secondary"
-                            Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
+                      for s in sheetScheduled key=s.routine
+                        column gap=3
+                          row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimSchedule(s.id, s.paused) contextPopover="scheduled-menu" testId=`scheduled-${s.id}`
+                            row width=32 height=32 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+                              Icon(kind="clock", size=16)
+                            column flex=1 min-width=0 gap=2
+                              text s.title font-weight=500 testId=`scheduled-title-${s.id}`
+                              text s.cadence font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
+                            row font-size=12 color="text.secondary"
+                              if s.paused
+                                text "Paused" testId=`scheduled-paused-${s.id}`
+                              else
+                                Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
+                          // A routine's own run history, folded under its row: each recent run, when it ended and how it went.
+                          if s.runs.length > 0
+                            button press=toggleRuns(s.routine) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=30 padding="4px 6px" border-radius="radius.control" font-size=12 font-weight=600 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(runsOpen == s.routine) testId=`runs-toggle-${s.id}`
+                              :hover
+                                background-color="surface.hover"
+                                color="text.primary"
+                              Icon(kind=(runsOpen == s.routine ? "chevron-down" : "chevron-right"), size=12)
+                              text `Recent runs (${s.runs.length})` flex=1 text-align="left"
+                            if runsOpen == s.routine
+                              for r in s.runs key=r.id
+                                row gap=12 align-items="center" padding="6px 12px 6px 30px" testId=`run-${r.id}`
+                                  text r.label flex=1 min-width=0 font-size=12 color=(r.outcome == "failed" ? "signal.fail" : "text.secondary") testId=`run-outcome-${r.id}`
+                                  row font-size=12 color="text.secondary"
+                                    Stamp(at=r.at, day=today, offset=time.utcOffset, dateId=`run-date-${r.id}`, timeId=`run-time-${r.id}`, seconds=false)
               // The scheduled row's own menu: a long press on iOS, a right click elsewhere. Cancelling asks nothing,
               // because scheduling the instruction again undoes it.
               column id="scheduled-menu" popover="auto" role="menu" aria-label="Scheduled instruction"
+                button press=pauseScheduled popovertarget="scheduled-menu" popovertargetaction="hide" testId="scheduled-menu-pause"
+                  text (scheduleAimedPaused ? "Resume instruction" : "Pause instruction")
                 button press=cancelScheduled destructive=true popovertarget="scheduled-menu" popovertargetaction="hide" testId="scheduled-menu-cancel"
                   text "Cancel instruction"
 

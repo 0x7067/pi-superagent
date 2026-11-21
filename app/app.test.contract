@@ -1105,6 +1105,47 @@ test "a scheduled row's long press offers the platform's own Cancel, and cancell
   expect tree has "scheduled-sch2"
   request GET "/test/cancelled/sch1"
 
+test "a scheduled row's menu pauses and resumes it, and its Recent runs say how its last runs went"
+  time-zone "UTC"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.scheduled.length == 2 within 15000
+  tap "background-pulse"
+  clock settle
+  // The routine's own runs fold under its row; a one-off that has not run has none.
+  expect tree missing "runs-toggle-sch2"
+  expect tree missing "run-sch0"
+  tap "runs-toggle-sch1"
+  clock settle
+  // Its last runs, newest first: one that succeeded, and one that failed and says why.
+  expect text "run-outcome-sch0" == "Succeeded"
+  expect text "run-outcome-sch-1" == "Failed: 400 The request was invalid"
+  expect tree has "scheduled-time-sch1"
+  tap "scheduled-sch1" contextmenu
+  clock settle
+  expect text "scheduled-menu-pause" == "Pause instruction"
+  tap "scheduled-menu-pause"
+  clock settle
+  clock until state live.scheduled.0.paused == true within 15000
+  // A paused row keeps its words and cadence, and says Paused where its next time was.
+  expect text "scheduled-paused-sch1" == "Paused"
+  expect text "scheduled-cadence-sch1" == "Every weekday"
+  expect tree missing "scheduled-time-sch1"
+  // A pause keeps the routine's history open under it.
+  expect text "run-outcome-sch0" == "Succeeded"
+  tap "scheduled-sch1" contextmenu
+  clock settle
+  expect text "scheduled-menu-pause" == "Resume instruction"
+  tap "scheduled-menu-pause"
+  clock settle
+  clock until state live.scheduled.0.paused == false within 15000
+  expect tree missing "scheduled-paused-sch1"
+  expect tree has "scheduled-time-sch1"
+
 test "a busy session's Activity sheet keeps every row's place and height while the session updates"
   at "/"
   size 390x844
