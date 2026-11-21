@@ -4,6 +4,8 @@ import {
   type BrowserStatus,
   type DemonstrationStore,
   type ProfileStore,
+  type ScreenStore,
+  type ScreenSummary,
 } from "./browser-core.ts";
 import type {
   Demonstration,
@@ -80,9 +82,45 @@ function sqlProfile(sql: SqlStorage): ProfileStore {
   };
 }
 
+/** Each bot's screen, in this object's SQLite storage: a row a bot. */
+function sqlScreens(sql: SqlStorage): ScreenStore {
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS browser_screen (bot INTEGER PRIMARY KEY, target TEXT NOT NULL, url TEXT)",
+  );
+  type Row = { bot: number; target: string; url: string | null };
+  const screen = ({ target, url }: Row) => ({ target, ...(url === null ? {} : { url }) });
+  return {
+    get: (bot) => {
+      const row = sql.exec<Row>("SELECT * FROM browser_screen WHERE bot = ?", bot).toArray()[0];
+      return row === undefined ? undefined : screen(row);
+    },
+    set: (bot, { target, url }) => {
+      sql.exec(
+        "INSERT OR REPLACE INTO browser_screen (bot, target, url) VALUES (?, ?, ?)",
+        bot,
+        target,
+        url ?? null,
+      );
+    },
+    delete: (bot) => {
+      sql.exec("DELETE FROM browser_screen WHERE bot = ?", bot);
+    },
+    list: () =>
+      sql
+        .exec<Row>("SELECT * FROM browser_screen ORDER BY bot")
+        .toArray()
+        .map((row) => ({ bot: row.bot, ...screen(row) })),
+    clear: () => {
+      sql.exec("DELETE FROM browser_screen");
+    },
+  };
+}
+
 /** The demonstration being recorded, in this object's SQLite storage: a step a row, a picture a row. */
 function sqlDemonstration(sql: SqlStorage): DemonstrationStore {
   sql.exec("CREATE TABLE IF NOT EXISTS demonstration (started_at INTEGER NOT NULL)");
+  // The bot whose screen it is made on: a table of its own, as the first table predates it.
+  sql.exec("CREATE TABLE IF NOT EXISTS demonstration_bot (bot INTEGER NOT NULL)");
   sql.exec(
     "CREATE TABLE IF NOT EXISTS demonstration_step (seq INTEGER PRIMARY KEY AUTOINCREMENT, step TEXT NOT NULL)",
   );
@@ -93,6 +131,7 @@ function sqlDemonstration(sql: SqlStorage): DemonstrationStore {
   );
   const clear = () => {
     sql.exec("DELETE FROM demonstration");
+    sql.exec("DELETE FROM demonstration_bot");
     sql.exec("DELETE FROM demonstration_end");
     sql.exec("DELETE FROM demonstration_step");
     sql.exec("DELETE FROM demonstration_frame");
@@ -109,10 +148,12 @@ function sqlDemonstration(sql: SqlStorage): DemonstrationStore {
       if (started() !== undefined && ended() === undefined)
         sql.exec("INSERT INTO demonstration_end (ended_at) VALUES (?)", at);
     },
-    begin: (at) => {
+    begin: (at, bot) => {
       clear();
       sql.exec("INSERT INTO demonstration (started_at) VALUES (?)", at);
+      sql.exec("INSERT INTO demonstration_bot (bot) VALUES (?)", bot);
     },
+    bot: () => sql.exec<{ bot: number }>("SELECT bot FROM demonstration_bot").toArray()[0]?.bot,
     step: (step) => {
       sql.exec("INSERT INTO demonstration_step (step) VALUES (?)", JSON.stringify(step));
     },
@@ -162,11 +203,18 @@ function chunked(chunks: readonly Uint8Array[]): ReadableStream<Uint8Array> {
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * The bot a call names when it names none: the main chat's. Compatibility, to remove once no agent Worker from before
+ * screens per bot runs: this Worker deploys before the agent's, and a rollback of the agent's leaves this one, so for a
+ * while an agent Worker that calls `run(args)`, `screenshot()`, `page()` and `record()` without a bot reaches it.
+ */
+const MAIN_BOT = 1;
+
+/**
  * The workspace's browser: one per workspace, named after the session as its Nimbus computer is
  * (`computerId(sessionKey)`), shared by all its bots. The container (browser/Dockerfile) runs Chrome on an X screen and
- * Voxl streaming that screen; the bots drive Chrome with agent-browser over CDP inside the container, and a person
- * watches and takes over through Voxl's viewer, which only this object reaches (`getTcpPort`), behind the app's own
- * sign-in. See `BrowserCore` for how the profile outlives the container.
+ * Voxl streaming that screen; each bot drives a window of its own with agent-browser over CDP inside the container,
+ * and a person watches and takes over through Voxl's viewer, which only this object reaches (`getTcpPort`), behind the
+ * app's own sign-in. See `BrowserCore` for how the profile outlives the container, and how each bot keeps its screen.
  */
 export class BrowserComputer extends DurableObject<Env> {
   readonly #core: BrowserCore;
@@ -253,6 +301,7 @@ export class BrowserComputer extends DurableObject<Env> {
       },
       profile: sqlProfile(ctx.storage.sql),
       demonstration: sqlDemonstration(ctx.storage.sql),
+      screens: sqlScreens(ctx.storage.sql),
     });
   }
 
@@ -278,29 +327,43 @@ export class BrowserComputer extends DurableObject<Env> {
     return this.#core.alarm();
   }
 
-  /** Runs agent-browser on the workspace's Chrome (`agent-browser --cdp 9222 <args>`). */
-  run(args: string[]): Promise<{ exitCode: number; output: string }> {
-    return this.#core.run(args);
+  /**
+   * Runs agent-browser on the screen of the bot `bot`, a conversation of the workspace's
+   * (`agent-browser --session bot<bot> --cdp 9222 --pin-tab <args>`).
+   */
+  run(bot: number | string[], args: string[] = []): Promise<{ exitCode: number; output: string }> {
+    return Array.isArray(bot) ? this.#core.run(MAIN_BOT, bot) : this.#core.run(bot, args);
   }
-  screenshot(): Promise<Uint8Array> {
-    return this.#core.screenshot();
+  screenshot(bot = MAIN_BOT): Promise<Uint8Array> {
+    return this.#core.screenshot(bot);
   }
-  /** The tab agent-browser drives, and one DevTools command on it: how the vault fills a login (src/vault.ts). */
-  page(): Promise<string> {
-    return this.#core.page();
+  /** The bot's tab, and one DevTools command on it: how the vault fills a login (src/vault.ts). */
+  page(bot = MAIN_BOT): Promise<string> {
+    return this.#core.page(bot);
   }
   cdp(page: string, method: string, params?: Record<string, unknown>): Promise<unknown> {
     return this.#core.cdp(page, method, params);
   }
+  /** Puts the bot's screen in front for a person watching, opening one for a bot that has none. */
+  show(bot: number): Promise<void> {
+    return this.#core.show(bot);
+  }
+  screens(): Promise<ScreenSummary[]> {
+    return this.#core.screens();
+  }
+  /** Closes the bot's screen, as its conversation closes or is deleted. */
+  close(bot: number): Promise<void> {
+    return this.#core.close(bot);
+  }
   restart(): Promise<void> {
     return this.#core.restart();
   }
-  /** Starts recording the person's demonstration of a task (src/sandbox/browser-record.ts). */
-  record(): Promise<{ readonly startedAt: number }> {
-    return this.#core.record();
+  /** Starts recording the person's demonstration of a task on the bot's screen (src/sandbox/browser-record.ts). */
+  record(bot = MAIN_BOT): Promise<{ readonly startedAt: number }> {
+    return this.#core.record(bot);
   }
   /** Stops it and hands it over; `undefined` when nothing was recorded. It is kept until `forgetRecording`. */
-  stopRecording(): Promise<Demonstration | undefined> {
+  stopRecording(): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
     return this.#core.stopRecording();
   }
   /** Forgets the demonstration that started at `startedAt`, once the bot has it. */

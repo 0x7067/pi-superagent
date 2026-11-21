@@ -332,8 +332,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const browserPort = config.browser?.browser;
   const vault = createVaultExtension({
     box: () => secrets,
-    // `use_login` fills a login into the workspace's browser, the tab the bots drive (src/browser.ts).
-    ...(browserPort === undefined ? {} : { browser: () => loginBrowser(browserPort) }),
+    // `use_login` fills a login into the workspace's browser, on the screen of the bot that asks (src/browser.ts).
+    ...(browserPort === undefined ? {} : { browser: (bot) => loginBrowser(browserPort, bot) }),
   });
   const toolSearch = createToolSearchExtension();
   let sdkPort: McpPort | undefined;

@@ -1,5 +1,10 @@
 import { obj, opt, str, bool } from "@earendil-works/pi-schema";
-import { defineExtension, section, type ToolRegistration } from "@earendil-works/pi-durable";
+import {
+  defineExtension,
+  ROOT_CONVERSATION_ID,
+  section,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
 import { computerId } from "./computer.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import type { LoginBrowser } from "./vault.ts";
@@ -15,28 +20,34 @@ const field = (value: unknown, key: string): unknown =>
 
 /**
  * The browser half of the workspace's computer (ADR 0001), as the agent sees it: the sandbox Worker's
- * `BrowserComputer`, one per workspace, shared by every bot. Tests answer it from memory.
+ * `BrowserComputer`, one per workspace, shared by every bot. Each bot, a conversation `bot`, has a screen of its own
+ * on it: a window of the one Chrome, whose sign-ins every bot shares. Tests answer it from memory.
  */
 export interface BrowserPort {
-  /** Runs agent-browser on the workspace's Chrome: `["open", url]`, `["snapshot", "-i"]`, `["click", "@e3"]`. */
-  run(args: readonly string[]): Promise<{ readonly exitCode: number; readonly output: string }>;
-  /** The screen as a person sees it, as a PNG. */
-  screenshot(): Promise<Uint8Array>;
+  /** Runs agent-browser on the bot's screen: `["open", url]`, `["snapshot", "-i"]`, `["click", "@e3"]`. */
+  run(
+    bot: number,
+    args: readonly string[],
+  ): Promise<{ readonly exitCode: number; readonly output: string }>;
+  /** The bot's screen as a person sees it, as a PNG. */
+  screenshot(bot: number): Promise<Uint8Array>;
   /** Closes Chrome, keeping its sign-ins, and opens it again. */
   restart(): Promise<void>;
-  /** The DevTools id of the tab agent-browser drives: the page a person watching sees. */
-  page(): Promise<string>;
+  /** The DevTools id of the bot's tab: the page it and a person watching its screen see. */
+  page(bot: number): Promise<string>;
   /** One DevTools command on the tab `page`: its result. */
   cdp(page: string, method: string, params?: Record<string, unknown>): Promise<unknown>;
+  /** Closes the bot's screen, as its conversation closes or is deleted. */
+  close(bot: number): Promise<void>;
 }
 
 /**
- * The workspace's browser as the vault fills a login into it: the tab the bots drive, for one use, over DevTools
- * commands the browser computer sends inside its container.
+ * The workspace's browser as the vault fills a login into it for the bot `bot`: the tab of its screen, for one use,
+ * over DevTools commands the browser computer sends inside its container.
  */
-export const loginBrowser = (browser: BrowserPort): LoginBrowser => ({
+export const loginBrowser = (browser: BrowserPort, bot: number): LoginBrowser => ({
   withPage: async (use) => {
-    const page = await browser.page();
+    const page = await browser.page(bot);
     return use({ send: (method, params) => browser.cdp(page, method, params) });
   },
 });
@@ -48,11 +59,12 @@ export function browserPort(
 ): BrowserPort {
   const stub = () => namespace.getByName(computerId(sessionKey));
   return {
-    run: async (args) => stub().run([...args]),
-    screenshot: async () => stub().screenshot(),
+    run: async (bot, args) => stub().run(bot, [...args]),
+    screenshot: async (bot) => stub().screenshot(bot),
     restart: async () => stub().restart(),
-    page: async () => stub().page(),
+    page: async (bot) => stub().page(bot),
     cdp: async (page, method, params) => stub().cdp(page, method, params),
+    close: async (bot) => stub().close(bot),
   };
 }
 
@@ -67,8 +79,8 @@ function text(output: string) {
   return { output: [{ type: "text" as const, text: bounded || "Done." }], details: null };
 }
 
-async function run(browser: BrowserPort, args: readonly string[]): Promise<string> {
-  const result = await browser.run(args);
+async function run(browser: BrowserPort, bot: number, args: readonly string[]): Promise<string> {
+  const result = await browser.run(bot, args);
   if (result.exitCode !== 0) throw new Error(result.output || `agent-browser ${args[0]} failed`);
   return result.output;
 }
@@ -81,23 +93,27 @@ function base64(bytes: Uint8Array): string {
 }
 
 export const BROWSER_GUIDE =
-  "You have a web browser, Chrome, on this workspace's computer, shared by every bot of the workspace. It keeps its " +
-  "sign-ins, cookies and open tabs between conversations, restarts and days, so a site a person signed in to once " +
+  "You have a web browser, Chrome, on this workspace's computer, shared by every bot of the workspace. You browse on " +
+  "a screen of your own, a window other bots do not use, so they work in theirs at the same time; its sign-ins and " +
+  "cookies are every bot's, and stay between conversations, restarts and days, so a site a person signed in to once " +
   "stays signed in for every bot. Work in it with browser_open, then browser_snapshot to read the page: the snapshot " +
   "lists the page's elements with refs such as @e3, which browser_click and browser_type take. browser_screenshot " +
-  "shows the screen as a person sees it. When a page needs the person — to sign in, approve a passkey or a second " +
+  "shows your screen as a person sees it. When a page needs the person — to sign in, approve a passkey or a second " +
   "factor, solve a CAPTCHA, or confirm a payment — call browser_take_over and give them the link it returns, say " +
   "what to do there, and wait for them to tell you they are done; never ask for a password in the chat. When they " +
   "are done, browser_tab shows the tabs, in case they left the page in another one. If the " +
-  "browser hangs, browser_restart closes and reopens it with its sign-ins. A person can also teach you a task by " +
+  "browser hangs, browser_restart closes and reopens it with its sign-ins, for every bot. A person can also teach you a task by " +
   "doing it once: on the page browser_take_over links to, Teach a task records what they do in the browser for up " +
   "to ten minutes and hands you the steps and pictures, from which you draft a skill for them to approve.";
 
 export type BrowserToolsOptions = {
   readonly browser: BrowserPort;
-  /** The address of the page where a person watches the screen and takes it over. */
-  readonly takeOverUrl: () => Promise<string>;
+  /** The address of the page where a person watches the bot's screen and takes it over. */
+  readonly takeOverUrl: (bot: number) => Promise<string>;
 };
+
+/** The bot a tool call is from: its conversation. */
+const botOf = (api: { readonly conversationId: number }): number => Number(api.conversationId);
 
 export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions) {
   const open = {
@@ -105,7 +121,8 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
     description:
       "Open a URL in the workspace's browser, in the tab a person watching sees. Returns the page's title and URL.",
     parameters: obj({ url: str({ description: "The address to open, with its scheme" }) }),
-    execute: async ({ url }: { url: string }) => text(await run(browser, ["open", url])),
+    execute: async ({ url }: { url: string }, api) =>
+      text(await run(browser, botOf(api), ["open", url])),
   } satisfies ToolRegistration;
   const snapshot = {
     name: "browser_snapshot",
@@ -118,15 +135,18 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
       ),
     }),
     replay: "safe",
-    execute: async ({ interactive }: { interactive?: boolean }) =>
-      text(await run(browser, ["snapshot", "-c", ...(interactive === true ? ["-i"] : [])])),
+    execute: async ({ interactive }: { interactive?: boolean }, api) =>
+      text(
+        await run(browser, botOf(api), ["snapshot", "-c", ...(interactive === true ? ["-i"] : [])]),
+      ),
   } satisfies ToolRegistration;
   const click = {
     name: "browser_click",
     description:
       "Click an element of the open page: a ref from browser_snapshot (@e3) or a CSS selector.",
     parameters: obj({ target: str({ description: "A ref such as @e3, or a CSS selector" }) }),
-    execute: async ({ target }: { target: string }) => text(await run(browser, ["click", target])),
+    execute: async ({ target }: { target: string }, api) =>
+      text(await run(browser, botOf(api), ["click", target])),
   } satisfies ToolRegistration;
   const type = {
     name: "browser_type",
@@ -137,35 +157,45 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
       text: str({ description: "The text the field gets" }),
       submit: opt(bool({ description: "Press Enter after typing" })),
     }),
-    execute: async ({
-      target,
-      text: value,
-      submit,
-    }: {
-      target: string;
-      text: string;
-      submit?: boolean;
-    }) => {
+    execute: async (
+      {
+        target,
+        text: value,
+        submit,
+      }: {
+        target: string;
+        text: string;
+        submit?: boolean;
+      },
+      api,
+    ) => {
+      const bot = botOf(api);
       // After `--` the text is the text, even when it starts like one of agent-browser's own flags (`--help`).
-      const typed = await run(browser, ["fill", target, "--", value]);
-      return text(submit === true ? `${typed}\n${await run(browser, ["press", "Enter"])}` : typed);
+      const typed = await run(browser, bot, ["fill", target, "--", value]);
+      return text(
+        submit === true ? `${typed}\n${await run(browser, bot, ["press", "Enter"])}` : typed,
+      );
     },
   } satisfies ToolRegistration;
   const press = {
     name: "browser_press",
     description: "Press a key on the open page: Enter, Tab, Escape, ArrowDown, Control+a.",
     parameters: obj({ key: str({ description: "The key, as Playwright names it" }) }),
-    execute: async ({ key }: { key: string }) => text(await run(browser, ["press", key])),
+    execute: async ({ key }: { key: string }, api) =>
+      text(await run(browser, botOf(api), ["press", key])),
   } satisfies ToolRegistration;
   const screenshot = {
     name: "browser_screenshot",
-    description:
-      "See the browser's screen as a person sees it, browser frame and dialogs included, as an image.",
+    description: "See your screen as a person sees it: the page you have open, as an image.",
     parameters: obj({}),
     replay: "safe",
-    execute: async () => ({
+    execute: async (_args: object, api) => ({
       output: [
-        { type: "image" as const, data: base64(await browser.screenshot()), mimeType: "image/png" },
+        {
+          type: "image" as const,
+          data: base64(await browser.screenshot(botOf(api))),
+          mimeType: "image/png",
+        },
       ],
       details: null,
     }),
@@ -173,28 +203,28 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
   const tab = {
     name: "browser_tab",
     description:
-      "List the browser's tabs, or switch to one by its id (t1, t2) from that list. After a person used the screen, " +
-      "the page they left may be in another tab than yours.",
+      "List the browser's tabs, or make one your screen by its id (t1, t2) from that list. After a person used the " +
+      "screen, the page they left may be in another tab than yours. Another bot's screen cannot be taken.",
     parameters: obj({
       tab: opt(str({ description: "The id of the tab to switch to, such as t2" })),
     }),
-    execute: async ({ tab: id }: { tab?: string }) =>
-      text(await run(browser, id === undefined ? ["tab"] : ["tab", id])),
+    execute: async ({ tab: id }: { tab?: string }, api) =>
+      text(await run(browser, botOf(api), id === undefined ? ["tab"] : ["tab", id])),
   } satisfies ToolRegistration;
   const takeOver = {
     name: "browser_take_over",
     // Only the model calls it, never a script: the app shows the take-over link from this call.
     callers: ["model"],
     description:
-      "Hand the browser's screen to the person: returns the link where they watch it and use it themselves, to sign " +
+      "Hand your screen to the person: returns the link where they watch it and use it themselves, to sign " +
       "in, approve a passkey or a second factor, or solve a CAPTCHA. Give them the link and what to do, then wait.",
     parameters: obj({
       reason: str({ description: "What the person should do there, in a few words" }),
     }),
     replay: "safe",
-    execute: async ({ reason }: { reason: string }) =>
+    execute: async ({ reason }: { reason: string }, api) =>
       text(
-        `Give the person this link to the browser's screen: ${await takeOverUrl()}\n` +
+        `Give the person this link to your screen in the browser: ${await takeOverUrl(botOf(api))}\n` +
           `Tell them to ${reason}, and to tell you when they are done. Everything they do there stays in the ` +
           "browser for every bot of the workspace.",
       ),
@@ -202,7 +232,8 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
   const restart = {
     name: "browser_restart",
     description:
-      "Close and reopen the workspace's browser, keeping its sign-ins: for a page or a browser that does not answer.",
+      "Close and reopen the workspace's browser, keeping its sign-ins: for a page or a browser that does not answer. " +
+      "It closes every bot's screen; each opens again on its page.",
     parameters: obj({}),
     execute: async () => {
       await browser.restart();
@@ -237,12 +268,21 @@ export type BrowserTeacher = {
   readonly author: string;
 };
 
+/** The bot a request names in its body's `chat`, the main one by default. */
+async function chatOf(request: Request): Promise<{ readonly body: unknown; readonly bot: number }> {
+  const body: unknown = await request.json().catch(() => ({}));
+  const chat = Number(field(body, "chat"));
+  return { body, bot: Number.isSafeInteger(chat) && chat >= 1 ? chat : ROOT_CONVERSATION_ID };
+}
+
 /**
  * Serves a workspace's take-over page to a person the caller already signed in: `rest` is the path after the
- * workspace's prefix and `computer/`. `""` is the page, `screen/...` is Voxl's viewer, which this Worker proxies so its
- * port and its sign-in stay inside the sandbox Worker, and `restart` and `reset` (POST) recover the browser. `record`
- * (POST) starts recording a demonstration and `record/stop` (POST `{"description", "chat"?}`) stops it and gives it to
- * the bot of `chat`, the main one by default (src/teach.ts).
+ * workspace's prefix and `computer/`. `""` is the page, which opens on the screen of the bot its `?chat=` names,
+ * `screen/...` is Voxl's viewer, which this Worker proxies so its port and its sign-in stay inside the sandbox Worker,
+ * and `restart` and `reset` (POST) recover the browser. `screens` lists the bots' screens and `show` (POST
+ * `{"chat"}`) puts one in front. `record` (POST `{"chat"?}`) starts recording a demonstration on that bot's screen, the
+ * main one's by default, and `record/stop` (POST `{"description"}`) stops it and gives it to the bot it was recorded
+ * for (src/teach.ts); its `chat` names the bot only for a recording kept from before screens per bot.
  */
 export async function browserRoute(
   request: Request,
@@ -255,12 +295,17 @@ export async function browserRoute(
   const json = (body: unknown, status = 200) =>
     Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
   if (rest === "" && request.method === "GET") return takeOverPage();
-  if (rest === "record" && request.method === "POST") return json(await stub.record());
+  if (rest === "record" && request.method === "POST")
+    return json(await stub.record((await chatOf(request)).bot));
+  if (rest === "screens" && request.method === "GET") return json(await stub.screens());
+  if (rest === "show" && request.method === "POST") {
+    await stub.show((await chatOf(request)).bot);
+    return json({ ok: true });
+  }
   if (rest === "record/stop" && request.method === "POST") {
-    const body: unknown = await request.json().catch(() => ({}));
+    const { body, bot } = await chatOf(request);
     const description =
       typeof field(body, "description") === "string" ? String(field(body, "description")) : "";
-    const chat = Number(field(body, "chat"));
     if (description.length > MAX_DEMONSTRATION_DESCRIPTION)
       return json(
         {
@@ -269,19 +314,17 @@ export async function browserRoute(
         },
         400,
       );
-    const demonstration = await stub.stopRecording();
-    if (demonstration === undefined)
-      return json({ ok: false, error: "Nothing is being recorded" }, 404);
+    const stopped = await stub.stopRecording();
+    if (stopped === undefined) return json({ ok: false, error: "Nothing is being recorded" }, 404);
+    // To the bot whose screen it was recorded on, whichever screen the page shows now.
+    const { bot: recordedFor, ...demonstration } = stopped;
     const identity = request.headers.get(IDENTITY_HEADER);
-    const result = await teacher.session.demonstrated(
-      Number.isSafeInteger(chat) && chat >= 1 ? chat : undefined,
-      {
-        author: teacher.author,
-        ...(identity === null || identity === "" ? {} : { identity }),
-        description,
-        demonstration,
-      },
-    );
+    const result = await teacher.session.demonstrated(recordedFor ?? bot, {
+      author: teacher.author,
+      ...(identity === null || identity === "" ? {} : { identity }),
+      description,
+      demonstration,
+    });
     // Forgotten only once the bot has it: a hand-off that failed or threw leaves it for the person's next stop, which
     // hands over the same demonstration under the same request id.
     if (result.ok) await stub.forgetRecording(demonstration.startedAt);
@@ -306,7 +349,7 @@ export async function browserRoute(
   return Response.json({ error: "Not found" }, { status: 404 });
 }
 
-/** The take-over page: the live screen, with the ways to recover the browser. */
+/** The take-over page: the live screen, on the screen of the bot that asked, with the ways to recover the browser. */
 function takeOverPage(): Response {
   const html = `<!doctype html>
 <html lang="en">
@@ -324,13 +367,16 @@ function takeOverPage(): Response {
   header p { margin: 0 auto 0 0; color: var(--muted); }
   button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
-  input { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; min-width: 16rem; }
+  input, select { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  input { min-width: 16rem; }
+  select { max-width: 100%; }
   iframe { flex: 1; width: 100%; border: 0; background: #000; }
 </style>
 </head>
 <body>
 <header>
   <p id="note">Your bots' browser. Sign in or answer the page, then tell the bot you are done.</p>
+  <select id="screens" aria-label="Whose screen to show" hidden></select>
   <input id="task" type="text" maxlength="1000" placeholder="The task you will show, such as: file this week's expenses" aria-label="The task you will show" hidden>
   <button id="teach" type="button">Teach a task</button>
   <button id="restart" type="button">Restart browser</button>
@@ -339,6 +385,37 @@ function takeOverPage(): Response {
 <iframe id="screen" src="screen/" title="The browser's screen" allow="clipboard-read; clipboard-write"></iframe>
 <script>
   const note = document.getElementById("note");
+  // Each bot browses in a window of its own: the page opens on the screen of the bot whose chat it names, and the list
+  // brings another bot's to the front. Teach a task goes to the bot whose screen is shown.
+  const params = new URLSearchParams(location.search);
+  const screens = document.getElementById("screens");
+  async function show(chat) {
+    await fetch("show", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat }) });
+    params.set("chat", String(chat));
+    history.replaceState(null, "", "?" + params);
+  }
+  async function listScreens() {
+    try {
+      const listed = await (await fetch("screens")).json();
+      const chat = Number(params.get("chat") || 1);
+      screens.replaceChildren(...listed.map((screen) => {
+        const option = document.createElement("option");
+        option.value = String(screen.bot);
+        const page = screen.title || screen.url;
+        option.textContent = (screen.bot === 1 ? "Main chat" : "Chat " + screen.bot) + (page ? ": " + page : "");
+        option.selected = screen.bot === chat;
+        return option;
+      }));
+      screens.hidden = listed.length < 2;
+    } catch {}
+  }
+  screens.onchange = () => show(Number(screens.value)).then(listScreens);
+  // A demonstration under way keeps its own screen in front, whichever chat the link names.
+  fetch("status").then((response) => response.json()).then((status) => {
+    const under = status.recording && Date.now() < status.recording.startedAt + LIMIT ? status.recording : undefined;
+    show(Number((under && under.bot) || params.get("chat") || 1)).then(listScreens, listScreens);
+    if (under) recording(under.startedAt);
+  }, () => show(Number(params.get("chat") || 1)).then(listScreens, listScreens));
   async function act(name, doing, done) {
     for (const button of document.querySelectorAll("button")) button.disabled = true;
     note.textContent = doing;
@@ -347,6 +424,7 @@ function takeOverPage(): Response {
       if (!response.ok) throw new Error("HTTP " + response.status);
       note.textContent = done;
       document.getElementById("screen").src = "screen/";
+      await show(Number(params.get("chat") || 1)).then(listScreens);
     } catch (error) {
       note.textContent = "That did not work: " + error.message;
     } finally {
@@ -362,6 +440,8 @@ function takeOverPage(): Response {
   const clock = (ms) => Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0");
   function recording(at) {
     started = at;
+    // The demonstration goes to the bot whose screen it is recorded on: the screen stays until it stops.
+    screens.disabled = true;
     task.hidden = false;
     teach.textContent = "Stop and teach";
     clearInterval(ticking);
@@ -377,7 +457,7 @@ function takeOverPage(): Response {
     teach.disabled = true;
     note.textContent = "Handing the recording to your bot…";
     try {
-      const chat = new URLSearchParams(location.search).get("chat");
+      const chat = params.get("chat");
       const response = await fetch("record/stop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -392,6 +472,7 @@ function takeOverPage(): Response {
       note.textContent = "That did not work: " + error.message;
     } finally {
       started = 0;
+      screens.disabled = false;
       teach.textContent = "Teach a task";
       teach.disabled = false;
     }
@@ -406,7 +487,12 @@ function takeOverPage(): Response {
     }
     teach.disabled = true;
     try {
-      const response = await fetch("record", { method: "POST" });
+      const chat = params.get("chat");
+      const response = await fetch("record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(chat ? { chat: Number(chat) } : {}),
+      });
       if (!response.ok) throw new Error("HTTP " + response.status);
       recording((await response.json()).startedAt);
     } catch (error) {
@@ -415,9 +501,6 @@ function takeOverPage(): Response {
       teach.disabled = false;
     }
   };
-  fetch("status").then((response) => response.json()).then((status) => {
-    if (status.recording && Date.now() < status.recording.startedAt + LIMIT) recording(status.recording.startedAt);
-  }, () => {});
   document.getElementById("restart").onclick = () =>
     act("restart", "Restarting the browser…", "The browser restarted, with its sign-ins.");
   document.getElementById("reset").onclick = () => {

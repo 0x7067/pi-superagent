@@ -269,7 +269,7 @@ export interface CdpSession {
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
 }
 
-/** The workspace's browser as the vault needs it: the page a person and the bots see, for one use. */
+/** The workspace's browser as the vault needs it: the page of the asking bot's screen, for one use. */
 export interface LoginBrowser {
   withPage<T>(use: (cdp: CdpSession) => Promise<T>): Promise<T>;
 }
@@ -408,8 +408,8 @@ export async function useLogin(
 /** What the vault's tools need from the session. */
 export type VaultToolsConfig = {
   readonly box: () => SecretBox;
-  /** The workspace's browser; absent while the workspace has none. */
-  readonly browser?: () => LoginBrowser | undefined;
+  /** The workspace's browser, on the screen of the bot `bot`; absent while the workspace has none. */
+  readonly browser?: (bot: number) => LoginBrowser | undefined;
 };
 
 const answer = (line: string, isError = false) => ({
@@ -432,7 +432,7 @@ export function createUseLoginTool(config: VaultToolsConfig): ToolRegistration {
       site: str({ minLength: 3, maxLength: 253, description: "The site, such as github.com" }),
     }),
     execute: async ({ site }: { site: string }, api, context) => {
-      const browser = config.browser?.();
+      const browser = config.browser?.(Number(api.conversationId));
       if (browser === undefined)
         return answer("This workspace has no browser yet, so no login can be filled.", true);
       const outcome = await useLogin(api, config.box(), browser, site, api.now(), context);

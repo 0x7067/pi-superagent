@@ -4,7 +4,8 @@
  * the workspace's browser, this records what they do as steps (the pages they open, what they click, type, choose and
  * submit) and a picture of each page they reach, for up to ten minutes. The bot then drafts a skill from the steps.
  *
- * It reads Chrome over its DevTools protocol, on one connection to the browser: every tab is attached, gets a binding
+ * It reads Chrome over its DevTools protocol, on one connection to the browser: the tab of the screen the person
+ * demonstrates on, and every tab opened from it, is attached, gets a binding
  * (`Runtime.addBinding`) and a small script on every document (`Page.addScriptToEvaluateOnNewDocument`) that reports
  * the person's clicks, changes and submits to it. A typed value is kept, except in a password field or one whose name
  * says it holds a secret, whose value never leaves the page. Pictures are JPEGs of the page
@@ -151,6 +152,8 @@ type Target = {
   readonly type: string;
   readonly url: string;
   readonly title: string;
+  /** The tab that opened this one, when a page did. */
+  readonly openerId: string;
 };
 
 const decodeBase64 = (data: string): Uint8Array =>
@@ -166,6 +169,13 @@ export class DemonstrationRecorder {
   readonly #sink: DemonstrationSink;
   readonly #now: () => number;
   readonly #until: number;
+  readonly #screen: (() => string | undefined) | undefined;
+  /** Tabs found in the screen's window, though no recorded tab opened them: the person's own new tabs. */
+  readonly #inWindow = new Set<string>();
+  /** Tabs whose window was asked for, once each. */
+  readonly #asked = new Set<string>();
+  /** Tabs already open beside the screen whose page no step names yet: it is named with the first action there. */
+  readonly #unnamed = new Set<string>();
   #next = 1;
   readonly #waiting = new Map<number, (message: unknown) => void>();
   /** Pages by target id, with the address their last step was recorded at. */
@@ -180,12 +190,21 @@ export class DemonstrationRecorder {
   constructor(
     socket: DevtoolsSocket,
     sink: DemonstrationSink,
-    options: { readonly now: () => number; readonly until: number },
+    options: {
+      readonly now: () => number;
+      readonly until: number;
+      /**
+       * The tab of the screen the person demonstrates on: only it, and the tabs opened from a recorded one, are
+       * recorded, so another bot working on its own screen meanwhile is not taken for the person. Every tab without it.
+       */
+      readonly screen?: () => string | undefined;
+    },
   ) {
     this.#socket = socket;
     this.#sink = sink;
     this.#now = options.now;
     this.#until = options.until;
+    this.#screen = options.screen;
     let ended = () => {};
     this.closed = new Promise((resolve) => (ended = resolve));
     socket.addEventListener("message", (event) => this.#message(event.data));
@@ -200,7 +219,7 @@ export class DemonstrationRecorder {
     socket.addEventListener("error", end);
   }
 
-  /** Starts watching every tab: the ones open now and every one opened later. */
+  /** Starts watching the tabs: the ones open now and every one opened later. */
   async start(): Promise<void> {
     await this.#call("Target.setDiscoverTargets", { discover: true });
   }
@@ -280,6 +299,8 @@ export class DemonstrationRecorder {
         const sessionId = text(field(message, "sessionId"));
         const targetId = [...this.#sessions].find(([, each]) => each === sessionId)?.[0];
         const page = targetId === undefined ? undefined : this.#pages.get(targetId);
+        if (page !== undefined && this.#unnamed.delete(page.targetId) && /^https?:/u.test(page.url))
+          this.#step({ kind: "page", at: this.#now(), url: page.url, title: page.title });
         this.#action(text(field(params, "payload")), page?.url ?? "");
         return;
       }
@@ -292,17 +313,60 @@ export class DemonstrationRecorder {
       type: text(field(info, "type")),
       url: text(field(info, "url")),
       title: text(field(info, "title")),
+      openerId: text(field(info, "openerId")),
     };
     if (target.type !== "page" || target.targetId === "") return;
     const known = this.#pages.get(target.targetId);
+    // Looked at on every change until it is in scope: a screen opened again gets its id only once Chrome made it.
+    if (
+      known === undefined &&
+      this.#screen !== undefined &&
+      target.targetId !== this.#screen() &&
+      !this.#pages.has(target.openerId) &&
+      !this.#inWindow.has(target.targetId)
+    ) {
+      void this.#window(info, target.targetId);
+      return;
+    }
     this.#pages.delete(target.targetId);
     this.#pages.set(target.targetId, target);
     if (known === undefined)
       void this.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true });
     // A page the person reached: a new address, not a title that changed on the same one.
     if (known?.url === target.url || !/^https?:/u.test(target.url)) return;
+    this.#unnamed.delete(target.targetId);
     this.#step({ kind: "page", at: this.#now(), url: target.url, title: target.title });
     this.#later(() => void this.#capture(target.targetId, target.url), FRAME_DELAY_MS);
+  }
+
+  /**
+   * Records a tab no recorded tab opened, as Chrome's own New Tab makes, when it is in the screen's window: the
+   * person's, then, and not another bot's in a window of its own.
+   */
+  async #window(info: unknown, targetId: string): Promise<void> {
+    const screen = this.#screen?.();
+    if (screen === undefined || this.#asked.has(targetId)) return;
+    this.#asked.add(targetId);
+    const windowOf = async (id: string) =>
+      field(
+        field(await this.#call("Browser.getWindowForTarget", { targetId: id }), "result"),
+        "windowId",
+      );
+    const [its, screens] = await Promise.all([windowOf(targetId), windowOf(screen)]);
+    if (typeof its !== "number" || its !== screens) return;
+    this.#inWindow.add(targetId);
+    // Named once the person acts in it or it moves on: a tab already open beside the screen is no page they reached yet.
+    const target = this.#pages.get(targetId);
+    if (target !== undefined) return;
+    this.#unnamed.add(targetId);
+    this.#pages.set(targetId, {
+      targetId,
+      type: "page",
+      url: text(field(info, "url")),
+      title: text(field(info, "title")),
+      openerId: text(field(info, "openerId")),
+    });
+    void this.#call("Target.attachToTarget", { targetId, flatten: true });
   }
 
   async #instrument(sessionId: string): Promise<void> {

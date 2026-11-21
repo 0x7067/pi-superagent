@@ -98,11 +98,19 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   in the sandbox Worker, named `<session>-computer`, starts a `standard-2` container ([`browser/`](browser/)) that runs
   Chrome on an X screen and [Voxl](https://github.com/tembo/voxl) streaming that screen. The bots drive it with the
   `browser_*` tools (open, snapshot, click, type, press, screenshot, restart), which run agent-browser over CDP inside
-  the container. `browser_take_over` gives the person a link, `/api/computer/` (or `/api/instances/<id>/computer/`),
-  where they watch the live screen and use it to sign in, pass a CAPTCHA or a second factor; the Worker proxies Voxl
-  behind the app's own sign-in, and Voxl has no password to leak. The app shows that call as a `Take over` button
-  beside what the bot asks, and the workspace menu's `Open the computer's screen` opens the same page at any time. The
-  page also restarts the browser and signs it out of everything. The container's disk is ephemeral, so every stop closes Chrome over CDP (which writes its cookies)
+  the container. Each bot (a conversation) has a screen of its own, as Grok Bot's do
+  ([docs](https://docs.x.ai/grok-bot/computer-and-apps.md)): a window of the one Chrome, opened on its first browser
+  call, with an agent-browser session (`--session bot<id> --pin-tab`) pinned to its tab. Bots browse in parallel, a
+  bot's own calls run one at a time, no bot can take another's tab, and cookies and sign-ins stay shared. The object
+  keeps which tab is whose and the page each showed when Chrome last closed: after an idle stop or a restart, a bot's
+  next call opens its screen again on that page and tells it so. Every clean close of Chrome closes the bots' windows
+  first, since Chrome opens the windows it had again as it starts. Closing or deleting a conversation closes its
+  screen. `browser_take_over` gives the person a link, `/api/computer/?chat=<id>` (or
+  `/api/instances/<id>/computer/?chat=<id>`), where they watch the live screen, brought to the front on that bot's
+  window, and use it to sign in, pass a CAPTCHA or a second factor; a list there brings another bot's screen to the
+  front. The Worker proxies Voxl behind the app's own sign-in, and Voxl has no password to leak. The app shows that call as a `Take over` button
+  beside what the bot asks, and the workspace menu's `Open the computer's screen` opens the same page, on the open
+  chat's screen, at any time. The page also restarts the browser and signs it out of everything. The container's disk is ephemeral, so every stop closes Chrome over CDP (which writes its cookies)
   and keeps the profile, without caches, in the object's SQLite storage, and every start puts it back: sign-ins last
   across the 10-minute idle stop, restarts and days. A passkey stays on the person's own device and cannot be used
   through the screen. The image links x264 (GPL) and is never published.
@@ -110,8 +118,9 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   **Teach a task** on the same page records a demonstration ([`src/sandbox/browser-record.ts`](src/sandbox/browser-record.ts),
   [`src/teach.ts`](src/teach.ts)): the person says what they will show and does it once, for up to ten minutes. The
   browser's object holds one DevTools connection to Chrome (relayed in the image on port 9223, which only the object
-  reaches): every tab gets a binding and a small script on each document that reports clicks, changes, submits and
-  Enter, with the value typed except in a password field or one named like a secret, and each page the person reaches
+  reaches): the screen of the bot it is for, which comes to the front, and every tab opened from it, get a binding and a
+  small script on each document that reports clicks, changes, submits and Enter, with the value typed except in a
+  password field or one named like a secret; other bots working on their own screens meanwhile are not recorded. Each page the person reaches
   gets a JPEG picture. The steps and pictures are kept in the object's SQLite as they arrive, and a restart of the
   object connects a new recorder. When the person stops (`POST …/computer/record/stop`), the recording becomes their
   message to the main bot (or the one `?chat=<id>` names): the steps in words and up to four pictures, with all of it
@@ -883,8 +892,8 @@ again.
   password and the one-time code into the page over the browser's DevTools protocol (`fillLogin`), and only on that
   site or its subdomains. Each field is one `Runtime.evaluate` that checks the page's location and writes the value
   (through the input's native setter, with `input` and `change` events) in the same call, so a page that moves to
-  another site between two fields gets nothing. The page is the tab the bots drive in the workspace's browser: the browser computer names
-  it (`page()`) and sends each DevTools command to it inside its container (`cdp()`, `browser cdp` over the
+  another site between two fields gets nothing. The page is the asking bot's screen in the workspace's browser: the browser computer names
+  it (`page(bot)`) and sends each DevTools command to it inside its container (`cdp()`, `browser cdp` over the
   container's loopback), with the message on the command's stdin, so a password is never in a process's arguments.
   A workspace without a browser computer has no browser, and `use_login` says so.
 - **Secure Forms**: when the vault lacks a login, or an API needs a key no app holds, a bot calls `request_secret`. The

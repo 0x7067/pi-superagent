@@ -14,6 +14,15 @@
  * whole disk, but they are tied to the image they came from, expire after 30 days and cannot be deleted
  * (https://developers.cloudflare.com/containers/guides/snapshots/), so a reset or an image update would lose or keep
  * the wrong thing.
+ *
+ * Each bot has a screen of its own on this one Chrome, as Grok Bot's Bots each have "its own screen on the shared
+ * computer" (https://docs.x.ai/grok-bot/computer-and-apps.md): a window whose tab its agent-browser session is pinned
+ * to (`browser screen`, `browser ab`), so bots browse in parallel without taking each other's page, while cookies and
+ * sign-ins, which belong to the profile, stay shared. A bot's calls run one at a time on its screen. Which tab is whose
+ * is kept in this object's storage, and the container keeps which tab each session is pinned to: when Chrome no longer
+ * has it (a new container, a Chrome that restarted, a window a person closed), the bot's next use opens it a new
+ * window, on the page it showed when Chrome was last closed by a save. A save closes the bots' windows first, so
+ * Chrome, which opens again the windows it had (RestoreOnStartup), does not bring them back beside the new ones.
  */
 
 import {
@@ -35,8 +44,10 @@ const LAST_FRAME_MS = 5_000;
 export interface DemonstrationStore extends DemonstrationSink {
   /** When the demonstration kept now started; `undefined` when none is kept. */
   started(): number | undefined;
-  /** Forgets any demonstration kept, and starts keeping one. */
-  begin(at: number): void;
+  /** Forgets any demonstration kept, and starts keeping one, made on the screen of the bot `bot`. */
+  begin(at: number, bot: number): void;
+  /** The bot whose screen the demonstration kept now is made on. */
+  bot(): number | undefined;
   /** Marks the demonstration kept as stopped, the first time only: nothing more is recorded into it. */
   end(at: number): void;
   /** When the demonstration kept was stopped; `undefined` while it records, or when none is kept. */
@@ -70,6 +81,26 @@ export interface ProfileStore {
   setKey(key: string | undefined): void;
 }
 
+/** A bot's screen. */
+export type Screen = {
+  /** The DevTools id of the tab the bot's agent-browser session is pinned to. */
+  readonly target: string;
+  /** The page it showed when Chrome was last closed by a save: where it opens again. */
+  readonly url?: string;
+};
+
+/** Each bot's screen, by conversation id: this object's storage. */
+export interface ScreenStore {
+  get(bot: number): Screen | undefined;
+  set(bot: number, screen: Screen): void;
+  delete(bot: number): void;
+  list(): readonly (Screen & { readonly bot: number })[];
+  clear(): void;
+}
+
+/** A screen as the take-over page lists it. */
+export type ScreenSummary = { readonly bot: number; readonly url: string; readonly title: string };
+
 /** What the browser needs from its Durable Object and its container. */
 export interface BrowserHost {
   now(): number;
@@ -90,6 +121,7 @@ export interface BrowserHost {
   devtools(): Promise<DevtoolsSocket>;
   readonly profile: ProfileStore;
   readonly demonstration: DemonstrationStore;
+  readonly screens: ScreenStore;
 }
 
 export type BrowserStatus = {
@@ -97,11 +129,34 @@ export type BrowserStatus = {
   /** The saved profile: when, and how large. */
   readonly saved?: { readonly at: number; readonly bytes: number };
   /** The demonstration being recorded: when it started, and how many steps it has. */
-  readonly recording?: { readonly startedAt: number; readonly steps: number };
+  readonly recording?: {
+    readonly startedAt: number;
+    readonly steps: number;
+    /** The bot whose screen it is recorded on. */
+    readonly bot?: number;
+  };
 };
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
+
+/** The agent-browser session a bot drives its screen with. */
+const session = (bot: number): string => `bot${bot}`;
+
+/** A page of Chrome's, as `browser tabs` lists it. */
+type Tab = {
+  readonly id: string;
+  readonly type: string;
+  readonly url: string;
+  readonly title?: string;
+};
+
+/** What `browser ab` prints when the bot has no screen open in this Chrome (browser/browser). */
+const NO_SCREEN = "has no screen open";
+
+/** Pages Chrome can open again: the web's. */
+const reopenable = (url: string | undefined): url is string =>
+  url !== undefined && /^https?:\/\//u.test(url);
 
 function check(result: BrowserExecResult, what: string): BrowserExecResult {
   if (result.exitCode !== 0)
@@ -119,6 +174,8 @@ export class BrowserCore {
   #lastUsed = 0;
   /** The recorder of the demonstration under way, while its connection lives. */
   #recorder: DemonstrationRecorder | undefined;
+  /** Each bot's calls, one at a time: the last one queued. */
+  readonly #bots = new Map<number, Promise<unknown>>();
 
   constructor(host: BrowserHost) {
     this.#host = host;
@@ -156,6 +213,53 @@ export class BrowserCore {
     if (chrome) check(await this.#host.exec(["browser", "start"]), "Starting Chrome");
   }
 
+  /** Runs `work` after the bot's calls before it: a bot uses its screen one call at a time. */
+  #turn<T>(bot: number, work: () => Promise<T>): Promise<T> {
+    const before = this.#bots.get(bot) ?? Promise.resolve();
+    const result = before.then(work, work);
+    const settled = result.catch(() => undefined);
+    this.#bots.set(bot, settled);
+    void settled.then(() => {
+      if (this.#bots.get(bot) === settled) this.#bots.delete(bot);
+    });
+    return result;
+  }
+
+  async #tabs(): Promise<Tab[]> {
+    const listed = check(await this.#host.exec(["browser", "tabs"]), "Listing the tabs");
+    return (JSON.parse(decoder.decode(listed.stdout)) as Tab[]).filter(
+      (tab) => tab.type === "page",
+    );
+  }
+
+  /**
+   * Makes `tab` the bot's screen, or opens it a window of its own, its agent-browser session pinned to it, on the page
+   * `url` when Chrome can open it. Runs on the open browser, in the bot's turn.
+   */
+  async #open(bot: number, url?: string, tab?: string): Promise<string> {
+    const opened = check(
+      await this.#host.exec([
+        "browser",
+        "screen",
+        session(bot),
+        ...(tab === undefined ? [] : [tab]),
+      ]),
+      "Opening the bot's screen",
+    );
+    const target = decoder.decode(opened.stdout).trim();
+    this.#host.screens.set(bot, { target });
+    if (reopenable(url)) await this.#host.exec(["browser", "ab", session(bot), "open", url]);
+    return target;
+  }
+
+  /** The bot's tab, open in Chrome now: opened again when Chrome has it no more. In the bot's turn. */
+  async #screen(bot: number): Promise<string> {
+    const screen = this.#host.screens.get(bot);
+    if (screen !== undefined && (await this.#tabs()).some((tab) => tab.id === screen.target))
+      return screen.target;
+    return this.#open(bot, screen?.url);
+  }
+
   /** Runs `work` on the open browser; it is not stopped meanwhile, and its idle clock restarts afterwards. */
   #use<T>(work: () => Promise<T>): Promise<T> {
     return this.#touch(async () => {
@@ -190,16 +294,21 @@ export class BrowserCore {
     );
   }
 
-  /** Connects a recorder to the running Chrome for the demonstration under way, unless one is connected. */
+  /**
+   * Connects a recorder to the running Chrome for the demonstration under way, unless one is connected. It records the
+   * screen of the bot it is for, and what the person opens from it, not another bot's work in its own window.
+   */
   async #attach(): Promise<void> {
     const started = this.#host.demonstration.started();
     if (started === undefined || this.#recorder !== undefined || !this.#recording()) return;
+    const bot = this.#host.demonstration.bot();
     const recorder = new DemonstrationRecorder(
       await this.#host.devtools(),
       this.#host.demonstration,
       {
         now: () => this.#host.now(),
         until: started + MAX_DEMONSTRATION_MS,
+        ...(bot === undefined ? {} : { screen: () => this.#host.screens.get(bot)?.target }),
       },
     );
     this.#recorder = recorder;
@@ -216,14 +325,16 @@ export class BrowserCore {
   }
 
   /**
-   * Starts recording a demonstration of the person's: what they do in the browser from now on, for ten minutes at
-   * most. A demonstration under way goes on; one whose time ran out is forgotten for the new one.
+   * Starts recording a demonstration of the person's for the bot `bot`: what they do on its screen, which comes to the
+   * front, from now on, for ten minutes at most. A demonstration under way goes on; one whose time ran out is
+   * forgotten for the new one.
    */
-  record(): Promise<{ readonly startedAt: number }> {
+  record(bot: number): Promise<{ readonly startedAt: number }> {
     return this.#use(async () => {
+      await this.#turn(bot, async () => this.#front(await this.#screen(bot)));
       if (!this.#recording()) {
         this.#detach();
-        this.#host.demonstration.begin(this.#host.now());
+        this.#host.demonstration.begin(this.#host.now(), bot);
       }
       await this.#attach();
       return { startedAt: this.#host.demonstration.started() ?? this.#host.now() };
@@ -235,7 +346,7 @@ export class BrowserCore {
    * on. `undefined` when none was recorded. It stays kept, stopped, until {@link forgetRecording} says the bot has it,
    * so a hand-off that failed is made again from the same demonstration by the next stop.
    */
-  stopRecording(): Promise<Demonstration | undefined> {
+  stopRecording(): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
     return this.#touch(async () => {
       const recorder = this.#recorder;
       this.#recorder = undefined;
@@ -244,7 +355,12 @@ export class BrowserCore {
       const kept = this.#host.demonstration.read();
       if (kept === undefined) return undefined;
       this.#host.demonstration.end(this.#host.now());
-      return { ...kept, endedAt: this.#host.demonstration.ended() ?? this.#host.now() };
+      const bot = this.#host.demonstration.bot();
+      return {
+        ...kept,
+        endedAt: this.#host.demonstration.ended() ?? this.#host.now(),
+        ...(bot === undefined ? {} : { bot }),
+      };
     });
   }
 
@@ -270,34 +386,81 @@ export class BrowserCore {
 
   /** Closes Chrome cleanly and keeps its profile. Runs inside `#serial`, on a running container. */
   async #save(): Promise<void> {
+    await this.#remember();
     const result = check(await this.#host.exec(["browser", "save"]), "Saving the profile");
     this.#host.profile.write(result.stdout, this.#host.now());
   }
 
-  /** Runs agent-browser on the open browser: its output, and whether it succeeded. */
-  run(args: readonly string[]): Promise<{ exitCode: number; output: string }> {
-    return this.#use(async () => {
-      const result = await this.#host.exec(["browser", "ab", ...args]);
-      const output = [decoder.decode(result.stdout), result.stderr].filter(Boolean).join("\n");
-      return { exitCode: result.exitCode, output: output.trim() };
-    });
+  /** Keeps the page each screen shows, for it to open on again once Chrome is back. On a running container. */
+  async #remember(): Promise<void> {
+    let tabs: Tab[];
+    try {
+      tabs = await this.#tabs();
+    } catch {
+      // A Chrome that does not answer is saved all the same; its screens open on a blank page again.
+      return;
+    }
+    for (const { bot, ...screen } of this.#host.screens.list()) {
+      const url = tabs.find((tab) => tab.id === screen.target)?.url;
+      if (reopenable(url)) this.#host.screens.set(bot, { ...screen, url });
+    }
   }
 
   /**
-   * The DevTools id of the tab agent-browser drives, the page the bots and a person watching see: the open page at the
-   * address agent-browser reports, else the first page.
+   * Runs agent-browser on the bot's screen: its output, and whether it succeeded. A bot without a screen open in this
+   * Chrome gets one, on the page it last showed, and the command runs there.
    */
-  page(): Promise<string> {
-    return this.#use(async () => {
-      const at = decoder.decode((await this.#host.exec(["browser", "ab", "get", "url"])).stdout);
-      const listed = check(await this.#host.exec(["browser", "tabs"]), "Listing the tabs");
-      const pages = (
-        JSON.parse(decoder.decode(listed.stdout)) as { id: string; type: string; url: string }[]
-      ).filter((tab) => tab.type === "page");
-      const page = pages.find((tab) => tab.url === at.trim()) ?? pages[0];
-      if (page === undefined) throw new Error("The browser has no tab open");
-      return page.id;
-    });
+  run(bot: number, args: readonly string[]): Promise<{ exitCode: number; output: string }> {
+    return this.#use(() =>
+      this.#turn(bot, async () => {
+        const ab = async () => {
+          const result = await this.#host.exec(["browser", "ab", session(bot), ...args]);
+          const output = [decoder.decode(result.stdout), result.stderr].filter(Boolean).join("\n");
+          return { exitCode: result.exitCode, output: output.trim() };
+        };
+        let result = await ab();
+        // No screen in this Chrome, or a tab that closed under a running command: the bot gets one, and the command
+        // runs there.
+        const before = this.#host.screens.get(bot);
+        if (
+          result.exitCode !== 0 &&
+          (result.output.includes(NO_SCREEN) || result.output.includes("tab_gone"))
+        ) {
+          await this.#open(bot, before?.url);
+          result = await ab();
+        }
+        // A switch of tabs makes the one switched to the bot's screen.
+        if (args[0] === "tab" && args.length > 1 && result.exitCode === 0) await this.#follow(bot);
+        // A bot that had a screen is told it opened again: a page it had is gone, or back.
+        const reopened =
+          before !== undefined && before.target !== this.#host.screens.get(bot)?.target;
+        if (!reopened || args[0] === "tab") return result;
+        const url = before.url;
+        const on = reopenable(url) ? url : "a blank page";
+        return {
+          ...result,
+          output: `(The browser had closed your screen; it opened again on ${on}.)\n${result.output}`,
+        };
+      }),
+    );
+  }
+
+  /** Keeps the tab the bot's session is on now as its screen. */
+  async #follow(bot: number): Promise<void> {
+    const listed = await this.#host.exec(["browser", "ab", session(bot), "--json", "tab", "list"]);
+    if (listed.exitCode !== 0) return;
+    const active = (
+      JSON.parse(decoder.decode(listed.stdout)) as {
+        readonly data?: { readonly tabs?: readonly { active: boolean; targetId: string }[] };
+      }
+    ).data?.tabs?.find((tab) => tab.active)?.targetId;
+    if (active !== undefined && active !== this.#host.screens.get(bot)?.target)
+      await this.#open(bot, undefined, active);
+  }
+
+  /** The DevTools id of the bot's screen, the page it and a person watching it see: how the vault fills a login. */
+  page(bot: number): Promise<string> {
+    return this.#use(() => this.#turn(bot, () => this.#screen(bot)));
   }
 
   /**
@@ -305,30 +468,74 @@ export class BrowserCore {
    * goes to the container on stdin, so what it types is never in a command's arguments.
    */
   cdp(page: string, method: string, params: Record<string, unknown> = {}): Promise<unknown> {
-    return this.#use(async () => {
-      const sent = check(
-        await this.#host.exec(
-          ["browser", "cdp", page],
-          [encoder.encode(`${JSON.stringify({ id: 1, method, params })}\n`)],
-        ),
-        `The DevTools command ${method}`,
-      );
-      const answer = JSON.parse(decoder.decode(sent.stdout)) as {
-        readonly result?: unknown;
-        readonly error?: { readonly message: string };
-      };
-      if (answer.error !== undefined) throw new Error(`${method}: ${answer.error.message}`);
-      return answer.result;
+    return this.#use(() => this.#cdp(page, method, params));
+  }
+
+  /** {@link cdp}, on the open browser. */
+  async #cdp(page: string, method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+    const sent = check(
+      await this.#host.exec(
+        ["browser", "cdp", page],
+        [encoder.encode(`${JSON.stringify({ id: 1, method, params })}\n`)],
+      ),
+      `The DevTools command ${method}`,
+    );
+    const answer = JSON.parse(decoder.decode(sent.stdout)) as {
+      readonly result?: unknown;
+      readonly error?: { readonly message: string };
+    };
+    if (answer.error !== undefined) throw new Error(`${method}: ${answer.error.message}`);
+    return answer.result;
+  }
+
+  /** The bot's screen, its page as a person sees it, as a PNG. */
+  screenshot(bot: number): Promise<Uint8Array> {
+    return this.#use(() =>
+      this.#turn(bot, async () => {
+        const shot = await this.#cdp(await this.#screen(bot), "Page.captureScreenshot", {
+          format: "png",
+        });
+        const data =
+          typeof shot === "object" && shot !== null ? Reflect.get(shot, "data") : undefined;
+        if (typeof data !== "string") throw new Error("Chrome took no picture of the page");
+        return Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
+      }),
+    );
+  }
+
+  /** Brings the tab to the front of the X screen: its window up, itself its window's shown tab. */
+  async #front(target: string): Promise<void> {
+    await this.#cdp(target, "Page.bringToFront");
+  }
+
+  /**
+   * Puts the bot's screen in front, where a person watching the computer sees it: opened again if Chrome closed it, and
+   * opened blank for a bot that never browsed, so the person never acts on another bot's page in its place.
+   */
+  show(bot: number): Promise<void> {
+    return this.#use(() => this.#turn(bot, async () => this.#front(await this.#screen(bot))));
+  }
+
+  /** The bots' screens, with the page each shows; one Chrome has no more lists the page it opens on again. */
+  async screens(): Promise<ScreenSummary[]> {
+    const tabs = this.#host.running() ? await this.#tabs().catch(() => []) : [];
+    return this.#host.screens.list().map(({ bot, target, url }) => {
+      const tab = tabs.find((each) => each.id === target);
+      return { bot, url: tab?.url ?? url ?? "about:blank", title: tab?.title ?? "" };
     });
   }
 
-  /** The whole screen as a person sees it, browser frame included, as a PNG. */
-  screenshot(): Promise<Uint8Array> {
-    return this.#use(async () => {
-      const response = await this.#host.screen(new Request("http://localhost/screenshot"));
-      if (!response.ok) throw new Error(`The screenshot failed: HTTP ${response.status}`);
-      return new Uint8Array(await response.arrayBuffer());
-    });
+  /** Closes the bot's screen, as its conversation closes: its tab, and its agent-browser session. */
+  close(bot: number): Promise<void> {
+    return this.#turn(bot, () =>
+      this.#serial(async () => {
+        const screen = this.#host.screens.get(bot);
+        this.#host.screens.delete(bot);
+        // A stopped browser is not started to close a tab it no longer has.
+        if (screen === undefined || !this.#host.running()) return;
+        await this.#host.exec(["browser", "close", session(bot), screen.target]);
+      }),
+    );
   }
 
   /**
@@ -386,6 +593,7 @@ export class BrowserCore {
       if (this.#host.running()) await this.#host.stop();
       this.#host.profile.clear();
       this.#host.demonstration.clear();
+      this.#host.screens.clear();
     });
   }
 
@@ -398,7 +606,13 @@ export class BrowserCore {
       ...(started === undefined || this.#host.demonstration.ended() !== undefined
         ? {}
         : {
-            recording: { startedAt: started, steps: this.#host.demonstration.counts().steps },
+            recording: {
+              startedAt: started,
+              steps: this.#host.demonstration.counts().steps,
+              ...(this.#host.demonstration.bot() === undefined
+                ? {}
+                : { bot: this.#host.demonstration.bot() }),
+            },
           }),
     };
   }

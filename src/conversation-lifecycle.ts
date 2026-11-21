@@ -17,6 +17,8 @@ import { personOfTurn } from "./prompt-identity.ts";
 export type ConversationLifecycle = {
   /** Asks for the conversation's rows to be removed by the session's next open. `fromApp` is the app's own delete. */
   queueDeletion(id: ConversationId, options?: { readonly fromApp?: true }): Promise<void>;
+  /** The conversation was closed: what it held open on the workspace's computer, its browser screen, closes. */
+  closed?(id: ConversationId): Promise<void>;
 };
 
 /** A conversation the main chat may close or delete: the session's, including a chat a person started. */
@@ -169,6 +171,7 @@ export function conversationLifecycle(lifecycle: ConversationLifecycle) {
         );
       }
       await (await api.conversation(checked.id, context))?.abort(context);
+      await lifecycle.closed?.(checked.id);
       return result(`Closed chat ${checked.id}. Its transcript is still readable.`);
     },
   };

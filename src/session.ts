@@ -639,13 +639,15 @@ export class Session extends DurableObject<SessionEnv> {
       browser: {
         browser: this.#reach.wrap(browserPort(this.env.BROWSER, this.ctx.id.toString())),
         // On the origin people reach this session at, as a trigger's URL is (#noteOrigin).
-        takeOverUrl: async () => {
+        // It opens on the asking bot's screen.
+        takeOverUrl: async (bot) => {
           const origin = this.#origin ?? "";
-          return `${origin}${this.#apiBase}${BROWSER_PATH}`;
+          return `${origin}${this.#apiBase}${BROWSER_PATH}?chat=${bot}`;
         },
       },
       conversations: {
         queueDeletion: (id, options) => this.#queueDeletion(id, options),
+        closed: (id) => this.#closeScreen(id),
       },
       codemodeSandbox: new RemoteCodemodeSandbox({
         // One stateless isolate per script, so a worker doing JS computation does not stall another worker.
@@ -1504,6 +1506,18 @@ export class Session extends DurableObject<SessionEnv> {
     if (options.fromApp === true) this.#deleting.add(id);
     this.#pendingDeletion = true;
     await this.#arm(this.#harness.wake());
+    await this.#closeScreen(id);
+  }
+
+  /** Closes a conversation's screen on the workspace's browser, as the conversation closes or is deleted. */
+  async #closeScreen(id: ConversationId): Promise<void> {
+    try {
+      // Through the workspace's reach: a deleted workspace's erasure resets the browser, screens and all, itself.
+      await this.#reach.wrap(browserPort(this.env.BROWSER, this.ctx.id.toString())).close(id);
+    } catch (error) {
+      // A screen left open is a window nobody drives, closed with Chrome; the conversation's close stands.
+      reportError("Closing a conversation's browser screen failed", error);
+    }
   }
 
   /** Every entry point of a deleted workspace refuses: nothing it is asked reads or writes anything again. */
