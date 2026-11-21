@@ -733,7 +733,7 @@ export class SignInAgain extends Error {
   readonly title: string;
   constructor(title: string) {
     super(
-      `${title} needs the person to sign in again: ask them to choose Reconnect on it in Connect apps`,
+      `${title} needs the person to sign in again: call connect_app with app "${title}" to show them its Connect card`,
     );
     this.title = title;
   }
