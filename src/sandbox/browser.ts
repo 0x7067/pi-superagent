@@ -363,8 +363,10 @@ export class BrowserComputer extends DurableObject<Env> {
     return this.#core.record(bot);
   }
   /** Stops it and hands it over; `undefined` when nothing was recorded. It is kept until `forgetRecording`. */
-  stopRecording(): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
-    return this.#core.stopRecording();
+  stopRecording(
+    startedAt?: number,
+  ): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
+    return this.#core.stopRecording(startedAt);
   }
   /** Drops the demonstration that started at `startedAt` without handing it over; true when it was dropped. */
   cancelRecording(startedAt: number): Promise<boolean> {

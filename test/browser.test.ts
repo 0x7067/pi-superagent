@@ -1170,7 +1170,7 @@ describe("teaching a task by demonstration", () => {
     expect((await route("record/cancel")).status).toBe(400);
   });
 
-  it("cancels only the demonstration a page names: one started since on another page records on, and saves", async () => {
+  it("cancels and saves only the demonstration a page names: one started since on another page records on, and saves", async () => {
     const container = new FakeContainer();
     const core = new BrowserCore(container.host);
     const namespace = {
@@ -1212,7 +1212,14 @@ describe("teaching a task by demonstration", () => {
     // Page A's stale Cancel names the first: the second records on, and page B saves it.
     expect((await route("record/cancel", { startedAt: first })).status).toBe(200);
     expect(core.status().recording?.startedAt).toBe(second);
-    expect((await route("record/stop", { description: "Second" })).status).toBe(200);
+    // Page A's stale Stop & save names the first too: it saves nothing, and the second records on.
+    expect((await route("record/stop", { description: "First", startedAt: first })).status).toBe(
+      404,
+    );
+    expect(core.status().recording?.startedAt).toBe(second);
+    expect((await route("record/stop", { description: "Second", startedAt: second })).status).toBe(
+      200,
+    );
     expect(handed).toEqual([first, second]);
   });
 

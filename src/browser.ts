@@ -320,8 +320,13 @@ export async function browserRoute(
         },
         400,
       );
-    const stopped = await stub.stopRecording();
-    if (stopped === undefined) return json({ ok: false, error: "Nothing is being recorded" }, 404);
+    // The page names the demonstration it shows: one another page started since is not this one to save.
+    const named = field(body, "startedAt");
+    const stopped = await stub.stopRecording(
+      typeof named === "number" && Number.isFinite(named) ? named : undefined,
+    );
+    if (stopped === undefined)
+      return json({ ok: false, error: "That recording is no longer there to save" }, 404);
     // To the bot whose screen it was recorded on, whichever screen the page shows now.
     const { bot: recordedFor, ...demonstration } = stopped;
     const identity = request.headers.get(IDENTITY_HEADER);
@@ -443,7 +448,9 @@ function takeOverPage(): Response {
   // A demonstration under way keeps its own screen in front, whichever chat the link names.
   fetch("status").then((response) => response.json()).then((status) => {
     const under = status.recording && Date.now() < status.recording.startedAt + LIMIT ? status.recording : undefined;
-    show(Number((under && under.bot) || params.get("chat") || 1)).then(listScreens, listScreens);
+    // A demonstration this page shows, under way or kept, puts its own bot's screen in front.
+    const shown = under || status.unsaved || status.recording;
+    show(Number((shown && shown.bot) || params.get("chat") || 1)).then(listScreens, listScreens);
     if (under) recording(under.startedAt);
     // A demonstration stopped but never handed over, as a failed Stop & save leaves it, or one whose ten minutes ran
     // out with no page open to stop it: Stop & save hands it over, and Cancel drops it.
@@ -553,7 +560,11 @@ function takeOverPage(): Response {
       const response = await fetch("record/stop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description: task.value, ...(chat ? { chat: Number(chat) } : {}) }),
+        body: JSON.stringify({
+          description: task.value,
+          startedAt: demonstration,
+          ...(chat ? { chat: Number(chat) } : {}),
+        }),
       });
       const answer = await response.json();
       if (!response.ok) throw new Error(answer.error || "HTTP " + response.status);

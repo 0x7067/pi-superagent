@@ -353,10 +353,15 @@ export class BrowserCore {
   /**
    * Stops the demonstration and hands it over: its steps, and its pictures with a last one of the page the person was
    * on. `undefined` when none was recorded. It stays kept, stopped, until {@link forgetRecording} says the bot has it,
-   * so a hand-off that failed is made again from the same demonstration by the next stop.
+   * so a hand-off that failed is made again from the same demonstration by the next stop. With `startedAt`, only the
+   * demonstration that started then: another one, started since, stays as it is and the answer is `undefined`.
    */
-  stopRecording(): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
+  stopRecording(
+    startedAt?: number,
+  ): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
     return this.#touch(async () => {
+      if (startedAt !== undefined && this.#host.demonstration.started() !== startedAt)
+        return undefined;
       const recorder = this.#recorder;
       this.#recorder = undefined;
       if (recorder !== undefined)
