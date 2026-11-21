@@ -16,6 +16,7 @@ import {
   createRegistry,
   defineExtension,
   type Harness,
+  hook,
   ROOT_CONVERSATION_ID,
   section,
   type HarnessOptions,
@@ -360,8 +361,14 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       searchHistoryTool,
       fetchUrlTool,
     ],
-    // This conversation is where a person's images arrive: each one is checked before a request carries it.
-    hooks: [...imageGuardHooks, ...outputCapHooks, ...emptyAnswerHooks],
+    // This conversation is where a person's images arrive: each one is checked before a request carries it. A routine
+    // that comes due while the session may not spend waits on the gate the session's other own work reads.
+    hooks: [
+      ...imageGuardHooks,
+      ...outputCapHooks,
+      ...emptyAnswerHooks,
+      hook(DeliverScheduledInstruction, { due: () => spend.work() }),
+    ],
     sections: [
       section(
         "preamble",
