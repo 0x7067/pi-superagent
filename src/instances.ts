@@ -16,6 +16,7 @@ import {
 import { instanceDirectoryPage, instanceSetupPage } from "./onboarding-view.ts";
 import { normalizeUsername } from "./identity.ts";
 import { triggerApi } from "./trigger-routes.ts";
+import { appsApi } from "./workspace-apps.ts";
 
 export type InstanceId = string & { readonly __brand: "InstanceId" };
 export type InstanceOwner = string & { readonly __brand: "InstanceOwner" };
@@ -259,6 +260,14 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
       return reply({ error: "Finish setup to open chat" }, 404);
     const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
     return triggerApi(request, env.SESSIONS.getByName(sessionName(id)), by, triggers[1]);
+  }
+  // The instance's connected apps, MCP servers and vault, managed as the single-repository Worker's are.
+  if (operation === "apps" || operation?.startsWith("apps/") === true) {
+    const github = await store.instanceGitHub();
+    if (github === undefined || (await store.setupResult()) === undefined)
+      return reply({ error: "Finish setup to open chat" }, 404);
+    const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
+    return appsApi(request, env.SESSIONS.getByName(sessionName(id)), by, operation.slice(4));
   }
   if (
     request.method === "GET" &&

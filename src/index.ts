@@ -12,6 +12,7 @@ import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 import { hookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
+import { appsApi, appsRoute } from "./workspace-apps.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -224,6 +225,20 @@ export default {
         env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
         by,
         triggers[1],
+      );
+    }
+
+    // The workspace's connected apps, MCP servers and vault, and the answers to its Secure Forms, as a person manages
+    // them in Settings. A credential arrives here over HTTPS and leaves the Session only sealed.
+    const apps = appsRoute.exec(url.pathname);
+    if (apps !== null) {
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
+      return appsApi(
+        verified,
+        env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
+        by,
+        apps[1] ?? "",
       );
     }
 

@@ -482,6 +482,23 @@ export interface ScheduledSummary {
   readonly every?: string;
 }
 
+/**
+ * A Secure Form a bot asked the person to fill (src/vault.ts): what it asks for and why, never a value. The app shows
+ * it beside the bot's conversation and posts the answer over HTTPS, never over the session's socket, so a value
+ * cannot enter a transcript.
+ */
+export interface SecureFormSummary {
+  readonly id: string;
+  /** A login for a site, or an API key for a host. */
+  readonly kind: "login" | "secret";
+  readonly conversationId: number;
+  readonly label: string;
+  readonly reason: string;
+  /** The site the login is for, or the host the key signs. */
+  readonly host: string;
+  readonly askedAt: number;
+}
+
 /** The longest term `session.search` takes. */
 export const MAX_SEARCH_TERM_CHARACTERS = 200;
 
@@ -654,6 +671,8 @@ export type ServerEvent =
         readonly proposals?: readonly ProposalSummary[];
         /** Absent while nothing is scheduled. */
         readonly scheduled?: readonly ScheduledSummary[];
+        /** The Secure Forms waiting for a person; absent while none waits. */
+        readonly forms?: readonly SecureFormSummary[];
         /**
          * The commit the session's own code runs, its version's tag. A deploy can leave a working session on its old
          * code for a while, so this, not `/api/sessions`'s `version` (the Worker's), says what the session runs. Absent
@@ -677,6 +696,11 @@ export type ServerEvent =
       /** The session's scheduled instructions after one was added, delivered or cancelled. */
       readonly type: "session.scheduled";
       readonly scheduled: readonly ScheduledSummary[];
+    }
+  | {
+      /** The Secure Forms waiting for a person, after one was asked for, answered or withdrawn. */
+      readonly type: "session.forms";
+      readonly forms: readonly SecureFormSummary[];
     }
   | {
       /** The session's work items and proposals after one of them changed. */
@@ -1057,6 +1081,33 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
 
 const isWorkStatus = (value: unknown): value is WorkStatus =>
   WORK_STATUSES.some((status) => status === value);
+
+const parseForms = (value: unknown): SecureFormSummary[] => {
+  if (!Array.isArray(value)) throw new Error("Forms payload is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      (item.kind !== "login" && item.kind !== "secret") ||
+      typeof item.conversationId !== "number" ||
+      typeof item.label !== "string" ||
+      typeof item.reason !== "string" ||
+      typeof item.host !== "string" ||
+      typeof item.askedAt !== "number"
+    ) {
+      throw new Error("Form is invalid");
+    }
+    return {
+      id: item.id,
+      kind: item.kind,
+      conversationId: item.conversationId,
+      label: item.label,
+      reason: item.reason,
+      host: item.host,
+      askedAt: item.askedAt,
+    };
+  });
+};
 
 const parseScheduled = (value: unknown): ScheduledSummary[] => {
   if (!Array.isArray(value)) throw new Error("Scheduled payload is invalid");
@@ -1462,6 +1513,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.scheduled === undefined
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
+          ...(value.session.forms === undefined ? {} : { forms: parseForms(value.session.forms) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
           ...(config === undefined ? {} : { config }),
           ...(value.session.draft === undefined ? {} : { draft: parseDraft(value.session.draft) }),
@@ -1470,6 +1522,8 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
     }
     case "session.scheduled":
       return { type: value.type, scheduled: parseScheduled(value.scheduled) };
+    case "session.forms":
+      return { type: value.type, forms: parseForms(value.forms) };
     case "session.work-items":
       return {
         type: value.type,

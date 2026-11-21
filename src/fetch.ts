@@ -106,7 +106,8 @@ function isPrivateIpv6(host: string): boolean {
   );
 }
 
-function isLocalHost(hostname: string): boolean {
+/** Whether a host name is this Worker's own network rather than the public internet. */
+export function isLocalHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/gu, "");
   if (host === "" || host === "localhost" || host === "metadata" || host === "instance-data") {
     return true;

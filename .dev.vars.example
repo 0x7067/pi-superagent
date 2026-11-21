@@ -9,3 +9,4 @@ SLACK_SIGNING_SECRET=
 SLACK_BOT_TOKEN=
 # Optional: a base URL standing in for https://slack.com/api, for tests.
 SLACK_API_URL=
+SECRETS_KEY=
