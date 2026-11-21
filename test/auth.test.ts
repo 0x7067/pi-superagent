@@ -143,10 +143,24 @@ describe("chat API authorization", () => {
       refused,
     );
     expect(await check({ Cookie, Upgrade: "websocket" })).toEqual(refused);
-    // The header is Access's own word for the request, whatever page made it.
+    // Access adds its header to any request that carries the cookie, also one another site's page made: the header
+    // counts from this origin's pages, and from clients that name no origin, as the cookie does.
     expect(
       await check({ "Cf-Access-Jwt-Assertion": token, Origin: "https://evil.example" }),
-    ).toEqual({ ok: true, via: "access" });
+    ).toEqual(refused);
+    expect(
+      await check({ "Cf-Access-Jwt-Assertion": token, Origin: "null", Upgrade: "websocket" }),
+    ).toEqual(refused);
+    expect(await check({ "Cf-Access-Jwt-Assertion": token, Origin: own })).toEqual({
+      ok: true,
+      via: "access",
+    });
+    expect(await check({ "Cf-Access-Jwt-Assertion": token })).toEqual({ ok: true, via: "access" });
+    // A socket that names no origin is no browser's: a script behind a service token.
+    expect(await check({ "Cf-Access-Jwt-Assertion": token, Upgrade: "websocket" })).toEqual({
+      ok: true,
+      via: "access",
+    });
   });
 
   it("reports who Cloudflare Access signed in", async () => {
@@ -429,7 +443,8 @@ describe("Ravn instance ownership", () => {
         body: JSON.stringify({ id }),
       });
 
-    expect((await create(alice, "https://other.example")).status).toBe(403);
+    // Another site's page is refused before the route reads anything: its sign-in does not count.
+    expect((await create(alice, "https://other.example")).status).toBe(401);
     expect((await create(outsider)).status).toBe(403);
     expect((await create({ Authorization: "Bearer admin" })).status).toBe(403);
     const expected = { id, createdAt: NOW };
