@@ -58,6 +58,16 @@ async function create(call: ReturnType<typeof as>): Promise<WorkspaceId> {
   return ((await made.json()) as { workspace: { id: WorkspaceId } }).workspace.id;
 }
 
+/**
+ * What a call to a Durable Object answered when it was refused: the message, read off the RPC promise at once, since
+ * matching on that promise itself would make further pipelined calls whose refusals nobody handles.
+ */
+const refusal = (call: Promise<unknown>): Promise<string> =>
+  call.then(
+    () => "answered",
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  );
+
 const remove = (call: ReturnType<typeof as>, id: string) =>
   call(`/api/workspaces/${id}`, { method: "DELETE" });
 
@@ -307,8 +317,8 @@ describe("deleting a workspace", () => {
     expect(await stored(id)).toEqual({ keys: [], tables: [], alarm: null });
 
     // A call that reached the session before the deletion and arrives after it is refused, and writes nothing.
-    await expect(stub.configView()).rejects.toThrow("This workspace was deleted");
-    await expect(stub.setConfigOverride({ text: "record: true", by: "ana" })).rejects.toThrow(
+    expect(await refusal(stub.configView())).toBe("This workspace was deleted");
+    expect(await refusal(stub.setConfigOverride({ text: "record: true", by: "ana" }))).toBe(
       "This workspace was deleted",
     );
     expect(await stored(id)).toEqual({ keys: [], tables: [], alarm: null });
@@ -349,13 +359,13 @@ describe("deleting a workspace", () => {
     ).toEqual([]);
     expect((await ana(`/api/workspaces/${id}/config`)).status).toBe(404);
     expect(await workspaceDirectory(env).hasWorkspace(id)).toBe(false);
-    await expect(stub.configView()).rejects.toThrow("This workspace was deleted");
+    expect(await refusal(stub.configView())).toBe("This workspace was deleted");
     // Its storage records what is left to release, nothing wakes it, and it opens nothing.
     await evictDurableObject(stub);
     const left = await stored(id);
     expect(left.keys).toContain("workspace-erasure");
     expect(left.alarm).toBeNull();
-    await expect(stub.configView()).rejects.toThrow("This workspace was deleted");
+    expect(await refusal(stub.configView())).toBe("This workspace was deleted");
     // Asking again while it cannot finish answers the same; another person cannot ask.
     expect((await remove(ana, id)).status).toBe(202);
     expect((await remove(as(person()), id)).status).toBe(404);
@@ -381,8 +391,10 @@ describe("deleting a workspace", () => {
     expect((await remove(ana, "repo")).status).toBe(404);
     expect((await remove(ana, crypto.randomUUID())).status).toBe(404);
     // Nor does their session erase itself when asked.
-    await expect(
-      env.SESSIONS.getByName(repoSessionName(`acme/${uniqueName("kept")}`)).eraseWorkspace(),
-    ).rejects.toThrow("Only a workspace a person created can be deleted");
+    expect(
+      await refusal(
+        env.SESSIONS.getByName(repoSessionName(`acme/${uniqueName("kept")}`)).eraseWorkspace(),
+      ),
+    ).toBe("Only a workspace a person created can be deleted");
   });
 });

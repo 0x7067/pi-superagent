@@ -114,6 +114,11 @@ const shownTitle = (row: StoredSession, repo: string): string | undefined => {
 export class SessionIndex extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.#sessionsTable();
+  }
+
+  #sessionsTable(): void {
+    const ctx = this.ctx;
     ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
@@ -618,10 +623,16 @@ export class SessionIndex extends DurableObject<Env> {
     return Response.json({ error: "Invalid sign-in request" }, { status: 400 });
   }
 
-  /** Deletes everything this object holds: a deleted workspace's own index (`workspace:<id>`) goes with it. */
+  /**
+   * Deletes everything this object holds: a deleted workspace's own index (`workspace:<id>`) goes with it. The empty
+   * list stands again, so this object answers as a new one does.
+   */
   async erase(): Promise<void> {
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    this.#workspacesReady = false;
+    this.#templatesReady = false;
+    this.#sessionsTable();
   }
 
   /** Records that the session was used at `at`. The first title given stays. */
