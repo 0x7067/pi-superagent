@@ -1464,7 +1464,11 @@ const homeOf = (
     // A group chat of bots is a chat of the person's too: it wears its bots' count where a bot wears its picture.
     const group = chat.members !== undefined;
     const title =
-      chat.title === undefined || chat.title === "" ? (group ? "New group" : "New bot") : chat.title;
+      chat.title === undefined || chat.title === ""
+        ? group
+          ? "New group"
+          : "New bot"
+        : chat.title;
     const phrase =
       lastSaid(state.snapshots[chat.id]) ||
       (group ? `${chat.members?.length ?? 0} bots` : "Give it its job");
