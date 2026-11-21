@@ -559,6 +559,34 @@ describe("approvals", () => {
     await harness.close(context);
   });
 
+  it("asks for a line of several writes when an Allow rule covers only one of them", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const both = `${COMMENT} && gh issue close 4`;
+    const call: Call = { name: "bash", args: { command: both } };
+    const { harness, root } = await open(new MemoryStorage(), clock, call, ran);
+    await harness.commit(async (tx) => {
+      (await tx.doc(ApprovalRules)).rules.push({
+        id: "1",
+        effect: "allow",
+        when: "comments on #12",
+        tool: "bash",
+        action: "gh pr comment",
+        target: "#12",
+        at: NOW,
+      });
+    }, context);
+    await ask(harness, root, "[Alice]\nThank and close", "turn-1");
+    const [parked] = await parkedIn(harness, root);
+    expect(ran).toEqual([]);
+    // No one rule covers both writes, so Always allow is not offered.
+    expect(parked!.card).toMatchObject({ action: "gh", offerAlways: false });
+    expect(await decide(harness, parked!.taskId, "allow")).toBe("delivered");
+    await drain(harness);
+    expect(ran).toEqual([`bash: ${both}`]);
+    await harness.close(context);
+  });
+
   it("asks before a rule change that loosens review, and makes a stricter one at once", async () => {
     const clock: Clock = { at: NOW };
     const ran: Ran = [];
@@ -617,6 +645,21 @@ describe("which commands write", () => {
     // A write the lexer cannot follow, inside a substitution, still asks.
     expect(describeCommand('echo "$(gh issue close 4)"')).toMatchObject({
       action: "gh issue close",
+    });
+    // A launcher runs gh from its arguments, and eval runs its words as a line.
+    expect(describeCommand("echo 12 | xargs -I{} gh pr comment {} -b hi")).toMatchObject({
+      action: "gh pr comment",
+    });
+    expect(describeCommand("timeout 30 gh pr merge 12")).toMatchObject({ action: "gh pr merge" });
+    expect(describeCommand("eval gh issue close 4")).toMatchObject({ action: "gh issue close" });
+    // Several writes in one line are one operation that lists each.
+    expect(describeCommand("gh pr comment 1 -b a && gh issue delete 2")).toMatchObject({
+      kind: "delete",
+      action: "gh",
+      parts: [
+        expect.objectContaining({ action: "gh pr comment", target: "#1" }),
+        expect.objectContaining({ action: "gh issue delete", target: "#2" }),
+      ],
     });
     // A write inside a quoted script, or after another command, is found too.
     expect(describeCommand("cd repo && sh -c 'gh issue close 4'")).toMatchObject({

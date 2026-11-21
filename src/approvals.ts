@@ -97,7 +97,11 @@ export const ApprovalRules = defineDoc<ApprovalRulesState>({
 
 /** Why a call asks: what a card says it would do, and the inputs it shows. */
 export type OperationKind = ApprovalKind;
-export type Operation = ApprovalOperation;
+/**
+ * What a call would do. A call that makes several writes (a shell line) lists each in `parts`, so a rule covers the call
+ * only when it covers every one of them.
+ */
+export type Operation = ApprovalOperation & { readonly parts?: readonly ApprovalOperation[] };
 
 /** A call's arguments, as every reader here takes them. */
 type Args = Readonly<Record<string, unknown>>;
@@ -185,6 +189,27 @@ function subject(words: readonly string[], at: number): string | undefined {
 /** Words that run the command after them: assignments and these. */
 const PREFIXES = new Set(["env", "command", "exec", "nohup", "time"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
+/**
+ * Programs that launch another program from their arguments, with options of their own in between (`xargs -n1 gh …`,
+ * `timeout 10 gh …`, `find . -exec gh …`): a `gh` anywhere among their words is a program they run.
+ */
+const LAUNCHERS = new Set([
+  "xargs",
+  "timeout",
+  "nice",
+  "ionice",
+  "stdbuf",
+  "unbuffer",
+  "watch",
+  "parallel",
+  "find",
+  "flock",
+  "setsid",
+  "sudo",
+  "doas",
+  "su",
+  "script",
+]);
 
 /**
  * The programs a line runs, each as its words from the program on: the shell's simple commands past their assignments
@@ -204,6 +229,13 @@ function programs(
       at++;
     const run = words.slice(at);
     if (run.length === 0) continue;
+    // `eval` runs its words as a line.
+    if (run[0] === "eval" && depth < 3) {
+      const inner = programs(run.slice(1).join(" "), depth + 1);
+      runs.push(...inner.runs);
+      hidden ||= inner.unclear;
+      continue;
+    }
     const script = run[run.indexOf("-c") + 1];
     if (SHELLS.has(run[0]!) && run.includes("-c") && script !== undefined && depth < 3) {
       const inner = programs(script, depth + 1);
@@ -261,25 +293,61 @@ function describeGh(words: readonly string[], at: number, command: string): Oper
   };
 }
 
-/**
- * The write a `gh` command line makes, the first one, or undefined when it only reads. Only `gh` run as a program
- * counts; a line the lexer cannot follow (a substitution, a here-document) is read roughly, so a write hidden in one
- * still asks.
- */
-export function describeCommand(command: string): Operation | undefined {
+/** Every write a `gh` command line makes, in order. */
+function describeWrites(command: string): ApprovalOperation[] {
   const { runs, unclear } = programs(command);
+  const found: ApprovalOperation[] = [];
   for (const run of runs) {
-    const found = run[0] === "gh" ? describeGh(run, 0, command) : undefined;
-    if (found !== undefined) return found;
-  }
-  if (!unclear) return undefined;
-  for (const words of simpleCommands(command)) {
-    for (let at = words.indexOf("gh"); at !== -1; at = words.indexOf("gh", at + 1)) {
-      const found = describeGh(words, at, command);
-      if (found !== undefined) return found;
+    // A program that is `gh` itself, or a launcher that runs it among its arguments.
+    const starts = run[0] === "gh" ? [0] : LAUNCHERS.has(run[0]!) ? indexesOf(run, "gh") : [];
+    for (const at of starts) {
+      const write = describeGh(run, at, command);
+      if (write !== undefined) found.push(write);
     }
   }
-  return undefined;
+  if (found.length > 0 || !unclear) return found;
+  // A line the lexer cannot follow (a substitution, a here-document) is read roughly, so a write hidden in it asks.
+  for (const words of simpleCommands(command)) {
+    for (const at of indexesOf(words, "gh")) {
+      const write = describeGh(words, at, command);
+      if (write !== undefined) found.push(write);
+    }
+  }
+  return found;
+}
+
+const indexesOf = (words: readonly string[], word: string): number[] =>
+  words.flatMap((each, index) => (each === word ? [index] : []));
+
+const SEVERITY: Readonly<Record<OperationKind, number>> = {
+  message: 1,
+  action: 2,
+  rule: 0,
+  settings: 3,
+  payment: 4,
+  delete: 5,
+};
+
+/**
+ * What a `gh` command line writes, or undefined when it only reads. Only `gh` run as a program counts (by itself, after
+ * assignments and prefixes, in a `sh -c` script or `eval`, or under a launcher such as `xargs`), so a search for a gh
+ * command asks nothing. A line that makes several writes is one operation listing each in `parts`. This reads what
+ * a line says; it is not a boundary — a script file or another language that calls GitHub is not seen.
+ */
+export function describeCommand(command: string): Operation | undefined {
+  const writes = describeWrites(command);
+  if (writes.length <= 1) return writes[0];
+  const kind = writes.reduce(
+    (most, each) => (SEVERITY[each.kind] > SEVERITY[most] ? each.kind : most),
+    writes[0]!.kind,
+  );
+  return {
+    kind,
+    action: "gh",
+    title: `${writes.length} GitHub writes: ${writes.map(({ title }) => title).join("; ")}`,
+    inputs: [{ label: "Command", value: command }],
+    parts: writes,
+  };
 }
 
 /** A change to the rules that lets more run without asking: it asks first itself. */
@@ -363,7 +431,12 @@ export function review(
   // Turning Auto Review back on, or anything stricter, needs no one's OK; loosening always asks.
   if (described?.kind === "settings") return { operation: described };
   if (state.autoReview === false) return undefined;
-  const asked = state.rules.find((rule) => rule.effect === "ask" && matches(rule, call, described));
+  // An Ask first rule that matches any of the call's writes stops the whole call.
+  const asked = state.rules.find(
+    (rule) =>
+      rule.effect === "ask" &&
+      (described?.parts ?? [described]).some((part) => matches(rule, call, part)),
+  );
   if (asked !== undefined) return { operation: described ?? ruleOperation(call), asked };
   return described === undefined ? undefined : { operation: described };
 }
@@ -486,8 +559,9 @@ export function approvalGate(options: ApprovalsOptions) {
         reviewed.asked === undefined &&
         reviewed.operation.kind !== "settings" &&
         !(background && reviewed.operation.kind === "message") &&
-        state.rules.some(
-          (rule) => rule.effect === "allow" && matches(rule, call, reviewed.operation),
+        // Every write the call makes needs an Allow rule of its own.
+        (reviewed.operation.parts ?? [reviewed.operation]).every((part) =>
+          state.rules.some((rule) => rule.effect === "allow" && matches(rule, call, part)),
         );
       if (allowed) return undefined;
       // A nested call's caller holds its own invocation while it waits, so a script never parks on a person.
@@ -505,7 +579,11 @@ export function approvalGate(options: ApprovalsOptions) {
         tool: call.name,
         ...(until === undefined ? {} : { expiresAt: until }),
         // Always allow saves an Allow rule, which an Ask first rule would overrule and a rule change cannot take.
-        offerAlways: reviewed.operation.kind !== "settings" && reviewed.asked === undefined,
+        // Several writes have no one rule to save.
+        offerAlways:
+          reviewed.operation.kind !== "settings" &&
+          reviewed.asked === undefined &&
+          reviewed.operation.parts === undefined,
       };
       await api.memo(CARD_MEMO, card as unknown as JsonObject, context);
       return {
