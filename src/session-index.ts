@@ -16,6 +16,7 @@ import {
 } from "./instance-inference.ts";
 import type { Credential } from "@earendil-works/pi-ai";
 import { KeyedSerialQueue } from "./serial.ts";
+import { newTemplateCode, parseTemplate, type TemplateStore } from "./templates.ts";
 
 /** One session as the landing page lists it. */
 export type SessionListing = {
@@ -300,6 +301,39 @@ export class SessionIndex extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Bot templates (src/templates.ts), kept by the one object `templateStore` names: a template outlives the workspace
+   * that shared it, and any workspace of the deployment reads it by its code.
+   */
+  #templates() {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS templates (
+      code TEXT PRIMARY KEY,
+      body TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`);
+    return sql;
+  }
+
+  putTemplate(code: string, body: string, at: number): void {
+    this.#templates().exec(
+      "INSERT INTO templates (code, body, updated_at) VALUES (?, ?, ?) ON CONFLICT (code) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
+      code,
+      body,
+      at,
+    );
+  }
+
+  template(code: string): string | undefined {
+    return this.#templates()
+      .exec<{ body: string }>("SELECT body FROM templates WHERE code = ?", code)
+      .toArray()[0]?.body;
+  }
+
+  deleteTemplate(code: string): void {
+    this.#templates().exec("DELETE FROM templates WHERE code = ?", code);
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const operation = new URL(request.url).pathname;
     if (request.method !== "POST")
@@ -407,3 +441,28 @@ export const sessionIndex = (
   instance?: InstanceId,
 ): DurableObjectStub<SessionIndex> =>
   env.SESSION_INDEX.getByName(instance === undefined ? "index" : `instance:${instance}`);
+
+/** The deployment's bot templates: one object of this class, apart from every index, so no workspace owns them. */
+export const templateStore = (env: Pick<Env, "SESSION_INDEX">): TemplateStore => {
+  const stub = env.SESSION_INDEX.getByName("templates");
+  return {
+    put: async (template, code) => {
+      const kept = code ?? newTemplateCode();
+      await stub.putTemplate(kept, JSON.stringify(template), Date.now());
+      return kept;
+    },
+    get: async (code) => {
+      const body = await stub.template(code);
+      if (body === undefined) return undefined;
+      try {
+        return parseTemplate(JSON.parse(body));
+      } catch {
+        // A stored body that is no JSON is no template: it reads as absent, as a deleted one does.
+        return undefined;
+      }
+    },
+    delete: async (code) => {
+      await stub.deleteTemplate(code);
+    },
+  };
+};

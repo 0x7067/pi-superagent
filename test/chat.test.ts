@@ -1130,6 +1130,8 @@ describe("chat application", () => {
               "message_bot",
               "create_bot",
               "post_to_group",
+              "share_bot",
+              "import_bot",
               "deployed_version",
               "create_trigger",
               "list_triggers",
@@ -1745,6 +1747,8 @@ describe("chat application", () => {
     const sessionId = uniqueName("remove-chat");
     // A chat the person started that owns a conversation (what a subagent it started is), and another whose message
     // was forked into a conversation of its own: the fork reads its history.
+    const templates = env.SESSION_INDEX.getByName("templates");
+    await templates.putTemplate("t_deadbeef00", "{}", 1);
     const seeded = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
       await harness.root(BACKGROUND_CONTEXT);
       const opened = await harness.commit(async (tx) => {
@@ -1773,6 +1777,8 @@ describe("chat application", () => {
           kind: "app.person-input",
           data: { author: "Alice", text: "Tidy the deploy", images: [], at: 1 },
         });
+        // A bot shared as a template: deleting it deletes the template.
+        (await tx.doc(PersonChat, chat.id)).shared = "t_deadbeef00";
         // What a bot keeps besides its transcript: its memory, a fact it shared with every bot, and a routine.
         (await tx.doc(BotMemory, chat.id)).notes.push({
           id: "m1",
@@ -1903,6 +1909,7 @@ describe("chat application", () => {
           .toArray()[0]?.n,
     );
     expect(routines).toBe(0);
+    expect(await templates.template("t_deadbeef00")).toBeUndefined();
 
     // The session, opened again, removes the chat's own rows and the conversation it owned, and keeps the rest.
     const stub = env.SESSIONS.getByName(sessionName(sessionId));

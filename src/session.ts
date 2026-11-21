@@ -58,7 +58,7 @@ import {
   repoSessionName,
   type GitHubEvent,
 } from "./github/webhook.ts";
-import { sessionIndex } from "./session-index.ts";
+import { sessionIndex, templateStore } from "./session-index.ts";
 import { instanceFromSessionName, type InstanceId } from "./instances.ts";
 import { instanceModels } from "./instance-inference.ts";
 import type { CredentialStore } from "@earendil-works/pi-ai";
@@ -458,6 +458,7 @@ export class Session extends DurableObject<SessionEnv> {
     this.#origin = await this.ctx.storage.get<string>(PUBLIC_ORIGIN);
     const agent = createAgent({
       repo: this.#repo,
+      templates: templateStore(this.env),
       ...(models === undefined ? {} : { models }),
       spend: {
         ...(spent === undefined ? {} : { state: spent }),
@@ -1709,6 +1710,9 @@ export class Session extends DurableObject<SessionEnv> {
     for (const routine of routines) {
       if (!routine.cancelled) await stopDelivery(this.#harness, routine, BACKGROUND_CONTEXT);
     }
+    // A bot shared as a template takes the template with it, so its link stops working, as Grok Bot's deletion does.
+    const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
+    if (shared !== undefined) await templateStore(this.env).delete(shared);
     await (await this.#harness.conversation(id, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
     for (const child of children)
       await (

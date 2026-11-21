@@ -42,6 +42,8 @@ export type PersonChatValue = {
    * not a bot: it has no picture of its own, no memory and no agent that answers.
    */
   members?: number[];
+  /** The code of the template this bot was shared as: sharing again updates it, and deleting the bot deletes it. */
+  shared?: string;
 };
 
 /** The name, picture and template a new bot starts with: each optional, since a bot can be made with none of them. */

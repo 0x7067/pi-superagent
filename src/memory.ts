@@ -31,6 +31,11 @@ export type MemoryNote = {
    * an older version saved has none and stays.
    */
   readonly by?: ConversationId;
+  /**
+   * A rule about the bot's job that a copy of the bot should follow too: what a template carries
+   * (src/templates.ts). Never set on what the bot knows about the person.
+   */
+  readonly shareable?: boolean;
 };
 
 export type MemoryValue = { notes: MemoryNote[] };
@@ -122,10 +127,22 @@ export const rememberTool: ToolRegistration = {
       description: `The note, in your own words, at most ${MAX_NOTE_CHARACTERS} characters`,
     }),
     shared: opt(bool({ description: "true to share the fact with every bot of the workspace" })),
+    shareable: opt(
+      bool({
+        description:
+          "For a rule only: true when the rule is about your job, not the person, so a copy of you made from a " +
+          "template should follow it too",
+      }),
+    ),
   }),
   replay: "safe",
   execute: async (
-    args: { readonly kind: MemoryKind; readonly text: string; readonly shared?: boolean },
+    args: {
+      readonly kind: MemoryKind;
+      readonly text: string;
+      readonly shared?: boolean;
+      readonly shareable?: boolean;
+    },
     api,
     context,
   ) => {
@@ -143,6 +160,7 @@ export const rememberTool: ToolRegistration = {
       text: words,
       at: api.now(),
       ...(where === "shared" ? { by: api.conversationId } : {}),
+      ...(args.kind === "rule" && args.shareable === true ? { shareable: true } : {}),
     };
     const outcome = await api.commit(
       async (tx) =>
