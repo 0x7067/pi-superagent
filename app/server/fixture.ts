@@ -115,6 +115,16 @@
 // Library: s-library holds three things the bots made, newest first: a page the main bot shares by link, a page another
 // bot keeps private, and a file. library.manage changes them as the Worker does and sends session.library after it.
 //   GET  /test/library/<id>/<action>        200 only when the last library.manage did that to that item.
+// Details: s-details holds Main and a bot of the person's own, Research (chat 40, labelled Analyst): each with a
+// routine (Research's recurring, with two runs; Main's once), Research with a webhook routine, the Library of
+// s-library, and Main's turn that hands the person the browser's screen. Its browser answers as the Worker's does:
+//   GET  /api/triggers, DELETE /api/triggers/<id>   the workspace's webhook routines (src/trigger-routes.ts).
+//   GET  /api/computer/still?chat=<n>     a still of that bot's screen; 204 while POST /test/mode {"computer":
+//                                         "asleep"} says the browser is not running.
+//   GET  /api/computer/screen/            the live screen's page; POST show, record, record/stop, record/cancel and
+//                                         GET status as src/browser.ts answers them.
+//   GET  /test/computer/<call>            200 only when the last browser call was that one, such as `show-40` or
+//                                         `record-stop-40` (with ?description=<words>, only when it carried them).
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
@@ -223,6 +233,7 @@ const mode = {
   voice: "ok",
   workspaceDelete: "ok",
   devices: "ok",
+  computer: "ok",
 };
 /** The host's nudge after an empty answer, as src/protocol.ts's EMPTY_ANSWER_NUDGE says it to the model. */
 const EMPTY_ANSWER_NUDGE =
@@ -279,8 +290,26 @@ const personChats: {
   archived?: boolean;
   pinnedAt?: number;
   picture?: string;
+  label?: string;
   members?: number[];
 }[] = [];
+/** The webhook routines of s-details, as the Worker lists them; a DELETE takes one away for the rest of the test. */
+const hooksDetails = () => [
+  {
+    id: "40-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    conversationId: 40,
+    instruction: "Triage the new Sentry issue",
+    createdAt: 1_700_000_000_000,
+    by: "kim",
+    url: "https://agent.example/api/hooks/40-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  },
+];
+let hooks: ReturnType<typeof hooksDetails> = [];
+/** The last call the app made to the browser, and the recording under way. */
+let lastComputer = "";
+let lastTaught = "";
+let recordingAt = 0;
+let recordingBot = 0;
 const received = new Map<string, number>();
 let credentials = 0;
 // Each mint returns a distinct token so a test can tell an old one from a new one.
@@ -515,6 +544,14 @@ function selectScenario(scenario: string) {
   forkSeq = 0;
   personChats.length = 0;
   deletedChats.clear();
+  // s-details: a bot of the person's own, labelled, with its routines, its webhook and its Library.
+  if (scenario === "s-details")
+    personChats.push({ id: 40, title: "", rename: "Research", label: "Analyst", picture: "🔭" });
+  hooks = scenario === "s-details" ? hooksDetails() : [];
+  lastComputer = "";
+  lastTaught = "";
+  recordingAt = 0;
+  mode.computer = "ok";
   // s-config's snapshot also carries the week's model spend against a $50 pool, as the Worker sends it while the
   // workspace has one.
   spendPool = mode.scenario === "s-config" ? 50 : null;
@@ -941,7 +978,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(5, 1, "Point Sentry's webhook at the URL, and copy the key from the card."),
     ];
   }
-  if (socket.data.id === "s-computer" && conversationId === 1) {
+  if ((socket.data.id === "s-computer" || socket.data.id === "s-details") && conversationId === 1) {
     // The bot hands the person the browser's screen for a sign-in it cannot do, and says so.
     entries = [
       user(2, 1, "[kim]\nBook a table at Nopa for Friday."),
@@ -1327,8 +1364,18 @@ const scheduledTwo = (): unknown[] => [
     // Its third occurrence: the routine keeps the first one's id, and its last two runs under it.
     routine: "sch-1",
     runs: routineRuns(),
+    // Research's routine, in its whole words.
+    conversationId: 40,
+    instruction: "Dependency check\nRun pnpm outdated and list what has a security fix.",
   },
-  { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000, routine: "sch2" },
+  {
+    id: "sch2",
+    title: "Water the plants",
+    nextAt: 1_700_100_000_000,
+    routine: "sch2",
+    conversationId: 1,
+    instruction: "Water the plants",
+  },
 ];
 
 /** The instructions a person cancelled in this test, as the Worker would drop them from the list. */
@@ -1610,6 +1657,7 @@ const sessionOf = (socket: Socket): unknown => ({
           ...(name === "" ? {} : { title: name }),
           ...(chat.archived === true ? { archived: true } : {}),
           ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
+          ...(chat.label === undefined ? {} : { label: chat.label }),
           // Every bot wears a picture: the one the person picked, or its own, as the Worker gives it. A group wears
           // its members instead.
           ...(chat.members === undefined
@@ -1640,7 +1688,10 @@ const sessionOf = (socket: Socket): unknown => ({
     : {}),
   // The week's model spend against the workspace's pool, while it has one.
   ...(spendPool === null ? {} : { spend: spendUsage() }),
-  ...(socket.data.id === "s-library" && library.length > 0 ? { library } : {}),
+  ...((socket.data.id === "s-library" || socket.data.id === "s-details") && library.length > 0
+    ? { library }
+    : {}),
+  ...(socket.data.id === "s-details" ? { scheduled: scheduledLeft() } : {}),
   // The person's own draft: what they were writing, and no one else's.
   ...(drafts.has(socket.data.username) ? { draft: drafts.get(socket.data.username) } : {}),
 });
@@ -1903,9 +1954,16 @@ const handle = (socket: Socket, raw: string): void => {
       archived?: boolean;
       pinned?: boolean;
       picture?: string;
+      label?: string;
     };
     if (action.kind === "picture" && isBotPicture(action.picture)) {
       chat.picture = action.picture;
+    } else if (action.kind === "label") {
+      const label = String(action.label ?? "")
+        .trim()
+        .slice(0, 40);
+      if (label === "") delete chat.label;
+      else chat.label = label;
     } else if (action.kind === "rename") {
       const name = String(action.title ?? "")
         .trim()
@@ -2070,6 +2128,62 @@ const handle = (socket: Socket, raw: string): void => {
   }
 };
 
+/** A still of a bot's screen: a 1x1 PNG, as a picture any host draws. */
+const STILL = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  ),
+  (character) => character.charCodeAt(0),
+);
+
+/** The workspace's browser as src/browser.ts answers it: a bot's still, the live screen and Teach a task. */
+async function computerAnswer(request: Request, path: string): Promise<Response> {
+  const rest = path.slice("/api/computer/".length);
+  const body = async (): Promise<Record<string, unknown>> =>
+    ((await request.json().catch(() => ({}))) as Record<string, unknown>) ?? {};
+  if (rest === "still" && request.method === "GET")
+    return mode.computer === "asleep"
+      ? new Response(null, { status: 204, headers: cors })
+      : new Response(STILL, { headers: { ...cors, "Content-Type": "image/png" } });
+  if (rest.startsWith("screen/"))
+    return new Response("<!doctype html><title>Screen</title><p>The bot's screen</p>", {
+      headers: { ...cors, "Content-Type": "text/html; charset=utf-8" },
+    });
+  if (rest === "status" && request.method === "GET")
+    return json({
+      running: mode.computer !== "asleep",
+      ...(recordingAt === 0
+        ? {}
+        : { recording: { startedAt: recordingAt, steps: 0, bot: recordingBot } }),
+    });
+  if (request.method !== "POST") return json({ error: "Not found" }, 404);
+  const sent = await body();
+  const chat = typeof sent.chat === "number" ? sent.chat : 1;
+  if (rest === "show") {
+    lastComputer = `show-${chat}`;
+    return json({ ok: true });
+  }
+  if (rest === "record") {
+    lastComputer = `record-${chat}`;
+    recordingAt = Date.now();
+    recordingBot = chat;
+    return json({ startedAt: recordingAt });
+  }
+  if (rest === "record/stop") {
+    if (recordingAt === 0) return json({ ok: false, error: "Nothing is being recorded" }, 404);
+    lastComputer = `record-stop-${chat}`;
+    lastTaught = typeof sent.description === "string" ? sent.description : "";
+    recordingAt = 0;
+    return json({ ok: true, conversationId: chat, steps: 4 });
+  }
+  if (rest === "record/cancel") {
+    lastComputer = `record-cancel-${chat}`;
+    recordingAt = 0;
+    return json({ ok: true });
+  }
+  return json({ error: "Not found" }, 404);
+}
+
 const server = Bun.serve<Data>({
   hostname: "127.0.0.1",
   port: PORT,
@@ -2118,6 +2232,7 @@ const server = Bun.serve<Data>({
               libraryShares = 0;
               selectScenario(body.scenario);
             }
+            if (body.computer === "ok" || body.computer === "asleep") mode.computer = body.computer;
             // The computer's action under way ends, or starts, as another person's would.
             if (body.machine === "" || body.machine === "recover" || body.machine === "reset")
               machine.running = body.machine;
@@ -2136,6 +2251,14 @@ const server = Bun.serve<Data>({
     if (url.pathname === "/test/revoke-phone" && request.method === "POST") {
       revokePhone();
       return json({ ok: true });
+    }
+    const computerCall = /^\/test\/computer\/(.+)$/u.exec(url.pathname);
+    if (computerCall !== null) {
+      const description = url.searchParams.get("description");
+      return computerCall[1] === lastComputer &&
+        (description === null || description === lastTaught)
+        ? json({ ok: true })
+        : json({ last: lastComputer, description: lastTaught }, 409);
     }
     if (url.pathname === "/test/typing" && request.method === "POST") {
       return request.json().then((body: { usernames: string[] }) => {
@@ -2498,6 +2621,17 @@ const server = Bun.serve<Data>({
     }
     if (apiPath === "/api/apps" || apiPath.startsWith("/api/apps/"))
       return appsAnswer(request, apiPath);
+    // The workspace's webhook routines, as src/trigger-routes.ts lists and deletes them.
+    if (apiPath === "/api/triggers" && request.method === "GET") return json({ triggers: hooks });
+    const hookPath = /^\/api\/triggers\/([^/]+)$/u.exec(apiPath);
+    if (hookPath !== null && request.method === "DELETE") {
+      const before = hooks.length;
+      hooks = hooks.filter((each) => each.id !== decodeURIComponent(hookPath[1]!));
+      return hooks.length < before
+        ? json({ deleted: true })
+        : json({ error: "No such trigger" }, 404);
+    }
+    if (apiPath.startsWith("/api/computer/")) return computerAnswer(request, apiPath);
     if (apiPath === "/api/machine" || apiPath.startsWith("/api/machine/"))
       return machineAnswer(request, apiPath);
     if (apiPath === "/api/identity") {

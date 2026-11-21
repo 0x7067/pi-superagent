@@ -286,8 +286,9 @@ async function chatOf(request: Request): Promise<{ readonly body: unknown; reado
  * and `restart` and `reset` (POST) recover the browser. `screens` lists the bots' screens and `show` (POST
  * `{"chat"}`) puts one in front. `record` (POST `{"chat"?}`) starts recording a demonstration on that bot's screen, the
  * main one's by default, and `record/stop` (POST `{"description"}`) stops it and gives it to the bot it was recorded
- * for (src/teach.ts); its `chat` names the bot only for a recording kept from before screens per bot. `record/cancel`
- * (POST) stops it and gives it to no one. `still?chat=` is a picture of that bot's screen, 204 while it has none.
+ * for (src/teach.ts); its `chat` names the bot only for a recording kept from before screens per bot.
+ * `record/cancel` (POST) stops it and forgets it, handing the bot nothing.
+ * `still?chat=` is a picture of that bot's screen, 204 while it has none.
  */
 export async function browserRoute(
   request: Request,
@@ -316,12 +317,7 @@ export async function browserRoute(
           headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" },
         });
   }
-  // Teach a task, abandoned: the recording stops and is forgotten, and no bot is given it.
-  if (rest === "record/cancel" && request.method === "POST") {
-    const stopped = await stub.stopRecording();
-    if (stopped !== undefined) await stub.forgetRecording(stopped.startedAt);
-    return json({ ok: true, cancelled: stopped !== undefined });
-  }
+
   if (rest === "show" && request.method === "POST") {
     await stub.show((await chatOf(request)).bot);
     return json({ ok: true });
@@ -353,6 +349,13 @@ export async function browserRoute(
     // hands over the same demonstration under the same request id.
     if (result.ok) await stub.forgetRecording(demonstration.startedAt);
     return json(result, result.ok ? 200 : 422);
+  }
+  if (rest === "record/cancel" && request.method === "POST") {
+    // The person changed their mind: what was recorded goes, and no bot is told. With nothing recording it is the same
+    // answer, so a Cancel pressed twice, or after the ten minutes ran out, never fails.
+    const stopped = await stub.stopRecording();
+    if (stopped !== undefined) await stub.forgetRecording(stopped.startedAt);
+    return json({ ok: true });
   }
   if (rest === "status" && request.method === "GET")
     return Response.json(await stub.status(), { headers: { "Cache-Control": "no-store" } });

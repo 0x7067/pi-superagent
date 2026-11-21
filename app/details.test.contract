@@ -1,0 +1,314 @@
+// A chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): the bot's name, label,
+// picture and Share, its routines opened as details, its Library, and its computer — a still that opens the live
+// screen, where the person takes control and hands it back with I'm done. Beside the chat on a wide window, remembered
+// on the device; a full-height sheet on a phone. Closed by default: a healthy chat gives it no room.
+
+test "the details panel is closed by default, opens from the bot's name and the ⓘ, and the device remembers it"
+  at "/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  clock settle
+  expect tree missing "details-panel"
+  // The header shows no model, thinking or usage: Grok Bot shows no model, and usage belongs to Settings.
+  expect tree missing "runtime-model"
+  expect tree missing "runtime-usage"
+  tap "details-toggle-name"
+  clock settle
+  expect tree has "details-panel"
+  expect text "details-name" == "Research"
+  expect text "details-label" == "Analyst"
+  // Beside the chat: the chat narrows to make room for it, and is not covered.
+  expect layout "details-panel" width == 340
+  expect state panelRoom == 340
+  // The ⓘ closes it again.
+  expect state detailsOpen == true
+  tap "info-toggle"
+  clock settle
+  expect tree missing "details-panel"
+  tap "info-toggle"
+  clock settle
+  // A reload opens it as this device left it, on the tab it showed.
+  tap "details-tab-library"
+  clock settle
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  clock settle
+  expect tree has "details-panel"
+  expect tree has "details-library"
+
+test "Details lists the bot's own routines, and one opens with its instruction, schedule, controls and run history"
+  at "/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  clock until state hooks.length == 1 within 15000
+  // Research's routines only: its recurring one and its webhook, not Main's.
+  expect text "routine-title-sch-1" == "Dependency check"
+  expect text "routine-when-sch-1" == "Weekdays at 08:00 Lisbon time"
+  expect tree has "routine-hook-40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+  expect tree missing "routine-title-sch2"
+  tap "routine-sch-1"
+  clock settle
+  expect text "routine-detail-title" == "Dependency check"
+  expect text "routine-instruction" == "Dependency check\nRun pnpm outdated and list what has a security fix."
+  expect text "routine-cadence" == "Weekdays at 08:00 Lisbon time"
+  expect text "routine-run-label-sch0" == "Succeeded"
+  expect text "routine-run-label-sch-1" == "Failed: 400 The request was invalid"
+  // Pause and Resume act at once; the routine says Paused where its next run was.
+  expect text "routine-pause" == "Pause routine"
+  tap "routine-pause"
+  clock settle
+  clock until state live.scheduled.0.paused == true within 15000
+  expect text "routine-next" == "Paused"
+  expect text "routine-pause" == "Resume routine"
+  tap "routine-pause"
+  clock settle
+  clock until state live.scheduled.0.paused == false within 15000
+  // Delete routine asks first, naming the routine, and then it goes.
+  tap "routine-delete"
+  clock settle
+  expect text "routine-delete-message" == "“Dependency check” stops for good, with its run history. Asking the bot in chat sets it up again."
+  tap "routine-delete-confirm"
+  clock settle
+  request GET "/test/cancelled/sch1"
+  clock until state live.scheduled.length == 1 within 15000
+  expect tree has "details-routines"
+  expect tree missing "routine-sch-1"
+
+test "a webhook routine shows where a sender posts and the header that carries its key, and deletes after asking"
+  at "/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  clock until state hooks.length == 1 within 15000
+  tap "routine-hook-40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+  clock settle
+  expect text "routine-instruction" == "Triage the new Sentry issue"
+  expect text "routine-cadence" == "When its webhook is called"
+  expect text "routine-webhook-url" == "https://agent.example/api/hooks/40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+  expect text "routine-webhook-key" == "The key was shown once, when this routine was made. A lost key means making another."
+  tap "routine-webhook-url"
+  clock settle
+  expect text "routine-webhook-copied" == "Copied"
+  tap "routine-delete"
+  clock settle
+  expect text "routine-delete-message" == "“Triage the new Sentry issue” stops for good: its webhook answers no more calls."
+  tap "routine-delete-confirm"
+  clock settle
+  clock until state hooks.length == 0 within 15000
+  // Back on the list, the bot's scheduled routine stays.
+  expect tree missing "routine-hook-40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+  expect tree has "routine-sch-1"
+
+test "a bot of the person's own takes a label from its details, and the main bot shows its details without one"
+  at "/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-label"
+  clock settle
+  expect text "bot-label-input" == "Analyst"
+  type "bot-label-input" "Bookkeeper"
+  tap "bot-label-save"
+  clock settle
+  request GET "/test/received/conversation.manage/1"
+  clock until state activeRole == "Bookkeeper" within 15000
+  expect text "details-label" == "Bookkeeper"
+  // Empty words take the label away, and the panel offers one again.
+  tap "details-label"
+  clock settle
+  type "bot-label-input" ""
+  tap "bot-label-save"
+  clock settle
+  clock until state activeRole == "" within 15000
+  expect text "details-label" == "Add a label"
+  tap "conversation-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  clock settle
+  // Main belongs to the session: its name and picture show, and nothing on it can be changed or shared here.
+  expect text "details-name" == "Main"
+  expect tree missing "details-label"
+  expect tree missing "details-share"
+
+test "Library shows what this bot made, and another bot's things stay in that bot's Library"
+  at "/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-library"
+  clock settle
+  expect tree has "details-library-p24"
+  expect tree missing "details-library-p31"
+  tap "conversation-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  clock settle
+  expect tree has "details-library-p31"
+  expect tree has "details-library-p12"
+  expect tree missing "details-library-p24"
+
+test "Computer shows a still of the bot's screen, and says so when there is none to show"
+  at "/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  clock until state stillSeen == true within 15000
+  expect tree has "computer-still"
+  expect text "computer-caption" == "Research's screen"
+  // The browser is not running: the still says so, and looking never starts it.
+  request POST "/test/mode" {"computer": "asleep"}
+  clock +5000
+  clock settle
+  clock until state stillSrc == "" within 15000
+  expect text "computer-still-empty" == "Nothing on the screen yet. It shows here once the bot browses."
+
+test "Open computer shows the bot's live screen inside the app; Take control and I'm done hand it over and back"
+  at "/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  tap "computer-open"
+  clock settle
+  expect tree has "computer-live"
+  // The bot's own screen is put in front first, so the person never acts on another bot's page.
+  clock settle
+  request GET "/test/computer/show-40"
+  expect text "computer-live-title" == "Research's screen"
+  expect text "computer-state" == "Watching"
+  expect tree missing "computer-done"
+  tap "computer-take-control"
+  clock settle
+  expect text "computer-state" == "You're in control"
+  tap "computer-done"
+  clock settle
+  // I'm done tells the bot, in the person's own message, that it may continue; the screen goes back to watching.
+  request GET "/test/prompt/40/I'm%20done%20on%20your%20screen.%20Please%20continue."
+  expect text "computer-state" == "Watching"
+  tap "computer-close"
+  clock settle
+  expect tree missing "computer-live"
+  expect tree has "details-computer"
+
+test "a bot's take-over request opens its screen in the panel's Computer tab, with the person in control"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  expect tree missing "details-panel"
+  expect text "take-over-open-3" == "Take over"
+  tap "take-over-open-3"
+  clock settle
+  expect tree has "details-panel"
+  expect state detailsTab == "computer"
+  expect tree has "computer-live"
+  expect text "computer-state" == "You're in control"
+  clock settle
+  request GET "/test/computer/show-1"
+
+test "a phone's take-over keeps the take-over page, and its details are a full-height sheet"
+  at "/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  // The phone opens the same live screen in a tab of its own: the take-over page, which the card links to.
+  expect state screenHere == false
+  tap "details-toggle-name"
+  clock settle
+  expect layout "details-panel" width == 390
+  expect layout "details-close" width == 44
+  tap "details-tab-computer"
+  clock settle
+  expect text "computer-open" == "Open computer"
+  tap "details-close"
+  clock settle
+  expect tree missing "details-panel"
+
+test "Teach a task records on the bot's screen, and Stop & save hands the bot what the person showed, or Cancel drops it"
+  at "/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  tap "computer-teach"
+  clock settle
+  expect tree has "computer-live"
+  expect tree has "teach-ask"
+  // Cancel before it starts records nothing.
+  tap "teach-cancel"
+  clock settle
+  expect tree missing "teach-ask"
+  tap "computer-teach-ask"
+  clock settle
+  type "teach-task" "File this week's expenses"
+  tap "teach-start"
+  clock settle
+  clock settle
+  request GET "/test/computer/record-40"
+  clock until state teaching == true within 15000
+  expect tree has "teach-recording"
+  expect text "computer-state" == "Recording"
+  clock +3000
+  clock settle
+  expect text "teach-clock" == "0:03 of 10:00"
+  tap "teach-stop"
+  clock settle
+  clock settle
+  request GET "/test/computer/record-stop-40?description=File%20this%20week's%20expenses"
+  clock until state teaching == false within 15000
+  expect text "computer-note" == "Research has the 4 steps you showed. It drafts a skill and asks you to approve it in the chat."
+  // A second recording, cancelled: no bot is given it.
+  tap "computer-teach-ask"
+  clock settle
+  tap "teach-start"
+  clock settle
+  clock until state teaching == true within 15000
+  tap "teach-discard"
+  clock settle
+  clock settle
+  request GET "/test/computer/record-cancel-40"
+  clock until state teaching == false within 15000
+  expect text "computer-note" == "The recording was discarded."

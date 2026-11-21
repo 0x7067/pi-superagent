@@ -1884,7 +1884,7 @@ describe("teaching a task on a bot's screen", () => {
     await route("record", { method: "POST", body: JSON.stringify({ chat: 3 }) });
     await settle();
     const cancelled = await route("record/cancel", { method: "POST" });
-    expect(await cancelled.json()).toEqual({ ok: true, cancelled: true });
+    expect(await cancelled.json()).toEqual({ ok: true });
     expect(core.status().recording).toBeUndefined();
     // Gone for good: a stop after it has nothing to hand over, and no bot was given it.
     expect((await route("record/stop", { method: "POST", body: "{}" })).status).toBe(404);

@@ -1,6 +1,6 @@
-// Conversation heading, quiet runtime popover ("ⓘ"), and desktop keyboard composer shortcuts.
+// Conversation heading, its details ("ⓘ"), and desktop keyboard composer shortcuts.
 
-test "the open conversation shows its heading and tucks model, thinking and usage inside the info popover"
+test "the open conversation shows its heading, and its ⓘ opens the chat's details, which name no model"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -9,9 +9,9 @@ test "the open conversation shows its heading and tucks model, thinking and usag
   expect text "conversation-heading" == "Main"
   expect state live.activeLabel == "Main conversation (id: 1)"
   tap "info-toggle"
-  expect text "runtime-model" == "Provider default"
-  expect text "runtime-thinking" == "off"
-  expect text "runtime-usage" == "0 tokens, $0.00"
+  clock settle
+  expect text "details-name" == "Main"
+  expect tree missing "runtime-model"
 
 test "Enter on desktop sends the message, Shift+Enter adds a newline, and Cmd+Enter also sends"
   at "/chat/1"
