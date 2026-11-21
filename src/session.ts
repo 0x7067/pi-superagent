@@ -699,14 +699,16 @@ export class Session extends DurableObject<SessionEnv> {
       for (const { id } of conversations) {
         if (id === ROOT_CONVERSATION_ID) continue;
         if (personChats.has(id)) {
-          const { model, tools } = await tx.doc(AgentDoc, id);
+          const { model, tools, extensions } = await tx.doc(AgentDoc, id);
           // A chat runs the main agent: a new model, or a tool the main agent gained (its computer's, say), reaches it
           // here, as it reaches the main conversation below.
           if (
             model?.provider !== agent.mainModel.provider ||
             model?.modelId !== agent.mainModel.modelId ||
             !Array.isArray(tools) ||
-            !agent.mainTools.every((name) => tools.includes(name))
+            !agent.mainTools.every((name) => tools.includes(name)) ||
+            !Array.isArray(extensions) ||
+            !agent.mainExtensions.every((name) => extensions.includes(name))
           ) {
             await agent.configureMain(tx, id);
           }
@@ -723,12 +725,15 @@ export class Session extends DurableObject<SessionEnv> {
       if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
       const stored = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
       const tools = stored.tools;
+      const extensions = stored.extensions;
       const current =
         stored.model?.provider === agent.mainModel.provider &&
         stored.model.modelId === agent.mainModel.modelId &&
         stored.thinkingLevel === agent.mainThinking &&
         Array.isArray(tools) &&
-        agent.mainTools.every((name) => tools.includes(name));
+        agent.mainTools.every((name) => tools.includes(name)) &&
+        Array.isArray(extensions) &&
+        agent.mainExtensions.every((name) => extensions.includes(name));
       if (!current) await agent.configureMain(tx);
     }, BACKGROUND_CONTEXT);
 

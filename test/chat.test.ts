@@ -1617,6 +1617,34 @@ describe("chat application", () => {
     expect(after.sandbox).toMatchObject({ id: after.mainSandbox!.id, shared: true });
   });
 
+  it("gives a chat an extension the main agent gained even when its tools are the same", async () => {
+    const sessionId = uniqueName("chat-extension-change");
+    const { chat, before } = await seedSession(
+      sessionId,
+      createChatHarnessOptions(),
+      async (harness) => {
+        await harness.root(BACKGROUND_CONTEXT);
+        const chat = await harness.commit(async (tx) => {
+          const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
+          (await tx.doc(PersonChat, chat.id)).chat = true;
+          // Stored by a deployment whose main agent lacked coding-direct: the same tools, one extension fewer.
+          const agent = await tx.doc(AgentDoc, chat.id);
+          agent.extensions = (agent.extensions as string[]).filter(
+            (name) => name !== "coding-direct",
+          );
+          return chat.id;
+        }, BACKGROUND_CONTEXT);
+        return { chat, before: await harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT) };
+      },
+    );
+    expect(before?.extensions).not.toContain("coding-direct");
+
+    const after = await seedSession(sessionId, createChatHarnessOptions(), async (harness) =>
+      harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT),
+    );
+    expect(after?.extensions).toContain("coding-direct");
+  });
+
   it("moves other conversations on another provider to the worker model when the session opens", async () => {
     const sessionId = uniqueName("provider-change");
     const options = createChatHarnessOptions();
