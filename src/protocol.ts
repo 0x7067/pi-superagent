@@ -540,6 +540,15 @@ export interface ScheduledRun {
 
 /** How many runs a routine's history keeps: its most recent, as Grok Bot keeps 20 run records for each routine. */
 export const MAX_SCHEDULED_RUNS = 20;
+/** The week's model spend against the workspace's weekly pool, as the app shows it. */
+export interface SpendSummary {
+  /** What the week has spent, in US dollars. */
+  readonly usedUsd: number;
+  /** The workspace's weekly pool, in US dollars; absent while none is set. */
+  readonly poolUsd?: number;
+  /** When the pool resets: the next Monday at 00:00 UTC, in Unix milliseconds. */
+  readonly resetAt: number;
+}
 
 /** The longest term `session.search` takes. */
 export const MAX_SEARCH_TERM_CHARACTERS = 200;
@@ -727,6 +736,8 @@ export type ServerEvent =
         readonly proposals?: readonly ProposalSummary[];
         /** Absent while nothing is scheduled. */
         readonly scheduled?: readonly ScheduledSummary[];
+        /** The week's spend against the workspace's weekly pool; absent while the workspace has no pool. */
+        readonly spend?: SpendSummary;
         /**
          * The commit the session's own code runs, its version's tag. A deploy can leave a working session on its old
          * code for a while, so this, not `/api/sessions`'s `version` (the Worker's), says what the session runs. Absent
@@ -750,6 +761,11 @@ export type ServerEvent =
       /** The session's scheduled instructions, each with its recent runs, after one was added, run, paused or cancelled. */
       readonly type: "session.scheduled";
       readonly scheduled: readonly ScheduledSummary[];
+    }
+  | {
+      /** The week's spend after a costed answer, or after a person changed the workspace's pool. */
+      readonly type: "session.spend";
+      readonly spend: SpendSummary;
     }
   | {
       /** The session's work items and proposals after one of them changed. */
@@ -1252,6 +1268,25 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
   });
 };
 
+const finiteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+const parseSpend = (value: unknown): SpendSummary => {
+  if (
+    !isRecord(value) ||
+    !finiteNumber(value.usedUsd) ||
+    !finiteNumber(value.resetAt) ||
+    (value.poolUsd !== undefined && !finiteNumber(value.poolUsd))
+  ) {
+    throw new Error("Spend payload is invalid");
+  }
+  return {
+    usedUsd: value.usedUsd,
+    resetAt: value.resetAt,
+    ...(value.poolUsd === undefined ? {} : { poolUsd: value.poolUsd }),
+  };
+};
+
 /** The requests a work item has not picked up yet, as the summary sends them; none when the payload holds none. */
 const parseWaiting = (value: unknown): WaitingRequest[] => {
   if (value === undefined) return [];
@@ -1657,6 +1692,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.scheduled === undefined
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
+          ...(value.session.spend === undefined ? {} : { spend: parseSpend(value.session.spend) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
           ...(config === undefined ? {} : { config }),
           ...(value.session.draft === undefined ? {} : { draft: parseDraft(value.session.draft) }),
@@ -1668,6 +1704,8 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         type: value.type,
         scheduled: parseScheduled(value.scheduled),
       };
+    case "session.spend":
+      return { type: value.type, spend: parseSpend(value.spend) };
     case "session.work-items":
       return {
         type: value.type,

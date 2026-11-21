@@ -166,8 +166,82 @@ async function serve(options: { readonly config: string }) {
         : [],
     );
   };
-  return { repo, stub, mention, api, machineLines, restore };
+  /** The workspace's weekly pool API, as an admitted person calls it. */
+  const spend = async (
+    method: string,
+    body?: unknown,
+  ): Promise<{ status: number; json: Record<string, any> }> => {
+    const response = await worker.fetch(
+      new Request("https://example.com/api/spend", {
+        method,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+      { ...env, GITHUB_REPO: repo },
+    );
+    return { status: response.status, json: (await response.json()) as Record<string, any> };
+  };
+  /** The session snapshot a person's app opens with. */
+  const snapshot = async (): Promise<{ spend?: unknown }> => {
+    const response = await worker.fetch(
+      new Request("https://example.com/api/sessions/repo?username=Tester", {
+        headers: { Upgrade: "websocket" },
+      }),
+      { ...env, GITHUB_REPO: repo },
+    );
+    const socket = response.webSocket!;
+    socket.accept();
+    const session = await new Promise<{ spend?: unknown }>((resolve) => {
+      socket.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          session?: { spend?: unknown };
+        };
+        if (frame.type === "session.snapshot") resolve(frame.session!);
+      });
+    });
+    socket.close(1000, "test complete");
+    return session;
+  };
+  return { repo, stub, mention, api, spend, snapshot, machineLines, restore };
 }
+
+describe("the workspace's weekly pool", () => {
+  it("is kept in the session: set, read back with the week's spend and its reset, shown in the snapshot, and cleared", async () => {
+    const served = await serve({ config: FILE.replace("acme/widgets", "acme/other") });
+    try {
+      // No pool takes no space in the snapshot, and the week's spend is still read back.
+      expect((await served.snapshot()).spend).toBeUndefined();
+      const none = await served.spend("GET");
+      expect(none.status).toBe(200);
+      expect(none.json).toEqual({ usedUsd: 0, resetAt: expect.any(Number) });
+      // The week resets on a Monday at 00:00 UTC.
+      expect(new Date(none.json.resetAt).getUTCDay()).toBe(1);
+      expect(none.json.resetAt % (24 * 60 * 60_000)).toBe(0);
+
+      expect((await served.spend("PUT", { usd: -1 })).status).toBe(400);
+      expect((await served.spend("PUT", { usd: "50" })).status).toBe(400);
+      const set = await served.spend("PUT", { usd: 50 });
+      expect(set.status).toBe(200);
+      expect(set.json).toMatchObject({ ok: true, spend: { usedUsd: 0, poolUsd: 50 } });
+      expect((await served.spend("GET")).json).toMatchObject({
+        usedUsd: 0,
+        poolUsd: 50,
+        pool: { by: "the admin token" },
+      });
+      expect((await served.snapshot()).spend).toEqual({
+        usedUsd: 0,
+        poolUsd: 50,
+        resetAt: none.json.resetAt,
+      });
+
+      expect((await served.spend("DELETE")).status).toBe(200);
+      expect((await served.spend("GET")).json).toEqual({ usedUsd: 0, resetAt: none.json.resetAt });
+      expect((await served.snapshot()).spend).toBeUndefined();
+    } finally {
+      served.restore();
+    }
+  });
+});
 
 describe("the session's override", () => {
   it("changes what a delivery meets, and gives the file back when it is cleared", async () => {

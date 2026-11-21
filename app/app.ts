@@ -299,6 +299,45 @@ const writeConfig = async (
   }
 };
 
+/** What a write of the weekly pool answered, as the config sheet shows it. */
+type SpendWrite = { ok: boolean; error: string };
+
+/** Sets the workspace's weekly pool, or clears it with `undefined`: the Worker refuses one out of its range. */
+const writeSpend = async (
+  token: string,
+  instance: string,
+  usd: number | undefined,
+): Promise<SpendWrite> => {
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/spend`, {
+      method: usd === undefined ? "DELETE" : "PUT",
+      headers: {
+        ...authorized(token),
+        ...(usd === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(usd === undefined ? {} : { body: JSON.stringify({ usd }) }),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (response.ok) return { ok: true, error: "" };
+    const stated =
+      typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
+    return {
+      ok: false,
+      error: typeof stated === "string" && stated !== "" ? stated : "The pool was refused.",
+    };
+  } catch {
+    return { ok: false, error: "Could not reach the session." };
+  }
+};
+
+/** Dollars as a person types them, with or without the sign: `50`, `$12.50`; `undefined` for anything else. */
+const dollarsOf = (text: string): number | undefined => {
+  const trimmed = text.trim().replace(/^\$\s*/u, "");
+  const usd = trimmed === "" ? Number.NaN : Number(trimmed);
+  return Number.isFinite(usd) ? usd : undefined;
+};
+
 const createToken = async (): Promise<Result<"createToken">> => {
   const generic = "Could not create a device token.";
   try {
@@ -736,6 +775,11 @@ const emptyLive = (status: string): Result<"follow"> => ({
   configKeys: "",
   configBy: "",
   configSince: 0,
+  spendOn: false,
+  spendUsed: "",
+  spendPool: "",
+  spendLeft: "",
+  spendResetAt: 0,
   activityLoaded: false,
   work: [],
   scheduled: [],
@@ -1718,6 +1762,9 @@ const otherDecisions = (
     );
 };
 
+/** An amount of US dollars as a person reads it: `$12.40`. */
+const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
+
 const cadenceOf = (every: string | undefined): string =>
   every === undefined ? "Once" : `Every ${every}`;
 
@@ -1838,6 +1885,11 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     configKeys: state.config?.keys.join(", ") ?? "",
     configBy: state.config?.by ?? "",
     configSince: state.config?.at ?? 0,
+    spendOn: state.spend?.poolUsd !== undefined,
+    spendUsed: dollars(state.spend?.usedUsd ?? 0),
+    spendPool: dollars(state.spend?.poolUsd ?? 0),
+    spendLeft: dollars(Math.max(0, (state.spend?.poolUsd ?? 0) - (state.spend?.usedUsd ?? 0))),
+    spendResetAt: state.spend?.resetAt ?? 0,
     activityLoaded: activity.loaded,
     work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
     scheduled: state.scheduled.map((each) => ({
@@ -2004,6 +2056,13 @@ const sources: Sources = {
   readConfig: ([token, scope]) => readConfig(token, scope),
   saveConfig: ([token, scope, text]) => writeConfig(token, scope, "PUT", text),
   clearConfig: ([token, scope]) => writeConfig(token, scope, "DELETE", ""),
+  saveSpend: ([token, scope, text]) => {
+    const usd = dollarsOf(text);
+    return usd === undefined
+      ? { ok: false, error: "Enter the pool in US dollars, such as 50." }
+      : writeSpend(token, scope, usd);
+  },
+  clearSpend: ([token, scope]) => writeSpend(token, scope, undefined),
   retryList: () => ack(true),
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);

@@ -917,6 +917,19 @@ using the `ravn` profile in the Cloudflare CLI. Staging deployment and test clea
    waits for the day to turn over in UTC (or for the ceiling to be raised) — with nothing said when it does. One line
    in the session's conversation names which provider refused, the message it sent and the link it carries, once per
    condition however many items and turns meet it, and not again until the provider answers or the message changes.
+   **The workspace's weekly pool.** Beside the repository's daily ceiling, the workspace keeps a weekly pool of model
+   spend, as Grok Bot's seats have a weekly usage pool with a live view of what is used and when it resets
+   ([usage limits](https://docs.x.ai/x-subscription/usage-limits)). A week runs Monday to Sunday in UTC. The pool is
+   the workspace's, not a repository's, so it lives in the session, not in `.pi/superagent.yml`: `GET /api/spend`
+   reads the week's spend (`usedUsd`), the pool (`poolUsd`) and its reset (`resetAt`), `PUT /api/spend {"usd": 50}`
+   sets the pool, and `DELETE` clears it (for an instance, `/api/instances/<id>/spend`), with the admin token or a
+   device token of an admitted person. It is enforced exactly as the ceiling is: once the week's spend reaches the
+   pool, the session's own work waits until the next Monday at 00:00 UTC or until the pool is raised, a message a
+   person sends is still answered, and one line says so once. The app's **Session config** sheet is where a person
+   sets, changes and clears the pool (through the same route), and it shows the week's spend, what is left and when it
+   resets while the workspace has one. The daily
+   ceiling stays as it is: it is the repository team's rule, read at every decision, and it bounds one runaway day
+   inside the week.
    **`record: true` is the stop a person throws**: it has always been the mute, and it now also stops a work turn
    that is already under way, so a person who sets it in the app's config sheet spends no more from that moment; the
    work waits and starts again when they turn the mute off. The check itself is one place — `models()` in

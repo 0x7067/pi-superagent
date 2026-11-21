@@ -10,6 +10,7 @@ import {
 import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
 import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
+import { spendRoute } from "./spend-route.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 import { hookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
 
@@ -225,6 +226,17 @@ export default {
         by,
         triggers[1],
       );
+    }
+
+    /**
+     * The workspace's weekly pool of model spend: `GET` reads the week's spend, the pool and its reset; `PUT`
+     * `{"usd": 50}` sets the pool and `DELETE` clears it. Written by an admitted person or the admin token.
+     */
+    if (url.pathname === "/api/spend") {
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
+      const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
+      return spendRoute(request.method, () => verified.text(), session, by, json);
     }
 
     const sessionMatch = sessionSocketRoute.exec(url.pathname);

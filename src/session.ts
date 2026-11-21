@@ -24,7 +24,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
-import type { SpendState } from "./model-spend.ts";
+import type { SpendState, SpendUsage } from "./model-spend.ts";
 import { stopRunningSubagents, Subagents } from "./subagents.ts";
 import {
   applyChatChange,
@@ -191,6 +191,14 @@ const CONFIG_REPORT = "config-report";
 const SPEND_STATE = "model-spend";
 /** The origin people reach this session at, as the last request through the Worker named it: a trigger's URL uses it. */
 const PUBLIC_ORIGIN = "public-origin";
+/** The workspace's weekly pool of model spend, as a person set it. */
+const SPEND_POOL = "spend-pool";
+
+/** The weekly pool a person set, kept in the workspace rather than in a repository. */
+type SpendPool = { readonly usd: number; readonly by: string; readonly at: number };
+
+/** The most a weekly pool may be, so a typo of a few digits is refused rather than lifting every limit. */
+const MAX_WEEKLY_POOL_USD = 100_000;
 
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
@@ -454,6 +462,9 @@ export class Session extends DurableObject<SessionEnv> {
         ...(spent === undefined ? {} : { state: spent }),
         save: (state: SpendState) => {
           void this.ctx.storage.put(SPEND_STATE, state);
+          // The week's spend a person sees moves with every costed answer, and with a change of the pool.
+          const usage = this.#agent?.spend.usage();
+          if (usage !== undefined) this.#broadcast({ type: "session.spend", spend: usage });
         },
         // One quiet line in the session's conversation: no submission, so telling a person costs no model turn.
         say: (line: string) => {
@@ -554,6 +565,7 @@ export class Session extends DurableObject<SessionEnv> {
           }),
     });
     this.#agent = agent;
+    agent.spend.pool((await this.ctx.storage.get<SpendPool>(SPEND_POOL))?.usd);
     this.#sandboxes = sandboxes;
     const harness = await Harness.open(
       storage,
@@ -924,6 +936,43 @@ export class Session extends DurableObject<SessionEnv> {
         }),
       BACKGROUND_CONTEXT,
     );
+  }
+
+  /** The week's spend against the workspace's pool, and who set the pool and when. */
+  async spendView(): Promise<
+    SpendUsage & { readonly pool?: { readonly by: string; readonly at: number } }
+  > {
+    const pool = await this.ctx.storage.get<SpendPool>(SPEND_POOL);
+    return {
+      ...this.#agent.spend.usage(),
+      ...(pool === undefined ? {} : { pool: { by: pool.by, at: pool.at } }),
+    };
+  }
+
+  /**
+   * Sets the workspace's weekly pool, or clears it with `undefined`. It is the workspace's, not a repository's, so it
+   * is kept here; the watch enforces it at once, as it does a lowered daily ceiling.
+   */
+  async setSpendPool(input: {
+    readonly usd: number | undefined;
+    readonly by: string;
+  }): Promise<{ ok: true; spend: SpendUsage } | { ok: false; error: string }> {
+    if (
+      input.usd !== undefined &&
+      (!Number.isFinite(input.usd) || input.usd < 0 || input.usd > MAX_WEEKLY_POOL_USD)
+    ) {
+      return {
+        ok: false,
+        error: `the weekly pool must be a number of US dollars from 0 to ${MAX_WEEKLY_POOL_USD}`,
+      };
+    }
+    if (input.usd === undefined) await this.ctx.storage.delete(SPEND_POOL);
+    else {
+      const pool: SpendPool = { usd: input.usd, by: input.by, at: Date.now() };
+      await this.ctx.storage.put(SPEND_POOL, pool);
+    }
+    this.#agent.spend.pool(input.usd);
+    return { ok: true, spend: this.#agent.spend.usage() };
   }
 
   /** The override in force and the file's keys it may name: what the app shows and edits. */
@@ -1863,6 +1912,7 @@ export class Session extends DurableObject<SessionEnv> {
     const workItems = workItemSummaries(state);
     const proposals = proposalSummaries(state);
     const scheduled = this.#scheduled.list();
+    const spend = this.#agent.spend.usage();
     const override = await this.#configOverride();
     // One person's draft, for the snapshot that person receives: it is never part of a broadcast that everyone reads.
     const draft =
@@ -1877,6 +1927,8 @@ export class Session extends DurableObject<SessionEnv> {
         ...(workItems.length === 0 ? {} : { workItems }),
         ...(proposals.length === 0 ? {} : { proposals }),
         ...(scheduled.length === 0 ? {} : { scheduled }),
+        // The week's spend, only while the workspace has a pool to measure it against: no pool takes no space.
+        ...(spend.poolUsd === undefined ? {} : { spend }),
         // The repair in force, so the app says so wherever a person looks: its keys, who set it and since when.
         ...(override === undefined
           ? {}
