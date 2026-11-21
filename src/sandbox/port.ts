@@ -24,12 +24,6 @@ export interface SandboxPort {
    */
   recover?(): Promise<number>;
   /**
-   * Git transport run outside the sandbox, for the harness's own clone and push. A sandbox without it is cloned into
-   * and pushed from with commands that receive the credentials in their environment. A worker's own commands get
-   * the agent's token separately, through its execution environment.
-   */
-  readonly git?: SandboxGit;
-  /**
    * Commands that run on in the sandbox after the call that started them ends, as a session's restart ends it. A sandbox
    * without them runs every command attached to its caller.
    */
@@ -73,17 +67,10 @@ export type SandboxRunState =
   /** Nothing was started under `key`. */
   | { readonly status: "unknown" };
 
-export interface SandboxGit {
-  /** Clones `owner/name` at `branch` into `dir`. A directory that already holds the clone is left as it is. */
-  clone(options: { repo: string; branch: string; dir: string }): Promise<void>;
-  /** Pushes `branch` of the clone in `dir` to its origin. Pushing a pushed branch changes nothing. */
-  push(options: { dir: string; branch: string }): Promise<void>;
-}
-
 /**
- * The kind of sandbox a stored record names. `nimbus`, WebAssembly on Workers, is the only kind opened. `linux`, a
- * container, is retired: only the work items ran in one, and the session destroys those its records still name
- * (src/linux-erasure.ts).
+ * The kind of sandbox a stored record names. `nimbus`, WebAssembly on Workers, is the only kind there is. `linux` was
+ * a container the retired work items ran in; its class was deleted with every sandbox of it, and a record that still
+ * names one runs nothing.
  */
 export type SandboxKind = "nimbus" | "linux";
 

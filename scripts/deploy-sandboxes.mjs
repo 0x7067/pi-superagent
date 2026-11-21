@@ -3,8 +3,8 @@
 // Usage: node scripts/deploy-sandboxes.mjs [--pin] [--dry-run]
 // Run it before the agent's deploy and again after it: the second run does nothing unless the first could not finish
 // (a container application that waited for its class to arrive from the agent).
-//   --pin       point the build at the sandbox image in Cloudflare's registry (scripts/pin-sandbox-image.mjs), as the
-//               deploy workflow does; without it wrangler builds sandbox/Dockerfile itself, which needs Docker.
+//   --pin       point the build at the browser image in Cloudflare's registry (scripts/pin-sandbox-image.mjs), as the
+//               deploy workflow does; without it wrangler builds browser/Dockerfile itself, which needs Docker.
 //   --dry-run   build and compare, and say whether it would deploy, without deploying.
 // CLOUDFLARE_ENV=verify deploys the verification copy's sandboxes (pi-superagent-sandboxes-verify).
 //
@@ -45,7 +45,7 @@ const config = JSON.parse(readFileSync(configPath, "utf8"));
 const name = config.name;
 
 // What the build reads, as git tree hashes of the files on disk: the sandbox Worker's code and configuration, the
-// dependency lockfile (Nimbus's code and assets come from it) and the image's directory. The built output cannot be
+// dependency lockfile (Nimbus's code and assets come from it) and the browser image's directory. The built output cannot be
 // the digest: its comments and chunk names carry paths from the checkout, which differ from machine to machine.
 const inputs = workingTree([
   "src/sandboxes.ts",
@@ -56,7 +56,6 @@ const inputs = workingTree([
   "wrangler.sandboxes.jsonc",
   "vite.sandboxes.config.ts",
   "pnpm-lock.yaml",
-  "sandbox",
   "browser",
 ]);
 const digest = createHash("sha256");
@@ -64,7 +63,7 @@ digest.update(`${name}\0`);
 for (const [path, hash] of Object.entries(inputs)) {
   // Pinned, an image is the registry's image of its committed directory (pin-sandbox-image.mjs tags it by
   // HEAD:<dir>); otherwise wrangler builds the directory as it is on disk, uncommitted edits included.
-  const image = path === "sandbox" || path === "browser";
+  const image = path === "browser";
   digest.update(`${path}\0${image && pin ? run("git", ["rev-parse", `HEAD:${path}`]) : hash}\0`);
 }
 const tag = digest.digest("hex").slice(0, 12);
@@ -201,6 +200,30 @@ if (
   console.log(`${name}: the transfer is complete; deploying its classes as its own`);
   transferred = true;
   deploy = deployOnce();
+}
+// A class this Worker deletes (a `deleted` entry in `exports`) cannot go while another Worker binds it, and the live
+// agent does until its own deploy, which runs after this one, drops the binding. This run changes nothing; the run
+// after the agent's deploy deletes the class. A Worker that still binds the class there fails that run.
+const deleting = Object.entries(config.exports ?? {})
+  .filter(([, entry]) => entry.state === "deleted")
+  .map(([cls]) => cls);
+if (
+  deploy.status !== 0 &&
+  deleting.length > 0 &&
+  /tombstone_delete_blocked_by_external_bindings/.test(deploy.output)
+) {
+  const bound = new Set(
+    [...deploy.output.matchAll(/Referencing scripts: (.+)/g)].flatMap(([, names]) =>
+      names.split(",").map((script) => script.trim()),
+    ),
+  );
+  const agent = name.replace(/-sandboxes(?=-|$)/, "");
+  if (bound.size > 0 && [...bound].every((script) => script === agent)) {
+    console.log(
+      `${name}: ${agent} still binds ${deleting.join(", ")}; its deploy drops the binding: run this again after it`,
+    );
+    process.exit(0);
+  }
 }
 if (deploy.status !== 0) {
   // Classes the agent has not handed over yet have no namespace, so their container application cannot be set up:

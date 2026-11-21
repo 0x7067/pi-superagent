@@ -174,8 +174,8 @@ export const SubagentLink = defineDoc<{ parent?: { conversationId: ConversationI
 export const SandboxAssignment = defineDoc<{
   id?: string;
   /**
-   * Absent or `nimbus` on every sandbox assigned now, a subagent's included. `linux` only on a conversation a retired
-   * work item ran in, until the session destroys that sandbox and clears this (src/linux-erasure.ts).
+   * Absent or `nimbus` on every sandbox assigned now, a subagent's included. `linux` named the retired work items'
+   * container, deleted with its class; no record holds it any more.
    */
   kind?: SandboxKind;
   /** Set by the retired work items, whose commands got `gh` signed in as the agent; read by nothing now. */

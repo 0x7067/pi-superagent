@@ -146,16 +146,10 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   subagent, `blocked` with one question, `ready`, `failed`, `dropped`), and the final result, cut to 2,000
   characters. A `blocked` report and the final result wake the main agent. `subagent_result` reads the full
   transcript on demand.
-- **Two sandboxes.** Nimbus (WebAssembly on Workers) is the default, and the workspace's computer: cheap, instant,
-  and limited to the runtimes it ports. It runs in the sandbox Worker, one `NimbusSession` Durable Object per sandbox,
-  beside the Linux sandbox (see Deploy). The Linux sandbox is a container through
-  [`@cloudflare/computer`](https://github.com/cloudflare/computer): any language and test runner, root and internet
-  access, Node, Python, Go, pnpm, bun and uv preinstalled, and `mise` for everything else. Its files live in the
-  sandbox object's storage and survive the container, which stops after ten idle minutes. It is retired: only the work
-  items ran in it, and nothing opens or assigns one any more. As a session opens it destroys every Linux sandbox its
-  records still name, through the sandbox's own `destroy`, and clears those assignments
-  ([`src/linux-erasure.ts`](src/linux-erasure.ts)). `GET /api/linux-sandboxes` with the admin token opens every
-  session this deployment lists and answers how many records still name one; the class is deleted once that is 0.
+- **The sandbox.** Nimbus (WebAssembly on Workers) is the workspace's computer and every subagent's sandbox: cheap,
+  instant, and limited to the runtimes it ports. It runs in the sandbox Worker, one `NimbusSession` Durable Object per
+  sandbox (see Deploy). The Linux container sandbox the work items ran in is retired: its class was deleted with every
+  sandbox of it.
 
   The agent's own `gh` reads do not run in a sandbox: [`src/github/gh.ts`](src/github/gh.ts) is a read-only command
   path in the Worker that speaks GitHub's API with the bot token, so one look costs one request rather than a
@@ -323,8 +317,7 @@ that code exists any more. The session retires them as it opens ([`src/retired-w
   of what was done; a branch or pull request a work item left on GitHub is a person's to finish.
 
 Every step is idempotent, and the recovery test opens a session with work items in flight and finds it open without
-errors and the items retired. The Linux sandboxes the work items ran on are destroyed by a pass of their own as the
-session opens (see "Two sandboxes").
+errors and the items retired. The Linux sandboxes the work items ran on were deleted with their class.
 
 ## Run it locally
 
@@ -357,13 +350,10 @@ Worker (`wrangler.sandboxes.jsonc`, `pi-superagent-sandboxes-verify`), which the
 registry. Nimbus reads the account's shared R2 caches remotely, for the runtimes it installs, which needs Cloudflare credentials (`wrangler
 login` or `CLOUDFLARE_API_TOKEN`).
 
-### The Linux sandbox locally
+### The browser's container locally
 
-The Linux sandbox runs `sandbox/Dockerfile` in local Docker, and its container needs FUSE. Miniflare grants it
-when Docker runs in a VM (Docker Desktop, Colima, WSL) or, on Linux, when Docker is rootless and `/dev/fuse`
-exists ([Cloudflare's local development
-guide](https://developers.cloudflare.com/containers/guides/local-dev/#fuse-support)). Rootful Docker on Linux gets
-none. Install rootless Docker with `dockerd-rootless-setuptool.sh install` and start the Worker against it with
+The workspace's browser runs `browser/Dockerfile` in local Docker. On Linux, rootless Docker
+(`dockerd-rootless-setuptool.sh install`) runs it beside a rootful daemon; start the Worker against it with
 `DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock pnpm dev`. Two settings of the rootless daemon matter when it
 runs next to a rootful one:
 
@@ -384,7 +374,7 @@ runs next to a rootful one:
 The interface is one [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the screens and
 `app.ts` the data logic, which reuses the session reducer in `src/client/`. The first `pnpm app:*` command fetches
 Exact at the commit in `sandbox/EXACT_COMMIT` into `.exact/checkouts/` and sets up its toolchain (Rust and Chromium), which
-takes several minutes once. The sandbox and CI images offer a preinstalled checkout through `EXACT_CACHE`.
+takes several minutes once. The CI image offers a preinstalled checkout through `EXACT_CACHE`.
 It is used only when it matches the pin. A stale cache falls back to a worktree- and pin-specific checkout under
 `~/.cache/pi-superagent/exact/`. An explicit `EXACT` must match, except for the old SDK exported at `/opt/exact`
 by the Linux sandbox image during the transition.
@@ -408,19 +398,19 @@ by the Linux sandbox image during the transition.
 
 The agent is two Workers. `pi-superagent` (`wrangler.jsonc`) runs the sessions and serves the web app;
 `pi-superagent-sandboxes` (`wrangler.sandboxes.jsonc`, `src/sandboxes.ts`) runs the sandboxes its bots use, the
-Nimbus sandbox (`NimbusSession`) and the Linux sandbox (`LinuxSandbox`), which the agent binds by `script_name`. They
+Nimbus sandbox (`NimbusSession`) and the workspace's browser (`BrowserComputer`), which the agent binds by
+`script_name`. They
 change at different rates and need opposite things from a deploy. A session's work waits durably and outlives a
 reset, so the agent takes new code at once (`code_update_strategy: immediate`): a fix reaches a busy session without
 waiting for it to go idle. A sandbox's build or push would not outlive a reset, so the sandbox Worker leaves a working
 object on its old code until it goes idle, for up to an hour, and deploys only when what it ships changed.
 
-Both need the Workers Paid plan (Nimbus uses Worker Loader and facets; the Linux sandbox uses Containers). Deploying
-the sandbox Worker builds `sandbox/Dockerfile` and `browser/Dockerfile`, so Docker must be running. The container backend of
-`@cloudflare/computer` is experimental; its package version and the `computerd` image tag in the Dockerfile must
-match. The sandbox Worker deploys first: the agent binds its classes.
+Both need the Workers Paid plan (Nimbus uses Worker Loader and facets; the browser uses Containers). Deploying
+the sandbox Worker builds `browser/Dockerfile`, so Docker must be running. The sandbox Worker deploys first: the agent
+binds its classes.
 
 ```sh
-pnpm sandboxes:deploy && pnpm exec wrangler secret put GITHUB_TOKEN -c wrangler.sandboxes.jsonc   # the sandboxes
+pnpm sandboxes:deploy                                                                            # the sandboxes
 pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars                                      # the agent and its web app
 ```
 
@@ -512,7 +502,8 @@ and git transport in the sandbox Worker, which clones and pushes with the bot's 
 token never reaches a sandbox.
 
 1. Invite the bot account to the repository with read access, or write access for a bot that pushes.
-2. Deploy with `GITHUB_REPO` set and `GITHUB_TOKEN` uploaded to both Workers.
+2. Deploy with `GITHUB_REPO` set and `GITHUB_TOKEN` uploaded to the agent Worker, whose session adds it to git's
+   transport as it leaves the sandbox Worker.
 3. Optionally, describe in the repository's `AGENTS.md` or README how to run and test it: a bot that works on it reads
    them, as any coding agent working from a checkout does.
 
@@ -918,19 +909,19 @@ again.
 
 ## Configuration
 
-| Name                               | Kind   | Purpose                                                                                                           |
-| ---------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------- |
-| `DEEPSEEK_API_KEY`                 | secret | Model access directly through DeepSeek, for models named `deepseek/...`.                                          |
-| `OPENCODE_API_KEY`                 | secret | Model access through OpenCode Go, for models named `opencode-go/...`.                                             |
-| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                               |
-| `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                       |
-| `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                                  |
-| `SECRETS_KEY`                      | secret | Seals the workspace's connected apps, MCP tokens and vault logins at rest. Without it none can be kept.           |
-| `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope: the `gh` path, and git transport in the sandbox Worker. |
-| `GITHUB_REPO`                      | var    | The repository this deployment serves (`owner/name`); empty, it serves none.                                      |
-| `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of subagents; both think at `high`.                                 |
-| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                               |
-| `NIMBUS_RUNTIME_CATALOG_SHA256`    | var    | Sandbox Worker: pins the Python, Ruby and clang runtimes Nimbus installs from the shared R2 cache (see Deploy).   |
+| Name                               | Kind   | Purpose                                                                                                         |
+| ---------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------- |
+| `DEEPSEEK_API_KEY`                 | secret | Model access directly through DeepSeek, for models named `deepseek/...`.                                        |
+| `OPENCODE_API_KEY`                 | secret | Model access through OpenCode Go, for models named `opencode-go/...`.                                           |
+| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                             |
+| `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                     |
+| `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                                |
+| `SECRETS_KEY`                      | secret | Seals the workspace's connected apps, MCP tokens and vault logins at rest. Without it none can be kept.         |
+| `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope: the `gh` path, and git transport the session signs.   |
+| `GITHUB_REPO`                      | var    | The repository this deployment serves (`owner/name`); empty, it serves none.                                    |
+| `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of subagents; both think at `high`.                               |
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                             |
+| `NIMBUS_RUNTIME_CATALOG_SHA256`    | var    | Sandbox Worker: pins the Python, Ruby and clang runtimes Nimbus installs from the shared R2 cache (see Deploy). |
 
 The chat API refuses every request that carries neither a valid Cloudflare Access token, a device token nor the
 admin token.
@@ -971,8 +962,7 @@ build's commit and the location. Each distinct failure is told once, ten at most
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
 - [`src/activity.ts`](src/activity.ts): tags each live task with the conversation it works for, so the Activity sheet can tell one row per piece of work.
 - [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used, and the directories of instances and workspaces.
-- [`src/sandboxes.ts`](src/sandboxes.ts): the sandbox Worker's entry: the Nimbus, Linux sandbox and browser classes the agent binds by `script_name`.
-- [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
+- [`src/sandboxes.ts`](src/sandboxes.ts): the sandbox Worker's entry: the Nimbus and browser classes the agent binds by `script_name`.
 - [`src/sandbox/browser.ts`](src/sandbox/browser.ts), [`browser-core.ts`](src/sandbox/browser-core.ts): the workspace's browser Durable Object and its logic. [`browser/Dockerfile`](browser/Dockerfile) is its image; [`src/browser.ts`](src/browser.ts) holds the bots' tools and the take-over page.
 - [`src/protocol.ts`](src/protocol.ts): the commands, summaries and limits the Worker and the app share.
 - [`src/client/`](src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.

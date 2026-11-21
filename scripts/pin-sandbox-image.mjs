@@ -1,5 +1,5 @@
-// Points the built deploy config of the sandbox Worker at its container images in Cloudflare's registry, building and
-// pushing each only when its directory changed. Run after `vite build -c vite.sandboxes.config.ts`, before its deploy
+// Points the built deploy config of the sandbox Worker at its container image (the workspace's browser) in Cloudflare's
+// registry, building and pushing it only when its directory changed. Run after `vite build -c vite.sandboxes.config.ts`, before its deploy
 // (scripts/deploy-sandboxes.mjs --pin does both).
 //   node scripts/pin-sandbox-image.mjs           push the images that are missing, then pin them
 //   node scripts/pin-sandbox-image.mjs --check   print whether every image is in the registry (true or false)
@@ -17,10 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 /** The images, by their key in the containers' `images`: the directory each is built from, and its repository. */
-const IMAGES = [
-  { key: "sandbox", dir: "sandbox", repository: "pi-superagent-sandbox" },
-  { key: "browser", dir: "browser", repository: "pi-superagent-browser" },
-];
+const IMAGES = [{ key: "browser", dir: "browser", repository: "pi-superagent-browser" }];
 const REGISTRY = "registry.cloudflare.com";
 
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
