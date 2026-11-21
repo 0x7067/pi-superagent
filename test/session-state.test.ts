@@ -12,7 +12,13 @@ import {
   sessionReducer,
   type SessionState,
 } from "../src/client/session-state.ts";
-import { parseServerEventEnvelope, formatScheduledInstruction } from "../src/protocol.ts";
+import {
+  EMPTY_ANSWER_LINE,
+  EMPTY_ANSWER_NUDGE,
+  parseClientCommand,
+  parseServerEventEnvelope,
+  formatScheduledInstruction,
+} from "../src/protocol.ts";
 import { PNG_IMAGE } from "./images.ts";
 
 const usage = {
@@ -105,6 +111,36 @@ describe("session state", () => {
       timestamp: 1_700_000_000_000,
     });
     expect(state.snapshots[1]!.entries[1]).toMatchObject({ role: "event" });
+  });
+
+  it("renders the host's nudge after an empty answer as a quiet system line, not a person's message", () => {
+    const state = show(
+      initialSessionState,
+      viewOf([
+        {
+          id: 2,
+          conversationId: 1,
+          kind: "pi.user",
+          model: [{ role: "user", content: EMPTY_ANSWER_NUDGE, timestamp: 1_700_000_000_000 }],
+        },
+        {
+          id: 3,
+          conversationId: 1,
+          kind: "pi.user",
+          model: [{ role: "user", content: "Carry on, please", timestamp: 1_700_000_060_000 }],
+        },
+      ]),
+    );
+    expect(state.snapshots[1]!.entries[0]).toMatchObject({
+      role: "system",
+      text: EMPTY_ANSWER_LINE,
+      timestamp: 1_700_000_000_000,
+    });
+    // Anything else a user message says is still the person's.
+    expect(state.snapshots[1]!.entries[1]).toMatchObject({
+      role: "user",
+      text: "Carry on, please",
+    });
   });
 
   it("renders a late join and the streamed answer from view operations", () => {
@@ -547,6 +583,67 @@ describe("session state", () => {
     expect(state.activeConversationId).toBe(2);
   });
 
+  it("reads the card of a call parked at the approvals gate, and refuses a card it cannot show", () => {
+    const parked = (approval: unknown) =>
+      event({
+        type: "session.activity",
+        activity: {
+          tasks: {
+            "7": {
+              id: 7,
+              kind: "pi.tool",
+              conversationId: 1,
+              background: false,
+              abortRequested: false,
+              conversations: [],
+              state: {
+                status: "sleeping",
+                phase: "call",
+                signals: [{ signal: "app.approval", key: "decision" }],
+              },
+              approval,
+            },
+          },
+        },
+      });
+    const card = {
+      kind: "message",
+      action: "post_message",
+      target: "#team",
+      title: "Post in #team",
+      inputs: [{ label: "Channel", value: "#team" }],
+      body: { field: "text", label: "Message", text: "Shipping today" },
+      tool: "post_message",
+      expiresAt: 1_700_000_000_000,
+      offerAlways: true,
+    };
+    expect(parked(card)).toEqual({
+      type: "session.activity",
+      activity: { tasks: { "7": expect.objectContaining({ approval: card }) } },
+    });
+    expect(() => parked({ ...card, kind: "spend" })).toThrow(/approval is invalid/u);
+    expect(() => parked({ ...card, body: { field: "text", text: "no label" } })).toThrow(
+      /approval is invalid/u,
+    );
+  });
+
+  it("parses a person's answer to a parked call", () => {
+    const decide = (fields: object) =>
+      parseClientCommand(
+        JSON.stringify({ type: "approval.decide", requestId: "r1", taskId: 7, ...fields }),
+      );
+    expect(decide({ decision: "allow", body: "Edited" })).toEqual({
+      type: "approval.decide",
+      requestId: "r1",
+      taskId: 7,
+      decision: "allow",
+      body: "Edited",
+    });
+    expect(decide({ decision: "always" })).toMatchObject({ decision: "always" });
+    expect(() => decide({ decision: "dismissed" })).toThrow(/decision must be/u);
+    expect(() => decide({ decision: "allow", body: "x".repeat(20_001) })).toThrow(/cannot exceed/u);
+  });
+
   it("reads pi-durable 1.6.0's parked states: a signal-only sleep and a join on any", () => {
     const task = (id: number, state: unknown) => ({
       id,
@@ -728,78 +825,6 @@ describe("session state", () => {
     });
 
     expect(state.conversations).toEqual([{ id: 1 }, { id: 7, owner: { conversationId: 1 } }]);
-  });
-
-  it("keeps the session's work items current", () => {
-    const item = {
-      id: "3",
-      conversationId: 7,
-      issue: 3,
-      title: "Sum() subtracts",
-      repo: "acme/widgets",
-      status: "running",
-    };
-    const initial = sessionReducer(initialSessionState, {
-      type: "event",
-      event: event({
-        type: "session.snapshot",
-        session: { conversations: [{ id: 1 }], workItems: [item] },
-      }),
-    });
-    expect(initial.workItems).toEqual([item]);
-
-    const done = { ...item, status: "done", prUrl: "https://github.com/acme/widgets/pull/4" };
-    const proposal = {
-      id: "9",
-      title: "Rate limit",
-      plan: "Add a limiter.",
-      source: { kind: "issue", issue: 9 },
-    };
-    const state = sessionReducer(initial, {
-      type: "event",
-      event: event({ type: "session.work-items", workItems: [done], proposals: [proposal] }),
-    });
-    expect(state.workItems).toEqual([done]);
-    expect(state.proposals).toEqual([proposal]);
-
-    // A person's hold says who asked to wait and what lifts it; one without either is refused.
-    const held = { ...done, holds: [{ by: "ada", until: "the product design is settled" }] };
-    expect(
-      sessionReducer(state, {
-        type: "event",
-        event: event({ type: "session.work-items", workItems: [held], proposals: [] }),
-      }).workItems,
-    ).toEqual([held]);
-    expect(() =>
-      event({
-        type: "session.work-items",
-        workItems: [{ ...item, holds: [{ by: "ada" }] }],
-        proposals: [],
-      }),
-    ).toThrow("Work item is invalid");
-
-    expect(() =>
-      event({
-        type: "session.work-items",
-        workItems: [{ ...item, status: "paused" }],
-        proposals: [],
-      }),
-    ).toThrow("Work item is invalid");
-    // A proposal is not a work item: the old status is refused, and a proposal says where it came from.
-    expect(() =>
-      event({
-        type: "session.work-items",
-        workItems: [{ ...item, status: "proposed" }],
-        proposals: [],
-      }),
-    ).toThrow("Work item is invalid");
-    expect(() =>
-      event({
-        type: "session.work-items",
-        workItems: [],
-        proposals: [{ ...proposal, source: { kind: "email" } }],
-      }),
-    ).toThrow("Proposal source is invalid");
   });
 
   it("rejects command results without a valid command discriminator", () => {

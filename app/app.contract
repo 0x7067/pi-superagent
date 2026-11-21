@@ -1,3 +1,7 @@
+// A voice note: the microphone through Exact's standard packages, recorded to an app file and sent to the Worker.
+use getUserMedia, stopTrack, MediaStream, MediaStreamTrack from "@exact/media-capture"
+use startMediaRecorder, stopMediaRecorder, mediaRecorderState, MediaRecorderInfo, RecordedMedia from "@exact/recording"
+
 font "Geist"
   400 = "assets/Geist-Regular.ttf"
   500 = "assets/Geist-Medium.ttf"
@@ -17,6 +21,21 @@ shape Session
 shape SessionList
   state: string
   sessions: Session[]
+
+// A workspace a person created, which serves no repository, as their list shows it.
+shape Workspace
+  id: string
+  title: string
+
+shape WorkspaceList
+  state: string
+  repository: string
+  workspaces: Workspace[]
+
+shape WorkspaceMade
+  ok: bool
+  id: string
+  error: string
 
 shape Viewport
   width: number
@@ -109,11 +128,18 @@ shape Queued
   lines: Line[]
   photos: Photo[]
 
+// A voice note's upload: the Worker's answer, or its refusal in a person's words.
+shape VoiceSent
+  ok: bool
+  error: string
+
 shape Message
   id: number
   entryIds: number[]
   role: string
   label: string
+  // "0:42" when the message was a voice note, else "".
+  voice: string
   detail: string
   text: string
   quoteAuthor: string
@@ -150,6 +176,14 @@ shape Message
   turnFailure: string
   turnFailureRaw: string
   workOnly: bool
+  // The bot handed the person the browser's screen (browser_take_over): what it asks them to do there.
+  takeOver: bool
+  takeOverReason: string
+  // A trigger the bot made (create_trigger): its URL and its key, which only the person sees; "" for any other row.
+  triggerUrl: string
+  triggerKey: string
+  // The trigger's own email address, a secret like its key; "" while the workspace takes no email.
+  triggerEmail: string
 
 shape Forked
   ok: bool
@@ -196,15 +230,12 @@ shape ChatMade
   conversationId: number
   error: string
 
+// A call waiting at the approvals gate, as Needs you lists it.
 shape Need
   key: string
-  kind: string
   sentence: string
   sub: string
   conversationId: number
-  prompt: string
-  prLabel: string
-  prUrl: string
   searchText: string
 
 shape Row
@@ -212,29 +243,106 @@ shape Row
   kind: string
   title: string
   phrase: string
-  mark: string
   searchText: string
   // A chat a person started carries the four things they may do to it; no other row does, and the row's own menu is
   // the only place they appear.
   manageable: bool
   pinned: bool
   archived: bool
+  // A bot's picture (the main conversation and every chat a person keeps); empty on any other row.
+  picture: string
+  // A group chat of bots: a chat a person keeps that wears no picture of its own.
+  group: bool
 
+shape DecisionInput
+  key: string
+  label: string
+  value: string
+
+// An approval: a call parked until a person answers. Its task, what it would do, its inputs, the message a person may
+// edit before it goes, and the answers it offers.
 shape Decision
   key: string
   identity: string
-  kind: string
   title: string
-  sub: string
-  label: string
-  prompt: string
-  url: string
+  taskId: number
+  heading: string
+  inputs: DecisionInput[]
+  bodyLabel: string
+  body: string
+  editable: bool
+  offerAlways: bool
+  allowLabel: string
+  denyLabel: string
+  expiresAt: number
 
 shape Sched
   id: string
   title: string
   nextAt: number
   cadence: string
+  paused: bool
+  // The routine it is an occurrence of: the same id across its runs, while the occurrence's own id changes.
+  routine: string
+  runs: Run[]
+
+// One run of a routine: when it started (running) or ended, and how it went.
+shape Run
+  id: string
+  at: number
+  outcome: string
+  label: string
+
+// A row of the Library: a page or a file a bot made. `open` needs the person's sign-in; `shared` is the public link
+// while they share it, "" while they do not.
+shape Lib
+  id: string
+  kind: string
+  title: string
+  bot: string
+  conversationId: number
+  at: number
+  open: string
+  shared: string
+
+// One Auto Review rule as its sheet lists it: the person's words, and the call it covers in one line.
+shape Rule
+  id: string
+  when: string
+  detail: string
+
+// The workspace's Auto Review: on or off, and its Ask first and Allow automatically rules. `confirm` says the Worker
+// held a change that lets more run without asking until the person confirms it.
+shape Rules
+  ok: bool
+  error: string
+  confirm: bool
+  autoReview: bool
+  asks: Rule[]
+  allows: Rule[]
+
+// One connected app, MCP server or saved login, as the Settings sheet lists it: never a credential.
+shape AppItem
+  id: string
+  title: string
+  detail: string
+
+shape Apps
+  ok: bool
+  error: string
+  ready: bool
+  connectors: AppItem[]
+  servers: AppItem[]
+  logins: AppItem[]
+
+// A Secure Form a bot is waiting on: what it asks for and why, and the site or host the answer is for.
+shape Form
+  id: string
+  kind: string
+  conversation: number
+  label: string
+  reason: string
+  host: string
 
 shape Work
   id: number
@@ -254,7 +362,14 @@ shape Config
   by: string
   at: number
 
+// What a write of the weekly pool answered: refused, with why, or taken.
+shape SpendWrite
+  ok: bool
+  error: string
+
 shape Live
+  // The workspace's live browser screen, where a person takes over; "" until the session is known.
+  computerUrl: string
   status: string
   retryMs: number
   error: string
@@ -284,25 +399,10 @@ shape Live
   typing: string
   needs: Need[]
   rows: Row[]
-  doneRows: Row[]
-  doneCount: number
   archivedRows: Row[]
   archivedCount: number
   forks: Row[]
   decisions: Decision[]
-  itemIssue: string
-  itemIssueUrl: string
-  itemPr: bool
-  itemPrLabel: string
-  itemPrUrl: string
-  itemGrant: string
-  itemKey: string
-  itemHref: string
-  itemLink: string
-  itemConversation: number
-  itemHold: string
-  itemForkLabel: string
-  itemForkConv: number
   draftText: string
   draftQuoteAuthor: string
   draftQuoteText: string
@@ -312,16 +412,21 @@ shape Live
   configKeys: string
   configBy: string
   configSince: number
+  // The week's model spend against the workspace's pool; spendOn is false while the workspace has none.
+  spendOn: bool
+  spendUsed: string
+  spendPool: string
+  spendLeft: string
+  spendResetAt: number
   activityLoaded: bool
   work: Work[]
   scheduled: Sched[]
+  library: Lib[]
+  forms: Form[]
   pulseLabel: string
 
 keyframes fadein
   from opacity=0
-
-keyframes drain
-  to translate="-100% 0"
 
 fn callsNoun(n: number): string = n == 1 ? "1 call" : `${n} calls`
 fn moreNoun(n: number): string = `Show ${n} more`
@@ -334,24 +439,40 @@ fn quoteHard(body: string): string = quoteHead(body).length > 200 ? quoteHead(bo
 fn quoteCut(body: string): string = quoteHard(body) == "" ? quoteHead(body).slice(0, 200) : quoteHard(body)
 fn quoteExcerpt(body: string): string = quoteCut(body) + ((quoteHard(body) != quoteHead(body) or quoteLines(body).length > 2) ? "…" : "")
 
-fn routeView(name: string): string = name.startsWith("instance") ? name.slice(8).toLowerCase() : name
-fn instancePath(scope: string, route: string): string = scope == "" ? route : `/i/${scope}${route == "/" ? "" : route}`
+// The pictures a bot may wear, as src/protocol.ts's BOT_PICTURES lists them.
+fn botPictures(): string[] = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "🔭", "📚", "🧭", "🛠️", "🎨", "📈"]
+
+// A scope is "" for the repository's workspace, `ws:<uuid>` for a workspace a person created, and an instance's id.
+fn routeView(name: string): string = name.startsWith("instance") ? name.slice(8).toLowerCase() : (name.startsWith("workspace") ? name.slice(9).toLowerCase() : name)
+fn instancePath(scope: string, route: string): string = scope == "" ? route : (scope.startsWith("ws:") ? `/ws/${scope.slice(3)}${route == "/" ? "" : route}` : `/i/${scope}${route == "/" ? "" : route}`)
 
 routes nav
   home "/"
     chat "/chat/:id"
-    work "/w/:item"
     session "/sessions/:session"
     activity "/activity"
+    library "/library"
     device "/device"
     profile "/profile"
     config "/config"
+    apps "/apps"
+    rules "/rules"
     instanceHome "/i/:instance"
       instanceChat "/i/:instance/chat/:id"
-      instanceWork "/i/:instance/w/:item"
       instanceActivity "/i/:instance/activity"
+      instanceLibrary "/i/:instance/library"
       instanceProfile "/i/:instance/profile"
       instanceConfig "/i/:instance/config"
+      instanceApps "/i/:instance/apps"
+      instanceRules "/i/:instance/rules"
+    workspaceHome "/ws/:workspace"
+      workspaceChat "/ws/:workspace/chat/:id"
+      workspaceActivity "/ws/:workspace/activity"
+      workspaceProfile "/ws/:workspace/profile"
+      workspaceConfig "/ws/:workspace/config"
+      workspaceLibrary "/ws/:workspace/library"
+      workspaceApps "/ws/:workspace/apps"
+      workspaceRules "/ws/:workspace/rules"
 
 component App
   state token = "" persist
@@ -370,9 +491,15 @@ component App
   state selEntry = 0
   state selParts: SelPart[] = []
   state sending = ""
-  state sendingAnswer = ""
   state shots: Shot[] = []
   state shotError = ""
+  // A voice note while it is recorded: the microphone's track, the recorder, and what went wrong. Each take has a file
+  // of its own, so a late answer of one never touches the next.
+  state voiceTrack = ""
+  state voiceRecorder = ""
+  state voiceTakes = 0
+  state voiceDiscard = false
+  state voiceError = ""
   state savedDraftKey = ""
   state savingDraftKey = ""
   state restoredDraftSeq = 0
@@ -382,23 +509,29 @@ component App
   state waited = 0
   state started = false
   state linked = ""
-  state launchWork = ""
   state landed = false
   state typingOn = false
   state typingIn = 0
-  state doneOpen = false
   state needsOpen = false
   // The chat a person is managing: its id and the name its row shows, which the platform's own alerts name.
   state chatAimed = 0
   state chatAimedTitle = ""
   state chatNameDraft = ""
   state chatError = ""
+  // The name a person types for a new bot, in the platform's own prompt.
+  state newBotDraft = ""
+  // A new group chat: its name and the bots picked for it, as `|id|` marks.
+  state groupName = ""
+  state groupPick = "|"
+  // A template's code or link a person pastes to add a bot from it.
+  state importDraft = ""
   state archivedOpen = false
   state searchDraft = ""
   state composing = false
   state floatH = 0
-  state copiedKey = ""
   state copiedReply = 0
+  // The message whose trigger key was copied last.
+  state copiedTrigger = 0
   state tokenCopied = false
   state configDraft = ""
   state configFileKeys = ""
@@ -407,14 +540,52 @@ component App
   state configBy = ""
   state configError = ""
   state configNotice = ""
+  // The weekly pool a person is typing in the config sheet, in US dollars, and what its last write answered.
+  state spendDraft = ""
+  state spendError = ""
+  state spendNotice = ""
+  // The Settings sheet of the workspace's apps, and what a person is adding there: which kind, and its fields.
+  state appsError = ""
+  state appsReady = true
+  state appsConnectors: AppItem[] = []
+  state appsServers: AppItem[] = []
+  state appsLogins: AppItem[] = []
+  state addWhat = "github"
+  state addName = ""
+  state addHost = ""
+  state addSecret = ""
+  state addExtra = ""
+  // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
+  // they confirm it.
+  state rulesError = ""
+  state rulesAuto = true
+  state rulesAsks: Rule[] = []
+  state rulesAllows: Rule[] = []
+  state ruleEffect = "ask"
+  state ruleWhen = ""
+  state ruleTool = ""
+  state ruleOperation = ""
+  state ruleTarget = ""
+  state ruleContains = ""
+  state heldAction = ""
+  state heldEffect = ""
+  state heldWhen = ""
+  state heldTool = ""
+  state heldOperation = ""
+  state heldTarget = ""
+  state heldContains = ""
+  state heldId = ""
+  state heldOn = true
+  // The Secure Form open above the composer: its fields, which go to the Worker over HTTPS and never into the chat.
+  state formFirst = ""
+  state formSecond = ""
+  state formThird = ""
+  state formError = ""
   state foldsOpen = "|"
   state foldLast = 0
   state foldSeq = 0
   state callsAll = "|"
-  state starting = ""
   state answered: string[] = []
-  state gone = "|"
-  state passed = "|"
   state decisionCursor = 0
   state shownToken = ""
   state mintFailure = ""
@@ -431,6 +602,12 @@ component App
   state highlighted = 0
   state lightboxSrc = ""
   state scheduleAimed = ""
+  state scheduleAimedPaused = false
+  // The routine whose recent runs are open under its row in Activity; none while "".
+  state runsOpen = ""
+  // The Library item whose menu is open, and the one whose shared link was copied last.
+  state libraryAimed = ""
+  state libraryCopied = ""
   state clock = 0
   // What the Activity sheet showed last, kept through a momentary gap in the session's tasks so the tab never blanks.
   state heldWork: Work[] = []
@@ -442,6 +619,11 @@ component App
   state forkAt = 0
   state forkDirection = ""
   state forkExcerpt = ""
+  // The message of the approval card a person is editing, and which card it is.
+  state approvalEdit = ""
+  state approvalEditFor = ""
+  state approvalAnswering = ""
+  state approvalError = ""
 
   resource list = listSessions(token, instanceId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
@@ -449,9 +631,16 @@ component App
   mutation renamed as shape Name then afterRename
   mutation namedChat as shape Ack then afterChatRename
   mutation pinnedChat as shape Ack then afterChatPin
+  mutation picturedChat as shape Ack then afterChatPicture
   mutation archivedChat as shape Ack then afterChatArchive
   mutation deletedChat as shape Ack then afterChatDelete
   mutation submitted as shape Ack then afterSubmit
+  mutation voiceOpened as shape MediaStream then voiceArm
+  mutation voiceStarted as shape MediaRecorderInfo then voiceBegun
+  mutation voiceSaved as shape RecordedMedia then voiceFiled
+  mutation voiceEnded as shape MediaStreamTrack
+  mutation voiceSent as shape VoiceSent then afterVoiceSent
+  resource voiceRec = mediaRecorderState(recorder=voiceRecorder, interval=250) as shape MediaRecorderInfo else empty()
   mutation prepared as shape Prepared then afterPrepared
   // A draft is a write like any other: saved when the composer changes, cleared when it empties or is sent. The images
   // of a restored draft are read and freed through the same seam.
@@ -463,6 +652,8 @@ component App
   mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
   mutation typed as shape Ack queue
   mutation cancelled as shape Ack
+  mutation pausedSchedule as shape Ack
+  mutation libraryManaged as shape Ack
   mutation opened as shape Ack then afterOpened
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
@@ -472,17 +663,26 @@ component App
   mutation configRead as shape Config then afterConfigRead
   mutation configSaved as shape Config then afterConfigSave
   mutation configCleared as shape Config then afterConfigClear
+  mutation spendSet as shape SpendWrite then afterSpendSet
+  mutation spendCleared as shape SpendWrite then afterSpendClear
+  mutation appsRead as shape Apps then afterAppsRead
+  mutation appsChanged as shape Apps then afterAppsChange
+  mutation formAnswered as shape Apps then afterFormAnswer
+  mutation rulesRead as shape Rules then afterRulesRead
+  mutation rulesChanged as shape Rules then afterRulesChange
   mutation found as shape Found
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
   mutation forked as shape Forked then afterForked
   mutation checked as shape Watch then afterChecked
+  mutation decided as shape Ack then afterDecided
+  mutation workspaceMade as shape WorkspaceMade then afterWorkspaceMade
+  mutation spacesAgain as shape Ack refreshes spaces
 
   derive stackEntries = stack(nav)
-  derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => "" }
+  derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => (match stackEntries.filter(e => e.name == "workspaceHome").at(-1) { case some(w) => `ws:${w.params.workspace}`, case none => "" }) }
   derive openId = instanceId == "" ? "repo" : instanceId
-  derive wantedWork = match stackEntries.filter(e => routeView(e.name) == "work").at(-1) { case some(e) => e.params.item, case none => "" }
-  derive routed = match stackEntries.filter(e => routeView(e.name) == "chat" or routeView(e.name) == "session" or routeView(e.name) == "work").at(-1) { case some(e) => routeView(e.name) == "chat" ? e.params.id : (routeView(e.name) == "work" ? `${live.itemConversation}` : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation"))), case none => "" }
+  derive routed = match stackEntries.filter(e => routeView(e.name) == "chat" or routeView(e.name) == "session").at(-1) { case some(e) => routeView(e.name) == "chat" ? e.params.id : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation")), case none => "" }
   derive needsToken = not pending(list) and list.state == "token"
   derive hits = match found { case some(r) => r.results, case none => [] }
   derive searched = match found { case some(r) => r.term, case none => "" }
@@ -493,6 +693,10 @@ component App
   derive noRepo = not pending(list) and list.state == "none"
   derive repoName = match first(list.sessions) { case some(s) => s.repo != "" ? s.repo : s.title, case none => "" }
   resource identity = loadIdentity(token, instanceId) with username when not blocked and not noRepo as shape Identity else empty()
+  // The person's workspaces, wherever they are: the gate offers them when nothing is served, and the menu lists them.
+  resource spaces = listWorkspaces(token) when not blocked as shape WorkspaceList else empty()
+  derive spaceList = spaces.workspaces
+  derive spaceRepo = spaces.repository
   derive who = username != "" ? username : identity.name
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
   resource time = exactTime() as shape Time
@@ -500,7 +704,7 @@ component App
   resource viewport = exactViewport() as shape Viewport
   derive onWeb = page.navigationType != ""
   derive today = formatDate(time.epochAtZero + clock, time.utcOffset, "iso")
-  resource live = follow(openId, token, who, attempt, linked, launchWork) when started and who != "" and not pending(list) and list.state == "ok" as shape Live else empty()
+  resource live = follow(openId, token, who, attempt, linked) when started and who != "" and not pending(list) and list.state == "ok" as shape Live else empty()
 
   derive waiting = live.status == "" or live.status == "connecting"
   // Down while the session said so, and while the app itself gave up on a socket that stayed open and went quiet.
@@ -515,6 +719,11 @@ component App
   derive connectionLabel = connection == "offline" ? "Reconnecting…" : (connection == "failed" ? "Connection failed" : "")
   derive trying = started and who != "" and not pending(list) and not blocked and not noRepo and not stalled and (waiting or pending(live))
   derive canSend = live.status == "live" and live.active != 0
+  derive recordingVoice = voiceRecorder != ""
+  derive voiceBusy = pending(voiceOpened) or pending(voiceStarted) or pending(voiceSaved) or pending(voiceSent)
+  // The take's length as the recorder counts it, held at the five minutes it stops itself at.
+  derive voiceSeconds = floor(min(voiceRec.duration, 300000) / 1000)
+  derive voiceElapsed = `${floor(voiceSeconds / 60)}:${voiceSeconds % 60 < 10 ? "0" : ""}${voiceSeconds % 60}`
 
   derive mac = not onWeb and viewport.pointer == "fine"
   derive finePointer = viewport.pointer == "fine"
@@ -544,6 +753,7 @@ component App
   derive workingWork = sheetWork.filter(w => w.section == "working")
   derive waitingWork = sheetWork.filter(w => w.section == "waiting")
   derive pulse = live.pulseLabel != "" ? live.pulseLabel : heldPulse
+  derive aimedShared = live.library.filter(l => l.id == libraryAimed and l.shared != "").length > 0
 
   derive searchTerm = searchDraft.trim()
   derive searchLower = searchTerm.toLowerCase()
@@ -553,34 +763,30 @@ component App
   // note, and anything the reader is being shown to (a search hit, a gap they can load).
   derive visibleEntries = live.entries.filter(m => not (m.workOnly and not m.turnRunning and not foldsOpen.includes(`|t${m.turnId}|`)) or m.id == highlighted or m.gapBefore != 0)
   derive filteredRows = filtering ? live.rows.filter(r => r.searchText.includes(searchLower)) : live.rows
-  derive filteredDone = filtering ? live.doneRows.filter(r => r.searchText.includes(searchLower)) : live.doneRows
+  // The bots a group can hold: Main and every bot a person keeps, never another group.
+  derive groupCandidates = live.rows.filter(r => r.picture != "" and not r.group)
+  derive groupPicked = groupCandidates.filter(r => groupPick.includes(`|${r.id}|`))
   derive filteredArchived = filtering ? live.archivedRows.filter(r => r.searchText.includes(searchLower)) : live.archivedRows
   derive filteredForks = filtering ? live.forks.filter(r => r.searchText.includes(searchLower)) : live.forks
-  // The room a folded row takes: its 47-point box and the done column's 3-point gap. The last row's gap is the
-  // toggle's own, so the room is one gap short of the rows it stands in for.
-  derive doneRowRoom = 50
-  derive doneRoom = filteredDone.length * doneRowRoom - 3
-  // The Archived fold keeps its room the same way: folded, it takes exactly the rows it stands in for.
-  derive archivedRoom = filteredArchived.length * doneRowRoom - 3
+  // The room a folded row takes: its 47-point box and the column's 3-point gap. The last row's gap is the toggle's
+  // own, so the room is one gap short of the rows it stands in for.
+  derive foldedRowRoom = 50
+  derive archivedRoom = filteredArchived.length * foldedRowRoom - 3
 
   derive wanted = searchParam(top(nav), "decision")
-  derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not gone.includes(`|${d.key}|`) and not starting.includes(`|${d.key}|`) and not answered.includes(d.identity))
+  derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not answered.includes(d.identity))
   derive decisionIndex = availableDecisions.length == 0 ? 0 : min(decisionCursor, availableDecisions.length - 1)
   derive pinned = availableDecisions.slice(decisionIndex, decisionIndex + 1)
-  derive pinKey = match pinned.at(0) { case some(d) => d.key, case none => "" }
-  derive pinIdentity = match pinned.at(0) { case some(d) => d.identity, case none => "" }
-  derive isPassed = pinKey != "" and passed.includes(`|${pinKey}|`)
-  derive isGone = pinKey == ""
-  derive answerKind = match pinned.at(0) { case some(d) => d.kind == "answer", case none => false }
-  derive composerPlaceholder = answerKind ? `Answer ${live.activeTitle}…` : (live.active == 1 or live.chat ? "Message the agent…" : `Message ${live.activeTitle}…`)
+  // One Secure Form at a time, the bot's that is open: a form per step, as the bot asks for them.
+  derive activeForms = live.forms.filter(f => f.conversation == live.active).slice(0, 1)
+  derive composerPlaceholder = live.active == 1 or live.chat ? "Message the agent…" : `Message ${live.activeTitle}…`
   // A fork: the message it is taken from, and the direction its field wants before anything runs.
   derive forking = forkAt != 0
   derive forkHeading = `Fork from message ${forkAt}`
   derive forkSendable = forking and forkDirection.trim() != "" and canSend and not pending(forked)
   derive forkedOk = match forked { case some(r) => r.ok, case none => false }
   derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
-  derive headerPillsOn = live.itemKey != ""
-  derive statusStripOn = live.itemHold != "" or live.itemForkLabel != "" or live.configKeys != ""
+  derive statusStripOn = live.configKeys != ""
   derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
   // What the composer holds, as one string. The draft is written when this changes and compared against the last one
   // the session acknowledged, so a pause costs one write and a key stroke that changes nothing costs none. The quote
@@ -616,18 +822,16 @@ component App
     after(1, hideOfflineNow)
   task folding when foldLast != 0 key=`${foldSeq}`
     after(1, showFold)
-  task uncopying when copiedKey != "" key=copiedKey
-    after(2000, clearCopied)
+  task uncopyingShared when libraryCopied != "" key=`lib-${libraryCopied}`
+    after(2000, clearLibraryCopied)
   task uncopyingReply when copiedReply != 0 key=`reply-${copiedReply}`
     after(2000, clearCopiedReply)
+  task uncopyingTrigger when copiedTrigger != 0 key=`trigger-${copiedTrigger}`
+    after(2000, clearCopiedTrigger)
   task untokenCopying when tokenCopied key="tok-copy"
     after(2000, clearTokenCopied)
-  task dismissing when isPassed and not isGone key=`${pinKey} ${passed}`
-    after(3000, dismissPassed)
   task recalling when wanted != "" key=`${top(nav).id}`
     after(1, recall)
-  task unstarting when starting != "" key=starting
-    after(4000, clearStarting)
   // Smart auto-scroll: follow new messages and streaming text only while nearEnd is true and no search hit is targeted.
   task latest when live.loaded and nearEnd and targetEntry == 0 key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${live.liveSteps} ${floatH} ${keysUp} ${viewport.height} ${top(nav).id}`
     after(1, toEnd)
@@ -681,7 +885,6 @@ component App
 
   action start
     linked = routed
-    launchWork = wantedWork
     started = true
   action landOnMain
     landed = true
@@ -731,13 +934,6 @@ component App
       scrollIntoView(`message-${id}`, block="center", behavior="smooth")
   action clearHighlight
     highlighted = 0
-  action copyLink
-    if live.itemLink != ""
-      copyText(live.itemLink)
-      copiedKey = live.itemKey
-      haptic("success")
-  action clearCopied
-    copiedKey = ""
   action copyReply(id: number, body: string)
     if body != ""
       copyText(body)
@@ -745,6 +941,13 @@ component App
       haptic("success")
   action clearCopiedReply
     copiedReply = 0
+  action copyTriggerKey(id: number, key: string)
+    if key != ""
+      copyText(key)
+      copiedTrigger = id
+      haptic("success")
+  action clearCopiedTrigger
+    copiedTrigger = 0
   derive selText = sortBy(selParts, p => p.line).map(p => p.text).join("\n")
   derive selShown = selParts.length > 0 and selText.trim() != ""
 
@@ -815,26 +1018,14 @@ component App
     if decisionIndex + 1 < availableDecisions.length
       decisionCursor = decisionIndex + 1
       haptic("selection")
-  action dismissPassed
-    if pinKey == wanted
-      nav = replace(nav, instancePath(instanceId, `/chat/${live.active}`))
-    gone = `${gone}${pinKey}|`
   action recall
-    passed = passed.replaceAll(`|${wanted}|`, "|")
-    gone = gone.replaceAll(`|${wanted}|`, "|")
     decisionCursor = 0
-    if answerKind
-      focus("composer")
-  action clearStarting
-    starting = ""
   action composerIn
     composing = true
   action composerOut
     composing = false
   action floatResized(w: number, h: number)
     floatH = h
-  action undoPutOff(key: string)
-    passed = passed.replaceAll(`|${key}|`, "|")
   action tick
     clock = performanceNow()
   // A running turn counts the seconds this view has watched it run, one tick a second. A tick the connection did not
@@ -901,12 +1092,36 @@ component App
   action openActivity
     nav = push(nav, instancePath(instanceId, "/activity"))
   // A scheduled row's long press (a right click elsewhere) opens the platform's menu for that one instruction.
-  action aimSchedule(id: string)
+  action aimSchedule(id: string, paused: bool)
     scheduleAimed = id
+    scheduleAimedPaused = paused
+  action toggleRuns(routine: string)
+    runsOpen = runsOpen == routine ? "" : routine
   action cancelScheduled
     if scheduleAimed != ""
       send cancelled = cancelSchedule(openId, scheduleAimed)
       scheduleAimed = ""
+  // A pause keeps the instruction and its cadence; a resume runs it again at its next time.
+  action pauseScheduled
+    if scheduleAimed != ""
+      send pausedSchedule = pauseSchedule(openId, scheduleAimed, not scheduleAimedPaused)
+      scheduleAimed = ""
+  action openLibrary
+    nav = push(nav, instancePath(instanceId, "/library"))
+  // A Library row's long press (a right click elsewhere) opens its menu: share by link, stop sharing, or remove.
+  action aimLibrary(id: string)
+    libraryAimed = id
+  action manageAimed(what: string)
+    if libraryAimed != ""
+      send libraryManaged = manageLibrary(openId, libraryAimed, what)
+      libraryAimed = ""
+  action copyShared(id: string, url: string)
+    if url != ""
+      copyText(url)
+      libraryCopied = id
+      haptic("success")
+  action clearLibraryCopied
+    libraryCopied = ""
   action openDevice
     shownToken = ""
     mintFailure = ""
@@ -921,6 +1136,8 @@ component App
   action openConfig
     configError = ""
     configNotice = ""
+    spendError = ""
+    spendNotice = ""
     nav = push(nav, instancePath(instanceId, "/config"))
     if not pending(configRead)
       send configRead = readConfig(token, instanceId)
@@ -935,6 +1152,141 @@ component App
         configError = r.ok ? "" : r.error
       case none
         configError = ""
+  action openApps
+    appsError = ""
+    nav = push(nav, instancePath(instanceId, "/apps"))
+    if not pending(appsRead)
+      send appsRead = readApps(token, instanceId)
+  action afterAppsRead
+    match appsRead
+      case some(r)
+        appsError = r.ok ? "" : r.error
+        if r.ok
+          appsReady = r.ready
+          appsConnectors = r.connectors
+          appsServers = r.servers
+          appsLogins = r.logins
+      case none
+        appsError = ""
+  action chooseAdd(v: string)
+    addWhat = v
+    addName = ""
+    addHost = ""
+    addSecret = ""
+    addExtra = ""
+    appsError = ""
+  action editAddName(v: string)
+    addName = v
+  action editAddHost(v: string)
+    addHost = v
+  action editAddSecret(v: string)
+    addSecret = v
+  action editAddExtra(v: string)
+    addExtra = v
+  action submitAdd
+    appsError = ""
+    send appsChanged = changeApps(token, instanceId, addWhat, addName, addHost, addSecret, addExtra)
+  action removeApp(what: string, id: string)
+    appsError = ""
+    send appsChanged = changeApps(token, instanceId, what, id, "", "", "")
+  action afterAppsChange
+    match appsChanged
+      case some(r)
+        appsError = r.ok ? "" : r.error
+        if r.ok
+          appsReady = r.ready
+          appsConnectors = r.connectors
+          appsServers = r.servers
+          appsLogins = r.logins
+          addName = ""
+          addHost = ""
+          addSecret = ""
+          addExtra = ""
+      case none
+        appsError = ""
+  action openRules
+    rulesError = ""
+    nav = push(nav, instancePath(instanceId, "/rules"))
+    if not pending(rulesRead)
+      send rulesRead = readRules(openId)
+  action afterRulesRead
+    match rulesRead
+      case some(r)
+        rulesError = r.ok ? "" : r.error
+        if r.ok
+          rulesAuto = r.autoReview
+          rulesAsks = r.asks
+          rulesAllows = r.allows
+      case none
+        rulesError = ""
+  action chooseRuleEffect(v: string)
+    ruleEffect = v
+  action editRuleWhen(v: string)
+    ruleWhen = v
+  action editRuleTool(v: string)
+    ruleTool = v
+  action editRuleOperation(v: string)
+    ruleOperation = v
+  action editRuleTarget(v: string)
+    ruleTarget = v
+  action editRuleContains(v: string)
+    ruleContains = v
+  // Every change goes as the chat tool's would: one the Worker holds as loosening comes back asking to be confirmed,
+  // and the platform's own alert asks the person before it is sent again, confirmed.
+  action changeRule(action: string, id: string, turnOn: bool)
+    rulesError = ""
+    heldAction = action
+    heldEffect = ruleEffect
+    heldWhen = ruleWhen
+    heldTool = ruleTool
+    heldOperation = ruleOperation
+    heldTarget = ruleTarget
+    heldContains = ruleContains
+    heldId = id
+    heldOn = turnOn
+    send rulesChanged = changeRules(openId, action, ruleEffect, ruleWhen, ruleTool, ruleOperation, ruleTarget, ruleContains, id, turnOn, false)
+  action confirmRuleChange
+    send rulesChanged = changeRules(openId, heldAction, heldEffect, heldWhen, heldTool, heldOperation, heldTarget, heldContains, heldId, heldOn, true)
+  action afterRulesChange
+    match rulesChanged
+      case some(r)
+        rulesError = r.ok or r.confirm ? "" : r.error
+        if r.confirm
+          showModal("rules-confirm")
+        if r.ok
+          rulesAuto = r.autoReview
+          rulesAsks = r.asks
+          rulesAllows = r.allows
+          if heldAction == "add"
+            ruleWhen = ""
+            ruleTool = ""
+            ruleOperation = ""
+            ruleTarget = ""
+            ruleContains = ""
+      case none
+        rulesError = ""
+  action editFormFirst(v: string)
+    formFirst = v
+  action editFormSecond(v: string)
+    formSecond = v
+  action editFormThird(v: string)
+    formThird = v
+  action submitForm(id: string, kind: string)
+    formError = ""
+    send formAnswered = answerForm(token, instanceId, id, kind, formFirst, formSecond, formThird)
+  action declineForm(id: string)
+    formError = ""
+    send formAnswered = answerForm(token, instanceId, id, "decline", "", "", "")
+  action afterFormAnswer
+    match formAnswered
+      case some(r)
+        formError = r.ok ? "" : r.error
+        if r.ok
+          formFirst = ""
+          formSecond = ""
+          formThird = ""
+      case none
+        formError = ""
   action editConfigDraft(v: string)
     configDraft = v
     configNotice = ""
@@ -947,7 +1299,7 @@ component App
     match configSaved
       case some(r)
         configError = r.ok ? "" : r.error
-        configNotice = r.ok ? "Override saved." : ""
+        configNotice = r.ok ? "Settings saved." : ""
         if r.ok
           send configRead = readConfig(token, instanceId)
       case none
@@ -960,7 +1312,7 @@ component App
     match configCleared
       case some(r)
         configError = r.ok ? "" : r.error
-        configNotice = r.ok ? "Override cleared." : ""
+        configNotice = r.ok ? "Settings cleared." : ""
         if r.ok
           configInForce = ""
           configBy = ""
@@ -968,6 +1320,36 @@ component App
           send configRead = readConfig(token, instanceId)
       case none
         configError = ""
+  // The weekly pool is the workspace's: a person sets, changes or clears it here, and the line above follows the
+  // session's own session.spend once the write is in.
+  action editSpendDraft(v: string)
+    spendDraft = v
+    spendNotice = ""
+  action saveSpendPool
+    if spendDraft.trim() != ""
+      spendError = ""
+      spendNotice = ""
+      send spendSet = saveSpend(token, instanceId, spendDraft)
+  action afterSpendSet
+    match spendSet
+      case some(r)
+        spendError = r.ok ? "" : r.error
+        spendNotice = r.ok ? "Pool saved." : ""
+        if r.ok
+          spendDraft = ""
+      case none
+        spendError = ""
+  action clearSpendPool
+    spendError = ""
+    spendNotice = ""
+    send spendCleared = clearSpend(token, instanceId)
+  action afterSpendClear
+    match spendCleared
+      case some(r)
+        spendError = r.ok ? "" : r.error
+        spendNotice = r.ok ? "Pool cleared." : ""
+      case none
+        spendError = ""
   action editRenameDraft(v: string)
     renameDraft = v
   action saveRename
@@ -982,24 +1364,26 @@ component App
   action follow(url: string)
     nearEnd = true
     targetEntry = 0
-    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config"
+    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "rules"
     let base = inModal ? back(nav) : nav
-    let onDetail = routeView(top(base).name) == "chat" or routeView(top(base).name) == "work"
-    nav = onDetail and (url.startsWith(instancePath(instanceId, "/chat/")) or url.startsWith(instancePath(instanceId, "/w/"))) ? replace(base, url) : go(base, url)
+    let onDetail = routeView(top(base).name) == "chat"
+    // A link into another scope opens that scope's own stack, as loading its URL does: pushed onto this scope's stack,
+    // it would leave this scope's home beneath it, and the app would go on reading this scope.
+    let landing = top(go(base, url))
+    let scope = landing.params.instance != "" ? landing.params.instance : (landing.params.workspace != "" ? `ws:${landing.params.workspace}` : "")
+    nav = scope != instanceId ? open(nav, url) : (onDetail and url.startsWith(instancePath(instanceId, "/chat/")) ? replace(base, url) : go(base, url))
   action openNeed(n: Need)
     nearEnd = true
     targetEntry = 0
     let url = instancePath(instanceId, `/chat/${n.conversationId}`) + `?decision=${n.key}`
-    let onDetail = routeView(top(nav).name) == "chat" or routeView(top(nav).name) == "work"
+    let onDetail = routeView(top(nav).name) == "chat"
     nav = onDetail ? replace(nav, url) : go(nav, url)
-    if n.kind == "answer"
-      focus("composer")
   action openHit(h: Hit)
     nearEnd = false
     targetConv = h.conversationId
     targetEntry = h.entryId
     let url = instancePath(instanceId, `/chat/${h.conversationId}`)
-    let onDetail = routeView(top(nav).name) == "chat" or routeView(top(nav).name) == "work"
+    let onDetail = routeView(top(nav).name) == "chat"
     nav = onDetail ? replace(nav, url) : go(nav, url)
   action stopTyping
     if typingOn
@@ -1024,9 +1408,69 @@ component App
         typingOn = false
       nearEnd = true
       sending = message
-      sendingAnswer = answerKind and not isPassed ? pinIdentity : ""
       haptic("impact-light")
       send submitted = submitPrompt(openId, live.active, message.trim(), shots, quoteAuthor, quoteText)
+  // A voice note: the microphone opens, the recorder writes the take to a file of its own, and Send uploads it, where
+  // the Worker transcribes it and the transcript arrives as the person's message.
+  action recordVoice
+    if canSend and not recordingVoice and not voiceBusy
+      voiceError = ""
+      voiceDiscard = false
+      haptic("impact-light")
+      send voiceOpened = getUserMedia(audio=true)
+  action voiceArm
+    match voiceOpened
+      case some(s)
+        voiceTrack = match s.tracks.at(0) { case some(t) => t.id, case none => "" }
+        let take = voiceTakes + 1
+        voiceTakes = take
+        send voiceStarted = startMediaRecorder(stream=s.id, path=`app:/tmp/voice-${take}`, maxDuration=300000)
+      case none
+        voiceTrack = ""
+  action voiceBegun
+    match voiceStarted
+      case some(r)
+        voiceRecorder = r.id
+      case none
+        voiceRecorder = ""
+  // The microphone refused, or the recorder did not start: the person reads why, and the track is let go.
+  task voiceRefused when failed(voiceOpened) key=true
+    change(voiceNoMicrophone)
+  action voiceNoMicrophone
+    voiceError = "The microphone is not available. Allow it for this app, or type the message."
+  task voiceNotStarted when failed(voiceStarted) key=true
+    change(voiceAbandon)
+  action voiceAbandon
+    voiceError = "The recording could not start."
+    if voiceTrack != ""
+      send voiceEnded = stopTrack(track=voiceTrack)
+    voiceTrack = ""
+  action sendVoice
+    if recordingVoice
+      haptic("impact-light")
+      send voiceSaved = stopMediaRecorder(recorder=voiceRecorder)
+  action discardVoice
+    if recordingVoice
+      voiceDiscard = true
+      send voiceSaved = stopMediaRecorder(recorder=voiceRecorder)
+  action voiceFiled
+    if voiceTrack != ""
+      send voiceEnded = stopTrack(track=voiceTrack)
+    voiceTrack = ""
+    voiceRecorder = ""
+    match voiceSaved
+      case some(m)
+        if not voiceDiscard
+          nearEnd = true
+          send voiceSent = sendVoiceNote(openId, token, instanceId, live.active, who, m.path, m.mimeType, m.duration, m.size)
+      case none
+        voiceError = "The recording could not be saved."
+  action afterVoiceSent
+    match voiceSent
+      case some(r)
+        voiceError = r.ok ? "" : r.error
+      case none
+        voiceError = "The voice note was not sent."
   // A message's own actions: the row its tap reveals, and the fork it offers.
   action revealMessage(id: number)
     revealed = revealed == id ? 0 : id
@@ -1044,9 +1488,7 @@ component App
   action submitFork
     if forkSendable
       haptic("impact-light")
-      // One Fork action, and what it makes is what the place allows: a work item's message opens a work item of its
-      // own, and a message of any other conversation opens a conversation of its own. The direction is the first
-      // request there.
+      // A fork opens a conversation of its own, whose first request is the direction.
       send forked = forkMessage(openId, live.active, forkAt, forkDirection.trim())
   action afterForked
     if forkedOk
@@ -1055,7 +1497,7 @@ component App
       forkExcerpt = ""
       if forkedConversation != 0 and forkedConversation != live.active
         send opened = openConversation(openId, forkedConversation)
-        let onDetail = routeView(top(nav).name) == "chat" or routeView(top(nav).name) == "work"
+        let onDetail = routeView(top(nav).name) == "chat"
         if routed != `${forkedConversation}`
           nav = onDetail ? replace(nav, instancePath(instanceId, `/chat/${forkedConversation}`)) : go(nav, instancePath(instanceId, `/chat/${forkedConversation}`))
   action afterSubmit
@@ -1073,9 +1515,6 @@ component App
         if sent.length > 0
           send forgottenShots = forgetShots(sent)
         savedDraftKey = draftKey
-      if sendingAnswer != ""
-        answered = answered.concat([sendingAnswer])
-        sendingAnswer = ""
   action saveDraftNow
     savingDraftKey = draftKey
     if message.trim() == "" and quoteText == "" and shots.length == 0
@@ -1208,26 +1647,46 @@ component App
   action runSearch
     if canSend and searchTerm.length >= 2
       send found = searchSession(openId, searchTerm)
-  action startProposal(key: string, prompt: string)
-    if live.status == "live" and not pending(submitted)
-      starting = `${starting}|${key}|`
+  action editApproval(identity: string, v: string)
+    approvalEditFor = identity
+    approvalEdit = v
+  // The answer leaves the card at once; the session's graph drops the call as it runs, expires or ends. A refusal brings
+  // the card back with the Worker's words.
+  action decide(d: Decision, decision: string)
+    if live.status == "live" and not pending(decided)
+      let edited = approvalEditFor == d.identity and approvalEdit != d.body
       haptic("impact-light")
-      if typingOn
-        send typed = setTyping(openId, typingIn, false)
-        typingOn = false
+      approvalError = ""
+      approvalAnswering = d.identity
+      answered = answered.concat([d.identity])
+      send decided = decideApproval(openId, d.taskId, decision, edited ? approvalEdit : d.body, edited)
+  action afterDecided
+    let refused = match decided { case some(r) => r.ok ? "" : r.error, case none => "" }
+    if refused != ""
+      answered = answered.filter(a => a != approvalAnswering)
+      approvalError = refused
+    approvalAnswering = ""
+  // A bot shared as a template, as Grok Bot's Share does: the bot builds the template and posts its code in its own
+  // chat (https://docs.x.ai/grok-bot/bots#share-a-bot), so the person sees what it holds before passing it on.
+  action shareBot(id: number)
+    if live.status == "live" and not pending(submitted)
+      if live.active != id
+        send opened = openConversation(openId, id)
+      follow(instancePath(instanceId, `/chat/${id}`))
+      send submitted = submitPrompt(openId, id, "Share yourself as a template.", noShots, "", "")
+  // A bot from another workspace's template: the platform's own prompt takes its code or link, and Main adds it.
+  action askImport
+    if live.status == "live"
+      importDraft = ""
+      showModal("import-bot")
+  action editImport(v: string)
+    importDraft = v
+  action importBot
+    if live.status == "live" and not pending(submitted) and importDraft.trim() != ""
       if live.active != 1
         send opened = openConversation(openId, 1)
-      let onDetail = routeView(top(nav).name) == "chat" or routeView(top(nav).name) == "work"
-      if routed != "1"
-        nav = onDetail ? replace(nav, instancePath(instanceId, "/chat/1")) : go(nav, instancePath(instanceId, "/chat/1"))
-      sending = ""
-      sendingAnswer = ""
-      send submitted = submitPrompt(openId, 1, prompt, noShots, "", "")
-  action putOff(key: string)
-    passed = `${passed}${key}|`
-    haptic("selection")
-  action toggleDone
-    doneOpen = not doneOpen
+      follow(instancePath(instanceId, "/chat/1"))
+      send submitted = submitPrompt(openId, 1, `Import the bot template ${importDraft.trim()}.`, noShots, "", "")
   action toggleArchived
     archivedOpen = not archivedOpen
   // A chat of the person's own: the four verbs on it live in the row's own menu, and nothing about them shows until
@@ -1245,6 +1704,13 @@ component App
       send namedChat = renameChat(openId, chatAimed, chatNameDraft)
   action afterChatRename
     let refused = match namedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
+    chatError = refused
+    if refused != ""
+      showModal("chat-error")
+  action setChatPicture(id: number, picture: string)
+    send picturedChat = pictureChat(openId, id, picture)
+  action afterChatPicture
+    let refused = match picturedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
     chatError = refused
     if refused != ""
       showModal("chat-error")
@@ -1282,10 +1748,32 @@ component App
   action fillGap(after: number)
     if canSend
       send gapAsked = fillGap(openId, live.active, after)
-  // A chat of the person's own in this repository's session: its own transcript, listed under Workspace.
-  action newChat
+  // A bot of the person's own (ADR 0001: a bot is a chat a person keeps): the platform's own prompt asks its name, the
+  // Worker gives it a picture of its own, and its job is given in its first message.
+  action newBot
     if live.status == "live" and not pending(made)
-      send made = createChat(openId)
+      newBotDraft = ""
+      showModal("new-bot")
+  action editNewBot(v: string)
+    newBotDraft = v
+  // A group chat of two to six bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat): a sheet
+  // that picks them, and the person's messages there reach each of them.
+  action askNewGroup
+    if live.status == "live" and not pending(made)
+      groupName = ""
+      groupPick = "|"
+      showModal("new-group")
+  action editGroupName(v: string)
+    groupName = v
+  action toggleGroupBot(id: number)
+    groupPick = groupPick.includes(`|${id}|`) ? groupPick.replaceAll(`|${id}|`, "|") : `${groupPick}${id}|`
+  action createGroup
+    if live.status == "live" and not pending(made) and groupPicked.length >= 2 and groupPicked.length <= 6
+      send made = createGroupChat(openId, groupName.trim(), groupPicked.map(r => r.id))
+      close("new-group")
+  action createBot
+    if live.status == "live" and not pending(made)
+      send made = createChat(openId, newBotDraft.trim())
   action afterMade
     let created = match made { case some(r) => (r.ok ? r.conversationId : 0), case none => 0 }
     if created != 0
@@ -1297,6 +1785,15 @@ component App
       mintFailure = ""
       tokenCopied = false
       send minted = createToken()
+  // A workspace of the person's own, which serves no repository: made, then opened at its main bot.
+  action newWorkspace
+    if not pending(workspaceMade)
+      send workspaceMade = createWorkspace(token)
+  action afterWorkspaceMade
+    let madeSpace = match workspaceMade { case some(r) => (r.ok ? r.id : ""), case none => "" }
+    if madeSpace != ""
+      follow(path("workspaceChat", madeSpace, "1"))
+      send spacesAgain = retryList()
   action afterMint
     shownToken = match minted { case some(r) => r.token, case none => "" }
     mintFailure = match minted { case some(r) => r.error, case none => "" }
@@ -1333,8 +1830,16 @@ component App
           text "Loading…" color="text.secondary" testId="loading-list"
       else if noRepo
         Gate(ident="no-repo-screen", keys=keysUp)
-          text "No repository configured" font-size=22 font-weight=600 role="heading" aria-level=1
-          text "No repository is served by this agent." color="text.secondary" testId="no-repo"
+          text "Your workspaces" font-size=22 font-weight=600 role="heading" aria-level=1
+          if spaceList.length == 0
+            text "A workspace holds your bots, their chats and their computer. Make one to start." color="text.secondary" testId="no-repo"
+          for w in spaceList key=w.id
+            link href=`/ws/${w.id}/chat/1` min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId=`workspace-${w.id}`
+              text w.title line-clamp=1
+          button press=newWorkspace disabled=pending(workspaceMade) appearance="none" min-height=44 padding="0 20px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="new-workspace"
+            text "New workspace"
+          if match workspaceMade { case some(r) => r.error != "", case none => false }
+            text (match workspaceMade { case some(r) => r.error, case none => "" }) role="alert" color="signal.fail" font-size=13 testId="new-workspace-error"
       else if askName
         Gate(ident="name-screen", keys=keysUp)
           text "Welcome" font-size=22 font-weight=600 role="heading" aria-level=1
@@ -1346,7 +1851,7 @@ component App
             text "Join workspace"
       else
         for e in stackEntries key=e.id
-          if (instanceId == "" and e.name == "home") or e.name == "instanceHome"
+          if (instanceId == "" and e.name == "home") or e.name == "instanceHome" or e.name == "workspaceHome"
             column navigationKey=`${e.id}` navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
               header display="flex" flex-wrap="wrap" align-items="center" gap=6 padding="10px 14px 6px" border-bottom-width=0 background-color="surface.sidebar" testId="sidebar-header"
                 if wideWeb
@@ -1358,11 +1863,11 @@ component App
                 // The platform's own create affordance, at the top where a person looks first: a 44-point target beside
                 // the ⋯ menu, in the accent that marks it as the action rather than a third glyph, on its own row above
                 // the search field so it displaces neither the field nor the list.
-                button press=newChat disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="New chat" testId="new-chat"
+                button press=newBot disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="New bot" testId="new-bot"
                   :hover
                     background-color="surface.hover"
                   Icon(kind="compose", size=17)
-                // The app's floors for a target: 44 points on a phone, 28 on a wide window. New chat already keeps 44 at
+                // The app's floors for a target: 44 points on a phone, 28 on a wide window. New bot already keeps 44 at
                 // every width; the menu takes 44 where a finger is and its wider-window 32, above that floor.
                 button popovertarget="workspace-menu" appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
                   :hover
@@ -1385,9 +1890,19 @@ component App
                       row position="absolute" right=8 pointer-events="none" padding="2px 6px" border-radius="radius.tag" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" font-size=11 font-weight=500 color="text.tertiary" aria-hidden=true testId="search-shortcut"
                         text "⌘K"
               column id="workspace-menu" popover="auto" role="menu" aria-label=`Signed in as ${who}`
+                button press=askNewGroup popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-new-group"
+                  text "New group chat"
+                button press=askImport popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-import-bot"
+                  text "Import a bot"
                 button press=openActivity popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-activity"
                   text "Activity & schedules"
-                if instanceId == ""
+                button press=openLibrary popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-library"
+                  text "Library"
+                // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
+                if live.computerUrl != ""
+                  link href=live.computerUrl target="_blank" testId="menu-computer"
+                    text "Open the computer's screen"
+                if instanceId == "" or instanceId.startsWith("ws:")
                   button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="create-token"
                     text "Connect another device"
                 else
@@ -1396,7 +1911,22 @@ component App
                 button press=openProfile popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-profile"
                   text `Display name (${who})`
                 button press=openConfig popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-config"
-                  text "Session config"
+                  text "Workspace settings"
+                button press=openApps popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-apps"
+                  text "Connected apps & vault"
+                button press=openRules popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-rules"
+                  text "Approval rules"
+                hr
+                // Every workspace of the person's, the repository's first, and a new one: where a person switches.
+                if spaceRepo != "" and instanceId != ""
+                  link href="/chat/1" testId="workspace-repo"
+                    text spaceRepo
+                for w in spaceList key=w.id
+                  if instanceId != `ws:${w.id}`
+                    link href=`/ws/${w.id}/chat/1` testId=`menu-workspace-${w.id}`
+                      text w.title
+                button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceMade) testId="menu-new-workspace"
+                  text "New workspace"
                 if token != ""
                   hr
                   button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-disconnect"
@@ -1461,18 +1991,18 @@ component App
                           row gap=10 padding-bottom=4
                             for n in filteredNeeds key=n.key
                               column width=272 flex-shrink=0
-                                NeedCard(n=n, open=openNeed(n), start=startProposal(n.key, n.prompt), canAct=live.status == "live" and not pending(submitted))
+                                NeedCard(n=n, open=openNeed(n))
                       else
                         column gap=6
                           for n in (needsOpen ? filteredNeeds : filteredNeeds.slice(0, 3)) key=n.key
-                            NeedCard(n=n, open=openNeed(n), start=startProposal(n.key, n.prompt), canAct=live.status == "live" and not pending(submitted))
+                            NeedCard(n=n, open=openNeed(n))
                           if filteredNeeds.length > 3
                             button press=toggleNeeds appearance="none" align-self="flex-start" min-height=28 padding="0 8px" border-radius="radius.control" font-size=12 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=needsOpen testId="needs-more"
                               :hover
                                 background-color="surface.hover"
                                 color="text.primary"
                               text (needsOpen ? "Show fewer" : moreNoun(filteredNeeds.length - 3))
-                  // Stable Conversations & Work items list (items never vanish when waiting on you).
+                  // The workspace's bots and chats.
                   column gap=3 testId="conversations"
                     text "Workspace" font-size=12 font-weight=600 color="text.secondary" padding="0 4px 2px"
                     if live.rows.length == 0 and not live.loaded
@@ -1482,7 +2012,7 @@ component App
                       if r.manageable
                         // A chat of the person's own: the row, and the ⋯ at its trailing edge that asks for what may
                         // be done to it. Nothing of the four verbs shows until that is tapped.
-                        ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), remove=askChatDelete(r.id, r.title))
+                        ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
                           :hover
@@ -1497,26 +2027,6 @@ component App
                           :hover
                             background-color="surface.hover"
                           ConversationRow(r=r, selected=(r.id == live.active and wide))
-                  // Completed / closed work items folded neatly under Done.
-                  if filteredDone.length > 0
-                    column gap=3 testId="done"
-                      button press=toggleDone appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=30 padding="4px 6px" border-radius="radius.control" font-size=12 font-weight=600 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=doneOpen testId="done-toggle"
-                        :hover
-                          background-color="surface.hover"
-                          color="text.primary"
-                        Icon(kind=(doneOpen ? "chevron-down" : "chevron-right"), size=12)
-                        text `Done (${filteredDone.length})` flex=1 text-align="left"
-                      if doneOpen
-                        for r in filteredDone key=r.id
-                          link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
-                            :hover
-                              background-color="surface.hover"
-                            ConversationRow(r=r, selected=(r.id == live.active and wide))
-                      else
-                        // A folded row keeps its room, so the fold changes only what is inside the section: the list's
-                        // height, the toggle's place and the reader's scroll offset are the same open and closed, and
-                        // the rows above never move.
-                        row height=doneRoom aria-hidden=true testId="done-room"
                   // The chats a person archived: out of the active list, in a fold of their own, still readable and
                   // still answering at their address, and back in the list when they are unarchived.
                   if filteredArchived.length > 0
@@ -1526,10 +2036,10 @@ component App
                           background-color="surface.hover"
                           color="text.primary"
                         Icon(kind=(archivedOpen ? "chevron-down" : "chevron-right"), size=12)
-                        text `Archived (${filteredArchived.length})` flex=1 text-align="left"
+                        text `Hidden bots (${filteredArchived.length})` flex=1 text-align="left"
                       if archivedOpen
                         for r in filteredArchived key=r.id
-                          ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), remove=askChatDelete(r.id, r.title))
+                          ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         row height=archivedRoom aria-hidden=true testId="archived-room"
               // Quiet 1-line background pulse only while triage or a background subagent runs.
@@ -1541,7 +2051,7 @@ component App
                   Spin()
                   text pulse flex=1 min-width=0 text-align="left" line-clamp=1 testId="pulse-label"
 
-          if routeView(e.name) == "chat" or routeView(e.name) == "session" or routeView(e.name) == "work"
+          if routeView(e.name) == "chat" or routeView(e.name) == "session"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
               header display="flex" align-items="center" gap=8 padding="8px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 if sidebarHidden
@@ -1549,35 +2059,6 @@ component App
                 text live.activeTitle font-size=17 font-weight=600 line-clamp=1 role="heading" aria-level=2 flex=1 min-width=0 testId="conversation-heading"
                 if lost and (not wide or sidebarHidden)
                   LostPill(label=connectionLabel, retry=retryNow, ident="-chat")
-                if headerPillsOn
-                  row gap=6 align-items="center" flex-shrink=0 testId="work-item"
-                    if live.itemIssue != ""
-                      if live.itemIssueUrl != ""
-                        link href=live.itemIssueUrl display="flex" align-items="center" gap=5 min-height=30 padding="0 10px" border-radius="radius.pill" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="item-issue"
-                          :hover
-                            background-color="surface.hover"
-                            color="text.primary"
-                          Icon(kind="issue", size=12)
-                          text live.itemIssue
-                      else
-                        row display="flex" align-items="center" gap=5 min-height=30 padding="0 10px" border-radius="radius.pill" background-color="surface.well" font-size=12 font-weight=500 color="text.secondary"
-                          text live.itemIssue testId="item-issue"
-                    if live.itemPr
-                      if live.itemPrUrl != ""
-                        link href=live.itemPrUrl display="flex" align-items="center" gap=5 min-height=30 padding="0 10px" border-radius="radius.pill" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="item-pr"
-                          :hover
-                            background-color="surface.hover"
-                            color="text.primary"
-                          Icon(kind="pr", size=12)
-                          text live.itemPrLabel
-                      else
-                        row display="flex" align-items="center" gap=5 min-height=30 padding="0 10px" border-radius="radius.pill" background-color="surface.well" font-size=12 font-weight=500 color="text.secondary"
-                          text live.itemPrLabel testId="item-pr"
-                    button press=copyLink appearance="none" display="flex" align-items="center" gap=5 min-height=30 padding="0 10px" border-radius="radius.pill" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color=(copiedKey == live.itemKey and live.itemKey != "" ? "fill.accent" : "text.secondary") transition="background-color 140ms ease, color 140ms ease" testId="item-copy"
-                      :hover
-                        background-color="surface.hover"
-                      Icon(kind=(copiedKey == live.itemKey and live.itemKey != "" ? "check" : "link"), size=12)
-                      text (copiedKey == live.itemKey and live.itemKey != "" ? "Copied" : "Copy link") testId="item-copy-label"
                 button popovertarget="runtime-info" appearance="none" width=32 height=32 padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Conversation info" testId="info-toggle"
                   :hover
                     background-color="surface.hover"
@@ -1603,20 +2084,13 @@ component App
                         text "Usage"
                       dd font-family="Ioskeley Mono" font-size=12 color="text.primary" testId="runtime-usage"
                         text `${live.tokens} tokens, ${live.cost}`
-                if live.itemGrant != ""
-                  text live.itemGrant font-size=12 color="text.tertiary" padding-top=4 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="item-grant"
-              // Slim secondary status strip only when On hold, Forked from another item, or a config override is in force.
+              // Slim secondary status strip only while a config override is in force.
               if statusStripOn
-                row gap=12 flex-wrap="wrap" align-items="center" padding="6px 16px" background-color=(live.itemHold != "" ? "signal.wait-soft" : "surface.well") border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" font-size=13 animation="fadein 175ms ease both" testId="status-strip"
-                  if live.itemHold != ""
-                    text live.itemHold color="signal.wait" font-weight=500 testId="item-hold"
-                  if live.itemForkLabel != "" and live.itemForkConv != 0
-                    link href=instancePath(instanceId, `/chat/${live.itemForkConv}`) color="fill.accent" font-weight=500 testId="item-fork"
-                      text live.itemForkLabel
+                row gap=12 flex-wrap="wrap" align-items="center" padding="6px 16px" background-color="surface.well" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" font-size=13 animation="fadein 175ms ease both" testId="status-strip"
                   // A config override is in force: which keys, who set it, since when, and the action that clears it.
                   if live.configKeys != ""
                     row gap=8 align-items="center" flex-wrap="wrap" testId="config-override-line"
-                      text "Config override:" color="signal.wait" font-weight=500 testId="config-override-label"
+                      text "Settings:" color="signal.wait" font-weight=500 testId="config-override-label"
                       text live.configKeys font-family="Ioskeley Mono" font-size=12 color="text.primary" testId="config-override-keys"
                       text `by ${live.configBy}` color="text.secondary" testId="config-override-by"
                       Stamp(at=live.configSince, day=today, offset=time.utcOffset, dateId="config-override-date", timeId="config-override-time", seconds=false)
@@ -1667,6 +2141,10 @@ component App
                               column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair" testId=`quote-${m.id}`
                                 text `Quoted from ${m.quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId=`quote-author-${m.id}`
                                 text m.quoteText font-size=13 line-height="19px" color="text.secondary" overflow-wrap="break-word" testId=`quote-text-${m.id}`
+                            if m.voice != ""
+                              row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`voice-${m.id}`
+                                Icon(kind="mic", size=13)
+                                text `Voice note · ${m.voice}` testId=`voice-label-${m.id}`
                             if m.photos.length > 0
                               row gap=8 flex-wrap="wrap"
                                 for ph in m.photos key=ph.key
@@ -1740,6 +2218,32 @@ component App
                               SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection("Agent"), dismiss=clearSelection, hold=holdSelection)
                         if m.tools.length > 0
                           WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
+                        // A trigger the bot made: its URL, and the key the bot never sees, with the one button that copies it.
+                        if m.triggerKey != ""
+                          column gap=8 padding="10px 14px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`trigger-${m.id}`
+                            text "Event trigger" font-size=12 font-weight=600 color="text.secondary"
+                            column gap=2
+                              text "URL" font-size=11 font-weight=600 color="text.tertiary"
+                              text m.triggerUrl user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-url-${m.id}`
+                            column gap=2
+                              text "Key" font-size=11 font-weight=600 color="text.tertiary"
+                              text m.triggerKey user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-key-${m.id}`
+                            if m.triggerEmail != ""
+                              column gap=2
+                                text "Email" font-size=11 font-weight=600 color="text.tertiary"
+                                text m.triggerEmail user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-email-${m.id}`
+                            row gap=10 align-items="center" flex-wrap="wrap"
+                              button press=copyTriggerKey(m.id, m.triggerKey) appearance="none" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId=`trigger-copy-${m.id}`
+                                Icon(kind=(copiedTrigger == m.id ? "check" : "copy"), size=12)
+                                text (copiedTrigger == m.id ? "Copied key" : "Copy key") testId=`trigger-copy-label-${m.id}`
+                              text (m.triggerEmail != "" ? "Mail to this address fires the trigger too. Your bot never sees the key or the address; a lost one means making another trigger." : "Your bot never sees this key. A lost key means making another trigger.") flex=1 min-width=0 font-size=12 color="text.tertiary" testId=`trigger-note-${m.id}`
+                        // The bot handed the person its browser's screen: one button opens it, beside what to do there.
+                        if m.takeOver
+                          row gap=10 align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`take-over-${m.id}`
+                            text (m.takeOverReason != "" ? m.takeOverReason : "Use the browser's screen") flex=1 min-width=0 color="text.primary" overflow-wrap="break-word" testId=`take-over-reason-${m.id}`
+                            link href=live.computerUrl target="_blank" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label="Take over the browser's screen" testId=`take-over-open-${m.id}`
+                              text "Take over"
+                              Icon(kind="external", size=12)
                         for r in m.relays key=r.key
                           row gap=6 align-items="center" flex-wrap="wrap" padding="0 14px" color="text.secondary" font-size=13 testId=`relay-${m.id}-${r.idx}`
                             Icon(kind="arrow", size=12)
@@ -1792,17 +2296,15 @@ component App
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`
                         text "Load missing messages"
-                    // Queued human messages and waiting worker requests in their speaker card at 68% opacity (You on right, teammates/feedback on left).
+                    // Queued messages in their speaker card at 68% opacity (You on right, teammates on left).
                     for q in live.queued key=q.key
                       column gap=6 align-self=(q.mine ? "flex-end" : "flex-start") box-sizing="border-box" min-width=(phone ? "12rem" : "14.5rem") max-width=(phone ? "88%" : "80%") background-color=(q.mine ? "surface.mine" : "surface.well") border-width=1 border-style="solid" border-color=(q.mine ? "line.mine" : "line.hair") border-radius=(q.mine ? "16px 16px 6px 16px" : "16px 16px 16px 6px") padding="10px 14px" opacity=0.68 transition="opacity 175ms ease" aria-label="Queued" testId=`queued-${q.key}`
                         row gap=8 align-items="center"
                           Monogram(initial=(q.mine ? initialOf(who) : q.initial), mine=q.mine)
                           if q.mine
                             text "You" font-size=13 font-weight=600 color="text.primary" flex=1 min-width=0
-                          else if q.author != ""
-                            text q.author font-size=13 font-weight=600 color="text.primary" flex=1 min-width=0 testId=`queued-author-${q.key}`
                           else
-                            text "Automated feedback" font-size=13 font-weight=500 color="text.secondary" flex=1 min-width=0
+                            text q.author font-size=13 font-weight=600 color="text.primary" flex=1 min-width=0 testId=`queued-author-${q.key}`
                           text "Queued" font-size=11 font-weight=600 color="text.secondary" padding="2px 8px" border-radius="radius.pill" background-color="surface.chip"
                         if q.quoteAuthor != ""
                           column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair" testId=`queued-quote-${q.key}`
@@ -1841,57 +2343,72 @@ component App
                       row justify-content="center" pointer-events="auto" animation="fadein 175ms ease both"
                         button press=jumpToLatest buttonStyle="glass" min-height=34 testId="jump-latest"
                           text "↓ Latest"
+                    // A Secure Form the open bot waits on: masked fields whose values go to the Worker over HTTPS, straight to
+                    // the vault or a connected app, never into the chat or the bot's view.
+                    for f in activeForms key=f.id
+                      column pointer-events="auto" gap=8 padding="12px 16px" border-radius=(onWeb ? "radius.control" : "radius.float") border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") animation="fadein 410ms ease both" testId="secure-form"
+                        text "Secure form" font-size=12 font-weight=600 color="signal.wait" testId="secure-form-heading"
+                        text (f.kind == "login" ? `Sign-in for ${f.host}` : f.label) font-weight=600 testId="secure-form-title"
+                        text f.reason font-size=13 color="text.secondary" testId="secure-form-reason"
+                        if f.kind == "login"
+                          input value=formFirst input=editFormFirst placeholder="Username or email" aria-label="Username or email" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="secure-form-username"
+                          input value=formSecond input=editFormSecond type="password" placeholder="Password" aria-label="Password" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="secure-form-password"
+                          input value=formThird input=editFormThird type="password" placeholder="One-time code seed (optional)" aria-label="One-time code seed" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="secure-form-totp"
+                        else
+                          input value=formSecond input=editFormSecond type="password" placeholder=f.label aria-label=f.label min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="secure-form-value"
+                        text `Never shown to your bot. Kept for ${f.host} in this workspace.` font-size=12 color="text.tertiary" testId="secure-form-note"
+                        if formError != ""
+                          text formError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="secure-form-error"
+                        row gap=8 align-items="center" flex-wrap="wrap"
+                          button press=submitForm(f.id, f.kind) buttonStyle="bordered-prominent" disabled=(formSecond == "") testId="secure-form-save"
+                            text "Save securely"
+                          button press=declineForm(f.id) buttonStyle="bordered" testId="secure-form-decline"
+                            text "Decline"
                     for d in pinned key=d.key
                       column pointer-events="auto" border-radius=(onWeb ? "radius.control" : "radius.float") border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") overflow="hidden" animation="fadein 410ms ease both" testId="decision-box"
-                        if isPassed
-                          row position="relative" gap=12 align-items="center" min-height=46 padding="0 16px" testId="decision-passed"
-                            text "Put off. Stays under Needs you" flex=1 min-width=0 font-size=14 color="text.secondary" line-clamp=1
-                            button press=undoPutOff(d.key) appearance="none" min-height=38 padding="0 10px" font-size=14 font-weight=600 color="fill.accent" testId="decision-undo"
-                              text "Undo"
-                            row position="absolute" left=0 right=0 bottom=0 height=2 overflow="hidden" aria-hidden=true testId="decision-drain"
-                              row width="100%" height=2 background-color="fill.accent" animation="drain 3000ms linear both"
-                        else
-                          column gap=8 padding="12px 16px" testId="decision"
-                            row gap=12 align-items=(wide and not answerKind ? "center" : "flex-start") flex-direction=(wide and not answerKind ? "row" : "column")
-                              column flex=(wide and not answerKind ? 1 : "none") width=(wide and not answerKind ? "auto" : "100%") min-width=0 gap=4
-                                row gap=8 align-items="center" width="100%"
-                                  text (d.kind == "answer" ? "Question from worker" : (d.kind == "review" ? "Ready for review" : "Proposed work")) font-size=12 font-weight=600 color="signal.wait" flex=1
-                                  if availableDecisions.length > 1
-                                    row gap=4 align-items="center" testId="decision-stepper"
-                                      button press=prevDecision disabled=(decisionIndex == 0) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Previous proposal" testId="decision-prev"
-                                        :hover
-                                          background-color="surface.hover"
-                                        Icon(kind="chevron-left", size=12)
-                                      text `${decisionIndex + 1} of ${availableDecisions.length}` font-size=12 color="text.secondary" testId="decision-step-count"
-                                      button press=nextDecision disabled=(decisionIndex + 1 >= availableDecisions.length) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Next proposal" testId="decision-next"
-                                        :hover
-                                          background-color="surface.hover"
-                                        Icon(kind="chevron-right", size=12)
-                                  if answerKind
-                                    button press=putOff(d.key) appearance="none" min-height=28 padding="0 11px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=12 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="decision-later"
-                                      :hover
-                                        background-color="surface.hover"
-                                        color="text.primary"
-                                      text "Not now"
-                                text d.title font-size=15 font-weight=600 line-height="22px" line-clamp=(answerKind ? 3 : 2) testId="decision-title"
-                                if not answerKind
-                                  text d.sub font-size=13 color="text.secondary" line-clamp=2 testId="decision-sub"
-                              if not answerKind
-                                row gap=8 align-items="center" justify-content="flex-end" align-self=(wide ? "center" : "flex-end") flex-shrink=0
-                                  button press=putOff(d.key) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="decision-later"
-                                    :hover
-                                      background-color="surface.hover"
-                                    text "Not now"
-                                  if d.kind == "start"
-                                    button press=startProposal(d.key, d.prompt) disabled=(live.status != "live" or pending(submitted)) appearance="none" min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="decision-go"
-                                      text d.label
-                                  if d.kind == "review"
-                                    if d.url != ""
-                                      link href=d.url display="flex" align-items="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="decision-go"
-                                        text d.label
-                                        Icon(kind="external", size=13)
-                                    else
-                                      text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
+                        column gap=10 padding="12px 16px" testId="approval"
+                          row gap=8 align-items="center" width="100%"
+                            text d.heading font-size=12 font-weight=600 color="signal.wait" flex=1 testId="approval-heading"
+                            if availableDecisions.length > 1
+                              row gap=4 align-items="center" testId="decision-stepper"
+                                button press=prevDecision disabled=(decisionIndex == 0) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Previous" testId="decision-prev"
+                                  :hover
+                                    background-color="surface.hover"
+                                  Icon(kind="chevron-left", size=12)
+                                text `${decisionIndex + 1} of ${availableDecisions.length}` font-size=12 color="text.secondary" testId="decision-step-count"
+                                button press=nextDecision disabled=(decisionIndex + 1 >= availableDecisions.length) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Next" testId="decision-next"
+                                  :hover
+                                    background-color="surface.hover"
+                                  Icon(kind="chevron-right", size=12)
+                          text d.title font-size=15 font-weight=600 line-height="22px" line-clamp=3 testId="approval-title"
+                          if d.inputs.length > 0
+                            column gap=4 max-height=160 overflow="auto" testId="approval-inputs"
+                              for i in d.inputs key=i.key
+                                column gap=1
+                                  text i.label font-size=11 font-weight=600 color="text.tertiary"
+                                  text i.value font-size=13 color="text.primary" font-family="Ioskeley Mono" white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=4 testId=`approval-input-${i.key}`
+                          if d.editable
+                            column gap=4
+                              text d.bodyLabel font-size=11 font-weight=600 color="text.tertiary"
+                              textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=38 padding="8px 10px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" font-size=14 line-height="20px" testId="approval-body"
+                          if d.expiresAt != 0
+                            row gap=4 align-items="center" font-size=12 color="text.secondary" testId="approval-expiry"
+                              text "Background work. Not done unless answered by"
+                              Stamp(at=d.expiresAt, day=today, offset=time.utcOffset, dateId="approval-expiry-date", timeId="approval-expiry-time", seconds=false)
+                          if approvalError != ""
+                            text approvalError role="alert" font-size=12 color="signal.fail" testId="approval-error"
+                          row gap=8 align-items="center" justify-content="flex-end" flex-wrap="wrap"
+                            button press=decide(d, "deny") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="approval-deny"
+                              :hover
+                                background-color="surface.hover"
+                              text d.denyLabel
+                            if d.offerAlways
+                              button press=decide(d, "always") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="approval-always"
+                                :hover
+                                  background-color="surface.hover"
+                                text "Always allow"
+                            button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="approval-allow"
+                              text d.allowLabel
                     // The fork's direction field, where the decision's answer sits: nothing starts until it is sent.
                     if forking
                       column pointer-events="auto" border-radius="radius.float" border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="12px 14px" gap=8 animation="fadein 410ms ease both" testId="fork-box"
@@ -1936,17 +2453,37 @@ component App
                                   Icon(kind="x", size=12)
                         if shotError != ""
                           text shotError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="attach-error"
-                        row gap=8 align-items="flex-end"
-                          button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Attach an image" testId="attach"
-                            :hover
-                              background-color="surface.hover"
-                              color="text.primary"
-                            Icon(kind="plus", size=18)
-                          textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="8px 2px" line-height="22px" testId="composer" id="composer"
-                            ::placeholder
-                              color="text.tertiary"
-                          button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send" testId="send"
-                            Icon(kind="up", size=17)
+                        if voiceError != ""
+                          text voiceError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="voice-error"
+                        if recordingVoice or pending(voiceSaved) or pending(voiceSent)
+                          row gap=8 align-items="center" min-height=38 testId="voice-recording"
+                            button press=discardVoice disabled=(not recordingVoice) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Discard the voice note" testId="voice-discard"
+                              :hover
+                                background-color="surface.hover"
+                                color="text.primary"
+                              Icon(kind="x", size=16)
+                            row flex=1 min-width=0 gap=8 align-items="center" padding="0 2px" aria-live="polite"
+                              row width=8 height=8 border-radius="radius.pill" background-color=(recordingVoice ? "signal.fail" : "text.tertiary") flex-shrink=0 aria-hidden=true
+                              text (recordingVoice ? `Recording ${voiceElapsed}` : "Sending the voice note…") font-size=14 color="text.primary" font-variant-numeric="tabular-nums" testId="voice-status"
+                            button press=sendVoice disabled=(not recordingVoice) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(recordingVoice ? "fill.accent" : "surface.chip") color=(recordingVoice ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send the voice note" testId="voice-send"
+                              Icon(kind="up", size=17)
+                        else
+                          row gap=8 align-items="flex-end"
+                            button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Attach an image" testId="attach"
+                              :hover
+                                background-color="surface.hover"
+                                color="text.primary"
+                              Icon(kind="plus", size=18)
+                            textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="8px 2px" line-height="22px" testId="composer" id="composer"
+                              ::placeholder
+                                color="text.tertiary"
+                            button press=recordVoice disabled=(not canSend or voiceBusy) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Record a voice note" testId="voice-record"
+                              :hover
+                                background-color="surface.hover"
+                                color="text.primary"
+                              Icon(kind="mic", size=17)
+                            button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send" testId="send"
+                              Icon(kind="up", size=17)
                     input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"
 
           if routeView(e.name) == "activity"
@@ -1982,20 +2519,77 @@ component App
                   if sheetScheduled.length > 0
                     column gap=6 testId="scheduled"
                       text "Scheduled" font-size=12 font-weight=600 color="text.secondary" testId="scheduled-heading"
-                      for s in sheetScheduled key=s.id
-                        row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimSchedule(s.id) contextPopover="scheduled-menu" testId=`scheduled-${s.id}`
-                          row width=32 height=32 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
-                            Icon(kind="clock", size=16)
-                          column flex=1 min-width=0 gap=2
-                            text s.title font-weight=500 testId=`scheduled-title-${s.id}`
-                            text s.cadence font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
-                          row font-size=12 color="text.secondary"
-                            Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
+                      for s in sheetScheduled key=s.routine
+                        column gap=3
+                          row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimSchedule(s.id, s.paused) contextPopover="scheduled-menu" testId=`scheduled-${s.id}`
+                            row width=32 height=32 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+                              Icon(kind="clock", size=16)
+                            column flex=1 min-width=0 gap=2
+                              text s.title font-weight=500 testId=`scheduled-title-${s.id}`
+                              text s.cadence font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
+                            row font-size=12 color="text.secondary"
+                              if s.paused
+                                text "Paused" testId=`scheduled-paused-${s.id}`
+                              else
+                                Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
+                          // A routine's own run history, folded under its row: each recent run, when it ended and how it went.
+                          if s.runs.length > 0
+                            button press=toggleRuns(s.routine) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=30 padding="4px 6px" border-radius="radius.control" font-size=12 font-weight=600 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(runsOpen == s.routine) testId=`runs-toggle-${s.id}`
+                              :hover
+                                background-color="surface.hover"
+                                color="text.primary"
+                              Icon(kind=(runsOpen == s.routine ? "chevron-down" : "chevron-right"), size=12)
+                              text `Recent runs (${s.runs.length})` flex=1 text-align="left"
+                            if runsOpen == s.routine
+                              for r in s.runs key=r.id
+                                row gap=12 align-items="center" padding="6px 12px 6px 30px" testId=`run-${r.id}`
+                                  text r.label flex=1 min-width=0 font-size=12 color=(r.outcome == "failed" ? "signal.fail" : "text.secondary") testId=`run-outcome-${r.id}`
+                                  row font-size=12 color="text.secondary"
+                                    Stamp(at=r.at, day=today, offset=time.utcOffset, dateId=`run-date-${r.id}`, timeId=`run-time-${r.id}`, seconds=false)
               // The scheduled row's own menu: a long press on iOS, a right click elsewhere. Cancelling asks nothing,
               // because scheduling the instruction again undoes it.
               column id="scheduled-menu" popover="auto" role="menu" aria-label="Scheduled instruction"
+                button press=pauseScheduled popovertarget="scheduled-menu" popovertargetaction="hide" testId="scheduled-menu-pause"
+                  text (scheduleAimedPaused ? "Resume instruction" : "Pause instruction")
                 button press=cancelScheduled destructive=true popovertarget="scheduled-menu" popovertargetaction="hide" testId="scheduled-menu-cancel"
                   text "Cancel instruction"
+
+          if routeView(e.name) == "library"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="library-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="library-screen"
+              header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+                text "Library" font-size=17 font-weight=600 role="heading" aria-level=1 flex=1 testId="library-title"
+                button id="back" press=back buttonStyle="glass" aria-label="Close" testId="library-close"
+                  image "symbol:close"
+              scroll id="library-list" flex=1 min-height=0 padding="12px 16px 24px"
+                column gap=6 max-width="38rem" width="100%" margin="0 auto"
+                  if live.library.length == 0
+                    text "Pages and files your bots make appear here. Ask a bot for a report, a dashboard or a file." color="text.secondary" testId="library-empty"
+                  for l in live.library key=l.id
+                    row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimLibrary(l.id) contextPopover="library-menu" testId=`library-${l.id}`
+                      link href=l.open target="_blank" display="flex" flex=1 min-width=0 gap=12 align-items="center" color="text.primary" aria-label=`Open ${l.title}` testId=`library-open-${l.id}`
+                        row width=32 height=32 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+                          Icon(kind=l.kind, size=16)
+                        column flex=1 min-width=0 gap=2
+                          text l.title font-weight=500 testId=`library-name-${l.id}`
+                          row gap=6 font-size=12 color="text.secondary" align-items="center" flex-wrap="wrap"
+                            text l.bot testId=`library-bot-${l.id}`
+                            text "·" aria-hidden=true
+                            Stamp(at=l.at, day=today, offset=time.utcOffset, dateId=`library-date-${l.id}`, timeId=`library-time-${l.id}`, seconds=false)
+                      if l.shared != ""
+                        button press=copyShared(l.id, l.shared) appearance="none" display="flex" align-items="center" gap=5 flex-shrink=0 min-height=30 padding="0 10px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color=(libraryCopied == l.id ? "fill.accent" : "text.secondary") aria-label=`Copy the shared link of ${l.title}` testId=`library-copy-${l.id}`
+                          Icon(kind=(libraryCopied == l.id ? "check" : "link"), size=12)
+                          text (libraryCopied == l.id ? "Copied" : "Shared") testId=`library-copy-label-${l.id}`
+              // The row's own menu: a long press on iOS, a right click elsewhere. Sharing makes a link anyone can open;
+              // stopping ends that link at once, and sharing again makes a new one.
+              column id="library-menu" popover="auto" role="menu" aria-label="Library item"
+                if aimedShared
+                  button press=manageAimed("unshare") popovertarget="library-menu" popovertargetaction="hide" testId="library-menu-unshare"
+                    text "Stop sharing"
+                else
+                  button press=manageAimed("share") popovertarget="library-menu" popovertargetaction="hide" testId="library-menu-share"
+                    text "Share by link"
+                button press=manageAimed("remove") destructive=true popovertarget="library-menu" popovertargetaction="hide" testId="library-menu-remove"
+                  text "Remove"
 
           if routeView(e.name) == "device"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="device-screen"
@@ -2036,20 +2630,43 @@ component App
               header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="config-cancel"
                   image "symbol:close"
-                text "Session config" font-size=17 font-weight=600 role="heading" aria-level=1
+                text "Workspace settings" font-size=17 font-weight=600 role="heading" aria-level=1
                 button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configDraft.trim() == "") testId="config-save"
                   text "Save"
               column gap=10 box-sizing="border-box" padding="16px 20px" max-width="30rem" width="100%" margin="0 auto"
-                text "The repository's .pi/superagent.yml decides every key this override does not name. It is kept in this session, so it works while the file cannot be read." font-size=14 color="text.secondary" testId="config-caption"
+                // The workspace's weekly pool of model spend: the week's use against it, what is left and when it resets,
+                // and the field that sets, changes or clears it.
+                column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="spend-pool"
+                  text "Weekly spend pool" font-size=12 font-weight=600 color="text.secondary" testId="spend-heading"
+                  if live.spendOn
+                    column gap=4 testId="spend-usage"
+                      text `${live.spendUsed} of ${live.spendPool} used · ${live.spendLeft} left` font-size=14 color="text.primary" testId="spend-used"
+                      row gap=4 align-items="center" font-size=12 color="text.secondary" testId="spend-reset"
+                        text "Resets"
+                        Stamp(at=live.spendResetAt, day=today, offset=time.utcOffset, dateId="spend-reset-date", timeId="spend-reset-time", seconds=false)
+                  else
+                    text "None set: the session's own work has no weekly bound." font-size=13 color="text.secondary" testId="spend-none"
+                  row gap=8 align-items="center" flex-wrap="wrap"
+                    input value=spendDraft input=editSpendDraft submit=saveSpendPool inputmode="decimal" placeholder=(live.spendOn ? "New pool in US dollars" : "Pool in US dollars, such as 50") aria-label="Weekly pool in US dollars" flex=1 min-width=0 min-height=36 padding="0 12px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.page" testId="spend-input"
+                    button press=saveSpendPool buttonStyle="bordered" disabled=(spendDraft.trim() == "" or pending(spendSet)) testId="spend-save"
+                      text (live.spendOn ? "Change" : "Set")
+                    if live.spendOn
+                      button press=clearSpendPool buttonStyle="bordered" disabled=pending(spendCleared) testId="spend-clear"
+                        text "Clear"
+                  if spendError != ""
+                    text spendError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="spend-error"
+                  if spendNotice != ""
+                    text spendNotice color="text.secondary" font-size=13 testId="spend-notice"
+                text "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting." font-size=14 color="text.secondary" testId="config-caption"
                 if configFileKeys != ""
-                  text `The file defines: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
+                  text `The settings: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
                 if configFileProblem != ""
                   text `The file cannot be read: ${configFileProblem}` role="alert" font-size=12 color="signal.fail" overflow-wrap="anywhere" testId="config-file-problem"
                 if configInForce != ""
                   row gap=8 align-items="center" flex-wrap="wrap" padding="8px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="signal.wait" testId="config-in-force"
                     text `In force, by ${configBy}:` font-size=12 color="signal.wait" font-weight=600 testId="config-in-force-by"
                     text configInForce font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="config-in-force-text"
-                textarea value=configDraft input=editConfigDraft aria-label="Config override" placeholder="record: false" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" font-size=13 color="text.primary" testId="config-input"
+                textarea value=configDraft input=editConfigDraft aria-label="Workspace settings" placeholder="maxDailySpend: 5" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" font-size=13 color="text.primary" testId="config-input"
                 if configError != ""
                   text configError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="config-error"
                 if configNotice != ""
@@ -2058,6 +2675,167 @@ component App
                   button press=clearConfigOverride buttonStyle="bordered" disabled=(configInForce == "") testId="config-clear"
                     text "Clear override"
 
+          // The workspace's Auto Review and its rules, read and changed as the chat's approval_rules tool does: up to 20
+          // Ask first and 20 Allow automatically rules. A change that lets more run without asking asks first.
+          if routeView(e.name) == "rules"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="rules-screen"
+              header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+                button id="back" press=back buttonStyle="glass" aria-label="Close" testId="rules-close"
+                  image "symbol:close"
+                text "Approval rules" font-size=17 font-weight=600 role="heading" aria-level=1
+                row width=36
+              scroll flex=1 min-height=0
+                column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
+                  text "Auto Review asks you before a bot acts outward: sends a message, writes to GitHub, uses a connected app. Ask first rules always ask; Allow automatically rules let a matching call run. Ask first wins." font-size=14 color="text.secondary" testId="rules-caption"
+                  if rulesError != ""
+                    text rulesError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="rules-error"
+                  row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="rules-auto"
+                    column flex=1 min-width=0 gap=2
+                      text "Auto Review" font-weight=500
+                      text (rulesAuto ? "On: outward actions ask first" : "Off: outward actions run without asking") font-size=12 color=(rulesAuto ? "text.secondary" : "signal.wait") testId="rules-auto-state"
+                    button press=changeRule("auto_review", "", not rulesAuto) disabled=(pending(rulesChanged) or live.status != "live") buttonStyle="bordered" testId="rules-auto-toggle"
+                      text (rulesAuto ? "Turn off" : "Turn on")
+                  column gap=6 testId="rules-asks"
+                    text `Ask first (${rulesAsks.length} of 20)` font-size=12 font-weight=600 color="text.secondary" testId="rules-asks-heading"
+                    if rulesAsks.length == 0
+                      text "None yet." font-size=13 color="text.tertiary" testId="rules-asks-empty"
+                    for r in rulesAsks key=r.id
+                      RuleRow(r=r, remove=changeRule("remove", r.id, true), busy=(pending(rulesChanged) or live.status != "live"))
+                  column gap=6 testId="rules-allows"
+                    text `Allow automatically (${rulesAllows.length} of 20)` font-size=12 font-weight=600 color="text.secondary" testId="rules-allows-heading"
+                    if rulesAllows.length == 0
+                      text "None yet." font-size=13 color="text.tertiary" testId="rules-allows-empty"
+                    for r in rulesAllows key=r.id
+                      RuleRow(r=r, remove=changeRule("remove", r.id, true), busy=(pending(rulesChanged) or live.status != "live"))
+                  column gap=8 padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="rules-add"
+                    text "Add a rule" font-size=12 font-weight=600 color="text.secondary"
+                    row gap=6 flex-wrap="wrap" role="group" aria-label="What the rule does"
+                      button press=chooseRuleEffect("ask") buttonStyle=(ruleEffect == "ask" ? "bordered-prominent" : "bordered") aria-pressed=(ruleEffect == "ask") testId="rules-add-ask"
+                        text "Ask first"
+                      button press=chooseRuleEffect("allow") buttonStyle=(ruleEffect == "allow" ? "bordered-prominent" : "bordered") aria-pressed=(ruleEffect == "allow") testId="rules-add-allow"
+                        text "Allow automatically"
+                    input value=ruleWhen input=editRuleWhen placeholder="When, in your words: before any payment" aria-label="When" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-when"
+                    input value=ruleTool input=editRuleTool placeholder="Tool, such as bash or send_email" aria-label="Tool" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-tool"
+                    input value=ruleOperation input=editRuleOperation placeholder="Operation (optional), such as gh pr comment" aria-label="Operation" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-operation"
+                    input value=ruleTarget input=editRuleTarget placeholder="Target (optional), such as #12" aria-label="Target" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-target"
+                    input value=ruleContains input=editRuleContains placeholder="Contains (optional): text the call's arguments hold" aria-label="Contains" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-contains"
+                    button press=changeRule("add", "", true) buttonStyle="bordered-prominent" align-self="flex-start" disabled=(ruleWhen.trim() == "" or ruleTool.trim() == "" or pending(rulesChanged) or live.status != "live") testId="rules-add-submit"
+                      text "Add rule"
+
+          // The workspace's apps: connected apps, MCP servers and vault logins, every bot's. Credentials are typed here,
+          // sent over HTTPS and kept sealed by the Worker; this sheet lists names and hosts, never a value.
+          if routeView(e.name) == "apps"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="apps-screen"
+              header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+                button id="back" press=back buttonStyle="glass" aria-label="Close" testId="apps-close"
+                  image "symbol:close"
+                text "Connected apps & vault" font-size=17 font-weight=600 role="heading" aria-level=1
+                row width=36
+              scroll flex=1 min-height=0
+                column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
+                  text "Every bot of this workspace uses these. The Worker keeps each credential sealed and adds it on the way out: bots never see it, and it is never on the computer." font-size=14 color="text.secondary" testId="apps-caption"
+                  if not appsReady
+                    text "Set the Worker secret SECRETS_KEY to connect apps and save logins." role="alert" font-size=13 color="signal.fail" testId="apps-not-ready"
+                  if appsError != ""
+                    text appsError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="apps-error"
+                  if live.forms.length > 0
+                    column gap=6 testId="apps-forms"
+                      text "Waiting for you" font-size=12 font-weight=600 color="signal.wait" testId="apps-forms-heading"
+                      for f in live.forms key=f.id
+                        link href=instancePath(instanceId, `/chat/${f.conversation}`) padding="10px 12px" border-radius="radius.row" background-color="signal.wait-soft" color="text.primary" testId=`apps-form-${f.id}`
+                          text `${f.kind == "login" ? `Sign-in for ${f.host}` : f.label}: ${f.reason}`
+                  column gap=6 testId="apps-connectors"
+                    text "Connected apps" font-size=12 font-weight=600 color="text.secondary"
+                    if appsConnectors.length == 0
+                      text "None yet." font-size=13 color="text.tertiary" testId="apps-connectors-empty"
+                    for c in appsConnectors key=c.id
+                      row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`apps-connector-${c.id}`
+                        column flex=1 min-width=0 gap=2
+                          text c.title font-weight=500 testId=`apps-connector-title-${c.id}`
+                          text c.detail font-size=12 color="text.secondary" overflow-wrap="anywhere"
+                        button press=removeApp("remove-connector", c.id) buttonStyle="bordered" destructive=true testId=`apps-remove-connector-${c.id}`
+                          text "Remove"
+                  column gap=6 testId="apps-servers"
+                    text "MCP servers" font-size=12 font-weight=600 color="text.secondary"
+                    if appsServers.length == 0
+                      text "None yet." font-size=13 color="text.tertiary" testId="apps-servers-empty"
+                    for m in appsServers key=m.id
+                      row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`apps-server-${m.id}`
+                        column flex=1 min-width=0 gap=2
+                          text m.title font-weight=500 testId=`apps-server-title-${m.id}`
+                          text m.detail font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`apps-server-detail-${m.id}`
+                        button press=removeApp("refresh-mcp", m.id) buttonStyle="bordered" testId=`apps-refresh-server-${m.id}`
+                          text "Refresh"
+                        button press=removeApp("remove-mcp", m.id) buttonStyle="bordered" destructive=true testId=`apps-remove-server-${m.id}`
+                          text "Remove"
+                  column gap=6 testId="apps-logins"
+                    text "Vault logins" font-size=12 font-weight=600 color="text.secondary"
+                    if appsLogins.length == 0
+                      text "None yet." font-size=13 color="text.tertiary" testId="apps-logins-empty"
+                    for l in appsLogins key=l.id
+                      row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`apps-login-${l.id}`
+                        column flex=1 min-width=0 gap=2
+                          text l.title font-weight=500 testId=`apps-login-title-${l.id}`
+                          text l.detail font-size=12 color="text.secondary" overflow-wrap="anywhere"
+                        button press=removeApp("remove-login", l.id) buttonStyle="bordered" destructive=true testId=`apps-remove-login-${l.id}`
+                          text "Remove"
+                  column gap=8 padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="apps-add"
+                    text "Add" font-size=12 font-weight=600 color="text.secondary"
+                    row gap=6 flex-wrap="wrap" role="group" aria-label="What to add"
+                      button press=chooseAdd("github") buttonStyle=(addWhat == "github" ? "bordered-prominent" : "bordered") aria-pressed=(addWhat == "github") testId="apps-add-github"
+                        text "GitHub"
+                      button press=chooseAdd("slack") buttonStyle=(addWhat == "slack" ? "bordered-prominent" : "bordered") aria-pressed=(addWhat == "slack") testId="apps-add-slack"
+                        text "Slack"
+                      button press=chooseAdd("http") buttonStyle=(addWhat == "http" ? "bordered-prominent" : "bordered") aria-pressed=(addWhat == "http") testId="apps-add-http"
+                        text "Other API"
+                      button press=chooseAdd("mcp") buttonStyle=(addWhat == "mcp" ? "bordered-prominent" : "bordered") aria-pressed=(addWhat == "mcp") testId="apps-add-mcp"
+                        text "MCP server"
+                      button press=chooseAdd("login") buttonStyle=(addWhat == "login" ? "bordered-prominent" : "bordered") aria-pressed=(addWhat == "login") testId="apps-add-login"
+                        text "Login"
+                    if addWhat == "http" or addWhat == "mcp" or addWhat == "login"
+                      input value=addName input=editAddName placeholder=(addWhat == "login" ? "Site, such as github.com" : (addWhat == "mcp" ? "Short name, such as linear" : "Name, such as Linear")) aria-label=(addWhat == "login" ? "Site" : "Name") min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-name"
+                      input value=addHost input=editAddHost placeholder=(addWhat == "login" ? "Username or email" : (addWhat == "mcp" ? "Server URL, https://…" : "API host, such as api.linear.app")) aria-label=(addWhat == "login" ? "Username" : (addWhat == "mcp" ? "Server URL" : "API host")) min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-host"
+                    input value=addSecret input=editAddSecret type="password" placeholder=(addWhat == "login" ? "Password" : (addWhat == "mcp" ? "Bearer token (optional)" : "Token or API key")) aria-label=(addWhat == "login" ? "Password" : "Token") min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-secret"
+                    if addWhat == "http" or addWhat == "login"
+                      input value=addExtra input=editAddExtra type=(addWhat == "login" ? "password" : "text") placeholder=(addWhat == "login" ? "One-time code seed (optional)" : "Header (Authorization)") aria-label=(addWhat == "login" ? "One-time code seed" : "Header") min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-extra"
+                    button press=submitAdd buttonStyle="bordered-prominent" align-self="flex-start" disabled=(addWhat == "mcp" ? (addName.trim() == "" or addHost.trim() == "") : addSecret == "") testId="apps-add-submit"
+                      text "Add"
+
+      // The platform's own prompt for a new bot: its name. Its picture is its own until the person picks another in its
+      // row's menu, and its job is the first message the person sends it.
+      dialog id="new-bot" role="alertdialog" aria-label="New bot"
+        input value=newBotDraft input=editNewBot placeholder="Name" aria-label="Bot name" maxlength=80 autofocus=true testId="new-bot-input"
+        text "Give it its job in your first message, and ask it to remember. Left empty, the name comes from that message." font-size=13 color="text.secondary" testId="new-bot-hint"
+        button press=createBot buttonStyle="filled" commandfor="new-bot" command="close" testId="new-bot-create"
+          text "Create"
+        button commandfor="new-bot" command="close" testId="new-bot-cancel"
+          text "Cancel"
+      // A sheet that makes a group chat: its name, and two to six of the workspace's bots.
+      dialog id="new-group" aria-label="New group chat" padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="new-group"
+        column gap=12
+          text "New group chat" font-size=17 font-weight=600 role="heading" aria-level=2
+          input value=groupName input=editGroupName placeholder="Name" aria-label="Group name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-group-name"
+          text "Pick two to six bots. Each reads what you write here and answers in its own name." font-size=13 color="text.secondary" testId="new-group-hint"
+          column gap=4
+            for r in groupCandidates key=r.id
+              button press=toggleGroupBot(r.id) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=10 width="100%" min-height=44 padding="0 12px" border-radius="radius.row" background-color=(groupPick.includes(`|${r.id}|`) ? "surface.selected" : "transparent") aria-pressed=groupPick.includes(`|${r.id}|`) testId=`new-group-bot-${r.id}`
+                text r.picture font-size=17
+                text r.title flex=1 min-width=0 text-align="left" font-size=14 line-clamp=1
+                if groupPick.includes(`|${r.id}|`)
+                  Icon(kind="check", size=14)
+          row gap=8 justify-content="flex-end"
+            button commandfor="new-group" command="close" buttonStyle="bordered" testId="new-group-cancel"
+              text "Cancel"
+            button press=createGroup disabled=(groupPicked.length < 2 or groupPicked.length > 6) buttonStyle="bordered-prominent" testId="new-group-create"
+              text `Create with ${groupPicked.length} ${groupPicked.length == 1 ? "bot" : "bots"}`
+      // The platform's own prompt for a template's code or link: Main adds the bot it describes.
+      dialog id="import-bot" role="alertdialog" aria-label="Import a bot"
+        input value=importDraft input=editImport placeholder="t_… or a link" aria-label="Template code or link" maxlength=2000 autofocus=true testId="import-bot-input"
+        text "The new bot starts with the template's name, picture, rules, skills and routines, and nobody's history." font-size=13 color="text.secondary" testId="import-bot-hint"
+        button press=importBot disabled=(importDraft.trim() == "") buttonStyle="filled" commandfor="import-bot" command="close" testId="import-bot-confirm"
+          text "Import"
+        button commandfor="import-bot" command="close" testId="import-bot-cancel"
+          text "Cancel"
       // The platform's own name prompt: a chat of the person's own, named in place. Empty words clear the name, and
       // the chat is then the agent's to name again from the person's next message.
       dialog id="chat-name" role="alertdialog" aria-label="Name this chat"
@@ -2073,6 +2851,13 @@ component App
         button press=confirmChatDelete destructive=true commandfor="chat-delete" command="close" testId="chat-delete-confirm"
           text "Delete"
         button commandfor="chat-delete" command="close" testId="chat-delete-cancel"
+          text "Cancel"
+      // The platform's own confirmation for a change that lets more run without asking, as the chat tool's asks first.
+      dialog id="rules-confirm" role="alertdialog" aria-label="Let more run without asking?"
+        text (heldAction == "auto_review" ? "With Auto Review off, your bots send, post and write without asking you first." : (heldAction == "remove" ? "Removing this rule changes what asks you first." : "Calls this rule matches will run without asking you first.")) testId="rules-confirm-message"
+        button press=confirmRuleChange commandfor="rules-confirm" command="close" testId="rules-confirm-ok"
+          text "Confirm"
+        button commandfor="rules-confirm" command="close" testId="rules-confirm-cancel"
           text "Cancel"
       // The platform's own alert that only tells: what the Worker said when it refused one of the four verbs.
       dialog id="chat-error" role="alertdialog" aria-label="This chat was not changed"
@@ -2166,9 +2951,6 @@ component NeedCard
   props
     n: Need
     open: action
-    start: action
-    canAct: bool
-  derive hasInlineAct = n.kind == "start" or (n.kind == "review" and n.prUrl != "")
   view
     column gap=4 padding="9px 11px" border-radius="radius.row" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" border-left-color="signal.wait" transition="background-color 140ms ease, border-color 140ms ease"
       :hover
@@ -2176,21 +2958,20 @@ component NeedCard
         border-color="line.strong"
       button press=open appearance="none" width="100%" text-align="left" display="flex" flex-direction="column" gap=3 padding=0 background-color="transparent" testId=`need-${n.key}`
         text n.sentence width="100%" font-size=13 font-weight=600 line-height="18px" color="text.primary" line-clamp=2 testId=`need-text-${n.key}`
-        if not hasInlineAct
-          text n.sub width="100%" font-size=12 color="text.secondary" line-clamp=1 testId=`need-sub-${n.key}`
-      if hasInlineAct
-        row gap=8 align-items="center" width="100%"
-          button press=open appearance="none" flex=1 min-width=0 text-align="left" padding=0 background-color="transparent"
-            text n.sub font-size=12 color="text.secondary" line-clamp=1 testId=`need-sub-${n.key}`
-          if n.kind == "start"
-            button press=start disabled=(not canAct) appearance="none" flex-shrink=0 min-height=26 padding="0 11px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=12 font-weight=600 testId=`need-act-${n.key}`
-              text "Start"
-          if n.kind == "review" and n.prUrl != ""
-            link href=n.prUrl flex-shrink=0 display="flex" align-items="center" gap=4 min-height=26 padding="0 10px" border-radius="radius.pill" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=600 color="fill.accent" transition="background-color 140ms ease" testId=`need-act-${n.key}`
-              :hover
-                background-color="surface.hover"
-              text n.prLabel
-              Icon(kind="external", size=11)
+        text n.sub width="100%" font-size=12 color="text.secondary" line-clamp=1 testId=`need-sub-${n.key}`
+
+component RuleRow
+  props
+    r: Rule
+    remove: action
+    busy: bool
+  view
+    row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`rule-${r.id}`
+      column flex=1 min-width=0 gap=2
+        text r.when font-weight=500 overflow-wrap="anywhere" testId=`rule-when-${r.id}`
+        text r.detail font-family="Ioskeley Mono" font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`rule-detail-${r.id}`
+      button press=remove disabled=busy buttonStyle="bordered" destructive=true testId=`rule-remove-${r.id}`
+        text "Remove"
 
 component SkeletonCard
   view
@@ -2213,17 +2994,14 @@ component ConversationRow
   view
     row gap=10 align-items="center" flex=1 min-width=0
       row width=28 height=28 color=(selected ? "fill.accent" : "text.secondary") align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true
-        Icon(kind=r.kind, size=15)
+        // A bot wears its picture where any other row draws the icon of its kind.
+        if r.picture != ""
+          text r.picture font-size=17 line-height="28px" testId=`row-picture-${r.id}`
+        else
+          Icon(kind=r.kind, size=15)
       column flex=1 min-width=0 gap=1
         text r.title font-size=14 font-weight=(selected ? 650 : 500) color="text.primary" line-clamp=1 testId=`row-title-${r.id}`
-        text r.phrase font-size=12 color=(r.mark == "failed" ? "signal.fail" : "text.secondary") line-clamp=1 testId=`row-phrase-${r.id}`
-      if r.mark == "wait"
-        row width=3 height=15 border-radius="radius.mark" background-color="signal.wait-dot" flex-shrink=0 aria-label="Needs you" testId=`mark-${r.id}`
-      if r.mark == "running"
-        row width=20 height=20 align-items="center" justify-content="center" flex-shrink=0 aria-label="Running" testId=`mark-${r.id}`
-          Spin()
-      if r.mark == "failed"
-        text "Failed" font-size=11 font-weight=600 color="signal.fail" padding="2px 7px" border-radius="radius.pill" background-color="signal.fail-soft" flex-shrink=0 testId=`mark-${r.id}`
+        text r.phrase font-size=12 color="text.secondary" line-clamp=1 testId=`row-phrase-${r.id}`
 
 component ChatRow
   props
@@ -2232,6 +3010,8 @@ component ChatRow
     phone: bool
     instance: string
     name: action
+    picture: action
+    share: action
     pin: action
     unpin: action
     archive: action
@@ -2254,6 +3034,19 @@ component ChatRow
       column id=`chat-menu-${r.id}` popover="auto" role="menu" aria-label=`Manage ${r.title}`
         button press=name popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-rename-${r.id}`
           text "Rename"
+        // The bot's picture, chosen from the set in a submenu of its own: the platform's nested menu. A group wears none.
+        if not r.group
+          button popovertarget=`chat-pictures-${r.id}` box-sizing="border-box" display="flex" align-items="center" justify-content="space-between" gap=12 min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-picture-${r.id}`
+            text "Picture"
+            text "›" aria-hidden=true
+          column id=`chat-pictures-${r.id}` popover="auto" role="menu" aria-label=`Picture for ${r.title}` position-area="right span-bottom"
+            for p in botPictures() key=p
+              button press=picture(p) popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=17 testId=`chat-picture-${r.id}-${p}`
+                text p
+        // A bot shared as a template another workspace can import; a group is no bot to share.
+        if not r.group
+          button press=share popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-share-${r.id}`
+            text "Share as template"
         if r.pinned
           button press=unpin popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-unpin-${r.id}`
             text "Unpin"
@@ -2262,10 +3055,10 @@ component ChatRow
             text "Pin"
         if r.archived
           button press=unarchive popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-unarchive-${r.id}`
-            text "Unarchive"
+            text "Show in sidebar"
         else
           button press=archive popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-archive-${r.id}`
-            text "Archive"
+            text "Hide from sidebar"
         hr
         button press=remove destructive=true popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-delete-${r.id}`
           text "Delete"
@@ -2449,6 +3242,9 @@ component Icon
         path d="M2.5 3.5h11v9h-11zM2.5 10.5l3.2-3.2 2.4 2.4 1.6-1.6 3.8 3.8M11 6.2h.01"
       if kind == "plus"
         path d="M8 3.2v9.6M3.2 8h9.6"
+      if kind == "mic"
+        path d="M8 2.2a2 2 0 0 1 2 2v3.6a2 2 0 0 1-4 0V4.2a2 2 0 0 1 2-2z"
+        path d="M4 7.6a4 4 0 0 0 8 0M8 11.6v2.2"
       if kind == "compose"
         path d="M8.2 2.4H4.1a1.9 1.9 0 0 0-1.9 1.9v7.6a1.9 1.9 0 0 0 1.9 1.9h7.6a1.9 1.9 0 0 0 1.9-1.9V7.8"
         path d="M11.7 2.1l2.2 2.2-5 5-2.8.6.6-2.8z"
@@ -2456,6 +3252,10 @@ component Icon
         path d="M6.8 9.2l2.4-2.4M5.6 11.2l-1.1 1.1a2.4 2.4 0 0 1-3.4-3.4l1.8-1.8a2.4 2.4 0 0 1 3.4 0M10.4 4.8l1.1-1.1a2.4 2.4 0 0 1 3.4 3.4l-1.8 1.8a2.4 2.4 0 0 1-3.4 0"
       if kind == "x"
         path d="M4 4l8 8M12 4l-8 8"
+      if kind == "page"
+        path d="M3 3.5h10v9H3zM3 6h10M5.5 8.5h5M5.5 10.5h3"
+      if kind == "file"
+        path d="M4 1.8h5.2l2.8 2.8v9.6H4zM9.2 1.8v2.8H12"
       if kind == "check"
         path d="M3.5 8.4l3 3 6-6.6"
       if kind == "clock"

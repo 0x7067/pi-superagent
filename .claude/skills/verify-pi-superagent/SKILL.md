@@ -1,6 +1,6 @@
 ---
 name: verify-pi-superagent
-description: Verify pi-superagent behavior end to end with the real model and real sandboxes, on a local Worker by default and on a deployed copy only for what needs Cloudflare. Use after changing agent, subagent, sandbox or GitHub-flow code, before claiming a feature works.
+description: Verify pi-superagent behavior end to end with the real model and real sandboxes, on a local Worker by default and on a deployed copy only for what needs Cloudflare. Use after changing agent, subagent, sandbox, workspace or GitHub-connector code, before claiming a feature works.
 ---
 
 # Verify pi-superagent
@@ -20,7 +20,7 @@ Worker beside it (`wrangler.sandboxes.jsonc`'s `env.verify`), so subagent tools 
    the model key (`OPENCODE_API_KEY`, or `OPENROUTER_API_KEY` with
    `MAIN_MODEL` and `WORKER_MODEL` set to `openrouter/<model id>` there), an
    `ADMIN_TOKEN` (any value; without Access the Worker refuses every call that lacks it), a `PERSON_TOKEN_SECRET`
-   (any value; device tokens and the web app need it), the bot's `GITHUB_TOKEN` and a `GITHUB_WEBHOOK_SECRET`.
+   (any value; device tokens and the web app need it) and the bot's `GITHUB_TOKEN`.
    Cloudflare credentials (`wrangler login` or `CLOUDFLARE_API_TOKEN`) let the remote R2 caches connect.
 2. Docker must give containers FUSE (see the README's "Run it locally"). On Linux that is rootless Docker:
    `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev` (the rootless daemon's socket; a terminal such as
@@ -31,20 +31,7 @@ Worker beside it (`wrangler.sandboxes.jsonc`'s `env.verify`), so subagent tools 
    `Local:` address Vite prints. A recipe that runs two Workers side by side starts each with
    `PORTLESS=0 pnpm dev --port <n> --strictPort`. Build the web app for the address the browser uses:
    `AGENT_URL=$AGENT_URL pnpm app:build` ([features/ui.md](features/ui.md)).
-3. For the GitHub features, forward the test repository's webhooks to the local Worker, as yourself rather than the
-   bot (a shell that sourced `.dev.vars` has the bot's `GITHUB_TOKEN`; unset it first). The forwarder prints nothing;
-   [features/github-flow.md](features/github-flow.md) reads each delivery's answer from its hook:
-
-   ```sh
-   gh webhook forward --repo=0x7067/pi-superagent-local --url=$AGENT_URL/api/github/webhook \
-     --events=issues,issue_comment,pull_request,pull_request_review,pull_request_review_comment \
-     --secret="$GITHUB_WEBHOOK_SECRET"
-   ```
-
-   A repository takes one forwarder. `Hook already exists` means a stale one: delete the `cli` hook from
-   `gh api repos/0x7067/pi-superagent-local/hooks` and start again.
-
-4. Export `ADMIN_TOKEN`. The `curl` checks send it as `Authorization: Bearer $ADMIN_TOKEN`; `scripts/live-chat.mjs`
+3. Export `ADMIN_TOKEN`. The `curl` checks send it as `Authorization: Bearer $ADMIN_TOKEN`; `scripts/live-chat.mjs`
    sends `ADMIN_TOKEN` in the socket's `?token=`, so a device token works in its place.
 
 Doctor, before the first feature and after anything unexpected:
@@ -53,19 +40,16 @@ Doctor, before the first feature and after anything unexpected:
 curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $ADMIN_TOKEN" "$AGENT_URL/api/sessions"  # 200
 DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock docker info --format '{{.SecurityOptions}}'  # name=rootless
 ls /dev/fuse
-env -u GITHUB_TOKEN gh api repos/0x7067/pi-superagent-local/hooks --jq '.[]|.name'                    # cli, once
 ```
 
 `live-chat.mjs` writes in the main conversation, as a person does, and prints only what follows its start; the local
-Worker keeps the session in the worktree's `.wrangler/`. A feature that changes `.pi/superagent.yml` commits to the test repository's base
-branch; put the file back when it is done. Close the issues and pull requests a campaign opened in the test
-repository, and stop the forwarder.
+Worker keeps the session in the worktree's `.wrangler/`. Close anything a campaign opened in the test repository.
 
 ## Permanent staging
 
 The Ravn staging site is [pi-superagent-verify](https://pi-superagent-verify.pedroguimaraes.workers.dev/).
 It runs shared instances behind its own Cloudflare Access application, separate from production and from the
-local `env.verify` recipe. Only `/api/github/webhook` bypasses Access; the Worker checks GitHub's signature.
+local `env.verify` recipe.
 Use local verification for legacy single-repository and device-token checks.
 
 Deploy `pnpm sandboxes:deploy:verify --pin` first when its code or pinned image changed, then
@@ -81,15 +65,13 @@ the staging campaign.
 
 - [features/onboarding.md](features/onboarding.md): Ravn sign-in, isolated GitHub and provider setup, and scoped chat.
 
-- [features/admission.md](features/admission.md): main-conversation written-rule judgments, observe mode and active admission.
-
+- [features/workspaces.md](features/workspaces.md): a workspace a person creates, with no repository, and its bot on
+  the workspace's computer.
 - [features/sandbox.md](features/sandbox.md): the Nimbus sandbox, in the sandbox Worker, runs node, git, Python, files and
   commits.
 - [features/subagents.md](features/subagents.md): the main agent spawns a background subagent and wakes on its result.
-- [features/github-flow.md](features/github-flow.md): an allowed mention on an issue becomes a pull request.
-- [features/linux-sandbox.md](features/linux-sandbox.md): a repository with `sandbox: linux` runs Go and `node --test`.
-- [features/grant.md](features/grant.md): each work item says who asked for it and what let them in.
-- [features/slack.md](features/slack.md): a Slack mention or a triaged channel message becomes a work item.
+- [features/github-connector.md](features/github-connector.md): the repository's workspace reads GitHub through the
+  read-only `gh` path and is refused a write.
 - [features/auth.md](features/auth.md): the chat API refuses callers without the admin token, a device token or an
   Access sign-in.
 - [features/device-tokens.md](features/device-tokens.md): a signed device token admits a named person to the API and the socket.

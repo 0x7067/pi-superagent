@@ -1,5 +1,16 @@
-import { Nimbus, type NimbusConfig, type NimbusSandbox } from "@nimbus-sh/sdk/sandbox";
-import type { SandboxExecOptions, SandboxPort, SandboxProvider, SandboxStat } from "./port.ts";
+import {
+  Nimbus,
+  type NimbusConfig,
+  type NimbusFileStat,
+  type NimbusSandbox,
+} from "@nimbus-sh/sdk/sandbox";
+import type {
+  SandboxExecOptions,
+  SandboxPort,
+  SandboxProvider,
+  SandboxServers,
+  SandboxStat,
+} from "./port.ts";
 import { fileRuns } from "./runs.ts";
 
 const SANDBOX_ROOT = "/home/user";
@@ -22,8 +33,14 @@ export const NIMBUS_CONFIG: NimbusConfig = {
   },
 };
 
-/** Sandboxes in this Worker's own Nimbus (`Nimbus.fromEnv`), one per id. */
-export function nimbusSandboxes(nimbus: Nimbus): SandboxProvider {
+/**
+ * Sandboxes in this Worker's own Nimbus (`Nimbus.fromEnv`), one per id. `namespace` is the `NimbusSession` binding,
+ * whose objects serve their sandbox's ports on `/port/<n>/` to the host that holds it.
+ */
+export function nimbusSandboxes(
+  nimbus: Nimbus,
+  namespace: DurableObjectNamespace,
+): SandboxProvider {
   return (id) => {
     let sandbox: NimbusSandbox | undefined;
     const open = (): NimbusSandbox =>
@@ -46,19 +63,49 @@ export function nimbusSandboxes(nimbus: Nimbus): SandboxProvider {
         if (parent !== "") await files.mkdir(parent);
         await files.write(path, content);
       },
-      stat: async (path) => {
-        const stat = await open().files.stat(path);
-        if (stat === null) return null;
-        const kind: SandboxStat["kind"] =
-          stat.type === "directory" ? "directory" : stat.type === "symlink" ? "symlink" : "file";
-        return { kind, size: stat.size, mtimeMs: stat.mtime };
+      stat: async (path) => statOf(await open().files.stat(path)),
+      list: async (path) => {
+        const files = open().files;
+        if ((await files.stat(path))?.type !== "directory") return null;
+        const entries = await files.list(path);
+        const listed = await Promise.all(
+          entries.map(async ({ name }) => {
+            // lstat, so a link is listed as one and nothing outside the directory is read through it.
+            const stat = statOf(await files.lstat(`${path === "/" ? "" : path}/${name}`));
+            return stat === null ? [] : [{ name, ...stat }];
+          }),
+        );
+        return listed.flat();
       },
       destroy: async (reason) => {
         await open().destroy({ reason });
       },
     };
+    const servers: SandboxServers = {
+      // Nimbus keeps a server it started durable: it starts it again when it fails, and after a reset on the first
+      // request to its port.
+      start: async (command, options) => {
+        await open().startProcess(command, { ...execOptions(options), restart: "on-failure" });
+      },
+      listening: async () => (await open().ports.list()).map(({ port: listened }) => listened),
+      // Ends the server for good: it is killed, and its record goes, so no reset starts it again. Nimbus refuses to
+      // remove a port nothing listens on, which has nothing to stop.
+      stop: async (listened) => {
+        if (!(await open().ports.list()).some(({ port: each }) => each === listened)) return false;
+        return (await open().apps.remove({ port: listened })).removed;
+      },
+      fetch: async (listened, request) => {
+        const url = new URL(request.url);
+        // The session object's own route to a port: a binding's caller is trusted, so no capability is asked.
+        const stub = namespace.getByName(`${NIMBUS_TENANT}:${NIMBUS_SUBJECT}:${id}`);
+        return stub.fetch(
+          new Request(`http://nimbus/port/${listened}${url.pathname}${url.search}`, request),
+        );
+      },
+    };
     return {
       ...port,
+      servers,
       // A started process belongs to the sandbox, not to the call that started it: it runs on when that call ends.
       runs: fileRuns(port, {
         start: async (command, options) =>
@@ -71,6 +118,13 @@ export function nimbusSandboxes(nimbus: Nimbus): SandboxProvider {
     };
   };
 }
+
+const statOf = (stat: NimbusFileStat | null): SandboxStat | null => {
+  if (stat === null) return null;
+  const kind: SandboxStat["kind"] =
+    stat.type === "directory" ? "directory" : stat.type === "symlink" ? "symlink" : "file";
+  return { kind, size: stat.size, mtimeMs: stat.mtime };
+};
 
 const execOptions = (options: SandboxExecOptions | undefined) => ({
   ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),

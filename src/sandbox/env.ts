@@ -360,8 +360,22 @@ export class SandboxExecutionEnv implements ExecutionEnv {
   renameFile(sourcePath: string): Promise<Result<void, FileError>> {
     return Promise.resolve(notSupported("renameFile", sourcePath));
   }
-  listDir(path: string): Promise<Result<FileInfo[], FileError>> {
-    return Promise.resolve(notSupported("listDir", path));
+  listDir(path: string, context: Context): Promise<Result<FileInfo[], FileError>> {
+    const list = this.#port.list?.bind(this.#port);
+    if (list === undefined) return Promise.resolve(notSupported("listDir", path));
+    return this.#guard(path, context, async (resolved) => {
+      const entries = await list(resolved);
+      if (entries === null) return err(new FileError("not_found", "No such directory", resolved));
+      return ok(
+        entries.map(({ name, kind, size, mtimeMs }) => ({
+          name,
+          path: resolved === "/" ? `/${name}` : `${resolved}/${name}`,
+          kind,
+          size,
+          mtimeMs,
+        })),
+      );
+    });
   }
   openDirReader(path: string): Promise<Result<DirReader, FileError>> {
     return Promise.resolve(notSupported("openDirReader", path));

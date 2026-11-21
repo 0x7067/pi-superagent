@@ -83,6 +83,8 @@ const doingOf = (task: ActivityTask): string => {
     return WORK_PHASE[state.phase] ?? "Working";
   }
   if (task.kind === TASK_KIND.triage) return "Reading the request";
+  // A call parked at the approvals gate waits for a person, not for a retry.
+  if (task.approval !== undefined) return "Waiting for your OK";
   const engine = ENGINE[task.kind];
   // The engine's step sleeps only to try a failed model request again, or to look again for a deferred answer.
   if (engine !== undefined) return state.status === "sleeping" ? "Waiting to try again" : engine;

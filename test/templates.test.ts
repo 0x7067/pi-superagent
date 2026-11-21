@@ -1,0 +1,314 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Message } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  type FauxResponseStep,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
+import {
+  type Conversation,
+  type ConversationId,
+  Harness,
+  MemoryStorage,
+} from "@earendil-works/pi-durable";
+import { describe, expect, it } from "vitest";
+import { createAgent } from "../src/chat.ts";
+import { computerId } from "../src/computer.ts";
+import { listBots } from "../src/handoff.ts";
+import { BotMemory } from "../src/memory.ts";
+import { createChat, PersonChat } from "../src/person-chat.ts";
+import { DeliverScheduledInstruction, liveDeliveries } from "../src/schedule.ts";
+import { SkillLibrary } from "../src/skills.ts";
+import {
+  type BotTemplate,
+  newTemplateCode,
+  parseTemplate,
+  TEMPLATE_CODE,
+  type TemplateStore,
+} from "../src/templates.ts";
+import { MemorySandboxes } from "./memory-sandbox.ts";
+
+const context = BACKGROUND_CONTEXT;
+const model = { provider: "faux", modelId: "faux-1" } as const;
+const NOW = Date.parse("2026-11-20T12:00:00.000Z");
+
+const textOf = (message: Message): string =>
+  typeof message.content === "string"
+    ? message.content
+    : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+
+/** The deployment's store, in memory: what every workspace of the test reads and writes, as JSON as it is kept. */
+class MemoryTemplates implements TemplateStore {
+  readonly bodies = new Map<string, string>();
+  async put(template: BotTemplate, code?: string): Promise<string> {
+    const kept = code ?? newTemplateCode();
+    this.bodies.set(kept, JSON.stringify(template));
+    return kept;
+  }
+  async get(code: string): Promise<BotTemplate | undefined> {
+    const body = this.bodies.get(code);
+    return body === undefined ? undefined : parseTemplate(JSON.parse(body));
+  }
+  async delete(code: string): Promise<void> {
+    this.bodies.delete(code);
+  }
+}
+
+/** One workspace: its own storage and computer, the deployment's templates, and a model answering by `route`. */
+async function openWorkspace(
+  templates: TemplateStore,
+  route: (last: {
+    readonly role: string;
+    readonly text: string;
+  }) => ReturnType<typeof fauxAssistantMessage>,
+) {
+  const faux = fauxProvider();
+  const step: FauxResponseStep = (request) => {
+    const last = request.messages.findLast((message) => (message.role as string) !== "system")!;
+    return route({ role: last.role, text: textOf(last) });
+  };
+  faux.setResponses(Array.from({ length: 30 }, () => step));
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const sandboxes = new MemorySandboxes();
+  let harness: Harness | undefined;
+  const agent = createAgent({
+    mainModel: model,
+    workerModel: model,
+    sessionKey: "test",
+    sandboxes: sandboxes.provider,
+    templates,
+    harness: () => harness,
+  });
+  harness = await Harness.open(
+    new MemoryStorage(),
+    { ...agent.options, models, now: () => NOW },
+    context,
+  );
+  return { harness, sandboxes, root: await harness.root(context) };
+}
+
+async function say(conversation: Conversation, content: string): Promise<void> {
+  const settled = await (
+    await conversation.submit({ type: "input", content }, context)
+  ).wait(context);
+  expect(settled.status).toBe("done");
+}
+
+const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+  fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+const answer = (words: string) => fauxAssistantMessage([fauxText(words)]);
+
+const SKILL =
+  "1. List the invoices more than 30 days overdue.\n2. Draft one reminder per customer for approval.";
+
+/** A bot with a job, rules of two kinds, facts about the person, a skill, a routine and a transcript. */
+async function seedInvoicesBot(world: Awaited<ReturnType<typeof openWorkspace>>) {
+  const id = await world.harness.commit(async (tx) => {
+    const record = await createChat(tx, { name: "Invoices", picture: "📈" });
+    (await tx.doc(BotMemory, record.id)).notes.push(
+      {
+        id: "m1",
+        kind: "rule",
+        text: "Never send a reminder without approval.",
+        at: NOW,
+        shareable: true,
+      },
+      { id: "m2", kind: "rule", text: "Pedro's bank is Banco Lisboa.", at: NOW },
+      { id: "m3", kind: "fact", text: "Pedro lives in Lisbon.", at: NOW },
+      { id: "m4", kind: "log", text: "Chased Acme on Monday.", at: NOW },
+    );
+    await tx.createTask(
+      DeliverScheduledInstruction,
+      {
+        id: "schedule:monday",
+        conversationId: record.id,
+        instruction: "Chase the overdue invoices.",
+        runAt: Date.parse("2026-11-23T09:00:00.000Z"),
+        recurrence: { cadence: { unit: "week", interval: 1 }, timezone: "Europe/Madrid" },
+      },
+      { ownership: { kind: "conversation" }, conversationId: record.id, background: true },
+    );
+    // A one-off reminder is no routine: a template carries only what recurs.
+    await tx.createTask(
+      DeliverScheduledInstruction,
+      {
+        id: "schedule:once",
+        conversationId: record.id,
+        instruction: "Call Acme back.",
+        runAt: Date.parse("2026-11-21T09:00:00.000Z"),
+      },
+      { ownership: { kind: "conversation" }, conversationId: record.id, background: true },
+    );
+    return record.id;
+  }, context);
+  return (await world.harness.conversation(id, context))!;
+}
+
+describe("a bot shared as a template", () => {
+  it("carries its identity, shareable rules, skills and routines to another workspace, and nothing else", async () => {
+    const templates = new MemoryTemplates();
+    let shared = "";
+    const a = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Save the chase")) {
+        return call("save_skill", {
+          name: "chase-invoices",
+          description: "Chase overdue invoices",
+          instructions: SKILL,
+        });
+      }
+      if (role === "user" && text.includes("Share yourself"))
+        return call("share_bot", { skills: ["chase-invoices"] });
+      if (role === "toolResult" && text.startsWith("Shared as template")) {
+        shared = /t_[a-z0-9]{10}/u.exec(text)![0];
+        return answer(`Shared: ${shared}`);
+      }
+      return answer("Done.");
+    });
+    const bot = await seedInvoicesBot(a);
+    await say(bot, "Save the chase as a skill.");
+    await say(bot, "Share yourself as a template.");
+
+    expect(shared).toMatch(TEMPLATE_CODE);
+    const template = await templates.get(shared);
+    expect(template).toEqual({
+      version: 1,
+      name: "Invoices",
+      picture: "📈",
+      instructions: ["Never send a reminder without approval."],
+      skills: [
+        {
+          name: "chase-invoices",
+          description: "Chase overdue invoices",
+          instructions: SKILL,
+        },
+      ],
+      routines: [
+        {
+          instruction: "Chase the overdue invoices.",
+          recurrence: { cadence: { unit: "week", interval: 1 }, timezone: "Europe/Madrid" },
+          anchor: Date.parse("2026-11-23T09:00:00.000Z"),
+        },
+      ],
+    });
+    // Never the person, the bot's other memory, its history or a one-off reminder.
+    const stored = templates.bodies.get(shared)!;
+    for (const kept of ["Lisbon", "Banco", "Acme", "Save the chase", "Call Acme back"])
+      expect(stored).not.toContain(kept);
+    expect((await a.harness.snapshot(PersonChat, bot.id, context))?.shared).toBe(shared);
+
+    // Another workspace imports it by the link that carries the code.
+    let imported = 0;
+    const b = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Import"))
+        return call("import_bot", { code: `https://example.test/api/templates/${shared}` });
+      if (role === "toolResult" && text.startsWith("Imported")) {
+        imported = Number(/\(id (\d+)\)/u.exec(text)![1]);
+        return answer("Imported.");
+      }
+      return answer("Done.");
+    });
+    await say(b.root, "Import this bot.");
+    expect(imported).toBeGreaterThan(1);
+    const copy = imported as ConversationId;
+    expect((await listBots(b.harness, context)).find(({ id }) => id === copy)).toMatchObject({
+      name: "Invoices",
+      picture: "📈",
+    });
+    expect(await b.harness.snapshot(PersonChat, copy, context)).toMatchObject({
+      chat: true,
+      template: shared,
+    });
+    expect((await b.harness.snapshot(BotMemory, copy, context))?.notes).toEqual([
+      expect.objectContaining({
+        kind: "rule",
+        text: "Never send a reminder without approval.",
+        shareable: true,
+      }),
+    ]);
+    expect(
+      (await b.harness.snapshot(SkillLibrary, context))?.skills.map(({ name }) => name),
+    ).toEqual(["chase-invoices"]);
+    const file = b.sandboxes.files
+      .get(computerId("test"))
+      ?.get("/home/user/skills/chase-invoices/SKILL.md");
+    expect(new TextDecoder().decode(file)).toContain(SKILL);
+    // The routine runs on the copy, at its next Monday after the import.
+    const routines = await b.harness.commit((tx) => liveDeliveries(tx, copy), context);
+    expect(routines.map(({ instruction }) => instruction.instruction)).toEqual([
+      "Chase the overdue invoices.",
+    ]);
+    expect(routines[0]!.instruction.runAt).toBe(Date.parse("2026-11-23T09:00:00.000Z"));
+    await a.harness.close(context);
+    await b.harness.close(context);
+  });
+
+  it("carries a routine once while one of its occurrences is running and the next one is already armed", async () => {
+    const templates = new MemoryTemplates();
+    let shared = "";
+    const a = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Share yourself")) return call("share_bot", {});
+      if (role === "toolResult" && text.startsWith("Shared as template")) {
+        shared = /t_[a-z0-9]{10}/u.exec(text)![0];
+        return answer(`Shared: ${shared}`);
+      }
+      return answer("Done.");
+    });
+    const bot = await seedInvoicesBot(a);
+    // The Monday routine is delivering now, and the occurrence after it is armed: two live deliveries of one routine.
+    await a.harness.commit(
+      (tx) =>
+        tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            id: "schedule:next-monday",
+            conversationId: bot.id,
+            instruction: "Chase the overdue invoices.",
+            runAt: Date.parse("2026-11-30T09:00:00.000Z"),
+            recurrence: { cadence: { unit: "week", interval: 1 }, timezone: "Europe/Madrid" },
+            from: "schedule:monday",
+            routine: "schedule:monday",
+          },
+          { ownership: { kind: "conversation" }, conversationId: bot.id, background: true },
+        ),
+      context,
+    );
+    await say(bot, "Share yourself as a template.");
+    expect((await templates.get(shared))?.routines).toEqual([
+      expect.objectContaining({ instruction: "Chase the overdue invoices." }),
+    ]);
+    await a.harness.close(context);
+  });
+
+  it("updates the same template when the bot is shared again, and imports nothing for an unknown code", async () => {
+    const templates = new MemoryTemplates();
+    const codes: string[] = [];
+    const results: string[] = [];
+    const world = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Share yourself")) return call("share_bot", {});
+      if (role === "user" && text.includes("Import"))
+        return call("import_bot", { code: "t_0000000000" });
+      if (role === "toolResult") {
+        results.push(text);
+        const code = /t_[a-z0-9]{10}/u.exec(text)?.[0];
+        if (text.startsWith("Shared") && code !== undefined) codes.push(code);
+      }
+      return answer("Done.");
+    });
+    const bot = await seedInvoicesBot(world);
+    await say(bot, "Share yourself as a template.");
+    await say(bot, "Share yourself again.");
+    expect(codes).toHaveLength(2);
+    expect(codes[1]).toBe(codes[0]);
+    expect(templates.bodies.size).toBe(1);
+
+    const before = (await listBots(world.harness, context)).length;
+    await say(world.root, "Import t_0000000000.");
+    expect(results.at(-1)).toBe("Not imported: no template has code t_0000000000.");
+    expect(await listBots(world.harness, context)).toHaveLength(before);
+    await world.harness.close(context);
+  });
+});

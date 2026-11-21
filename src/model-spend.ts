@@ -1,6 +1,6 @@
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
-import type { SuperagentConfig } from "./github/config.ts";
+import type { WorkspaceSettings } from "./settings.ts";
 
 /** How long work waits after a provider refuses to spend: short, and it expires on its own. */
 export const REFUSAL_PAUSE_MS = 15 * 60_000;
@@ -128,6 +128,15 @@ export function ceilingSentence(ceiling: number, spent: number): string {
   );
 }
 
+/** The same sentence for the workspace's weekly pool, which spans the days the daily ceiling counts one by one. */
+export function weeklySentence(pool: number, spent: number, resetAt: number): string {
+  return (
+    `Model spend for the week used up this workspace's weekly pool ($${round(spent)} of $${round(pool)}): ` +
+    `work that needs a model is waiting until the pool resets on ${new Date(resetAt).toISOString().slice(0, 10)} at 00:00 UTC ` +
+    "or until the pool is raised; a message you send here is still answered."
+  );
+}
+
 const round = (usd: number): number => Math.round(usd * 100) / 100;
 
 /**
@@ -139,8 +148,24 @@ export type SpendState = {
   day: string;
   /** What the session's model calls cost today, in US dollars. */
   usd: number;
-  /** The condition a person was told about, as `${provider}:${message}` or `ceiling:${day}`. */
+  /** The UTC week the weekly spend belongs to: its Monday, `YYYY-MM-DD`. Absent in a record an older version kept. */
+  week?: string;
+  /** What the session's model calls cost this week, in US dollars. */
+  weekUsd?: number;
+  /**
+   * The condition a person was told about, as `${provider}:${message}`, `ceiling:${day}` or `weekly:${week}`.
+   */
   reported?: string;
+};
+
+/** The week's spend against the workspace's pool, as the app shows it. */
+export type SpendUsage = {
+  /** What the week has spent, in US dollars. */
+  readonly usedUsd: number;
+  /** The workspace's weekly pool, in US dollars; absent while none is set. */
+  readonly poolUsd?: number;
+  /** When the week, and so the pool, resets: the next Monday at 00:00 UTC, in Unix milliseconds. */
+  readonly resetAt: number;
 };
 
 /** The session's side of the watch: what it stored, where it writes, and where one line goes. */
@@ -173,16 +198,24 @@ export type SpendWatch = {
    */
   readonly spend: () => SpendPause | undefined;
   /**
-   * Why a *work* turn may not start now, and until when: the same conditions, except that a person's mute stops the
-   * work and leaves them what the session tells them. A mute is the record-only switch: it has always meant "act on
-   * nothing", and this only says that a worker's turn is acting.
+   * Why a *work* turn may not start now, and when to look again: the same conditions, except that a person's mute stops
+   * the work and leaves them what the session tells them. A mute is the record-only switch: it has always meant "act on
+   * nothing", and this only says that a worker's turn is acting. The time is never more than `MUTE_CHECK_MS` away, so
+   * work that sleeps on it goes on soon after a person lifts the limit.
    */
   readonly work: () => SpendPause | undefined;
   /**
-   * What the file a decision just read says about spending: whether it mutes the session (`record`), and the day's
-   * ceiling (`maxDailySpend`). Read where every other rule is read, so no second read of the file is needed.
+   * What the workspace's settings say about spending: whether they mute the session (`record`), and the day's ceiling
+   * (`maxDailySpend`). Given again whenever they are read or changed.
    */
-  readonly configure: (config: SuperagentConfig | undefined) => void;
+  readonly configure: (config: WorkspaceSettings | undefined) => void;
+  /**
+   * The workspace's weekly pool, in US dollars, or `undefined` for none: set when the session opens and whenever a
+   * person changes it. A pool raised above the week's spend, or taken away, lifts the pause it made.
+   */
+  readonly pool: (usd: number | undefined) => void;
+  /** The week's spend, the pool and when it resets. */
+  readonly usage: () => SpendUsage;
 };
 
 /**
@@ -198,6 +231,17 @@ const nextUtcMidnight = (at: number): number => {
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1);
 };
 
+/** The Monday, at 00:00 UTC, of the week `at` falls in: weeks run Monday to Sunday in UTC, as ISO weeks do. */
+const weekStart = (at: number): number => {
+  const date = new Date(at);
+  const sinceMonday = (date.getUTCDay() + 6) % 7;
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - sinceMonday);
+};
+
+const utcWeek = (at: number): string => utcDay(weekStart(at));
+
+const nextUtcMonday = (at: number): number => weekStart(at) + 7 * 24 * 60 * 60_000;
+
 /** A pause the watch holds, and what it is known by. */
 type Pause = { until: number; key: string; provider?: string };
 
@@ -209,19 +253,41 @@ export function createSpendWatch(port?: SpendPort, now: () => number = Date.now)
   let pause: Pause | undefined;
   let muted = false;
   let ceiling: number | undefined;
-  let state: SpendState = port?.state ?? { day: utcDay(now()), usd: 0 };
+  let weekly: number | undefined;
+  const opened = now();
+  const stored = port?.state ?? { day: utcDay(opened), usd: 0 };
+  // A record an older version kept has no week: the day it counted is the week's spend so far, when it is this week's.
+  let state: SpendState =
+    stored.week !== undefined
+      ? stored
+      : {
+          ...stored,
+          week: utcWeek(opened),
+          weekUsd:
+            utcWeek(Date.parse(`${stored.day}T00:00:00Z`)) === utcWeek(opened) ? stored.usd : 0,
+        };
   let wrapped: Models | undefined;
 
   const store = (): void => {
     port?.save({ ...state });
   };
 
-  /** Rolls the day over: a new day starts from nothing, and a ceiling pause belongs to the day it was made on. */
+  /**
+   * Rolls the day and the week over: each starts from nothing, and a ceiling or a pool pause belongs to the day or the
+   * week it was made in.
+   */
   const roll = (at: number): void => {
     const day = utcDay(at);
-    if (state.day === day) return;
-    state = { ...state, day, usd: 0 };
-    if (pause?.key.startsWith("ceiling:")) pause = undefined;
+    const week = utcWeek(at);
+    if (state.day === day && state.week === week) return;
+    if (state.day !== day) {
+      state = { ...state, day, usd: 0 };
+      if (pause?.key.startsWith("ceiling:")) pause = undefined;
+    }
+    if (state.week !== week) {
+      state = { ...state, week, weekUsd: 0 };
+      if (pause?.key.startsWith("weekly:")) pause = undefined;
+    }
     store();
   };
 
@@ -239,8 +305,21 @@ export function createSpendWatch(port?: SpendPort, now: () => number = Date.now)
     port?.say(refusalSentence(refusal, until - at));
   };
 
-  /** Stops the session spending because the day reached the ceiling, and tells a person once about it. */
+  /**
+   * Stops the session spending because the week used up the pool or the day reached the ceiling, and tells a person
+   * once about it. The pool is read first: its pause lasts until the week resets, which outlasts the day's.
+   */
   const reachCeiling = (at: number): void => {
+    const weekUsd = state.weekUsd ?? 0;
+    if (weekly !== undefined && weekUsd >= weekly) {
+      const resetAt = nextUtcMonday(at);
+      pause = { until: resetAt, key: `weekly:${state.week}` };
+      if (state.reported === pause.key) return;
+      state.reported = pause.key;
+      store();
+      port?.say(weeklySentence(weekly, weekUsd, resetAt));
+      return;
+    }
     if (ceiling === undefined || state.usd < ceiling) return;
     pause = { until: nextUtcMidnight(at), key: `ceiling:${state.day}` };
     if (state.reported === pause.key) return;
@@ -249,13 +328,26 @@ export function createSpendWatch(port?: SpendPort, now: () => number = Date.now)
     port?.say(ceilingSentence(ceiling, state.usd));
   };
 
+  /** Lifts a pause a limit made that the limit no longer holds: a ceiling or a pool raised, or taken away. */
+  const lift = (): void => {
+    if (pause?.key.startsWith("ceiling:") && (ceiling === undefined || state.usd < ceiling)) {
+      pause = undefined;
+    }
+    if (
+      pause?.key.startsWith("weekly:") &&
+      (weekly === undefined || (state.weekUsd ?? 0) < weekly)
+    ) {
+      pause = undefined;
+    }
+  };
+
   /** Reads one terminal response: what it cost, and whether the provider refused it. */
   const note = (message: AssistantMessage, model: Model<Api>): void => {
     const at = now();
     roll(at);
     const cost = message.usage?.cost?.total;
     if (typeof cost === "number" && cost > 0) {
-      state = { ...state, usd: state.usd + cost };
+      state = { ...state, usd: state.usd + cost, weekUsd: (state.weekUsd ?? 0) + cost };
       store();
     }
     const refusal = providerRefusalOf(message);
@@ -359,22 +451,42 @@ export function createSpendWatch(port?: SpendPort, now: () => number = Date.now)
     work(): SpendPause | undefined {
       const at = now();
       roll(at);
+      // Work that waits sleeps until the time given here, and nothing wakes it sooner: it looks again within
+      // MUTE_CHECK_MS, as under a mute, because a person can raise the pool or the ceiling at any moment, and a pool's
+      // pause otherwise lasts until Monday.
       if (pause !== undefined && at < pause.until) {
-        return { until: pause.until };
+        return { until: Math.min(pause.until, at + MUTE_CHECK_MS) };
       }
       pause = undefined;
       return muted ? { until: at + MUTE_CHECK_MS } : undefined;
     },
-    configure(config: SuperagentConfig | undefined): void {
+    configure(config: WorkspaceSettings | undefined): void {
       muted = config?.record === true;
       ceiling = config?.maxDailySpend;
       // A ceiling raised above what the day has spent, or taken away, lifts the pause it made.
-      if (pause?.key.startsWith("ceiling:") && (ceiling === undefined || state.usd < ceiling)) {
-        pause = undefined;
-      }
+      lift();
       // A ceiling the day has already spent through — a lowered one, or the file read as a person lowers it — stops
       // the work at this read, not at the next answer, and says so once.
       reachCeiling(now());
+    },
+    pool(usd: number | undefined): void {
+      const at = now();
+      roll(at);
+      weekly = usd;
+      lift();
+      // A pool the week has already spent through stops the work now, as a lowered ceiling does.
+      reachCeiling(at);
+      // The usage a person sees changed with it, even when no spend did.
+      store();
+    },
+    usage(): SpendUsage {
+      const at = now();
+      roll(at);
+      return {
+        usedUsd: round(state.weekUsd ?? 0),
+        ...(weekly === undefined ? {} : { poolUsd: weekly }),
+        resetAt: nextUtcMonday(at),
+      };
     },
   };
 }

@@ -3,7 +3,10 @@ import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   // Workerd cannot read Vitest 5's host-filesystem module cache.
-  // The first request of a file loads the whole Worker module graph, which takes several seconds untransformed.
+  // The first request of a file loads the whole Worker module graph, which takes several seconds untransformed, and
+  // much longer on a loaded machine. A file that imports `cloudflare:test` loads it with its imports; a file that
+  // reaches the Worker only through `cloudflare:workers` imports `src/index.ts` itself, so the load never runs inside
+  // the first test that calls the Worker, against that test's timeout.
   test: {
     fsModuleCache: false,
     // Own this repository's suite even when app/.exact/checkout links to another project's tests.
@@ -27,17 +30,18 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
+      // Tests reach no network, and a binding that is always remote (Workers AI) would start a proxy session to the
+      // deployed account, which needs a login and passes Cloudflare Access. Every binding is simulated or a stand-in.
+      remoteBindings: false,
       miniflare: {
         bindings: {
           OPENCODE_API_KEY: "test-opencode-key",
           OPENROUTER_API_KEY: "test-openrouter-key",
-          GITHUB_WEBHOOK_SECRET: "test-webhook-secret",
           // The session suites exercise the chat protocol; test/auth.test.ts covers who gets in.
           AUTH: "off",
           SHARED_INSTANCES: "false",
           // wrangler.jsonc names the live deployment's repository and Access app; tests serve none unless they say so.
           GITHUB_REPO: "",
-          GITHUB_BOT_LOGIN: "",
           ACCESS_TEAM_DOMAIN: "",
           ACCESS_AUD: "",
           // wrangler.jsonc names the live deployment's models, on OpenRouter. A Session configures its conversations
@@ -58,6 +62,7 @@ export default defineConfig({
           NIMBUS_SESSION: { className: "NimbusSession", scriptName: "nimbus-unavailable" },
           LINUX_SANDBOX: { className: "LinuxSandbox", scriptName: "nimbus-unavailable" },
           CODEMODE_SANDBOX: { className: "CodemodeSandbox", scriptName: "nimbus-unavailable" },
+          BROWSER: { className: "BrowserComputer", scriptName: "nimbus-unavailable" },
         },
         workers: [
           {
@@ -68,6 +73,7 @@ export default defineConfig({
               NIMBUS_SESSION: "NimbusSession",
               LINUX_SANDBOX: "LinuxSandbox",
               CODEMODE_SANDBOX: "CodemodeSandbox",
+              BROWSER: "BrowserComputer",
             },
             script: `
               import { DurableObject } from "cloudflare:workers";
@@ -80,6 +86,9 @@ export default defineConfig({
                 fetch() {
                   return new Response("The Linux sandbox is not available in tests", { status: 503 });
                 }
+              }
+              export class BrowserComputer extends DurableObject {
+                run() { throw new Error("The browser is not available in tests"); }
               }
               export class CodemodeSandbox extends DurableObject {
                 execute() { throw new Error("The remote Code Mode sandbox is not available in tests"); }

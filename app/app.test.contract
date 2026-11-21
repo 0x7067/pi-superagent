@@ -7,7 +7,7 @@ test "the app opens on the repository: its name alone, its main chat, and zero N
   clock until state live.status == "live" within 15000
   expect text "repo-name" == "web"
   expect tree missing "session-title"
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   expect tree missing "attention"
   expect tree missing "token-screen"
   expect tree missing "connection"
@@ -773,7 +773,7 @@ test "choosing a conversation switches the transcript on the same socket"
   clock settle
   clock until state live.status == "live" within 15000
   // The one create control is the header's New chat; there is no second one beside the list.
-  expect tree has "new-chat"
+  expect tree has "new-bot"
   expect tree missing "new-conversation"
   tap "conversation-2"
   clock +1
@@ -782,8 +782,8 @@ test "choosing a conversation switches the transcript on the same socket"
   expect state routed == "2"
   request GET "/test/sockets/1"
   expect text "text-3-0" == "Answer in the second conversation"
-  // Work asked for in the chat shows the handle a person says it by, not the words its title was opened with.
-  expect text "conversation-heading" == "answer-second-question"
+  // A bot's conversation is headed by the name it carries.
+  expect text "conversation-heading" == "Answer the second question"
   back
   clock settle
   tap "conversation-1"
@@ -821,232 +821,17 @@ test "a person without an Access identity is welcomed for a display name once, a
   expect tree missing "name-screen"
   expect state username == "Kim Lee"
 
-test "messages queued during a run and waiting worker requests appear in place in speaker cards"
-  at "/chat/2"
-  request POST "/test/mode" {"scenario": "s-waiting-many"}
-  reload
-  clock settle
-  clock until state live.queued.length == 3 within 15000
-  expect tree has "queued-w1"
-  expect tree has "queued-w2"
-  expect tree has "queued-w3"
-  expect text "queued-text-w1-0" == "Please mention the changelog in the pull request."
-  expect text "queued-author-w1" == "lena"
-  expect state live.queued.0.mine == false
-  expect state live.queued.1.mine == true
-  expect tree missing "queued-author-w3"
-  // The run is under way with no words its own yet, and its line says so.
-  expect state live.responding == true
-  expect tree has "live-status"
-
-test "Workspace rows keep every active work item in place (including ones in Needs you) so nothing vanishes or jumps"
-  at "/"
-  size 1280x840
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.rows.length == 7 within 15000
-  expect state live.rows.0.id == 1
-  expect state live.rows.0.title == "Main chat"
-  // Waiting items lead Workspace with an amber dot AND have actionable cards in Needs you (3 shown, Show 2 more for the rest).
-  expect tree has "need-i-4"
-  expect tree missing "need-i-5"
-  expect tree has "conversation-4"
-  expect tree has "conversation-5"
-  tap "needs-more"
-  expect tree has "need-i-5"
-  expect state live.rows.1.mark == "wait"
-  expect text "row-phrase-6" == "The sandbox ran out of disk before the branch was pushed."
-  expect text "mark-6" == "Failed"
-  expect text "row-phrase-2" == "Running (Issue #12)"
-  expect text "row-phrase-3" == "Queued (Issue #13)"
-  // Completed and closed items fold neatly under Done (2).
-  expect state live.doneCount == 2
-  expect tree missing "conversation-7"
-  tap "done-toggle"
-  expect tree has "conversation-7"
-  expect tree has "conversation-8"
-  expect text "row-phrase-7" == "Issue #16 (closed)"
-
-test "a work item asked for in the chat is named by the handle a person says it by, in its row and its header"
-  at "/"
-  size 1280x840
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.rows.length == 7 within 15000
-  // The row carries the handle, and the words its title was opened with still find it in the list.
-  expect text "row-title-6" == "tidy-chat"
-  type "search-input" "tidy the chat"
-  clock +50
-  expect state filteredRows.length == 1
-  expect state filteredRows.0.title == "tidy-chat"
-  // Opening it shows the same name in the header, while the address it copies is still the item's key.
-  tap "row-title-6"
-  clock +1
-  clock +1
-  clock until state live.active == 6 within 15000
-  expect text "conversation-heading" == "tidy-chat"
-  expect state live.itemKey == "c6"
-  expect state live.itemHref == "/w/c6"
-
-test "Done folds in place: the folded rows keep their room, so opening and closing it moves nothing above it"
-  at "/"
-  size 1280x840
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.rows.length == 7 within 15000
-  // Folded, the section keeps the room its two rows take: the room is below the toggle, where they open, so the
-  // list's height, the toggle row and every row above it are the same open and closed.
-  expect state live.doneCount == 2
-  expect state doneRoom == 97
-  expect tree has "done-room"
-  expect tree missing "conversation-7"
-  expect tree missing "conversation-8"
-  // A person reads Done from the end of the list: scrolling there must not move the toggle when the fold opens.
-  tap "conversation-4" wheel 0 900
-  clock settle
-  tap "done-toggle"
-  clock settle
-  expect tree missing "done-room"
-  expect tree has "conversation-7"
-  expect tree has "conversation-8"
-  expect text "row-phrase-7" == "Issue #16 (closed)"
-  // Scrolled into the rows it opened, the reader closes it again: the rows give the room back exactly, so nothing
-  // above them is re-laid out and the reader's scroll offset stays where it was (no clamped jump, no upward growth).
-  tap "conversation-7" wheel 0 900
-  clock settle
-  tap "done-toggle"
-  clock settle
-  expect tree has "done-room"
-  expect tree missing "conversation-7"
-  expect tree missing "conversation-8"
-  expect text "attention-heading" == "Needs you (5)"
-  expect text "row-title-1" == "Main chat"
-  expect state live.doneCount == 2
-  // A phone folds the same section with the same room: only the sidebar's width changes.
-  resize 390x844
-  clock settle
-  expect tree has "done-room"
-  expect tree missing "conversation-7"
-
-test "Needs you cards offer 1-click Start and PR links on wide sidebars, and form a horizontal strip on phones"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.needs.length == 5 within 15000
-  expect text "attention-heading" == "Needs you (5)"
-  expect tree has "attention-strip"
-  expect tree has "need-act-p-17"
-  expect tree has "need-act-i-4"
-  // Even with 5 Needs you items on a 390x844 phone, Main chat and Workspace stay right below the horizontal strip.
-  expect text "row-title-1" == "Main chat"
-  // Clicking 1-click Start right on the card starts the proposal immediately!
-  tap "need-act-p-17"
-  clock until state live.active == 1 within 15000
-  request GET "/test/prompt/1/Start%20work%20on%20issue%20%2317."
-
-test "multiple proposals in Main chat show a 1 of N stepper on the Decision Card, step after Needs you card navigation, and Not now shows a 3s Undo pill"
-  at "/"
-  size 1280x840
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.decisions.length == 2 within 15000
-  clock +5
-  expect tree has "search-shortcut"
-  expect text "decision-step-count" == "1 of 2"
-  expect text "decision-title" == "Add a limiter to the API."
-  // Tapping the second proposal card in Needs you pins it at 1 of 2 via ?decision=, and the stepper still advances across both.
-  tap "need-p-s-1"
-  clock +10
-  expect text "decision-step-count" == "1 of 2"
-  expect text "decision-title" == "Look into the report."
-  tap "decision-next"
-  expect text "decision-step-count" == "2 of 2"
-  expect text "decision-title" == "Add a limiter to the API."
-  tap "decision-prev"
-  expect text "decision-title" == "Look into the report."
-  tap "decision-later"
-  expect tree has "decision-passed"
-  expect enabled "decision-undo"
-  tap "decision-undo"
-  expect state isPassed == false
-  tap "decision-later"
-  clock +3100
-  expect text "decision-title" == "Add a limiter to the API."
-
-test "a worker's question displays cleanly on the Decision Card with inline Not now, no duplicate input, and replies directly from the main composer"
-  at "/chat/2"
-  request POST "/test/mode" {"scenario": "s-blocked"}
-  reload
-  clock settle
-  clock until state live.decisions.0.kind == "answer" within 15000
-  expect text "decision-title" == "Should the retry apply to the deploy step only, or to every step in the workflow?"
-  expect tree missing "decision-sub"
-  expect tree has "decision-later"
-  expect tree missing "decision-answer"
-  expect state composerPlaceholder == "Answer Add the retry…"
-  type "composer" "Every step."
-  tap "send"
-  clock until state live.entries.2.text == "Every step." within 15000
-  expect text "text-101-0" == "Every step."
-  request GET "/test/prompt/2/Every%20step."
-  clock until state isGone == true within 15000
-  expect tree missing "decision"
-  // A later question with a fresh key re-opens the Decision Card cleanly.
-  request POST "/test/question/next" {}
-  clock until state isGone == false within 15000
-  expect tree has "decision"
-
-test "sticky header shows Issue, PR and Copy link, and grant lives in the info popover"
-  at "/chat/2"
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock +1
-  clock +1
-  clock until state live.active == 2 within 15000
-  expect text "item-issue" == "Issue #12"
-  expect text "item-pr" == "PR #40"
-  expect tree missing "status-strip"
-  tap "info-toggle"
-  expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
-
-test "a held work item surfaces its hold in the slim status strip beneath the header"
+test "a control's hold reads as a quiet machine line in a retired work item's own conversation"
   at "/chat/8"
   request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock +1
   clock +1
   clock until state live.active == 8 within 15000
-  expect text "item-hold" == "On hold for ada until the product design is settled"
-
-test "a control's hold reads as a quiet machine line in the work item's own conversation"
-  at "/chat/8"
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock +1
-  clock +1
-  clock until state live.active == 8 within 15000
-  // The row reads the hold, and the worker's conversation carries the one line its control wrote.
-  expect text "item-hold" == "On hold for ada until the product design is settled"
+  // The worker's conversation, history now, carries the one line its control wrote.
   expect text "role-2" == "System"
   expect text "text-2-0" == "On hold for ada until the product design is settled."
   expect tree missing "bubble-2"
-
-test "a forked work item names the item it came from, and shows no correction"
-  at "/chat/4"
-  request POST "/test/mode" {"scenario": "s-fork"}
-  reload
-  clock settle
-  clock until state live.active == 4 within 15000
-  expect tree has "status-strip"
-  expect text "item-fork" == "From #3"
-  expect tree missing "item-corrected"
-  expect tree missing "item-hold"
 
 test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar, and background subagents show a quiet pulse"
   time-zone "UTC"
@@ -1104,6 +889,47 @@ test "a scheduled row's long press offers the platform's own Cancel, and cancell
   expect tree missing "scheduled-sch1"
   expect tree has "scheduled-sch2"
   request GET "/test/cancelled/sch1"
+
+test "a scheduled row's menu pauses and resumes it, and its Recent runs say how its last runs went"
+  time-zone "UTC"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.scheduled.length == 2 within 15000
+  tap "background-pulse"
+  clock settle
+  // The routine's own runs fold under its row; a one-off that has not run has none.
+  expect tree missing "runs-toggle-sch2"
+  expect tree missing "run-sch0"
+  tap "runs-toggle-sch1"
+  clock settle
+  // Its last runs, newest first: one that succeeded, and one that failed and says why.
+  expect text "run-outcome-sch0" == "Succeeded"
+  expect text "run-outcome-sch-1" == "Failed: 400 The request was invalid"
+  expect tree has "scheduled-time-sch1"
+  tap "scheduled-sch1" contextmenu
+  clock settle
+  expect text "scheduled-menu-pause" == "Pause instruction"
+  tap "scheduled-menu-pause"
+  clock settle
+  clock until state live.scheduled.0.paused == true within 15000
+  // A paused row keeps its words and cadence, and says Paused where its next time was.
+  expect text "scheduled-paused-sch1" == "Paused"
+  expect text "scheduled-cadence-sch1" == "Every weekday"
+  expect tree missing "scheduled-time-sch1"
+  // A pause keeps the routine's history open under it.
+  expect text "run-outcome-sch0" == "Succeeded"
+  tap "scheduled-sch1" contextmenu
+  clock settle
+  expect text "scheduled-menu-pause" == "Resume instruction"
+  tap "scheduled-menu-pause"
+  clock settle
+  clock until state live.scheduled.0.paused == false within 15000
+  expect tree missing "scheduled-paused-sch1"
+  expect tree has "scheduled-time-sch1"
 
 test "a busy session's Activity sheet keeps every row's place and height while the session updates"
   at "/"
@@ -1237,7 +1063,7 @@ test "unified sidebar Search filters Workspace items live, searches messages acr
   // After 250 ms, full-session message hits stream inline into the sidebar.
   clock +300
   clock data
-  expect text "hit-title-1-2" == "Main chat"
+  expect text "hit-title-1-2" == "Main"
   expect text "hit-snippet-1-2" == "Is the **disk** fix in?"
   expect text "hit-title-2-4" == "Free the runner's disk"
   expect text "hit-who-2-4" == "Agent"
@@ -1304,7 +1130,7 @@ test "no repository and failed session list show clear welcome cards"
   reload
   clock settle
   clock data
-  expect text "no-repo" == "No repository is served by this agent."
+  expect text "no-repo" == "A workspace holds your bots, their chats and their computer. Make one to start."
   request POST "/test/mode" {"served": true, "sessions": "broken"}
   reload
   clock settle
@@ -1439,8 +1265,8 @@ test "a config override says so in the status strip with who and when, and the c
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  // The one line a person reads: which keys, by whom, since when, and the action that clears the override.
-  expect text "config-override-label" == "Config override:"
+  // The one line a person reads: which settings, by whom, since when, and the action that clears them.
+  expect text "config-override-label" == "Settings:"
   expect text "config-override-keys" == "record"
   expect text "config-override-by" == "by kim"
   expect text "config-override-clear" == "Clear"
@@ -1450,37 +1276,121 @@ test "a config override says so in the status strip with who and when, and the c
   clock settle
   clock data
   expect tree has "config-screen"
-  expect text "config-caption" == "The repository's .pi/superagent.yml decides every key this override does not name. It is kept in this session, so it works while the file cannot be read."
-  expect text "config-file-keys" == "The file defines: repo, mention, allow, record"
+  expect text "config-caption" == "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting."
+  expect text "config-file-keys" == "The settings: maxDailySpend, record"
   expect text "config-in-force-text" == "record: true"
-  // A key the file does not define is refused, with the message, and the sheet keeps what was typed.
+  // A key that is no setting is refused, with the message, and the sheet keeps what was typed.
   type "config-input" "merge: auto"
   tap "config-save"
   clock data
-  expect text "config-error" == "superagent.yml: an override may not name `merge`, which this file does not define"
+  expect text "config-error" == "settings: `merge` is not a setting; the settings are maxDailySpend, record"
   // A readable one is kept, and says so.
   type "config-input" "record: false"
   tap "config-save"
   clock data
-  expect text "config-saved" == "Override saved."
+  expect text "config-saved" == "Settings saved."
   expect text "config-in-force-text" == "record: false"
   tap "config-cancel"
   clock settle
   clock data
   expect text "config-override-keys" == "record"
-  // Clearing it there restores the file, and the line goes.
+  // Clearing them there leaves no settings, and the line goes.
   tap "config-override-open"
   clock settle
   clock data
   tap "config-clear"
   clock data
-  expect text "config-saved" == "Override cleared."
+  expect text "config-saved" == "Settings cleared."
   tap "config-cancel"
   clock settle
   clock data
   expect tree missing "config-override-line"
 
-test "a config sheet lists the keys the file defines and refuses an override it cannot parse"
+test "the config sheet shows the week's model spend against the workspace's pool: used, left and when it resets"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-config"}
+  reload
+  clock settle
+  clock until state live.spendOn == true within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect text "spend-heading" == "Weekly spend pool"
+  expect text "spend-used" == "$12.40 of $50.00 used · $37.60 left"
+  expect tree has "spend-reset-date"
+  expect tree missing "spend-none"
+
+test "a person changes and clears the weekly pool in the config sheet, and the usage line follows"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-config"}
+  reload
+  clock settle
+  clock until state live.spendOn == true within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect text "spend-save" == "Change"
+  type "spend-input" "$80"
+  tap "spend-save"
+  clock data
+  clock until state live.spendPool == "$80.00" within 15000
+  expect text "spend-used" == "$12.40 of $80.00 used · $67.60 left"
+  expect text "spend-notice" == "Pool saved."
+  expect state spendDraft == ""
+  tap "spend-clear"
+  clock data
+  clock until state live.spendOn == false within 15000
+  // No pool: the line says so, the field stays to set one again, and there is nothing to clear.
+  expect tree missing "spend-usage"
+  expect text "spend-none" == "None set: the session's own work has no weekly bound."
+  expect text "spend-notice" == "Pool cleared."
+  expect tree missing "spend-clear"
+  expect text "spend-save" == "Set"
+
+test "a workspace with no weekly pool says so in the config sheet, and a person sets one there"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect tree missing "spend-usage"
+  expect tree has "spend-none"
+  // Words that are no amount are refused before they leave the app; an amount the Worker refuses says why.
+  type "spend-input" "fifty"
+  tap "spend-save"
+  clock data
+  expect text "spend-error" == "Enter the pool in US dollars, such as 50."
+  expect tree missing "spend-usage"
+  type "spend-input" "-5"
+  tap "spend-save"
+  clock data
+  expect text "spend-error" == "the weekly pool must be a number of US dollars from 0 to 100000"
+  expect tree missing "spend-usage"
+  type "spend-input" "50"
+  tap "spend-save"
+  clock data
+  clock until state live.spendOn == true within 15000
+  expect tree missing "spend-error"
+  expect text "spend-used" == "$12.40 of $50.00 used · $37.60 left"
+
+test "a settings sheet lists the settings and refuses a document it cannot parse"
   time-zone "UTC"
   locale "en-US"
   at "/"
@@ -1494,11 +1404,11 @@ test "a config sheet lists the keys the file defines and refuses an override it 
   clock settle
   clock data
   expect tree has "config-screen"
-  expect text "config-file-keys" == "The file defines: repo, mention, allow, record"
+  expect text "config-file-keys" == "The settings: maxDailySpend, record"
   type "config-input" "record: ["
   tap "config-save"
   clock data
-  expect text "config-error" == "superagent.yml: Flow sequence in block collection must be inside brackets (in the override)"
+  expect text "config-error" == "settings: Flow sequence in block collection must be inside brackets"
   expect tree missing "config-in-force"
 
 test "a phone's Chats list carries a New chat control in its header, above the search field and away from Needs you"
@@ -1511,27 +1421,27 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   clock +10
   // The control sits in the sidebar's header row, at the top where a person looks first: the search field keeps its own
   // row beneath it, Needs you keeps the strip below that, and the list's first row is still Main chat.
-  expect tree has "new-chat"
+  expect tree has "new-bot"
   expect tree has "search-input"
   expect state searchDraft == ""
   expect text "attention-heading" == "Needs you"
-  expect tree has "need-i-2"
-  expect text "row-title-1" == "Main chat"
-  expect state live.rows.length == 3
+  expect tree has "need-a-31"
+  expect text "row-title-1" == "Main"
+  expect state live.rows.length == 1
   // A phone has no sidebar toggle, and the control does not become one.
   expect tree missing "sidebar-toggle-chats"
   // A wide window shows the same control in the sidebar header, beside the repository name, and displaces no search
   // hint.
   resize 1280x840
   clock settle
-  expect tree has "new-chat"
+  expect tree has "new-bot"
   expect tree has "sidebar-toggle-chats"
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
-  expect tree has "need-i-2"
-  expect text "row-title-1" == "Main chat"
-  expect state live.rows.length == 3
+  expect tree has "need-a-31"
+  expect text "row-title-1" == "Main"
+  expect state live.rows.length == 1
 
 test "a 20-character repository name ellipsizes in the sidebar header and leaves the New chat and menu actions their targets"
   at "/"
@@ -1546,8 +1456,8 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect text "repo-name" == "pi-superagent"
   expect layout "sidebar-header" height == 60
   expect layout "repo-name" width == 262
-  expect layout "new-chat" width == 44
-  expect layout "new-chat" height == 44
+  expect layout "new-bot" width == 44
+  expect layout "new-bot" height == 44
   expect layout "workspace-menu-button" width == 44
   expect layout "workspace-menu-button" height == 44
   expect tree has "search-input"
@@ -1561,18 +1471,20 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect layout "header-title" width == 145
   expect layout "repo-name" width == 145
   expect layout "repo-name" height == 22
-  expect layout "new-chat" width == 44
-  expect layout "new-chat" height == 44
+  expect layout "new-bot" width == 44
+  expect layout "new-bot" height == 44
   expect layout "workspace-menu-button" width == 32
   expect layout "workspace-menu-button" height == 32
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   // The fold control leads the same row, before the name; the name's 145 points are what is left beside it.
   expect tree has "sidebar-toggle-chats"
   // The action stays usable with the longest name in the view: pressing it starts a chat of its own, as on any row.
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   // A wider window keeps the sidebar its 300 points, so the same name measures the same there.
@@ -1582,7 +1494,7 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect layout "sidebar-header" height == 60
   expect layout "header-title" width == 145
   expect layout "repo-name" width == 145
-  expect layout "new-chat" width == 44
+  expect layout "new-bot" width == 44
   expect layout "workspace-menu-button" width == 32
   expect tree has "sidebar-toggle-chats"
   // The name the person chose stays once the identity behind it goes: the display name is the menu's, and the header's
@@ -1599,10 +1511,10 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect layout "header-title" width == 145
   expect layout "repo-name" width == 145
   expect layout "repo-name" height == 22
-  expect layout "new-chat" width == 44
+  expect layout "new-bot" width == 44
   expect layout "workspace-menu-button" width == 32
 
-test "tapping New chat on a phone makes a conversation of its own and opens it with a composer and no work item"
+test "tapping New chat on a phone makes a conversation of its own and opens it with a composer"
   at "/"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
@@ -1610,17 +1522,19 @@ test "tapping New chat on a phone makes a conversation of its own and opens it w
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
-  // It opens on a fresh transcript, in a chat of its own listed under Workspace beside Main chat, and nothing is a
-  // work item: Needs you still holds only the request that was already waiting.
-  expect text "conversation-heading" == "New chat"
+  // It opens on a fresh transcript, in a chat of its own listed under Workspace beside Main chat, and Needs you still
+  // holds only the call that was already waiting.
+  expect text "conversation-heading" == "New bot"
   expect enabled "composer"
   expect state live.entries.length == 0
-  expect state live.rows.length == 4
+  expect state live.rows.length == 2
   expect state live.rows.1.id == 40
-  expect state live.rows.1.title == "New chat"
+  expect state live.rows.1.title == "New bot"
   expect state live.needs.length == 1
   // Its first message titles it, as the agent names a conversation after what was asked.
   type "composer" "Retry the deploy after the rollback"
@@ -1638,7 +1552,9 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   type "composer" "Retry the deploy after the rollback"
@@ -1649,17 +1565,17 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   // the control sits in keeps the search field and the Needs you section as they were.
   expect text "row-title-40" == "Retry the deploy"
   expect text "conversation-heading" == "Retry the deploy"
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
-  expect state live.rows.length == 4
+  expect state live.rows.length == 2
   expect state live.needs.length == 1
   reload
   clock settle
   clock until state live.status == "live" within 15000
   expect text "row-title-40" == "Retry the deploy"
-  expect state live.rows.length == 4
+  expect state live.rows.length == 2
 
 test "selecting words in an agent reply offers exactly those words, and Quote lands them in the composer"
   at "/chat/1"

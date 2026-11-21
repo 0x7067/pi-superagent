@@ -15,6 +15,7 @@ import {
   type EntryId,
   Harness,
   type TaskGraph,
+  type TaskId,
   type Tx,
   type Wake,
   type WatchHandle,
@@ -23,8 +24,22 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
-import type { SpendState } from "./model-spend.ts";
-import { stopRunningSubagents, Subagents } from "./subagents.ts";
+import type { SpendState, SpendUsage } from "./model-spend.ts";
+import {
+  deliverEmail,
+  type EmailSender,
+  type InboundEmail,
+  triggerEmailAddress,
+  WorkspaceEmail,
+} from "./email.ts";
+import {
+  admitVoiceNote,
+  type RecordedNote,
+  type VoiceNoteResult,
+  whisperTranscriber,
+} from "./voice.ts";
+import { computerId } from "./computer.ts";
+import { SandboxAssignment, stopRunningSubagents, Subagents } from "./subagents.ts";
 import {
   applyChatChange,
   chatName,
@@ -33,51 +48,43 @@ import {
   PersonChat,
   PERSON_CHAT_KIND,
   type PersonChatValue,
+  pictureOf,
 } from "./person-chat.ts";
+import { forgetSharedNotesOf } from "./memory.ts";
+import { readGroup, sayInGroup } from "./group.ts";
+import { listBots } from "./handoff.ts";
 import { clearDraft, readDraft, writeDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
-import { slackClient, type SlackPort } from "./slack/client.ts";
-import { handleSlack } from "./slack/handle.ts";
-import type { SlackEvent } from "./slack/events.ts";
-import {
-  CONFIG_PATH,
-  configFileKeys,
-  configKeysOfDocument,
-  type ConfigOverride,
-  effectiveConfig,
-  type EffectiveConfig,
-} from "./github/config.ts";
-import { handleGitHub } from "./github/handle.ts";
 import {
   REPO_SESSION_ID,
   REPO_SESSION_PREFIX,
   repoSessionName,
-  type GitHubEvent,
-} from "./github/webhook.ts";
-import { sessionIndex } from "./session-index.ts";
+  type WorkspaceId,
+  workspaceFromSessionName,
+} from "./workspaces.ts";
+import {
+  parseSettings,
+  readSettings,
+  SETTINGS_KEYS,
+  type SettingsDocument,
+  settingsKeysOf,
+} from "./settings.ts";
+import { admitPrompt } from "./prompt-identity.ts";
+import { forkFromApp, MadeForks } from "./fork.ts";
+import { retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
+import { sessionIndex, templateStore, workspaceDirectory } from "./session-index.ts";
 import { instanceFromSessionName, type InstanceId } from "./instances.ts";
 import { instanceModels } from "./instance-inference.ts";
 import type { CredentialStore } from "@earendil-works/pi-ai";
 import type { GitHubConnection } from "./github/app.ts";
-import {
-  admitPrompt,
-  closeWorkItem,
-  MadeForks,
-  dispatchChatPrompt,
-  finishInterruptedCloses,
-  forkFromApp,
-  promoteNow,
-  WORK_ITEMS_KIND,
-  WorkItems,
-  proposalSummaries,
-  workItemSummaries,
-  type WorkItemsState,
-} from "./workitems.ts";
 import { type LinuxSandbox, linuxSandboxes } from "./sandbox/linux.ts";
+import type { BrowserComputer } from "./sandbox/browser.ts";
+import { BROWSER_PATH, browserPort } from "./browser.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
+  type BotPicture,
   type ChatManageAction,
   InvalidClientCommand,
   inSession,
@@ -89,12 +96,76 @@ import {
   userInputText,
   type ClientCommand,
   type ConversationSummary,
+  type ScheduledRun,
+  type LibraryAction,
+  type LibraryItemSummary,
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
-import { cancelInstruction, DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
+import {
+  Library,
+  LIBRARY_KIND,
+  type LibraryItem,
+  type LibraryKind,
+  newShareToken,
+  type PageStore,
+  resolveCapability,
+  signGrant,
+  snapshotPath,
+  WORKSPACE_PAGE_PREFIX,
+} from "./pages.ts";
+import { sqlitePageStore } from "./pages-store.ts";
+import {
+  cancelInstruction,
+  DeliverScheduledInstruction,
+  liveDeliveries,
+  PausedSchedules,
+  pausedInstructions,
+  pauseInstruction,
+  resumeInstruction,
+  routineOf,
+  RoutineRuns,
+  type ScheduledInstruction,
+  ScheduledList,
+  stopDelivery,
+} from "./schedule.ts";
+import {
+  createTrigger,
+  deleteTrigger,
+  deliverWebhook,
+  type EventOutcome,
+  listTriggers,
+  type MadeTrigger,
+  type TriggerEvent,
+  TriggerRefusal,
+  type TriggerSummary,
+  triggerConversation,
+  triggerPath,
+} from "./triggers.ts";
 import { searchConversations } from "./search.ts";
+import { secretBox } from "./secrets.ts";
+import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
+import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
+import { McpServers } from "./mcp.ts";
+import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
+import {
+  type AppsAnswer,
+  type AppsHost,
+  appsOperation,
+  type AppsRequest,
+  syncMcp,
+} from "./workspace-apps.ts";
+import type { SessionTitlePort } from "./session-title.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
+import {
+  ApprovalRules,
+  changeRules,
+  decideApproval,
+  dismissApprovals,
+  loosensRules,
+  rulesSummary,
+  selectApprovals,
+} from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -156,12 +227,23 @@ async function legacyConversations(storage: Storage): Promise<ConversationId[]> 
  * keeps anything another conversation needs and reports its result. An id alone is how an earlier version stored one.
  */
 type PendingDeletion = number | { readonly id: number; readonly fromApp: true };
-/** The repair in force, as a person set it: a document of the file's own keys. */
-const CONFIG_OVERRIDE = "config-override";
-/** The last config problem told to the conversation, so a decision that keeps failing says it once. */
-const CONFIG_REPORT = "config-report";
+/**
+ * The workspace's settings, as a person set them. The key is the one a repository's config override was kept under:
+ * an override stored before settings moved to the workspace holds them already, and its other keys are not read.
+ */
+const SETTINGS = "config-override";
 /** What the session has spent on models today, and the condition a person was told about, kept across restarts. */
 const SPEND_STATE = "model-spend";
+/** The origin people reach this session at, as the last request through the Worker named it: a trigger's URL uses it. */
+const PUBLIC_ORIGIN = "public-origin";
+/** The workspace's weekly pool of model spend, as a person set it. */
+const SPEND_POOL = "spend-pool";
+
+/** The weekly pool a person set, kept in the workspace rather than in a repository. */
+type SpendPool = { readonly usd: number; readonly by: string; readonly at: number };
+
+/** The most a weekly pool may be, so a typo of a few digits is refused rather than lifting every limit. */
+const MAX_WEEKLY_POOL_USD = 100_000;
 
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
@@ -249,28 +331,28 @@ const reciprocateClose = (socket: WebSocket, code: number, reason: string): void
 
 const attributedPrompt = (username: string, content: string): string => `[${username}]\n${content}`;
 
-/**
- * A config problem as the conversation reads it, naming the file: the parse error is the one a broken file gives, with
- * the path a person can edit.
- */
-const configProblemLine = (message: string): string => {
-  const prefix = "superagent.yml: ";
-  const detail = message.startsWith(prefix) ? message.slice(prefix.length) : message;
-  return `Cannot read ${CONFIG_PATH}: ${detail}`;
+/** The one line a person's change of a workspace's settings writes. */
+const settingsSetLine = (by: string, keys: readonly string[]): string =>
+  `Workspace settings set by ${by}: ${keys.join(", ")}.`;
+
+const settingsClearedLine = (by: string): string =>
+  `Workspace settings cleared by ${by}: no spend ceiling and no mute.`;
+
+type RowAttributes = {
+  readonly title?: string;
+  readonly archived?: true;
+  readonly pinnedAt?: number;
+  readonly picture?: BotPicture;
+  readonly members?: readonly number[];
 };
 
-/** The one line an override setting writes, naming who set it and the keys it holds. */
-const configOverrideSetLine = (by: string, keys: readonly string[]): string =>
-  `${CONFIG_PATH} override set by ${by}: ${keys.join(", ")}. The file decides every other key until it is cleared.`;
-
-const configOverrideClearedLine = (by: string): string =>
-  `${CONFIG_PATH} override cleared by ${by}: the file decides alone again.`;
-
-/** What a chat's own document adds to its row: the name it shows and the two attributes of the list. */
-const chatSummary = (
-  chat: PersonChatValue,
-): { readonly title: string; readonly archived?: true; readonly pinnedAt?: number } => ({
+/**
+ * What a chat's own document adds to its row: the name and picture it shows and the two attributes of the list. A group
+ * chat shows its members where a bot shows its picture.
+ */
+const chatSummary = (chat: PersonChatValue, id: ConversationId): RowAttributes => ({
   title: chatName(chat),
+  ...(chat.members === undefined ? { picture: pictureOf(chat, id) } : { members: chat.members }),
   ...(chat.archived === true ? { archived: true as const } : {}),
   ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
 });
@@ -278,7 +360,7 @@ const chatSummary = (
 /** One row of the session's list: what the record says, and what the conversation's own document adds to it. */
 const conversationSummary = (
   conversation: ConversationRecord,
-  row: { readonly title?: string; readonly archived?: true; readonly pinnedAt?: number } = {},
+  row: RowAttributes = {},
 ): ConversationSummary => ({
   id: conversation.id,
   ...(conversation.owner === undefined
@@ -287,20 +369,42 @@ const conversationSummary = (
   ...(row.title === undefined || row.title === "" ? {} : { title: row.title }),
   ...(row.archived === true ? { archived: true as const } : {}),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
+  ...(row.picture === undefined ? {} : { picture: row.picture }),
+  ...(row.members === undefined ? {} : { members: row.members }),
 });
 
 /**
  * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
  */
-type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX"> & {
+type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX" | "BROWSER" | "AI"> & {
   readonly LINUX_SANDBOX: DurableObjectNamespace<LinuxSandbox>;
+  readonly BROWSER: DurableObjectNamespace<BrowserComputer>;
   readonly CODEMODE_SANDBOX: DurableObjectNamespace<CodemodeSandboxDurableObject>;
+  /**
+   * Cloudflare Email Service's `send_email` binding, which the owner adds to wrangler.jsonc once a sending domain is
+   * onboarded (https://developers.cloudflare.com/email-service/api/send-emails/workers-api/). Absent, bots send none.
+   */
+  readonly EMAIL?: SendEmail;
+  /**
+   * Workers AI, which transcribes voice notes (src/voice.ts). wrangler.jsonc binds it for production and verify; a
+   * deployment configured without it refuses a voice note in plain words, and it costs nothing.
+   */
+  readonly AI?: Ai;
 };
+
+/** The readable part of a workspace's address: its repository's name, or `bots`. */
+const readableLocal = (repo: string): string =>
+  (repo.split("/").at(-1) ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 24) || "bots";
 
 export class Session extends DurableObject<SessionEnv> {
   #harness!: Harness;
   #agent!: Agent;
   #sandboxes!: SandboxProvider;
+  #pages!: PageStore;
   #activity!: WatchHandle<TaskGraph>;
   /** Tags each graph with the conversations its tasks work for, one graph at a time, in the order they came. */
   #tagger!: ActivityTagger;
@@ -318,15 +422,36 @@ export class Session extends DurableObject<SessionEnv> {
   readonly #deleting = new Set<ConversationId>();
 
   #instance: InstanceId | undefined;
+  /** The workspace a person created, which serves no repository; absent for a repository's or an instance's. */
+  #workspace: WorkspaceId | undefined;
   #instanceGitHub: GitHubConnection | undefined;
   readonly #runtimeCredentialWrites = new KeyedSerialQueue<string>();
+  /** The origin a person reached this session at last; absent until one does. */
+  #origin: string | undefined;
 
+  /** The repository this workspace serves through the GitHub connector; "" when it serves none. */
   get #repo(): string {
+    if (this.#workspace !== undefined) return "";
     return this.#instanceGitHub?.repository.name ?? this.env.GITHUB_REPO;
   }
 
   get #index() {
-    return sessionIndex(this.env, this.#instance);
+    return this.#workspace === undefined
+      ? sessionIndex(this.env, this.#instance)
+      : this.env.SESSION_INDEX.getByName(`workspace:${this.#workspace}`);
+  }
+
+  /**
+   * Whether this workspace serves the repository this deployment is built from: only then is that repository the
+   * agent's own code. An instance serves another team's repository, and a person's workspace serves none.
+   */
+  get #servesOwnCode(): boolean {
+    return (
+      this.#instance === undefined &&
+      this.#workspace === undefined &&
+      this.env.GITHUB_REPO !== "" &&
+      this.ctx.id.name === repoSessionName(this.env.GITHUB_REPO)
+    );
   }
 
   #instanceToken = (): Promise<string> => this.#index.instanceGitToken();
@@ -338,6 +463,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   async #initialize(): Promise<void> {
     this.#instance = instanceFromSessionName(this.ctx.id.name);
+    this.#workspace = workspaceFromSessionName(this.ctx.id.name);
     const index = this.#index;
     const setup = this.#instance === undefined ? undefined : await index.setupResult();
     const instanceGitHub = this.#instance === undefined ? undefined : await index.instanceGitHub();
@@ -388,6 +514,8 @@ export class Session extends DurableObject<SessionEnv> {
     ]);
     // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
     // the Harness opens.
+    // The conversations the retired work items ran in, read before the Harness opens: nothing defines their document.
+    const retired = await retiredWorkConversations(storage, BACKGROUND_CONTEXT);
     const removed = await storage.removeConversationsBeforeOpen(
       await legacyConversations(storage),
       "owned-tree",
@@ -398,7 +526,10 @@ export class Session extends DurableObject<SessionEnv> {
       );
     }
     // The sandboxes are the sandbox Worker's NimbusSession and LinuxSandbox objects, bound by `script_name`.
-    const nimbus = nimbusSandboxes(Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG));
+    const nimbus = nimbusSandboxes(
+      Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG),
+      this.env.NIMBUS_SESSION,
+    );
     const linux = linuxSandboxes(
       this.env.LINUX_SANDBOX,
       instanceGitHub === undefined
@@ -409,19 +540,27 @@ export class Session extends DurableObject<SessionEnv> {
           }),
     );
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
+    // Published pages and results, in this object's own SQLite: they outlive the workspace's computer.
+    this.#pages = sqlitePageStore(this.ctx.storage);
     const github = this.#github();
-    const slack = this.#slack();
     const codeNamespace = this.env.CODEMODE_SANDBOX;
     // The day's spend and the condition a person was told about survive the object: a restart neither forgets the
     // spend nor says the same thing a second time.
     const spent = await this.ctx.storage.get<SpendState>(SPEND_STATE);
+    this.#origin = await this.ctx.storage.get<string>(PUBLIC_ORIGIN);
+    const sendEmail = this.#emailSender();
     const agent = createAgent({
-      repo: this.#repo,
+      ...(this.#repo === "" ? {} : { repo: this.#repo }),
+      servesOwnCode: this.#servesOwnCode,
+      templates: templateStore(this.env),
       ...(models === undefined ? {} : { models }),
       spend: {
         ...(spent === undefined ? {} : { state: spent }),
         save: (state: SpendState) => {
           void this.ctx.storage.put(SPEND_STATE, state);
+          // The week's spend a person sees moves with every costed answer, and with a change of the pool.
+          const usage = this.#agent?.spend.usage();
+          if (usage !== undefined) this.#broadcast({ type: "session.spend", spend: usage });
         },
         // One quiet line in the session's conversation: no submission, so telling a person costs no model turn.
         say: (line: string) => {
@@ -432,96 +571,45 @@ export class Session extends DurableObject<SessionEnv> {
       },
       // The schedule tools end and move deliveries, which only the session's own Harness can do; it opens below.
       harness: () => this.#harness,
+      triggerUrl: (id) => this.#triggerUrl(id),
+      // Connected apps, MCP tokens and vault logins, sealed with the Worker's secret under this workspace's own key.
+      secrets: secretBox(this.env.SECRETS_KEY, this.ctx.id.toString()),
       // The session list keeps the title, and reads it back as the title the session has: a stored one that names a
       // repository this deployment does not serve is no title, so a request names the session again.
-      sessionTitles: {
-        title: async () => this.#index.title(REPO_SESSION_ID, this.#repo),
-        store: async (title) => {
-          await this.#index.setTitle(REPO_SESSION_ID, Date.now(), title);
-        },
-      },
+      sessionTitles: this.#titles(),
+      ...(sendEmail === undefined ? {} : { sendEmail }),
       version: this.env.VERSION.tag ?? "",
-      // The supervisor asks at each look, so a deploy that reaches this object without reopening it is seen.
-      deployedVersion: () => this.env.VERSION.tag ?? "",
       mainModel: setup?.selection ?? modelRef(this.env.MAIN_MODEL),
       workerModel: setup?.selection ?? modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
       sandboxes,
+      pages: this.#pages,
+      // The computer's browser half, one per workspace like the Nimbus computer, named after the same session key.
+      browser: {
+        browser: browserPort(this.env.BROWSER, this.ctx.id.toString()),
+        // On the origin people reach this session at, as a trigger's URL is (#noteOrigin).
+        takeOverUrl: async () => {
+          const origin = this.#origin ?? "";
+          return `${origin}${this.#apiBase}${BROWSER_PATH}`;
+        },
+      },
       conversations: {
-        closeWorkItem: async (conversationId, context) => {
-          const closed = await closeWorkItem(
-            this.#harness,
-            sandboxes,
-            {
-              conversationId,
-              delivery: `chat-close:${conversationId}`,
-            },
-            context,
-            this.#agent.workItems,
-            true,
-          );
-          if (closed === undefined) return false;
-          // An item a person stopped merges nothing, even if a delivery was already on its way.
-          const item = Object.values(
-            (await this.#harness.snapshot(WorkItems, context))?.items ?? {},
-          ).find((candidate) => candidate.conversationId === conversationId);
-          const pull = Number(/\/pull\/(\d+)$/.exec(item?.prUrl ?? "")?.[1]);
-          if (github !== undefined && Number.isSafeInteger(pull) && item !== undefined) {
-            // Whether the item ever prepared under an automatic rule: a request armed then is withdrawn now, whatever
-            // the file says, because the stop must leave nothing merging this item on its own.
-            if (item.mergeAccount !== undefined) await github.disableAutoMerge(pull);
-            const remote = await github.pullRequest(pull);
-            if (remote?.state === "merged")
-              await this.#harness.commit(async (tx) => {
-                const current = Object.values((await tx.doc(WorkItems)).items).find(
-                  (candidate) =>
-                    candidate.conversationId === conversationId && candidate.prUrl === item.prUrl,
-                );
-                if (current !== undefined) current.merged = true;
-              }, context);
-          }
-          return true;
-        },
-        reconcileMerged: async (pull, branch, sha, context) => {
-          await closeWorkItem(
-            this.#harness,
-            sandboxes,
-            {
-              branch,
-              pull,
-              merged: sha === undefined ? {} : { sha },
-              delivery: `observed-merge:${pull}:${sha ?? "merged"}`,
-            },
-            context,
-            this.#agent.workItems,
-          );
-        },
         queueDeletion: (id, options) => this.#queueDeletion(id, options),
       },
       codemodeSandbox: new RemoteCodemodeSandbox({
         // One stateless isolate per script, so a worker doing JS computation does not stall another worker.
         remote: () => codeNamespace.get(codeNamespace.newUniqueId()),
       }),
-      ...(github === undefined
-        ? {}
-        : {
-            workItems: {
-              github,
-              ...(slack === undefined ? {} : { slack }),
-              // GitHub accepts any username with a token as the password.
-              git:
-                instanceGitHub === undefined
-                  ? { username: this.env.GITHUB_BOT_LOGIN, token: this.env.GITHUB_TOKEN }
-                  : { username: `${instanceGitHub.app.slug}[bot]`, token: this.#instanceToken },
-              // Every worker decision reads the file with the session's override over it, at the decision itself.
-              readConfig: async (ref?: string) => (await this.#decisionConfig(ref))?.config,
-            },
-          }),
+      // The GitHub connector, where the workspace serves a repository: the `gh` tool reads through it.
+      ...(github === undefined ? {} : { github }),
     });
     this.#agent = agent;
+    agent.spend.pool((await this.ctx.storage.get<SpendPool>(SPEND_POOL))?.usd);
     this.#sandboxes = sandboxes;
+    // The workspace reads its settings from its own storage, once here and again whenever a person changes them.
+    agent.spend.configure(readSettings((await this.#settings())?.text).settings);
     const harness = await Harness.open(
       storage,
       {
@@ -529,12 +617,6 @@ export class Session extends DurableObject<SessionEnv> {
         // `kind` says what happened, e.g. `task_faulted` or `task_interrupted`, with the task and extension.
         onReport: ({ error, ...report }) => {
           reportError("Harness reported a failure", error, report);
-          // A faulted run leaves its work item running with nothing to run it: the item gets a new run.
-          if (report.kind === "task_faulted" && report.task?.kind === TASK_KIND.workItemRun) {
-            void this.#restartStalled(this.#harness).catch((failure: unknown) =>
-              reportError("Restarting a faulted work item run failed", failure),
-            );
-          }
           // A supervisor that faulted leaves the session with nothing armed: it repairs itself here, at the next
           // opportunity, rather than going quiet.
           if (report.kind === "task_faulted" && report.task?.kind === TASK_KIND.supervisor) {
@@ -552,11 +634,14 @@ export class Session extends DurableObject<SessionEnv> {
       },
       BACKGROUND_CONTEXT,
     );
+    // The work items left the core with the coding agent: what is still live of them is stopped, and the
+    // conversations they ran in become history (src/retired-work.ts). First, before any call below can resume the
+    // scheduler, so nothing of theirs runs again.
+    const retiredWork = await retireWorkItems(harness, retired, BACKGROUND_CONTEXT);
+    if (retiredWork.aborted > 0 || retiredWork.stopped > 0 || retiredWork.closed > 0)
+      console.log(JSON.stringify({ message: "Retired the work items", ...retiredWork }));
     if (requested.length > 0) {
       await harness.commit(async (tx) => {
-        for (const item of Object.values((await tx.doc(WorkItems)).items)) {
-          if (gone.has(item.conversationId)) item.transcriptDeleted = true;
-        }
         const { agents } = await tx.doc(Subagents, ROOT_CONVERSATION_ID);
         for (const [id, subagent] of Object.entries(agents))
           if (gone.has(subagent.conversationId)) delete agents[id];
@@ -583,6 +668,9 @@ export class Session extends DurableObject<SessionEnv> {
     // as its owner, and a task needs its owner to exist. Opening it here keeps that write out of the alarm and report
     // callbacks, where a second document write can collide with the Harness's own commit.
     await harness.root(BACKGROUND_CONTEXT);
+    // The MCP servers' tools are in the registry before any bot is configured or runs, built from the lists the
+    // servers answered when they were added: no server is asked at a start.
+    agent.mcp.refresh((await harness.snapshot(McpServers, BACKGROUND_CONTEXT))?.servers ?? []);
 
     // Read committed chat markers outside the upgrade transaction. A snapshot takes the same session lane.
     const conversations = await harness.commit(async (tx) => {
@@ -611,16 +699,22 @@ export class Session extends DurableObject<SessionEnv> {
       for (const { id } of conversations) {
         if (id === ROOT_CONVERSATION_ID) continue;
         if (personChats.has(id)) {
-          const { model } = await tx.doc(AgentDoc, id);
+          const { model, tools } = await tx.doc(AgentDoc, id);
+          // A chat runs the main agent: a new model, or a tool the main agent gained (its computer's, say), reaches it
+          // here, as it reaches the main conversation below.
           if (
             model?.provider !== agent.mainModel.provider ||
-            model?.modelId !== agent.mainModel.modelId
+            model?.modelId !== agent.mainModel.modelId ||
+            !Array.isArray(tools) ||
+            !agent.mainTools.every((name) => tools.includes(name))
           ) {
             await agent.configureMain(tx, id);
           }
           continue;
         }
         await agent.upgradeIdleWorker(tx, id);
+        // A worker or a subagent stored before approvals existed passes the gate from its next call.
+        await selectApprovals(tx, id);
         const { model } = await tx.doc(AgentDoc, id);
         if (model !== undefined && model.provider !== agent.workerModel.provider) {
           await configure(tx, id, { model: agent.workerModel });
@@ -637,8 +731,6 @@ export class Session extends DurableObject<SessionEnv> {
         agent.mainTools.every((name) => tools.includes(name));
       if (!current) await agent.configureMain(tx);
     }, BACKGROUND_CONTEXT);
-    // A work item whose run a lost instance's harness faulted is still running with nothing to run it.
-    await this.#restartStalled(harness);
 
     // A storage error closes the harness. Reset the object so the next event reopens it.
     void harness.closed.then((end) => {
@@ -663,6 +755,7 @@ export class Session extends DurableObject<SessionEnv> {
       harness.observeCommits({
         advance: (publication) => {
           let scheduledChanged = false;
+          let libraryChanged = false;
           for (const change of publication.changes) {
             if (
               change.type === "task" &&
@@ -671,10 +764,28 @@ export class Session extends DurableObject<SessionEnv> {
               scheduledChanged = this.#scheduled.track(change.value) || scheduledChanged;
               continue;
             }
-            // A work item opened, moved to another status or got its pull request: a person's chat that the
-            // naming task titled is a change of the list too.
+            // A person's chat that the naming task titled is a change of the list.
             if (change.type === "document") {
+              // A routine's run started or ended, or a cancel retired its history with it.
+              if (
+                change.record.kind === RoutineRuns.definition.kind &&
+                change.record.key !== undefined
+              ) {
+                const runs =
+                  change.kind === "change"
+                    ? (change.value as unknown as { runs: ScheduledRun[] }).runs
+                    : [];
+                scheduledChanged =
+                  this.#scheduled.runs(change.record.key, runs) || scheduledChanged;
+                continue;
+              }
               if (change.kind !== "change") continue;
+              // A paused or resumed instruction: the list a person sees marks it, or no longer does.
+              if (change.record.kind === PausedSchedules.definition.kind) {
+                const { paused } = change.value as unknown as { paused: ScheduledInstruction[] };
+                scheduledChanged = this.#scheduled.pause(paused) || scheduledChanged;
+                continue;
+              }
               // A chat a person started, named by its first message or by the person: the row and the open heading
               // take the name, and the row takes the attributes the person set on it.
               if (change.record.kind === PERSON_CHAT_KIND) {
@@ -684,20 +795,23 @@ export class Session extends DurableObject<SessionEnv> {
                     type: "conversation.created",
                     conversation: conversationSummary(
                       { id: change.conversationId },
-                      chatSummary(chat),
+                      chatSummary(chat, change.conversationId),
                     ),
                   });
                 }
                 continue;
               }
-              if (change.record.kind !== WORK_ITEMS_KIND) continue;
-              // The value of this kind is the document `WorkItems` defines.
-              const state = change.value as unknown as WorkItemsState;
-              this.#broadcast({
-                type: "session.work-items",
-                workItems: workItemSummaries(state),
-                proposals: proposalSummaries(state),
-              });
+              // A bot published to the Library, or a person shared, unshared or removed an item.
+              if (change.record.kind === LIBRARY_KIND) {
+                libraryChanged = true;
+                continue;
+              }
+              // A Secure Form asked for, answered or withdrawn: the app shows the ones still waiting.
+              if (change.record.kind === VAULT_KIND) {
+                const vault = change.value as unknown as { forms: readonly SecureForm[] };
+                this.#broadcast({ type: "session.forms", forms: vault.forms.map(formSummary) });
+                continue;
+              }
               continue;
             }
             if (change.type !== "conversation" || change.value.owner === undefined) continue;
@@ -707,25 +821,31 @@ export class Session extends DurableObject<SessionEnv> {
             });
           }
           if (scheduledChanged) {
-            this.#broadcast({ type: "session.scheduled", scheduled: this.#scheduled.list() });
+            this.#broadcast({
+              type: "session.scheduled",
+              scheduled: this.#scheduled.list(),
+            });
+          }
+          if (libraryChanged) {
+            void this.#library().then(
+              (library) => this.#broadcast({ type: "session.library", library }),
+              (error: unknown) => reportError("Sending the Library failed", error),
+            );
           }
         },
         end: () => {},
       });
+      // Bots configured before a server was added, or by an older version, get its tools' names.
+      await syncMcp(this.#apps());
       // After the observer, so no commit falls between; a task seen by both is set twice to the same entry.
       await this.#loadScheduled();
       await this.#restoreViews();
+      await this.#claimEmailAddress(harness);
       if (gone.size > 0 && this.#connections().length > 0) await this.#broadcastSessionSnapshot();
       // Armed before `resume()` runs anything, as for any call that can start work.
       await this.#arm(harness.wake());
       // Continue work a lost instance left, and make due sleeps runnable.
       harness.resume();
-      await finishInterruptedCloses(harness, sandboxes, agent.workItems, BACKGROUND_CONTEXT).catch(
-        (error: unknown) => reportError("Finishing an interrupted work item close failed", error),
-      );
-      // Work that waited behind the limit the file had when it was queued starts here, at the limit it has now: a
-      // raised maxConcurrent starts it as the session opens, without a request having to arrive first.
-      await promoteNow(harness, agent.workItems, BACKGROUND_CONTEXT);
       // The session's next look is armed: one durable task, which an earlier instance's sleep carries or which starts
       // now and looks on its own schedule.
       await this.#supervise();
@@ -744,6 +864,7 @@ export class Session extends DurableObject<SessionEnv> {
       return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     }
 
+    await this.#noteOrigin(request.url);
     const query = new URL(request.url).searchParams;
     const from = query.get("fromEntryId");
     const fromEntryId = from === null ? undefined : Number(from);
@@ -778,12 +899,13 @@ export class Session extends DurableObject<SessionEnv> {
 
   /**
    * The GitHub client of the one repository this deployment serves; `undefined` while it is not configured, and in
-   * the session of a repository the deployment served before: its alarms still fire, and its work items belong to
+   * the session of a repository the deployment served before: its alarms still fire, and what it holds belongs to
    * that repository, so it gets no client for another one.
    */
   #github(): GitHubPort | undefined {
-    if (this.#instanceGitHub !== undefined)
-      return githubClient({ repo: this.#repo, token: this.#instanceToken });
+    // A workspace a person created serves no repository: the deployment's token is the repository workspace's alone.
+    if (this.#workspace !== undefined) return undefined;
+    if (this.#instanceGitHub !== undefined) return githubClient({ token: this.#instanceToken });
 
     const { GITHUB_REPO: repo, GITHUB_TOKEN: token } = this.env;
     const name = this.ctx.id.name;
@@ -791,66 +913,37 @@ export class Session extends DurableObject<SessionEnv> {
       name !== undefined && name.startsWith(REPO_SESSION_PREFIX) && name !== repoSessionName(repo);
     return repo === "" || token === undefined || token === "" || formerRepository
       ? undefined
-      : githubClient({ repo, token });
+      : githubClient({ token });
   }
 
-  /** The Slack client of the bot; `undefined` while no bot token is configured. */
-  #slack(): SlackPort | undefined {
-    if (this.#instance !== undefined) return undefined;
-    const { SLACK_BOT_TOKEN: token, SLACK_API_URL: apiUrl } = this.env;
-    return token === undefined || token === ""
-      ? undefined
-      : slackClient({ token, ...(apiUrl === undefined || apiUrl === "" ? {} : { apiUrl }) });
-  }
-
-  /** The repair in force, as a person set it. It lives in this session, not in the repository. */
-  #configOverride(): Promise<ConfigOverride | undefined> {
-    return this.ctx.storage.get<ConfigOverride>(CONFIG_OVERRIDE);
-  }
-
-  /**
-   * The configuration one decision reads: `.pi/superagent.yml` with the session's override merged over it, at the
-   * decision that depends on it (c11). A file that gives no keys, and no override that repairs it, decides nothing.
-   */
-  async #decisionConfig(ref?: string): Promise<EffectiveConfig | undefined> {
-    const github = this.#github();
-    const file = github === undefined ? null : await github.readFile(CONFIG_PATH, ref);
-    const override = await this.#configOverride();
-    try {
-      const effective = effectiveConfig(file, override);
-      // The override may decide while the file cannot: the file's own problem is still worth the one line, so a
-      // person knows the repository needs the commit the override is standing in for.
-      if (effective.fileProblem === undefined) await this.#clearConfigReport();
-      else await this.#reportConfigProblem(effective.fileProblem);
-      this.#agent?.spend.configure(effective.config);
-      return effective;
-    } catch (error) {
-      await this.#reportConfigProblem(error instanceof Error ? error.message : String(error));
-      return undefined;
+  /** Where the session's title is kept: a person's workspace keeps it in the directory its person's list reads. */
+  #titles(): SessionTitlePort {
+    const workspace = this.#workspace;
+    if (workspace !== undefined) {
+      const directory = workspaceDirectory(this.env);
+      return {
+        title: async () => directory.workspaceTitle(workspace),
+        store: async (title) => {
+          await directory.setWorkspaceTitle(workspace, title);
+        },
+      };
     }
+    return {
+      title: async () => this.#index.title(REPO_SESSION_ID, this.#repo),
+      store: async (title) => {
+        await this.#index.setTitle(REPO_SESSION_ID, Date.now(), title);
+      },
+    };
   }
 
-  /**
-   * Tells the conversation, once, that a decision could not read the file. One line for the same problem however many
-   * decisions meet it; a file that reads again clears it, so a later break says so again.
-   */
-  async #reportConfigProblem(message: string): Promise<void> {
-    const line = configProblemLine(message);
-    if ((await this.ctx.storage.get<string>(CONFIG_REPORT)) === line) return;
-    await this.ctx.storage.put(CONFIG_REPORT, line);
-    await this.#machineLine(line);
-  }
-
-  async #clearConfigReport(): Promise<void> {
-    if ((await this.ctx.storage.get<string>(CONFIG_REPORT)) !== undefined) {
-      await this.ctx.storage.delete(CONFIG_REPORT);
-    }
+  /** The workspace's settings as a person set them; absent while they set none. */
+  #settings(): Promise<SettingsDocument | undefined> {
+    return this.ctx.storage.get<SettingsDocument>(SETTINGS);
   }
 
   /** One quiet line in the session's conversation: the host saying what it did, with no request in it. */
   async #machineLine(text: string): Promise<void> {
-    // Before the harness of this instance is open (a recovered work item reads the config), there is no conversation
-    // to write to; the decision's own result still says what happened.
+    // Before the harness of this instance is open there is no conversation to write to.
     if (this.#harness === undefined) return;
     // The session's main conversation, opened when nothing has opened it yet: the line belongs there.
     const root = await this.#harness.root(BACKGROUND_CONTEXT);
@@ -864,9 +957,49 @@ export class Session extends DurableObject<SessionEnv> {
     );
   }
 
-  /** The override in force and the file's keys it may name: what the app shows and edits. */
+  /** The week's spend against the workspace's pool, and who set the pool and when. */
+  async spendView(): Promise<
+    SpendUsage & { readonly pool?: { readonly by: string; readonly at: number } }
+  > {
+    const pool = await this.ctx.storage.get<SpendPool>(SPEND_POOL);
+    return {
+      ...this.#agent.spend.usage(),
+      ...(pool === undefined ? {} : { pool: { by: pool.by, at: pool.at } }),
+    };
+  }
+
+  /**
+   * Sets the workspace's weekly pool, or clears it with `undefined`. It is the workspace's, not a repository's, so it
+   * is kept here; the watch enforces it at once, as it does a lowered daily ceiling.
+   */
+  async setSpendPool(input: {
+    readonly usd: number | undefined;
+    readonly by: string;
+  }): Promise<{ ok: true; spend: SpendUsage } | { ok: false; error: string }> {
+    if (
+      input.usd !== undefined &&
+      (!Number.isFinite(input.usd) || input.usd < 0 || input.usd > MAX_WEEKLY_POOL_USD)
+    ) {
+      return {
+        ok: false,
+        error: `the weekly pool must be a number of US dollars from 0 to ${MAX_WEEKLY_POOL_USD}`,
+      };
+    }
+    if (input.usd === undefined) await this.ctx.storage.delete(SPEND_POOL);
+    else {
+      const pool: SpendPool = { usd: input.usd, by: input.by, at: Date.now() };
+      await this.ctx.storage.put(SPEND_POOL, pool);
+    }
+    this.#agent.spend.pool(input.usd);
+    return { ok: true, spend: this.#agent.spend.usage() };
+  }
+
+  /**
+   * The workspace's settings, as the app shows and edits them: the keys it may hold, and the document in force. The
+   * keys stand where a repository's file keys stood, so the app reads both shapes one way.
+   */
   async configView(): Promise<{
-    readonly file: { readonly keys: readonly string[]; readonly problem?: string };
+    readonly file: { readonly keys: readonly string[] };
     readonly override?: {
       readonly text: string;
       readonly by: string;
@@ -874,153 +1007,351 @@ export class Session extends DurableObject<SessionEnv> {
       readonly keys: readonly string[];
     };
   }> {
-    const github = this.#github();
-    // A file that cannot be read is a file the screen names, not an error it hides.
-    const file = github === undefined ? null : await github.readFile(CONFIG_PATH).catch(() => null);
-    const keys = configFileKeys(file);
-    const override = await this.#configOverride();
+    const stored = await this.#settings();
     return {
-      file: keys,
-      ...(override === undefined
+      file: { keys: SETTINGS_KEYS },
+      ...(stored === undefined
         ? {}
         : {
             override: {
-              text: override.text,
-              by: override.by,
-              at: override.at,
-              keys: configKeysOfDocument(override.text),
+              text: stored.text,
+              by: stored.by,
+              at: stored.at,
+              keys: settingsKeysOf(stored.text),
             },
           }),
     };
   }
 
-  /**
-   * Sets the session's override, refusing one a decision could not read: it may name only keys the file defines, and
-   * the document it makes must normalize, or it would become the second silent failure this exists to prevent.
-   */
+  /** Sets the workspace's settings, refusing a document that names anything but a setting or a value it cannot be. */
   async setConfigOverride(input: {
     readonly text: string;
     readonly by: string;
   }): Promise<{ ok: true; keys: readonly string[] } | { ok: false; error: string }> {
-    const github = this.#github();
-    const file = github === undefined ? null : await github.readFile(CONFIG_PATH).catch(() => null);
-    const override: ConfigOverride = { text: input.text, by: input.by, at: Date.now() };
-    let keys: readonly string[];
-    let effective: EffectiveConfig;
+    let parsed: ReturnType<typeof parseSettings>;
     try {
-      effective = effectiveConfig(file, override);
-      keys = effective.overridden;
+      parsed = parseSettings(input.text);
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-    await this.ctx.storage.put(CONFIG_OVERRIDE, override);
-    // A person who mutes the session or sets its ceiling is obeyed now, not at the next read of the file: the stop
-    // they throw reaches the work in the same breath.
-    this.#agent?.spend.configure(effective.config);
-    await this.#clearConfigReport();
-    await this.#machineLine(configOverrideSetLine(override.by, keys));
+    await this.ctx.storage.put(SETTINGS, {
+      text: input.text,
+      by: input.by,
+      at: Date.now(),
+    } satisfies SettingsDocument);
+    // Obeyed now: a mute or a ceiling reaches the work in the same breath.
+    this.#agent?.spend.configure(parsed.settings);
+    await this.#machineLine(settingsSetLine(input.by, parsed.keys));
     await this.#broadcastSessionSnapshot();
-    return { ok: true, keys };
+    return { ok: true, keys: parsed.keys };
   }
 
-  /** Clears the override: the file decides alone again, exactly as it did before. */
+  /** Clears the settings: no ceiling and no mute, as a workspace without any starts. */
   async clearConfigOverride(by: string): Promise<{ readonly ok: true }> {
-    const had = await this.#configOverride();
-    await this.ctx.storage.delete(CONFIG_OVERRIDE);
-    // The file decides alone again, so the session reads it again now: a mute the override held lifts at once.
-    this.#agent?.spend.configure((await this.#decisionConfig())?.config);
-    if (had !== undefined) {
-      await this.#machineLine(configOverrideClearedLine(by));
+    const stored = await this.#settings();
+    await this.ctx.storage.delete(SETTINGS);
+    this.#agent?.spend.configure(readSettings(undefined).settings);
+    if (stored !== undefined) {
+      await this.#machineLine(settingsClearedLine(by));
       await this.#broadcastSessionSnapshot();
     }
     return { ok: true };
   }
 
   /**
-   * A verified Slack event for this session's repository. A mention starts or continues work, judged by the same
-   * allow list as GitHub; a plain message counts only in a thread a work item owns.
+   * Keeps the origin a request through the Worker named, so a trigger made by a bot, and the browser's take-over link,
+   * can say its full URL.
    */
-  async slack(event: SlackEvent): Promise<{ readonly result: string }> {
-    const github = this.#github();
-    const slack = this.#slack();
-    const deps = this.#agent.workItemDeps;
-    if (slack === undefined) return { result: "ignored: slack not configured" };
-    if (github === undefined || deps === undefined) return { result: "github not configured" };
-    if (event.kind !== "mention" && event.kind !== "message") {
-      return { result: "ignored: nothing to do" };
+  async #noteOrigin(url: string): Promise<void> {
+    const origin = new URL(url).origin;
+    if (origin === this.#origin) return;
+    this.#origin = origin;
+    await this.ctx.storage.put(PUBLIC_ORIGIN, origin);
+  }
+
+  /** A trigger's URL: on the origin people reach this session at, once one has; its path until then. */
+  #triggerUrl(id: string): string {
+    return `${this.#origin ?? ""}${triggerPath(
+      id,
+      this.#instance === undefined
+        ? this.#workspace === undefined
+          ? undefined
+          : { workspace: this.#workspace }
+        : { instance: this.#instance },
+    )}`;
+  }
+
+  /** Whether a conversation is one of this workspace's bots: the main conversation, or a chat a person keeps. */
+  async #isBot(id: ConversationId): Promise<boolean> {
+    if (this.#deleting.has(id)) return false;
+    if (id === ROOT_CONVERSATION_ID) return true;
+    const record = await this.#harness.commit((tx) => tx.conversation(id), BACKGROUND_CONTEXT);
+    return record !== undefined && (await isChat(this.#harness, id, BACKGROUND_CONTEXT));
+  }
+
+  /** The workspace's bots: the main conversation and the chats people keep. */
+  async #bots(): Promise<ConversationId[]> {
+    const records = await this.#harness.commit(async (tx) => {
+      const found: ConversationRecord[] = [];
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
+        found.push(...page.items);
+        cursor = page.next;
+      } while (cursor !== undefined);
+      return found;
+    }, BACKGROUND_CONTEXT);
+    const bots: ConversationId[] = [];
+    for (const record of records) {
+      if (record.owner !== undefined || record.parent !== undefined) continue;
+      if (await this.#isBot(record.id)) bots.push(record.id);
     }
-    await this.#arm({ ...this.#harness.wake(), active: true });
-    const effective = await this.#decisionConfig();
-    if (effective === undefined) return { result: `ignored: ${CONFIG_PATH} cannot be read` };
-    const { config } = effective;
-    if (config.repo.toLowerCase() !== this.#repo.toLowerCase()) {
-      return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
-    }
-    const result = await handleSlack(
-      {
-        harness: this.#harness,
-        workItems: this.#agent.workItems,
-        deps,
-        config,
-        github,
-        slack,
-        event,
-      },
-      BACKGROUND_CONTEXT,
-    );
-    return { result };
+    return bots;
+  }
+
+  /** What the workspace's apps need of this session: its Harness, its sealed box, its MCP registry and its bots. */
+  #apps(): AppsHost {
+    return {
+      harness: this.#harness,
+      secrets: this.#agent.secrets,
+      mcp: this.#agent.mcp,
+      mcpPort: this.#agent.mcpPort,
+      bots: () => this.#bots(),
+      computer: () => this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+      context: BACKGROUND_CONTEXT,
+    };
   }
 
   /**
-   * A verified GitHub delivery for this session's repository. The repository's own `.pi/superagent.yml` decides
-   * whether the comment opens work: the allow list and the label rules are read on every delivery.
+   * A person's Settings screen: the workspace's connected apps, MCP servers and vault, and the answer to a Secure Form.
+   * Answers with what the screen shows after the change, never a credential.
    */
-  async github(event: GitHubEvent): Promise<{ readonly result: string }> {
-    const github = this.#github();
-    const deps = this.#agent.workItemDeps;
-    if (github === undefined || deps === undefined) return { result: "github not configured" };
-    if (event.kind === "ignored") return { result: `ignored: ${event.reason}` };
-    if (event.repo.toLowerCase() !== this.#repo.toLowerCase()) {
-      return { result: `ignored: repository ${event.repo} is not served` };
+  async apps(request: AppsRequest): Promise<AppsAnswer> {
+    return appsOperation(this.#apps(), request);
+  }
+
+  /**
+   * The way out of the workspace's sandboxes (src/sandbox/egress.ts): the sandbox Worker asks, for each HTTPS request a
+   * sandbox of this workspace makes, which hosts the workspace signs and the header that signs this request: a read or
+   * git's transport, never a write (`egressSigns`). The header is added in the sandbox Worker as the request leaves, so
+   * a connector's credential never reaches the computer.
+   */
+  async signEgress(url: string, method: string): Promise<EgressAnswer> {
+    const connectors =
+      (await this.#harness.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [];
+    return egressAnswer(connectors, this.#agent.secrets, url, method);
+  }
+
+  /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */
+  async triggers(origin: string): Promise<{
+    readonly triggers: ReadonlyArray<TriggerSummary & { readonly url: string }>;
+  }> {
+    await this.#noteOrigin(origin);
+    const triggers = await listTriggers(this.#harness, await this.#bots(), BACKGROUND_CONTEXT);
+    return {
+      triggers: triggers.map((trigger) => ({ ...trigger, url: this.#triggerUrl(trigger.id) })),
+    };
+  }
+
+  /**
+   * A person makes a trigger on one of the workspace's bots, the main conversation when they name none. The answer
+   * carries the key and the email alias (with the address it makes, while the workspace takes email), which nothing
+   * stores: this is the one time they are shown.
+   */
+  async createTrigger(input: {
+    readonly origin: string;
+    readonly conversationId?: number;
+    readonly instruction: string;
+    readonly by: string;
+  }): Promise<
+    | {
+        readonly ok: true;
+        readonly made: MadeTrigger & { readonly url: string; readonly email?: string };
+      }
+    | { readonly ok: false; readonly error: string }
+  > {
+    await this.#noteOrigin(input.origin);
+    try {
+      const made = await createTrigger(
+        this.#harness,
+        {
+          conversationId: (input.conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
+          instruction: input.instruction,
+          by: input.by,
+        },
+        (id) => this.#isBot(id),
+        BACKGROUND_CONTEXT,
+      );
+      const email = await triggerEmailAddress(made.emailAlias, this.#harness, BACKGROUND_CONTEXT);
+      return {
+        ok: true,
+        made: {
+          ...made,
+          url: this.#triggerUrl(made.trigger.id),
+          ...(email === undefined ? {} : { email }),
+        },
+      };
+    } catch (error) {
+      if (error instanceof TriggerRefusal) return { ok: false, error: error.message };
+      throw error;
     }
+  }
+
+  /** Deletes a trigger; true when one was deleted. */
+  async deleteTrigger(id: string): Promise<{ readonly deleted: boolean }> {
+    return { deleted: await deleteTrigger(this.#harness, id, BACKGROUND_CONTEXT) };
+  }
+
+  /**
+   * A call to one of this workspace's triggers. Accepted once the event is durably admitted to its bot's conversation
+   * as a follow-up; the bot's run is not awaited. A trigger whose bot a person is deleting is unknown already.
+   */
+  async hook(call: {
+    readonly triggerId: string;
+    readonly key: string;
+    readonly event: TriggerEvent;
+  }): Promise<EventOutcome> {
+    const conversationId = triggerConversation(call.triggerId);
+    if (conversationId === undefined || this.#deleting.has(conversationId))
+      return { kind: "unknown" };
     // Armed before admitting work, as for a prompt.
     await this.#arm({ ...this.#harness.wake(), active: true });
-    if (event.kind === "closed") {
-      const closed = await closeWorkItem(
-        this.#harness,
-        this.#sandboxes,
-        event.closed,
-        BACKGROUND_CONTEXT,
-        this.#agent.workItems,
-      );
-      return {
-        result:
-          closed === "duplicate"
-            ? "ignored: duplicate close delivery"
-            : closed === undefined
-              ? "ignored: no work item"
-              : "closed",
-      };
-    }
+    // The gate a work turn reads: a ceiling reached, a provider's refusal or a person's mute (which means "act on
+    // nothing") refuses the event, and the sender's retry after the pause finds it open.
+    return deliverWebhook(this.#harness, call, () => this.#agent.spend.work(), BACKGROUND_CONTEXT);
+  }
 
-    const effective = await this.#decisionConfig();
-    if (effective === undefined) return { result: `ignored: ${CONFIG_PATH} cannot be read` };
-    const { config } = effective;
-    if (config.repo.toLowerCase() !== event.repo.toLowerCase()) {
-      return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
+  /**
+   * The workspace's address, kept in its own document where every bot's prompt reads it: given once by the directory,
+   * and the same for good. Without `EMAIL_DOMAIN` the workspace has none, and its bots are told nothing of email.
+   */
+  async #claimEmailAddress(harness: Harness): Promise<void> {
+    const domain = (this.env.EMAIL_DOMAIN ?? "").toLowerCase();
+    const name = this.ctx.id.name;
+    const kept = (await harness.snapshot(WorkspaceEmail, BACKGROUND_CONTEXT))?.address;
+    // Email turned off: the bots stop giving out an address that takes no mail. The directory keeps it, so turning
+    // email on again gives the workspace the same one.
+    if (domain === "" || name === undefined) {
+      if (kept !== undefined)
+        await harness.commit(async (tx) => {
+          delete (await tx.doc(WorkspaceEmail)).address;
+        }, BACKGROUND_CONTEXT);
+      return;
     }
-    const result = await handleGitHub(
-      {
-        harness: this.#harness,
-        workItems: this.#agent.workItems,
-        deps,
-        config,
-        github,
-        event,
-      },
+    // Given once: an open that finds it on this domain asks the directory nothing.
+    if (kept?.endsWith(`@${domain}`) === true) return;
+    const local = await sessionIndex(this.env).emailAddress(
+      name,
+      readableLocal(this.#repo),
+      Date.now(),
+    );
+    const address = `${local}@${domain}`;
+    await harness.commit(async (tx) => {
+      const stored = await tx.doc(WorkspaceEmail);
+      if (stored.address !== address) stored.address = address;
+    }, BACKGROUND_CONTEXT);
+  }
+
+  /** Cloudflare's `send_email` binding as the bots' sender, or `undefined` while the owner has not added it. */
+  #emailSender(): EmailSender | undefined {
+    const binding = this.env.EMAIL;
+    if (binding === undefined) return undefined;
+    return async (message) => {
+      const sent = await binding.send({
+        from:
+          message.from.name === undefined
+            ? message.from.address
+            : { email: message.from.address, name: message.from.name },
+        to: [...message.to],
+        ...(message.cc.length === 0 ? {} : { cc: [...message.cc] }),
+        subject: message.subject,
+        text: message.text,
+        ...(message.inReplyTo === undefined
+          ? {}
+          : { headers: { "In-Reply-To": message.inReplyTo, References: message.inReplyTo } }),
+      });
+      return { messageId: sent.messageId };
+    };
+  }
+
+  /**
+   * A message to the workspace's address, routed by the Worker's `email()` handler (src/email-route.ts): it reaches the
+   * bot it is for, with its attachments on the workspace's computer.
+   */
+  async email(email: InboundEmail): Promise<{ readonly result: string }> {
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const delivery = await deliverEmail(
+      this.#harness,
+      this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+      email,
+      // The gate an event trigger reads: mail that arrives while the workspace may not spend is kept, not run.
+      () => this.#agent.spend.work(),
       BACKGROUND_CONTEXT,
     );
-    return { result };
+    return {
+      result:
+        delivery.kind === "ignored"
+          ? `ignored: ${delivery.reason}`
+          : `${delivery.duplicate ? "already delivered" : delivery.held ? "kept while the workspace may not spend" : "delivered"} to conversation ${delivery.conversationId}`,
+    };
+  }
+
+  /**
+   * A voice note a person recorded in the app (`POST /api/voice-notes`): transcribed, kept on the workspace's computer,
+   * and admitted as the person's message in a bot's conversation.
+   */
+  async voiceNote(conversationId: number, note: RecordedNote): Promise<VoiceNoteResult> {
+    const conversation = await this.#sessionConversation(conversationId as ConversationId);
+    if (conversation === undefined) return { ok: false, error: "No such conversation" };
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const result = await admitVoiceNote(
+      {
+        harness: this.#harness,
+        conversation,
+        computer: this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+        transcribe: this.env.AI === undefined ? undefined : whisperTranscriber(this.env.AI),
+      },
+      note,
+      BACKGROUND_CONTEXT,
+    );
+    // A new note (a replay brings no text): a chat it starts is named after its words, as a typed first message
+    // names it, and it closes the conversation's open approval cards as a typed message does.
+    if (result.ok && result.text !== undefined) {
+      await this.#listPrompt(conversation.id, result.text);
+      await dismissApprovals(this.#harness, conversation.id, note.author, BACKGROUND_CONTEXT);
+    }
+    return result;
+  }
+
+  /**
+   * A demonstration a person recorded in the workspace's browser (src/teach.ts): admitted as their message in a bot's
+   * conversation, the main one when they name none, with its files on the workspace's computer.
+   */
+  async demonstrated(
+    conversationId: number | undefined,
+    input: DemonstrationInput,
+  ): Promise<DemonstrationResult> {
+    const conversation = await this.#sessionConversation(
+      (conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
+    );
+    if (conversation === undefined) return { ok: false, error: "No such conversation" };
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const result = await admitDemonstration(
+      {
+        harness: this.#harness,
+        conversation,
+        computer: this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+      },
+      input,
+      BACKGROUND_CONTEXT,
+    );
+    if (result.ok) {
+      // A new demonstration (a replay brings no text): a chat it starts is named after the person's message, as a typed
+      // first message names it.
+      if (result.text !== undefined) await this.#listPrompt(conversation.id, result.text);
+      await dismissApprovals(this.#harness, conversation.id, input.author, BACKGROUND_CONTEXT);
+    }
+    return result;
   }
 
   /**
@@ -1190,9 +1521,39 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       case "conversation.create": {
-        // A chat of the person's own in this repository's session: no task, no work item, and its own transcript. The
-        // snapshot goes out before the answer, so a client that opens the new chat finds it listed.
-        const chat = await this.#harness.commit((tx) => createChat(tx), BACKGROUND_CONTEXT);
+        // A bot of the person's own: no task, its own transcript, and the name and picture they gave it.
+        // With members it is a group chat of those bots instead, each of which must be a bot of this workspace.
+        // The snapshot goes out before the answer, so a client that opens the new bot finds it listed.
+        if (command.members !== undefined) {
+          const bots = new Set(
+            (await listBots(this.#harness, BACKGROUND_CONTEXT)).map(({ id }) => id),
+          );
+          const stranger = command.members.find((id) => !bots.has(id as ConversationId));
+          if (stranger !== undefined) {
+            this.#send(socket, {
+              type: "command.result",
+              command: command.type,
+              requestId: command.requestId,
+              ok: false,
+              error: {
+                code: "refused",
+                message: `Conversation ${stranger} is not a bot of this workspace.`,
+              },
+            });
+            return;
+          }
+        }
+        const chat = await this.#harness.commit(
+          (tx) =>
+            createChat(tx, {
+              ...(command.name === undefined ? {} : { name: command.name }),
+              ...(command.picture === undefined ? {} : { picture: command.picture }),
+              ...(command.members === undefined
+                ? {}
+                : { members: command.members as ConversationId[] }),
+            }),
+          BACKGROUND_CONTEXT,
+        );
         await this.#broadcastSessionSnapshot();
         this.#send(socket, {
           type: "command.result",
@@ -1254,24 +1615,19 @@ export class Session extends DurableObject<SessionEnv> {
         return;
       }
       case "fork.submit": {
-        // A work item's message forks into a correction or a new item; the main chat's into a conversation of its own.
+        // A message of any of the session's conversations forks into a conversation of its own.
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
-        const deps = this.#agent.workItemDeps;
-        if (deps === undefined) throw new Error("GitHub is not configured for this session");
         const connection = connectionState(socket);
         await this.#arm({ ...this.#harness.wake(), active: true });
         const forked = await forkFromApp(
           this.#harness,
-          this.#agent.workItems,
-          deps,
           {
             conversationId: conversation.id,
             entryId: command.entryId as EntryId,
             direction: command.direction,
             by: connection?.username ?? "Guest",
-            ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
           },
           BACKGROUND_CONTEXT,
         );
@@ -1285,10 +1641,38 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
-      case "schedule.cancel": {
+      case "schedule.cancel":
+      case "schedule.pause":
+      case "schedule.resume": {
         // A person's cancel from Activity, the same stop the agent's cancel_schedule makes: the delivery's task ends
-        // through its abort protocol, and the list a person sees loses the row as that commit publishes.
-        await cancelInstruction(this.#harness, command.scheduleId, BACKGROUND_CONTEXT);
+        // through its abort protocol, and the list a person sees loses the row as that commit publishes. A pause and a
+        // resume are the agent's own too, each one commit, and the row's mark follows the paused document.
+        if (command.type === "schedule.cancel") {
+          await cancelInstruction(this.#harness, command.scheduleId, BACKGROUND_CONTEXT);
+        } else if (command.type === "schedule.pause") {
+          await this.#harness.commit(
+            (tx) => pauseInstruction(tx, command.scheduleId),
+            BACKGROUND_CONTEXT,
+          );
+        } else {
+          const now = Date.now();
+          await this.#harness.commit(
+            (tx) => resumeInstruction(tx, command.scheduleId, now),
+            BACKGROUND_CONTEXT,
+          );
+          await this.#arm({ ...this.#harness.wake(), active: true });
+        }
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+        });
+        return;
+      }
+      case "library.manage": {
+        // A person's own decision: only the app shares an item, and the item's bot is never asked.
+        await this.#manageLibrary(command.itemId, command.action);
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -1314,6 +1698,92 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "approval.decide": {
+        // A person's answer to a parked call. A signal checks nothing about who sends it, so the session does: only a
+        // verified person answers, and the commit that delivers it is the one that saves an Always allow rule.
+        // The admin token is a service, not a person: only someone signed in (Access or a person's device token) answers.
+        const connection = connectionState(socket);
+        if (connection?.draftPrincipal === undefined || connection.identity === undefined)
+          throw new Error("Sign in as a person to answer an approval");
+        const by = connection.username || connection.identity;
+        // Arm before the signal: the parked call can run as soon as it is stored.
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        const result = await this.#harness.commit(
+          (tx) =>
+            decideApproval(tx, {
+              taskId: command.taskId as TaskId,
+              decision: command.decision,
+              by,
+              ...(command.body === undefined ? {} : { body: command.body }),
+              now: Date.now(),
+            }),
+          BACKGROUND_CONTEXT,
+        );
+        this.#harness.resume();
+        // A second answer, from another device or a retry, finds the first one: it landed, and the person is told so.
+        if (result === "delivered" || result === "duplicate") {
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: true,
+          });
+          return;
+        }
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: false,
+          error: {
+            code: result,
+            message:
+              result === "invalid"
+                ? "This card does not offer that answer."
+                : "This request is no longer waiting: it expired, or the work moved on.",
+          },
+        });
+        return;
+      }
+      case "approval.rules": {
+        // The rules a person reads and edits from the app. Only a verified person changes them, and a change that lets
+        // more run without asking waits for their confirmation, as the chat tool's call of it waits at the gate.
+        const connection = connectionState(socket);
+        if (connection?.draftPrincipal === undefined || connection.identity === undefined)
+          throw new Error("Sign in as a person to read or change the approval rules");
+        const { change } = command;
+        const refuse = (code: string, message: string): void =>
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: false,
+            error: { code, message },
+          });
+        if (change !== undefined && loosensRules(change) && command.confirmed !== true) {
+          refuse("confirm", "This lets more run without asking: confirm it first.");
+          return;
+        }
+        const by = connection.username || connection.identity;
+        const outcome = await this.#harness.commit(async (tx) => {
+          const state = await tx.doc(ApprovalRules);
+          const refused =
+            change === undefined ? undefined : changeRules(state, change, Date.now(), by);
+          return { refused, rules: rulesSummary(state) };
+        }, BACKGROUND_CONTEXT);
+        if (outcome.refused !== undefined) {
+          refuse("refused", outcome.refused);
+          return;
+        }
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          rules: outcome.rules,
+        });
+        return;
+      }
       case "draft.clear": {
         const person = connectionState(socket)?.draftPrincipal;
         if (person === undefined) throw new Error("Sign in as a person to clear a private draft");
@@ -1333,40 +1803,58 @@ export class Session extends DurableObject<SessionEnv> {
           command.conversationId as ConversationId,
         );
         const connection = connectionState(socket);
-        // A person's message in a work item's conversation is a request to its worker, as one passed on from the chat
-        // is: the harness prepares the sandbox, opens the pull request and answers. Any other conversation takes it.
-        await this.#arm({ ...this.#harness.wake(), active: true });
-        const routed = await dispatchChatPrompt(
-          this.#harness,
-          this.#agent.workItems,
-          {
-            conversationId: conversation.id,
-            content: command.content,
-            ...(command.images === undefined ? {} : { images: command.images }),
-            requestId: command.requestId,
-            author: connection?.username ?? "Guest",
-            ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
-          },
+        // A closed conversation is history: a subagent's that stopped, or one a retired work item ran in. Its transcript
+        // stays readable, and a message there is refused rather than waking what it ran.
+        const assignment = await this.#harness.snapshot(
+          SandboxAssignment,
+          conversation.id,
           BACKGROUND_CONTEXT,
         );
-        if (routed === "closed" || routed === "historical") {
+        if (assignment?.historical === true) {
           this.#send(socket, {
             type: "command.result",
             command: command.type,
             requestId: command.requestId,
             ok: false,
             error: {
-              code: routed,
+              code: "historical",
               message:
-                routed === "historical"
-                  ? "This conversation is historical. Reply in the work item’s current conversation."
-                  : "This work item was stopped by a person.",
+                "This conversation is historical. Write in the main chat or a chat of your own.",
             },
           });
           return;
         }
-        if (routed === "enqueued") {
+        // A group chat runs no agent of its own: the message is recorded there as the person's and handed to each bot
+        // of the group, which answers in the group in its own name.
+        const group = await readGroup(this.#harness, conversation.id, BACKGROUND_CONTEXT);
+        if (group !== undefined) {
+          // A bot reads a group's messages as words: an image would reach none of them, so it is refused, not dropped.
+          if ((command.images?.length ?? 0) > 0) {
+            this.#send(socket, {
+              type: "command.result",
+              command: command.type,
+              requestId: command.requestId,
+              ok: false,
+              error: {
+                code: "refused",
+                message:
+                  "A group chat takes words only: send the image to one bot in its own chat.",
+              },
+            });
+            return;
+          }
+          await this.#listPrompt(conversation.id, command.content);
           await this.#arm({ ...this.#harness.wake(), active: true });
+          await sayInGroup(
+            this.#harness,
+            group,
+            {
+              author: connection?.username ?? "Guest",
+              text: command.content,
+              requestId: command.requestId,
+            },
+            BACKGROUND_CONTEXT,
+          );
           this.#send(socket, {
             type: "command.result",
             command: command.type,
@@ -1380,17 +1868,33 @@ export class Session extends DurableObject<SessionEnv> {
         // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
         // still woken. An early alarm is harmless; a missing one strands the turn.
         await this.#arm({ ...this.#harness.wake(), active: true });
+        // A new message instead of an answer closes the conversation's open cards, as Grok Bot's do: the run that waits
+        // on them goes on, and reads this message next instead of waiting behind a question nobody is answering. A
+        // replay of a message the session already took (a reconnect resending it) is no new message: the cards its own
+        // run raised stay open.
+        const replayed = await this.#harness.commit(
+          async (tx) =>
+            (await tx.submissionByRequest(conversation.id, command.requestId)) !== undefined,
+          BACKGROUND_CONTEXT,
+        );
+        if (!replayed)
+          await dismissApprovals(
+            this.#harness,
+            conversation.id,
+            connection?.username ?? "Guest",
+            BACKGROUND_CONTEXT,
+          );
         const submissionId = await admitPrompt(
           this.#harness,
           conversation,
           {
             content: promptContent(
-              attributedPrompt(connectionState(socket)?.username ?? "Guest", command.content),
+              attributedPrompt(connection?.username ?? "Guest", command.content),
               command.images,
             ),
             requestId: command.requestId,
           },
-          connectionState(socket)?.identity,
+          connection?.identity,
           BACKGROUND_CONTEXT,
         );
         this.#send(socket, {
@@ -1408,7 +1912,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   /**
    * A person manages a chat they started: the name it shows, the two attributes of its row in the list, or its
-   * removal. Only a chat of their own answers — the main chat, a work item's conversation, a subagent's conversation
+   * removal. Only a chat of their own answers — the main chat, a retired work item's conversation, a subagent's conversation
    * and a fork all belong to something else, and none of the four verbs reaches them. A rename, an archive and a pin
    * change only this document; a delete stops what runs for the chat and asks for its rows to go.
    */
@@ -1470,11 +1974,23 @@ export class Session extends DurableObject<SessionEnv> {
       return;
     }
     // Everything still running for the chat stops first: its own turn and queued messages, then the subagents it
-    // started. What a person asked for in a chat does not outlive the chat.
-    const children = await this.#harness.commit(
-      (tx) => stopRunningSubagents(tx, id),
-      BACKGROUND_CONTEXT,
-    );
+    // started. What a person asked for in a chat does not outlive the chat. A bot's deletion erases its routines and
+    // its memory too (https://docs.x.ai/grok-bot/bots#delete-a-bot): its routines stop now, so none is delivered while
+    // its rows wait for the restart, and the shared facts it saved leave the workspace's document. Its own memory is a
+    // document of its conversation, and goes with the conversation's rows.
+    const { children, routines } = await this.#harness.commit(async (tx) => {
+      await forgetSharedNotesOf(tx, id);
+      return {
+        children: await stopRunningSubagents(tx, id),
+        routines: await liveDeliveries(tx, id),
+      };
+    }, BACKGROUND_CONTEXT);
+    for (const routine of routines) {
+      if (!routine.cancelled) await stopDelivery(this.#harness, routine, BACKGROUND_CONTEXT);
+    }
+    // A bot shared as a template takes the template with it, so its link stops working, as Grok Bot's deletion does.
+    const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
+    if (shared !== undefined) await templateStore(this.env).delete(shared);
     await (await this.#harness.conversation(id, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
     for (const child of children)
       await (
@@ -1557,10 +2073,22 @@ export class Session extends DurableObject<SessionEnv> {
     this.#broadcast(await this.#sessionSnapshotEvent());
   }
 
-  /** Reads the instructions already waiting, as an earlier instance left them. */
+  /**
+   * Reads the instructions already waiting or running, the paused ones and their routines' recent runs, as an earlier
+   * instance left them.
+   */
   async #loadScheduled(): Promise<void> {
+    const routines = new Map<string, ConversationId>();
+    const note = (instruction: ScheduledInstruction): void => {
+      if (instruction.recurrence !== undefined) {
+        routines.set(routineOf(instruction), instruction.conversationId);
+      }
+    };
     await this.#harness.commit(async (tx) => {
-      for (const status of ["pending", "sleeping"] as const) {
+      const paused = await pausedInstructions(tx);
+      this.#scheduled.pause(paused);
+      paused.forEach(note);
+      for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
         let cursor: Cursor | undefined;
         do {
           const page = await tx.scanTasks(
@@ -1568,11 +2096,24 @@ export class Session extends DurableObject<SessionEnv> {
             CONVERSATION_PAGE_SIZE,
             cursor,
           );
-          for (const task of page.items) this.#scheduled.track(task);
+          for (const task of page.items) {
+            this.#scheduled.track(task);
+            note(task.input as ScheduledInstruction);
+          }
           cursor = page.next;
         } while (cursor !== undefined);
       }
     }, BACKGROUND_CONTEXT);
+    // One small document per routine: a bot holds 50 at most.
+    for (const [routine, conversationId] of routines) {
+      const history = await this.#harness.snapshot(
+        RoutineRuns,
+        conversationId,
+        routine,
+        BACKGROUND_CONTEXT,
+      );
+      if (history !== undefined) this.#scheduled.runs(routine, history.runs);
+    }
   }
 
   /** The graph with its tasks' conversations, after every graph tagged before it. */
@@ -1584,11 +2125,13 @@ export class Session extends DurableObject<SessionEnv> {
 
   async #sessionSnapshotEvent(draftPrincipal?: string): Promise<ServerEvent> {
     const conversations = await this.#sessionSnapshot();
-    const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
-    const workItems = workItemSummaries(state);
-    const proposals = proposalSummaries(state);
     const scheduled = this.#scheduled.list();
-    const override = await this.#configOverride();
+    const spend = this.#agent.spend.usage();
+    const library = await this.#library();
+    const forms = ((await this.#harness.snapshot(Vault, BACKGROUND_CONTEXT))?.forms ?? []).map(
+      formSummary,
+    );
+    const override = await this.#settings();
     // One person's draft, for the snapshot that person receives: it is never part of a broadcast that everyone reads.
     const draft =
       draftPrincipal === undefined
@@ -1599,15 +2142,17 @@ export class Session extends DurableObject<SessionEnv> {
       session: {
         conversations,
         activity: await this.#tag(this.#activity.value),
-        ...(workItems.length === 0 ? {} : { workItems }),
-        ...(proposals.length === 0 ? {} : { proposals }),
         ...(scheduled.length === 0 ? {} : { scheduled }),
-        // The repair in force, so the app says so wherever a person looks: its keys, who set it and since when.
+        // The week's spend, only while the workspace has a pool to measure it against: no pool takes no space.
+        ...(spend.poolUsd === undefined ? {} : { spend }),
+        ...(library.length === 0 ? {} : { library }),
+        ...(forms.length === 0 ? {} : { forms }),
+        // The settings in force, so the app says so wherever a person looks: their keys, who set them and since when.
         ...(override === undefined
           ? {}
           : {
               config: {
-                keys: configKeysOfDocument(override.text),
+                keys: settingsKeysOf(override.text),
                 by: override.by,
                 at: override.at,
               },
@@ -1618,6 +2163,93 @@ export class Session extends DurableObject<SessionEnv> {
         ...(draft === undefined ? {} : { draft }),
       },
     };
+  }
+
+  /** The workspace in the paths of its pages: `repo`, `w-<id>` for a person's workspace, or the instance's id. */
+  get #pageScope(): string {
+    if (this.#workspace !== undefined) return `${WORKSPACE_PAGE_PREFIX}${this.#workspace}`;
+    return this.#instance ?? REPO_SESSION_ID;
+  }
+
+  /** Where this session's own API is: `/api/`, a shared instance's, or a person's workspace's. */
+  get #apiBase(): string {
+    if (this.#workspace !== undefined) return `/api/workspaces/${this.#workspace}/`;
+    return this.#instance === undefined ? "/api/" : `/api/instances/${this.#instance}/`;
+  }
+
+  /** The Library as the app lists it: newest first, each item with its bot's name and the paths that open it. */
+  async #library(): Promise<LibraryItemSummary[]> {
+    const items = (await this.#harness.snapshot(Library, BACKGROUND_CONTEXT))?.items ?? [];
+    if (items.length === 0) return [];
+    const bots = new Map(
+      (await listBots(this.#harness, BACKGROUND_CONTEXT)).map((bot) => [
+        bot.id as number,
+        bot.name,
+      ]),
+    );
+    const open = `${this.#apiBase}pages`;
+    return items
+      .toSorted((left, right) => right.updatedAt - left.updatedAt)
+      .map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        title: item.title,
+        conversationId: item.conversationId,
+        bot: bots.get(item.conversationId) ?? `Chat ${item.conversationId}`,
+        at: item.at,
+        updatedAt: item.updatedAt,
+        open: `${open}/${item.id}`,
+        ...(item.share === undefined ? {} : { shared: `/api/p/${this.#pageScope}/${item.share}/` }),
+      }));
+  }
+
+  async #manageLibrary(id: string, action: LibraryAction): Promise<void> {
+    const removed = await this.#harness.commit(async (tx) => {
+      const library = await tx.doc(Library);
+      const index = library.items.findIndex((item) => item.id === id);
+      const item = library.items[index];
+      if (item === undefined) throw new InvalidClientCommand(`The Library has no item ${id}`);
+      if (action === "share") item.share ??= newShareToken();
+      // A new share after this one gets a new token, so the link given out before stays dead.
+      if (action === "unshare") delete item.share;
+      if (action === "remove") library.items.splice(index, 1);
+      return action === "remove";
+    }, BACKGROUND_CONTEXT);
+    if (removed) await this.#pages.prune(id);
+  }
+
+  /**
+   * The path a signed-in person opens an item at: a grant on the public pages path, good for a few hours, so the
+   * page's own files load without the app's credentials. The caller has checked the person's sign-in.
+   */
+  async pageGrant(id: string): Promise<string | undefined> {
+    const library = await this.#harness.snapshot(Library, BACKGROUND_CONTEXT);
+    if (library === undefined || library.key === "") return undefined;
+    if (!library.items.some((item) => item.id === id)) return undefined;
+    return `/api/p/${this.#pageScope}/${await signGrant(library.key, id, Date.now())}/`;
+  }
+
+  /** One file of the item a share token or a grant opens, or `undefined` for a link that opens nothing. */
+  async pageFile(
+    capability: string,
+    rest: string,
+  ): Promise<
+    | {
+        readonly kind: LibraryKind;
+        readonly title: string;
+        readonly path: string;
+        readonly type: string;
+        readonly bytes: Uint8Array;
+      }
+    | undefined
+  > {
+    const library = await this.#harness.snapshot(Library, BACKGROUND_CONTEXT);
+    const item: LibraryItem | undefined = await resolveCapability(library, capability, Date.now());
+    if (item === undefined) return undefined;
+    const path = snapshotPath(rest, item.entry);
+    if (path === undefined) return undefined;
+    const file = await this.#pages.get(item.id, item.version, path);
+    return file === undefined ? undefined : { kind: item.kind, title: item.title, ...file };
   }
 
   async #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
@@ -1645,7 +2277,9 @@ export class Session extends DurableObject<SessionEnv> {
       conversations.push(
         conversationSummary(
           record,
-          chat?.chat === true ? chatSummary(chat) : { title: forkTitles[String(record.id)] },
+          chat?.chat === true
+            ? chatSummary(chat, record.id)
+            : { title: forkTitles[String(record.id)] },
         ),
       );
     }
@@ -1766,26 +2400,6 @@ export class Session extends DurableObject<SessionEnv> {
       ].sort((left, right) => left.localeCompare(right));
       this.#send(receiver, { type: "presence.typing", conversationId, usernames });
     }
-  }
-
-  /**
-   * Gives a work item whose run ended without finishing it a new run, and starts what waits, at the limit the file sets
-   * now: the file is read for this decision, not taken from the state an earlier one left.
-   */
-  async #restartStalled(harness: Harness): Promise<void> {
-    // Nothing is running: there is no stalled run to restart, and the file is not read for a decision with nothing in it.
-    const state = await harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
-    if (
-      !Object.values(state?.items ?? {}).some(
-        (item) => item.status === "running" || item.status === "queued",
-      )
-    )
-      return;
-    const config = await this.#agent.workItems.currentConfig();
-    await harness.commit(
-      (tx) => this.#agent.workItems.restartStalledRuns(tx, Date.now(), config),
-      BACKGROUND_CONTEXT,
-    );
   }
 
   /**

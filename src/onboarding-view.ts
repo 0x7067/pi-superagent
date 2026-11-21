@@ -188,10 +188,7 @@ async function inferenceView(github) {
     if(!available.length){models.replaceChildren();return;}
     const chooser=select(available);
     if(available.some(option=>option.id==='deepseek-v4.1-flash'))chooser.value='deepseek-v4.1-flash';
-    const policy=github.policy.kind==='create'
-      ? [paragraph('Finish setup adds this repository policy. If GitHub requires a pull request, you can still open chat while it waits for merge.'),el('pre',github.policy.text)]
-      : [paragraph('This repository’s existing policy will be kept.')];
-    models.replaceChildren(label('Model',chooser),...policy,action('Finish setup',async()=>{
+    models.replaceChildren(label('Model',chooser),action('Finish setup',async()=>{
       await json('/finish',{provider:provider.value,modelId:chooser.value});
       await setup();
     }));
@@ -268,11 +265,6 @@ async function setup(){
     const details=el('dl','',{class:'ready-details'});
     details.append(definition('Repository',github.repository),definition('Model',finished.selection.modelId));
     card.append(details);
-    if(finished.policyPull){
-      const note=paragraph('Repository work starts once the setup pull request is merged.');
-      note.append(' ',link('View setup pull request',finished.policyPull));
-      card.append(note);
-    }
     card.append(link('Open chat','/i/'+id+'/chat/1',{class:'button'}));
     wizard('ready',card);
   } else if(github.kind==='connected') {

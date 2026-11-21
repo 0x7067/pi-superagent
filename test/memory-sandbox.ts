@@ -25,6 +25,24 @@ export class MemorySandboxes {
   /** Clones and pushes made through the host-side git transport of Linux sandboxes. */
   readonly gitCalls: string[] = [];
   onGit?: (operation: "clone" | "push", sandboxId: string) => void | Promise<void>;
+  /**
+   * Called before a write lands: a test holds a writer here so its write lands after another's, and a rejection is a
+   * write that failed and left the file as it was.
+   */
+  onWrite?: (sandboxId: string, path: string, content: string) => void | Promise<void>;
+  /** Servers listening on each sandbox's ports (`SandboxPort.servers`), by sandbox id and port. */
+  readonly listening = new Map<string, Map<number, (request: Request) => Promise<Response>>>();
+  /** Commands started as servers, each also among `calls`. */
+  readonly servers: ExecCall[] = [];
+  /**
+   * What a command started as a server serves: the port it listens on and how it answers. `read` reads the sandbox's
+   * files. None by default: the command listens on no port.
+   */
+  serve: (
+    call: ExecCall,
+    read: (path: string) => string | undefined,
+  ) => { port: number; fetch: (request: Request) => Promise<Response> } | undefined = () =>
+    undefined;
   run: (call: ExecCall) => SandboxExecResult | Promise<SandboxExecResult> = () => ({
     exitCode: 0,
     stdout: "ok\n",
@@ -87,12 +105,28 @@ export class MemorySandboxes {
           return { status: run.failed === true ? "lost" : "running", startedAt: 0 };
         },
       },
+      servers: {
+        start: async (command, options) => {
+          const call = { sandboxId: id, command, ...options };
+          this.calls.push(call);
+          this.servers.push(call);
+          const server = this.serve(call, (path) => this.text(id, path));
+          if (server === undefined) return;
+          let ports = this.listening.get(id);
+          if (ports === undefined) this.listening.set(id, (ports = new Map()));
+          ports.set(server.port, server.fetch);
+        },
+        listening: async () => [...(this.listening.get(id)?.keys() ?? [])],
+        stop: async (listened) => this.listening.get(id)?.delete(listened) ?? false,
+        fetch: async (listened, request) =>
+          (await this.listening.get(id)?.get(listened)?.(request)) ??
+          new Response("nothing listens on this port", { status: 502 }),
+      },
       readBytes: async (path) => files().get(path) ?? null,
       write: async (path, content) => {
-        files().set(
-          path,
-          typeof content === "string" ? new TextEncoder().encode(content) : content,
-        );
+        const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
+        await this.onWrite?.(id, path, new TextDecoder().decode(bytes));
+        files().set(path, bytes);
       },
       stat: async (path) => {
         const bytes = files().get(path);
@@ -101,6 +135,25 @@ export class MemorySandboxes {
         return isDirectory || path === "/home/user" || path === "/workspace"
           ? { kind: "directory", size: 0, mtimeMs: 1 }
           : null;
+      },
+      list: async (path) => {
+        const prefix = `${path}/`;
+        const names = new Map<string, "file" | "directory">();
+        for (const file of files().keys()) {
+          if (!file.startsWith(prefix)) continue;
+          const rest = file.slice(prefix.length);
+          const slash = rest.indexOf("/");
+          if (slash === -1) names.set(rest, names.get(rest) ?? "file");
+          else names.set(rest.slice(0, slash), "directory");
+        }
+        // A directory exists here while a file is under it; the root always does.
+        if (names.size === 0 && path !== "/home/user" && path !== "/workspace") return null;
+        return [...names].map(([name, kind]) => ({
+          name,
+          kind,
+          size: kind === "file" ? (files().get(`${prefix}${name}`)?.byteLength ?? 0) : 0,
+          mtimeMs: 1,
+        }));
       },
       destroy: async () => {
         this.files.delete(id);

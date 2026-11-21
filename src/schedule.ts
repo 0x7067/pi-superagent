@@ -3,12 +3,20 @@ import {
   type ConversationId,
   type Cursor,
   defineDoc,
+  defineDocFamily,
   defineTask,
   type Harness,
   type TaskId,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { formatScheduledInstruction, type ScheduledSummary, TASK_KIND } from "./protocol.ts";
+import {
+  formatScheduledInstruction,
+  MAX_SCHEDULED_RUNS,
+  type ScheduledRun,
+  type ScheduledRunOutcome,
+  type ScheduledSummary,
+  TASK_KIND,
+} from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { waitForSubmissionCheckpoint } from "@earendil-works/pi-durable";
 
@@ -38,9 +46,44 @@ export type ScheduledInstruction = {
   readonly from?: string;
   /** Set on a follow-up: how many follow-ups deep it is. Absent on an instruction a person scheduled: depth 0. */
   readonly followUpDepth?: number;
+  /**
+   * Set on every occurrence but a routine's first, and on a changed instruction: the routine's stable id, which its
+   * run history is kept under while each occurrence's `id` changes. Absent: the instruction's own id is its routine's.
+   */
+  readonly routine?: string;
 };
 
+/** The id of the routine an instruction is an occurrence of: stable across its runs, changes and a pause. */
+export const routineOf = (instruction: Pick<ScheduledInstruction, "id" | "routine">): string =>
+  instruction.routine ?? instruction.id;
+
 type DeliveryState = { phase: "wait" } | { phase: "mark" } | { phase: "deliver" };
+
+/**
+ * What an extension tells a delivery that is due. `due` answers whether the session may start the run's paid turn
+ * now: `undefined` to run, or until when to wait before it asks again, as the session's other own work waits on
+ * `SpendWatch.work()`.
+ */
+export type ScheduledDeliveryHooks = {
+  readonly due?: () => { readonly until: number } | undefined;
+};
+
+/** The longest failure reason a run keeps: a provider's error can be a page long. */
+const RUN_REASON_CHARS = 200;
+
+const shorten = (text: string): string =>
+  text.length > RUN_REASON_CHARS ? `${text.slice(0, RUN_REASON_CHARS - 1)}…` : text;
+
+/** Why an unanswered instruction failed: the engine's detail, such as the provider's error, else its reason code. */
+const failureReason = (settled: { readonly reason?: string; readonly detail?: unknown }): string =>
+  shorten(
+    typeof settled.detail === "string" && settled.detail !== ""
+      ? settled.detail
+      : (settled.reason ?? ""),
+  );
+
+/** The reason a delivery that woke while its instruction was paused ends with: it never ran. */
+const PAUSED_REASON = "paused";
 
 type LocalDateTime = {
   readonly year: number;
@@ -230,6 +273,8 @@ type ScheduleDeliveriesState = {
     instruction: string;
     runAt: number;
     recurrence?: ScheduleRecurrence;
+    /** The routine this delivery is an occurrence of, when it is not its first: its successor keeps it. */
+    routine?: string;
     /** The next occurrence a recurring instruction armed when this one started, so a replay arms it once. */
     successor?: ScheduledInstruction;
     /** The follow-ups this delivery's run created, so a run cannot multiply its own work. */
@@ -260,7 +305,71 @@ export const ScheduleDeliveries = defineDoc<ScheduleDeliveriesState>({
   checkpointWhen: (value) => value.active.length === 0,
 });
 
-export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, DeliveryState, null>({
+/**
+ * The instructions a person or the agent paused, as they stood when paused. A paused instruction's waiting delivery is
+ * left alone: if it wakes while paused it ends without running and arms nothing, and resuming starts a delivery again
+ * under the same id. So a pause is one commit, and no wake can slip between a pause and its effect.
+ */
+export const PausedSchedules = defineDoc<{ paused: ScheduledInstruction[] }>({
+  kind: "app.schedule-paused",
+  version: 1,
+  scope: "session",
+  initial: () => ({ paused: [] }),
+  checkpointWhen: (value) => value.paused.length === 0,
+});
+
+type StoredRun = {
+  id: string;
+  at: number;
+  outcome: ScheduledRunOutcome;
+  reason?: string;
+};
+
+/**
+ * A routine's most recent runs, newest first, keyed by its stable id ({@link routineOf}) in the conversation that owns
+ * it: each run is written in the commit that starts it and in the one that ends it, so the history needs no scan of
+ * the task records, and a cancel retires it with the routine.
+ */
+export const RoutineRuns = defineDocFamily<{ runs: StoredRun[] }, null>({
+  kind: "app.routine-runs",
+  family: true,
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  // A fork does not inherit the routines, so it starts with none of their history.
+  fork: "initial",
+  initial: () => ({ runs: [] }),
+  checkpointWhen: () => false,
+});
+
+/**
+ * Notes one run of a recurring instruction in its routine's history: a run that starts once, a run that ended over its
+ * running entry. A one-off is no routine a person can look back at, so it keeps none.
+ */
+async function recordRun(tx: Tx, instruction: ScheduledInstruction, run: StoredRun): Promise<void> {
+  if (instruction.recurrence === undefined) return;
+  const history = await tx.doc(
+    RoutineRuns,
+    instruction.conversationId,
+    routineOf(instruction),
+    null,
+  );
+  const index = history.runs.findIndex(({ id }) => id === run.id);
+  if (index === -1) history.runs.unshift(run);
+  else if (run.outcome !== "running") history.runs[index] = run;
+  if (history.runs.length > MAX_SCHEDULED_RUNS) history.runs.splice(MAX_SCHEDULED_RUNS);
+}
+
+/** Drops a routine's run history, as a cancel ends the routine. */
+export const forgetRoutine = (tx: Tx, instruction: ScheduledInstruction): Promise<void> =>
+  tx.retireDoc(RoutineRuns, instruction.conversationId, routineOf(instruction));
+
+export const DeliverScheduledInstruction = defineTask<
+  ScheduledInstruction,
+  DeliveryState,
+  null,
+  ScheduledDeliveryHooks
+>({
   name: TASK_KIND.scheduledDelivery,
   version: 1,
   initial: () => ({ phase: "wait" }),
@@ -269,7 +378,20 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
     wait: (task, runtime, context) =>
       runtime.sleepUntil(task.input.runAt, { phase: "mark" }, context),
     mark: async (task, runtime, context) => {
+      // The session may not spend: the due occurrence waits here, before it starts and before it arms its successor,
+      // and asks again when the gate says. So the run happens once when the pause lifts, and the successor is armed
+      // then, from that moment, rather than one run for each occurrence the pause passed over.
+      let until: number | undefined;
+      await runtime.hooks.each("due", (due) => {
+        const wait = due();
+        if (wait !== undefined) until = Math.max(until ?? wait.until, wait.until);
+      });
+      if (until !== undefined) return runtime.sleepUntil(until, { phase: "mark" }, context);
       await runtime.commit(async (tx) => {
+        // Paused: this delivery does not run and arms no successor; resuming starts the instruction again.
+        if ((await tx.doc(PausedSchedules)).paused.some(({ id }) => id === task.input.id)) {
+          return { status: "terminal", outcome: { status: "aborted", reason: PAUSED_REASON } };
+        }
         const deliveries = await tx.doc(ScheduleDeliveries);
         if (!deliveries.active.some(({ scheduleId }) => scheduleId === task.input.id)) {
           deliveries.active.push({
@@ -281,6 +403,13 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
             ...(task.input.followUpDepth === undefined
               ? {}
               : { followUpDepth: task.input.followUpDepth }),
+            ...(task.input.routine === undefined ? {} : { routine: task.input.routine }),
+          });
+          // The run starts: its routine's history shows it running until it ends.
+          await recordRun(tx, task.input, {
+            id: task.input.id,
+            at: runtime.now(),
+            outcome: "running",
           });
         }
         // Read back from the document: the entry it was pushed as is a copy, so the next occurrence is set on the
@@ -297,6 +426,7 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
             runAt: nextRecurrenceRunAt(delivery.runAt, delivery.recurrence, runtime.now()),
             recurrence: delivery.recurrence,
             from: delivery.scheduleId,
+            routine: delivery.routine ?? delivery.scheduleId,
           };
           delivery.successor = successor;
           await tx.createTask(DeliverScheduledInstruction, successor, {
@@ -311,6 +441,7 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
     deliver: async (task, runtime, context) => {
       // Waiting for the answer leaves the delivery recorded; it ends once the instruction is answered or fails.
       let waiting = false;
+      let ended: Omit<StoredRun, "id" | "at"> | undefined;
       try {
         const conversation = await runtime.conversation(task.input.conversationId, context);
         if (conversation !== undefined) {
@@ -323,25 +454,42 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
             },
             context,
           );
-          waiting =
-            (await waitForSubmissionCheckpoint(
-              runtime,
-              submission.id,
-              task.state.checkpoint,
-              context,
-            )) === undefined;
-          if (waiting) return;
-        } else {
-          runtime.report(
-            new Error(
-              `Scheduled instruction ${task.input.id} conversation ${task.input.conversationId} is missing`,
-            ),
+          const settled = await waitForSubmissionCheckpoint(
+            runtime,
+            submission.id,
+            task.state.checkpoint,
+            context,
           );
+          waiting = settled === undefined;
+          if (settled === undefined) return;
+          // An answered instruction succeeded; one left unanswered failed, and its run says why.
+          ended =
+            settled.status === "unanswered"
+              ? { outcome: "failed", reason: failureReason(settled) }
+              : { outcome: "succeeded" };
+        } else {
+          const missing = `Scheduled instruction ${task.input.id} conversation ${task.input.conversationId} is missing`;
+          runtime.report(new Error(missing));
+          ended = { outcome: "failed", reason: "its conversation is gone" };
         }
+      } catch (error) {
+        ended = {
+          outcome: "failed",
+          reason: shorten(error instanceof Error ? error.message : String(error)),
+        };
+        throw error;
       } finally {
         if (!waiting) {
           await runtime.commit(async (tx) => {
-            removeDelivery(await tx.doc(ScheduleDeliveries), task.input.id);
+            const deliveries = await tx.doc(ScheduleDeliveries);
+            // A cancel during the run removed the entry: the routine is gone, and its history went with it.
+            const routineLives = deliveries.active.some(
+              ({ scheduleId }) => scheduleId === task.input.id,
+            );
+            removeDelivery(deliveries, task.input.id);
+            if (routineLives && ended !== undefined) {
+              await recordRun(tx, task.input, { id: task.input.id, at: runtime.now(), ...ended });
+            }
             return { status: "running", checkpoint: { phase: "deliver" } };
           }, context);
         }
@@ -386,17 +534,29 @@ export const scheduledSummary = (task: {
     ((status === "pending" || status === "sleeping") && phase !== "deliver") ||
     (status === "running" && phase === "wait");
   if (!waiting) return undefined;
-  const input = task.input as ScheduledInstruction;
-  const line = input.instruction.trim().split("\n", 1)[0] ?? "";
+  return summaryOf(task.input as ScheduledInstruction);
+};
+
+/** The instruction's first line, shortened to a title. */
+const titleOf = (instruction: ScheduledInstruction): string => {
+  const line = instruction.instruction.trim().split("\n", 1)[0] ?? "";
+  return line.length > SCHEDULED_TITLE_CHARS
+    ? `${line.slice(0, SCHEDULED_TITLE_CHARS - 1)}…`
+    : line;
+};
+
+/** The summary a person's list shows for one instruction. */
+const summaryOf = (input: ScheduledInstruction, paused = false): ScheduledSummary => {
   const { cadence } = input.recurrence ?? {};
   return {
     id: input.id,
-    title:
-      line.length > SCHEDULED_TITLE_CHARS ? `${line.slice(0, SCHEDULED_TITLE_CHARS - 1)}…` : line,
+    title: titleOf(input),
     nextAt: input.runAt,
     ...(cadence === undefined
       ? {}
       : { every: cadence.interval === 1 ? cadence.unit : `${cadence.interval} ${cadence.unit}s` }),
+    ...(paused ? { paused: true as const } : {}),
+    routine: routineOf(input),
   };
 };
 
@@ -565,19 +725,163 @@ export async function stopDelivery(
   await harness.abortTask(delivery.taskId, context);
 }
 
-/** A person's cancel, by instruction id, across the session: true when something was stopped. */
+/**
+ * A person's cancel, by instruction id, across the session: true when something was stopped. A paused instruction is
+ * cancelled by dropping it from the paused ones, and its delivery, if one still waits, ends as any other.
+ */
 export async function cancelInstruction(
   harness: Harness,
   scheduleId: string,
   context: Context,
 ): Promise<boolean> {
-  const found = await harness.commit(async (tx) => {
-    const live = await liveDeliveries(tx);
-    return live.find(({ instruction }) => instruction.id === scheduleId);
+  const [wasPaused, found] = await harness.commit(async (tx) => {
+    const unpaused = removePaused(await tx.doc(PausedSchedules), scheduleId);
+    const live = (await liveDeliveries(tx)).find(
+      ({ instruction }) => instruction.id === scheduleId,
+    );
+    const cancelled = live?.instruction ?? unpaused;
+    if (cancelled !== undefined) await forgetRoutine(tx, cancelled);
+    return [unpaused !== undefined, live] as const;
   }, context);
-  if (found === undefined) return false;
+  if (found === undefined) return wasPaused;
   await stopDelivery(harness, found, context);
   return true;
+}
+
+/** Drops one paused instruction from the document; the instruction as it was paused, or `undefined`. */
+export const removePaused = (
+  paused: { paused: ScheduledInstruction[] },
+  scheduleId: string,
+  conversationId?: ConversationId,
+): ScheduledInstruction | undefined => {
+  const index = paused.paused.findIndex(
+    (each) =>
+      each.id === scheduleId &&
+      (conversationId === undefined || each.conversationId === conversationId),
+  );
+  if (index === -1) return undefined;
+  const [removed] = paused.paused.splice(index, 1);
+  return removed === undefined ? undefined : copyInstruction(removed);
+};
+
+/** A plain copy of an instruction read from a draft, which is settled when its commit returns. */
+const copyInstruction = (instruction: ScheduledInstruction): ScheduledInstruction =>
+  JSON.parse(JSON.stringify(instruction)) as ScheduledInstruction;
+
+/** What a pause found: the instruction it paused, one already paused, one running now with nothing after it, or none. */
+export type PauseOutcome =
+  | { readonly kind: "paused"; readonly instruction: ScheduledInstruction }
+  | { readonly kind: "already"; readonly instruction: ScheduledInstruction }
+  | { readonly kind: "running-once" }
+  | { readonly kind: "missing" };
+
+/**
+ * Pauses one instruction, in one commit. A recurring instruction being delivered right now pauses at its next
+ * occurrence, which its run armed when it started; the run going on may finish. With `conversationId` only that
+ * conversation's instruction is found, as the agent's tool finds its own.
+ */
+export async function pauseInstruction(
+  tx: Tx,
+  scheduleId: string,
+  conversationId?: ConversationId,
+): Promise<PauseOutcome> {
+  const paused = await tx.doc(PausedSchedules);
+  const mine = (id: string) =>
+    paused.paused.find(
+      (each) =>
+        each.id === id && (conversationId === undefined || each.conversationId === conversationId),
+    );
+  const already = mine(scheduleId);
+  if (already !== undefined) return { kind: "already", instruction: copyInstruction(already) };
+  const live = (await liveDeliveries(tx, conversationId)).filter(({ cancelled }) => !cancelled);
+  const found = live.find(({ instruction }) => instruction.id === scheduleId);
+  if (found === undefined) return { kind: "missing" };
+  let target = found;
+  if (found.delivering) {
+    const successorId = (await tx.doc(ScheduleDeliveries)).active.find(
+      (entry) => entry.scheduleId === scheduleId,
+    )?.successor?.id;
+    const successor = live.find(({ instruction }) => instruction.id === successorId);
+    if (successor === undefined || successor.delivering) return { kind: "running-once" };
+    const successorPaused = mine(successor.instruction.id);
+    if (successorPaused !== undefined) {
+      return { kind: "already", instruction: copyInstruction(successorPaused) };
+    }
+    target = successor;
+  }
+  const instruction = copyInstruction(target.instruction);
+  paused.paused.push(instruction);
+  return { kind: "paused", instruction };
+}
+
+/**
+ * When a resumed instruction runs: at its own deadline while that is still ahead, else a recurring one at its next
+ * occurrence after now (missed ones are skipped, as a new routine waits for its next time) and a one-off at once.
+ */
+export function resumedRunAt(instruction: ScheduledInstruction, now: number): number {
+  if (instruction.runAt > now) return instruction.runAt;
+  if (instruction.recurrence === undefined) return now;
+  return nextRecurrenceRunAt(instruction.runAt, instruction.recurrence, now);
+}
+
+/** What a resume found: the instruction as it runs from now on, one that was not paused, or none. */
+export type ResumeOutcome =
+  | { readonly kind: "resumed"; readonly instruction: ScheduledInstruction }
+  | { readonly kind: "not-paused"; readonly instruction: ScheduledInstruction }
+  | { readonly kind: "missing" };
+
+/**
+ * Resumes one paused instruction, in one commit: its delivery, if it still waits, keeps its time; one that woke while
+ * paused ended without running, so a new delivery starts under the same id at {@link resumedRunAt}.
+ */
+export async function resumeInstruction(
+  tx: Tx,
+  scheduleId: string,
+  now: number,
+  conversationId?: ConversationId,
+): Promise<ResumeOutcome> {
+  const resumed = removePaused(await tx.doc(PausedSchedules), scheduleId, conversationId);
+  const live = (await liveDeliveries(tx, conversationId)).find(
+    ({ instruction, cancelled }) => instruction.id === scheduleId && !cancelled,
+  );
+  if (resumed === undefined) {
+    return live === undefined
+      ? { kind: "missing" }
+      : { kind: "not-paused", instruction: live.instruction };
+  }
+  if (live !== undefined) return { kind: "resumed", instruction: live.instruction };
+  const instruction: ScheduledInstruction = { ...resumed, runAt: resumedRunAt(resumed, now) };
+  await tx.createTask(DeliverScheduledInstruction, instruction, {
+    ownership: { kind: "conversation" },
+    conversationId: instruction.conversationId,
+    background: true,
+  });
+  return { kind: "resumed", instruction };
+}
+
+/**
+ * How many instructions a conversation holds: the ones waiting for their time and the paused ones, each once. A
+ * delivery running now is not counted; the next occurrence a recurring one armed is.
+ */
+export async function scheduledCount(tx: Tx, conversationId: ConversationId): Promise<number> {
+  const paused = (await tx.doc(PausedSchedules)).paused.filter(
+    (each) => each.conversationId === conversationId,
+  );
+  const pausedIds = new Set(paused.map(({ id }) => id));
+  const waiting = (await liveDeliveries(tx, conversationId)).filter(
+    ({ instruction, delivering, cancelled }) =>
+      !delivering && !cancelled && !pausedIds.has(instruction.id),
+  );
+  return waiting.length + paused.length;
+}
+
+/** The paused instructions, with those of a conversation that is gone dropped, as the session reads them on open. */
+export async function pausedInstructions(tx: Tx): Promise<ScheduledInstruction[]> {
+  const paused = await tx.doc(PausedSchedules);
+  for (const each of [...paused.paused]) {
+    if ((await tx.conversation(each.conversationId)) === undefined) removePaused(paused, each.id);
+  }
+  return paused.paused.map(copyInstruction);
 }
 
 const pad = (value: number): string => String(value).padStart(2, "0");
@@ -614,9 +918,15 @@ export function describeScheduled(instruction: ScheduledInstruction, now: number
   return `${instruction.id}: ${JSON.stringify(instruction.instruction)} — ${cadenceWords(instruction.recurrence)}, ${when}`;
 }
 
-/** The instructions waiting for their time, kept current from the task records as they are committed. */
+/**
+ * The instructions waiting for their time, the paused ones, and each routine's recent runs, kept current from the task
+ * records, the paused document and the run histories as they are committed.
+ */
 export class ScheduledList {
   readonly #byId = new Map<string, ScheduledSummary>();
+  #paused = new Map<string, ScheduledSummary>();
+  /** Each routine's runs, newest first, by its stable id. */
+  readonly #runs = new Map<string, readonly ScheduledRun[]>();
 
   /** Notes a delivery task's new state; true when the list a person sees changed. */
   track(task: Parameters<typeof scheduledSummary>[0]): boolean {
@@ -628,10 +938,38 @@ export class ScheduledList {
     return before === undefined || JSON.stringify(before) !== JSON.stringify(summary);
   }
 
-  /** Next to run first. */
+  /** Takes the paused instructions as the document holds them now; true when the list changed. */
+  pause(paused: readonly ScheduledInstruction[]): boolean {
+    const next = new Map(paused.map((each) => [each.id, summaryOf(each, true)] as const));
+    const changed = JSON.stringify([...next]) !== JSON.stringify([...this.#paused]);
+    this.#paused = next;
+    return changed;
+  }
+
+  /** Takes one routine's run history as its document holds it now (none once retired); true when it changed. */
+  runs(routine: string, runs: readonly ScheduledRun[]): boolean {
+    const before = this.#runs.get(routine) ?? [];
+    if (runs.length === 0) this.#runs.delete(routine);
+    else
+      this.#runs.set(
+        routine,
+        runs.map((run) => ({ ...run })),
+      );
+    return JSON.stringify(before) !== JSON.stringify(runs);
+  }
+
+  /**
+   * Next to run first; a paused instruction is listed once, as paused, with the deadline it had. Each carries its
+   * routine's recent runs.
+   */
   list(): ScheduledSummary[] {
-    return [...this.#byId.values()].sort(
-      (left, right) => left.nextAt - right.nextAt || left.id.localeCompare(right.id),
-    );
+    const all = new Map(this.#byId);
+    for (const [id, summary] of this.#paused) all.set(id, summary);
+    return [...all.values()]
+      .map((summary) => {
+        const runs = this.#runs.get(summary.routine);
+        return runs === undefined ? summary : { ...summary, runs };
+      })
+      .sort((left, right) => left.nextAt - right.nextAt || left.id.localeCompare(right.id));
   }
 }

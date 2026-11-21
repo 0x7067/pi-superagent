@@ -14,9 +14,9 @@ read the conversation and send messages to it.
 
 ## Product Purpose
 
-The app is the console of pi-superagent: the repository's workspace (what waits for a person, the main chat and work
-items, an editorial conversation thread with work capsules, full-session search, background activity and schedules),
-and the instance directory, guided setup, and device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
+The app is the console of pi-superagent: a person's workspaces (what waits for a person, the main chat and the
+chats a person keeps, an editorial conversation thread with work capsules, full-session search, background activity
+and schedules), and the instance directory, guided setup, and device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
 
 ## Positioning
 
@@ -30,19 +30,21 @@ austerity.
   tokens, and `app.ts` the data logic.
 - The same contract builds for the web (served by the Worker behind Cloudflare Access), macOS and iOS.
 - A session is shared: several people may be in it at once, each under a display name.
-- Requests also arrive from GitHub and Slack; the app shows their work items and proposals.
+- Requests also arrive from schedules, from other bots and from event triggers; each lands in the bot's own chat.
+- The coding agent's work items have left the core (ADR 0001), and the app's views of them with it. A conversation one
+  ran in stays readable as history.
 
 ## Capabilities and Constraints
 
 - A two-pane workspace on wide windows (`>= 900pt` and macOS) and a two-step push stack on phones: the unified
-  sidebar (`/`), then an open conversation (`/chat/:id` or `/w/:item`). Sign-in (device token), the display-name
-  welcome, the sessions error and "no repository" are centered welcome cards before the workspace.
+  sidebar (`/`), then an open conversation (`/chat/:id`). Sign-in (device token), the display-name
+  welcome and the sessions error are centered welcome cards before the workspace, and a deployment that serves no
+  repository opens on `Your workspaces`, the person's list with `New workspace`.
 - Secondary workflows — `Activity & Schedules`, `Connect another device`, and `Change display name` — open as native
   modal sheets from the sidebar header's `⋯` menu, rather than occupying top-level tabs.
-- A conversation holds a sticky translucent header (with its title, GitHub Issue and Pull request pills, a 1-tap
-  Copy link control, and an `ⓘ` runtime popover), a conditional status strip (`On hold`, `Forked from`),
-  the editorial transcript with expandable Work Capsules and a full-screen image lightbox, and a `glassGroup`
-  floating stack holding the active Decision Card above a single-row pill composer.
+- A conversation holds a sticky translucent header (with its title and an `ⓘ` runtime popover), a conditional status
+  strip (a settings override in force), the editorial transcript with expandable Work Capsules and a full-screen image
+  lightbox, and a `glassGroup` floating stack holding the active approval card above a single-row pill composer.
 - Every function, text and `testId` of the contract is verified by the tests in `app/*.test.contract`.
 
 ## Brand Commitments
@@ -54,41 +56,39 @@ austerity.
 
 ## Design Direction
 
-One workspace per repository, a compact technical console, and an editorial reading flow. What waits for a person leads;
+Workspaces a person keeps, a compact technical console, and an editorial reading flow. What waits for a person leads;
 everything else stays quiet and legible without competing for attention.
 
 ### Workspace and Sidebar
 
-- Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
-- A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
-  person may also write to the worker directly. A person may also start a chat of their own — a fresh conversation in
+- A workspace holds a person's bots, their chats and one computer. The deployment's repository has one, and a person
+  makes more of their own from the app (New workspace), which serve no repository and keep their settings (the spend
+  ceiling and the mute) in the workspace.
+- A person writes in the workspace's main chat, whose bot works on the workspace's computer. A person may also start
+  a chat of their own — a fresh conversation in
   the same session, with its own transcript, its own row in the list and a title the agent gives it after its first
-  message — which is a place to put an unrelated question without mixing it into the main thread. A chat carries no
-  work of its own: work asked for in it becomes a work item with its own branch and pull request, tracked as work is
-  tracked anywhere.
+  message — which is a place to put an unrelated question without mixing it into the main thread. It runs the same
+  bot on the same computer.
   A message also offers one `Fork from here` action. It carries the history up to the message and opens a field for
-  what to do differently. A work item forks into an item of its own, and a chat forks into a conversation of its own.
+  what to do differently, and the fork is a conversation of its own.
 - A person manages each chat they started from that row's own actions: a quiet `⋯` at the row's trailing edge (a
   44-point target on a phone, 26 on a wide window) opens the platform's own menu with `Rename`, `Pin` or `Unpin`,
-  `Archive` or `Unarchive`, and `Delete`. Nothing of the four shows until the row is asked, and none of them opens
+  `Hide from sidebar` or `Show in sidebar` (Grok Bot's words for archiving), and `Delete`. Nothing of the four shows until the row is asked, and none of them opens
   a screen. `Rename` is the platform's own alert with a field in it: the person's name wins over the agent's, and
   clearing it leaves the chat unnamed, so the agent names it again from the person's next message. `Pin` sorts a chat
   above the other chats, in the order pinned, and stays there through the state changes around it; unpinning puts it
-  back where its id places it. `Archive` takes the row out of the active list into an `Archived (N)` fold of its
-  own, folded like `Done` and keeping its rows' room: the chat is still readable and still answers at its address,
-  and unarchiving restores its row. A chat that is both pinned and archived reads under `Archived` — archiving wins
-  over pinning, and unarchiving restores its pinned place.
+  back where its id places it. `Hide from sidebar` takes the row out of the active list into a `Hidden bots (N)`
+  fold of its own, keeping its rows' room: the chat is still readable and still answers at its address, and `Show in
+  sidebar` restores its row. A chat that is both pinned and hidden reads under `Hidden bots` — hiding wins over
+  pinning, and showing it again restores its pinned place.
 - `Delete` is the platform's own confirmation, naming the chat and its transcript, and it is the only way a chat
   goes: confirming stops whatever still runs for it — its turn, the messages queued behind it, the subagents it
   started — and then removes its durable rows, so the chat is gone for good, for the agent as much as for the person.
   A chat another conversation was forked from cannot be removed: that fork reads its history, and the refusal says so
-  in the platform's own alert that only tells. The four actions belong to a chat a person started: the main chat and a
-  work item's conversation carry none of them, because they belong to the session and to that item's worker, and a
-  fork's own conversation belongs to the task that runs it.
-- A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
-  Copy link control places on the clipboard with a 2-second `Copied` confirmation; work asked for in the chat also
-  answers to the short handle it carries from its title (`/w/tidy-chat`), which is the name it shows and a person
-  says. An address no work item answers opens the main chat, as does an unknown `/chat/<id>`.
+  in the platform's own alert that only tells. The four actions belong to a chat a person started: the main chat
+  carries none of them, because it belongs to the session, and a fork's own conversation belongs to the task that
+  runs it.
+- An unknown `/chat/<id>` opens the main chat.
 - **Two-pane layout**: On wide windows and macOS, a `300pt` unified sidebar sits beside the open conversation (which
   opens on `Main chat` by default). On wide web windows, a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds the
   sidebar away for focus mode and persists across launches. On phones, the sidebar is the home screen and tapping any
@@ -98,34 +98,28 @@ everything else stays quiet and legible without competing for attention.
   `New chat` compose action in the app's accent (the platform's own create affordance, in the header row beside the
   `⋯` menu, on every host a 44-point target; the search field keeps its row beneath and `Needs you` keeps its
   place), and a trailing `⋯` menu (44 points on a phone, 32 on a wide window). The menu shows the signed-in display name,
-  opens `Activity & Schedules`,
+  opens `Activity & Schedules`, `Approval rules` (Auto Review on or off, and its Ask first and Allow automatically
+  rules, where a change that lets more run without asking is confirmed first), `Open the computer's screen` (the workspace's live browser, in a tab of its own),
   `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
 - **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
   quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters sidebar rows and `Needs you` cards by
   title, issue or pull request number. Once the term has two characters, `250ms` after the last keystroke, full-text
-  search runs across the main conversation, the person's own chats and every work item's conversation. Message matches render inline in
+  search runs across the main conversation and the person's own chats. Message matches render inline in
   the sidebar with bolded snippets; tapping a match opens its conversation, pages through history if needed, and
   scrolls directly to the matched message, highlighting it briefly.
 - **Connection resilience**: Connecting says nothing. When an open connection drops, a single calm status pill
   (`Reconnecting…` with `Retry`) appears in the workspace header after a `1.5s` grace period so momentary network
   blips never flash; a terminal failure shows immediately. It appears once per window, never duplicated across panes.
 - **Stuck and Needs you**: Tasks that cannot continue (`Stuck`) surface first in crimson. `Needs you` follows when
-  non-empty and takes zero space when clear. Each compact card leads with the worker's
-  question or the proposal's plan in plain unquoted prose (or `Review pull request #N`), with the item's context and
-  primary action inline on the second line:
-  - Proposal cards place a 1-click `Start` pill inline beside the subtitle alongside tapping the card to inspect in `Main chat`.
-  - Review cards place a direct `PR #N ↗` link pill inline beside the subtitle.
-  - Worker-question cards open the item's conversation and focus the composer to reply.
+  non-empty and takes zero space when clear. Each compact card is a call waiting at the approvals gate: what the bot
+  would do in plain unquoted prose, and `Needs approval` beneath it. Tapping it opens the conversation on its card.
   - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
     multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
 - **Stable conversations list**: `Main chat` leads, followed by the person's own chats — the pinned ones first,
-  in the order pinned, then the rest newest first — then active
-  `Work items` ordered by waiting on a person, failed, then running or queued, then `Forks`, with completed and closed items folded
-  under `Done (N)` and the chats a person archived folded under `Archived (N)` beneath it. Work items keep their row
-  in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
-  `Done` and `Archived` keep the room their rows take while they are folded, so opening or closing one changes only
-  what is inside it:
+  in the order pinned, then the rest newest first — then `Forks`, with the chats a person hid folded under
+  `Hidden bots (N)` beneath them. `Hidden bots` keeps the room its rows take while it is folded, so opening or closing it
+  changes only what is inside it:
   the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
   downward from the toggle. The list also keeps the scrollbar's room whether or not it scrolls, so a list that grows
   — a section opening, a message arriving — never narrows and never reflows its rows sideways.
@@ -137,23 +131,26 @@ everything else stays quiet and legible without competing for attention.
   while the work it stands for stays in its section and only moves when that work moves to another one, an update
   that changes nothing a person sees draws nothing, and a graph that empties for a moment neither blanks the sheet
   nor blinks the pulse away — the empty line and the idle foot come once the gap outlasts its grace. A scheduled
-  row's long press (a right click on the web) opens the platform's own menu with `Cancel instruction`: it stops
-  there and then, with no confirmation, because scheduling the instruction again undoes it.
+  row's long press (a right click on the web) opens the platform's own menu with `Pause instruction` (or
+  `Resume instruction` on a paused row, which says `Paused` where its next time was) and `Cancel instruction`: each
+  acts there and then, with no confirmation, because scheduling the instruction again undoes a cancel. A recurring
+  row that has run folds its own `Recent runs (N)` under it: the routine's last 20 runs, newest first, each `Running`,
+  `Succeeded` or `Failed` with its reason, and when it ran. The history belongs to the routine, so it stays under the
+  row through each new occurrence, a pause and a change of time, and goes with a cancel.
 
 ### Conversation Header and Editorial Thread
 
-- **Sticky glass header**: Holds the conversation heading, compact `Issue #N` and `PR #N` pills, a 1-tap `Copy link`
-  control, and an `ⓘ` button opening a quiet popover with `Model`, `Thinking`, `Tokens`, `Cost`, and permission
-  `Grant` scope. Machine telemetry never sits in the composer or at the foot of the transcript.
-- **Secondary status strip**: Appears beneath the header only when the item is on hold (`On hold for …`) or forked
-  from another item (`From #N`).
+- **Sticky glass header**: Holds the conversation heading and an `ⓘ` button opening a quiet popover with `Model`,
+  `Thinking` and `Usage`. Machine telemetry never sits in the composer or at the foot of the transcript.
+- **Secondary status strip**: Appears beneath the header only while a settings override is in force, saying which
+  keys, who set it and since when.
 - **Editorial Thread (`48rem` measure)**:
   - The viewer's own turns (`You`) sit on the right in snug rounded speaker blocks (`surface.mine` soft cobalt wash),
     while teammates sit on the left along the reading spine (`surface.well`), each headed by a 22pt monogram, display
     name, and quiet inline timestamp. A reply that quotes an earlier message carries the excerpt above its own
     words in quiet type on a hairline rule, under the quoted author's name, and never a bubble inside the bubble.
-  - Queued human messages and waiting worker requests appear in place in their speaker block (`You` on the right,
-    teammates and automated feedback on the left) at `68%` opacity with a `Queued` pill.
+  - Queued messages appear in place in their speaker block (`You` on the right, teammates on the left) at `68%`
+    opacity with a `Queued` pill.
   - Attached images render uncropped in natural proportions inside the speaker card; tapping any image opens a
     full-screen glass lightbox (`dialog`).
   - The agent writes open, spacious markdown prose directly on the page aligned to the exact same left reading spine
@@ -161,6 +158,8 @@ everything else stays quiet and legible without competing for attention.
     controls beneath each completed reply, as every speaker block offers `Quote reply` under its words. Centered time
     dividers appear across day changes or gaps over 15 minutes on turns that do not already carry an inline header
     timestamp.
+  - When a bot hands the person its browser's screen (`browser_take_over`), the call shows what it asks them to do
+    beside one filled `Take over` button that opens the live screen; it stays in view when the turn folds its work.
   - Reports from the agent's own background work render as one-line milestone callouts (linking a ready pull request,
     or showing a failure in crimson), and model-only time notes stay hidden.
   - Every message carries a quiet `⋯` that reveals the row belonging to it: its exact time, and `Fork from here`,
@@ -179,17 +178,13 @@ everything else stays quiet and legible without competing for attention.
   view only when the reader is already near the end; scrolling up or jumping to a search match holds the reader's
   place and shows a floating glass `↓ Latest` pill.
 
-### Floating Decision Card and Pill Composer
+### Floating Approval Card and Pill Composer
 
 - Floating at the foot of the conversation above a bottom fade. Native views retain the shared `glassGroup`:
-  - **Decision Card**: Appears above the composer when the conversation holds an active decision. In `Main chat`,
-    when multiple proposals wait, a compact `1 of N` with `‹` `›` steppers lets the person browse them alongside
-    `Start` (filled accent) and `Not now`. For pull requests ready for review, `Open pull request` links out beside
-    `Not now`. For a worker's question, the card places `Not now` inline in its top header row and shows the
-    question in plain unquoted prose (up to three lines) — with no redundant item subtitle and no second text box:
-    typing in the main composer right below answers the worker directly (and supports image attachments). Pressing
-    `Not now` condenses the card into a `3s` Undo pill before advancing or hiding while keeping the item under
-    `Needs you`.
+  - **Approval card**: Appears above the composer while a call of the conversation waits at the approvals gate: the
+    operation, its inputs, the message a person may edit before it goes, a deadline for background work, and
+    `Allow once` (filled accent), `Always allow` and `Deny`. When several wait, a compact `1 of N` with `‹` `›`
+    steppers lets the person browse them.
   - **Single-row composer**: One compact surface holding `+` (image attach), an auto-growing
     textarea, and `↑` Send, with removable thumbnail previews above the input row when images are attached. Taking
     `Quote reply` on a message puts its author and first lines above the input row, in the same surface, with a

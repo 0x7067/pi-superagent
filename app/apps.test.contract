@@ -1,0 +1,82 @@
+// The workspace's apps: a Secure Form a bot asks the person to fill above the composer, whose value goes to the
+// Worker over HTTPS and never into the chat, and the Settings sheet where a person adds and removes connected apps,
+// MCP servers and vault logins. The fixture keeps them as /api/apps does (src/workspace-apps.ts).
+
+test "a Secure Form above the composer saves a key the bot never sees, and the Settings sheet then lists it"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-form"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // The form names what the bot asks for and why, and says where the value goes.
+  expect text "secure-form-heading" == "Secure form"
+  expect text "secure-form-title" == "Linear API key"
+  expect text "secure-form-reason" == "To file the issue you asked for"
+  expect text "secure-form-note" == "Never shown to your bot. Kept for api.linear.app in this workspace."
+  type "secure-form-value" "lin_api_0123456789"
+  tap "secure-form-save"
+  clock data
+  clock settle
+  // Answered, the form goes; the key became a connected app of its host.
+  expect tree missing "secure-form"
+  tap "workspace-menu-button"
+  tap "menu-apps"
+  clock settle
+  clock data
+  expect tree has "apps-screen"
+  expect text "apps-connector-title-con_1" == "Linear API key"
+  expect tree has "apps-servers-empty"
+  expect tree has "apps-logins-empty"
+
+test "the Settings sheet adds and removes a connected app, an MCP server and a login, and says a refusal in the Worker's words"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-apps"
+  clock settle
+  clock data
+  expect tree has "apps-connectors-empty"
+  // GitHub takes its token alone: the preset knows its hosts.
+  tap "apps-add-github"
+  type "apps-add-secret" "ghp_0123456789"
+  tap "apps-add-submit"
+  clock data
+  expect text "apps-connector-title-con_1" == "GitHub"
+  // A server whose URL is not https is refused, in the Worker's words.
+  tap "apps-add-mcp"
+  type "apps-add-name" "docs"
+  type "apps-add-host" "http://mcp.docs.example/mcp"
+  tap "apps-add-submit"
+  clock data
+  expect text "apps-error" == "\"http://mcp.docs.example/mcp\" is not a full https:// URL of an MCP server"
+  type "apps-add-host" "https://mcp.docs.example/mcp"
+  tap "apps-add-submit"
+  clock data
+  expect tree missing "apps-error"
+  expect text "apps-server-title-mcp_2" == "docs"
+  expect text "apps-server-detail-mcp_2" == "https://mcp.docs.example/mcp · 2 tools"
+  tap "apps-add-login"
+  type "apps-add-name" "github.com"
+  type "apps-add-host" "ada"
+  type "apps-add-secret" "correct horse"
+  tap "apps-add-submit"
+  clock data
+  expect text "apps-login-title-login_3" == "github.com"
+  // Removing each takes it from the list.
+  tap "apps-remove-connector-con_1"
+  clock data
+  expect tree missing "apps-connector-con_1"
+  tap "apps-remove-server-mcp_2"
+  clock data
+  expect tree missing "apps-server-mcp_2"
+  tap "apps-remove-login-login_3"
+  clock data
+  expect tree missing "apps-login-login_3"

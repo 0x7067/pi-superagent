@@ -34,6 +34,12 @@
         "class_name": "NimbusSession",
         "script_name": "pi-superagent-sandboxes",
       },
+      {
+        // The workspace's browser, in the sandbox Worker: one container per session, its screen and its profile.
+        "name": "BROWSER",
+        "class_name": "BrowserComputer",
+        "script_name": "pi-superagent-sandboxes",
+      },
     ],
     // A deploy takes effect in the session at once: its work waits durably and survives a reset, and the sandboxes,
     // whose builds and pushes would not, are another Worker with its own strategy.
@@ -41,6 +47,8 @@
   },
   // The deployed version: its tag is the commit, which the deploy workflow reads back before it trusts a deploy.
   "version_metadata": { "binding": "VERSION" },
+  // Workers AI transcribes the voice notes a person records (src/voice.ts); the owner approved its spend.
+  "ai": { "binding": "AI" },
   "vars": {
     // <provider>/<model id>; DeepSeek V4.1 Flash runs through OpenRouter.
     "MAIN_MODEL": "openrouter/deepseek/deepseek-v4.1-flash",
@@ -49,10 +57,13 @@
     // audience tag. Empty leaves only the admin token as the way in.
     "ACCESS_TEAM_DOMAIN": "pedroguimaraes.cloudflareaccess.com",
     "ACCESS_AUD": "28c82ee196c84468cb35119a5b5171aabedd52e8953f34e430479b55fcaacc09",
-    // The one repository this deployment serves (owner/name) and the bot account that acts on it.
+    // The one repository this deployment serves (owner/name), through the GitHub connector.
     "GITHUB_REPO": "0x7067/pi-superagent",
-    "GITHUB_BOT_LOGIN": "0x7067-superagent",
     "SHARED_INSTANCES": "true",
+    // The domain whose mail Cloudflare Email Routing sends to this Worker's email() handler: each workspace gets one
+    // address there, shared by its bots (src/email.ts). Empty gives no workspace an address. Sending also needs the
+    // `send_email` binding named EMAIL and an onboarded sending domain (Cloudflare Email Service, Workers Paid).
+    "EMAIL_DOMAIN": "",
   },
   "exports": {
     "Session": {
@@ -112,6 +123,11 @@
             "class_name": "NimbusSession",
             "script_name": "pi-superagent-sandboxes-verify",
           },
+          {
+            "name": "BROWSER",
+            "class_name": "BrowserComputer",
+            "script_name": "pi-superagent-sandboxes-verify",
+          },
         ],
         "code_update_strategy": { "mode": "immediate" },
       },
@@ -130,13 +146,14 @@
         },
       },
       "version_metadata": { "binding": "VERSION" },
+      "ai": { "binding": "AI" },
       "vars": {
         "MAIN_MODEL": "openrouter/deepseek/deepseek-v4.1-flash",
         "WORKER_MODEL": "openrouter/deepseek/deepseek-v4.1-flash",
         "ACCESS_TEAM_DOMAIN": "",
         "ACCESS_AUD": "",
         "GITHUB_REPO": "0x7067/pi-superagent-local",
-        "GITHUB_BOT_LOGIN": "0x7067-superagent",
+        "EMAIL_DOMAIN": "",
       },
       "observability": { "enabled": true },
     },

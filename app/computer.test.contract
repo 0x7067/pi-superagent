@@ -1,0 +1,27 @@
+// The workspace's computer: a bot hands its browser's screen to the person for a step only they can do, and the person
+// opens the same live screen from the workspace menu whenever they want to watch.
+test "a bot's hand-over of the browser's screen shows a Take over button with what to do there"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-computer"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect state live.entries.1.takeOver == true
+  expect text "take-over-reason-3" == "Sign in to OpenTable"
+  expect text "take-over-open-3" == "Take over"
+  // The person's own message and the bot's answer hand nothing over.
+  expect tree missing "take-over-2"
+  expect tree missing "take-over-5"
+  // The hand-over waits for the person, so it stays in view when the turn folds its work away.
+  expect tree has "take-over-3"
+
+test "the workspace menu opens the computer's screen"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  clock settle
+  expect text "menu-computer" == "Open the computer's screen"

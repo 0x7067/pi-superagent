@@ -11,18 +11,25 @@ import {
 } from "@earendil-works/pi-durable";
 import {
   DeliverScheduledInstruction,
+  cadenceWords,
   describeScheduled,
   endedDelivery,
   type LiveDelivery,
   liveDeliveries,
   nextRecurrenceRunAt,
+  PausedSchedules,
+  pauseInstruction,
+  forgetRoutine,
+  removePaused,
+  routineOf,
+  resumeInstruction,
   type ScheduleRecurrence,
   type ScheduledInstruction,
+  scheduledCount,
   ScheduleDeliveries,
   stopDelivery,
 } from "./schedule.ts";
 import { MAX_PROMPT_CHARACTERS } from "./protocol.ts";
-import { supervisesByTurn } from "./supervisor.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 const WEATHER_CONDITIONS = ["sunny", "partly cloudy", "overcast", "light rain"] as const;
@@ -69,6 +76,18 @@ export const MAX_FOLLOW_UPS_PER_RUN = 2;
  */
 export const MAX_FOLLOW_UP_DEPTH = 3;
 
+/**
+ * The shortest interval a recurring instruction repeats at, as Grok Bot's routines must be at least five minutes
+ * apart: a tighter loop spends a model turn every few minutes on work nobody reads that often.
+ */
+export const MIN_RECURRENCE_MINUTES = 5;
+
+/**
+ * How many instructions one bot — one conversation, the main one or a person's chat — may hold at once, paused ones
+ * included, as a Grok Bot owns up to 50 routines.
+ */
+export const MAX_SCHEDULED_PER_CONVERSATION = 50;
+
 const TIMEZONE_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/i;
 
 /** The schedule a tool task created, so a safe replay returns it instead of creating another. */
@@ -109,6 +128,14 @@ function validateRecurrence(
   recurrence: ScheduleRecurrence | undefined,
 ): ScheduleRecurrence | undefined {
   if (recurrence === undefined) return undefined;
+  if (
+    recurrence.cadence.unit === "minute" &&
+    recurrence.cadence.interval < MIN_RECURRENCE_MINUTES
+  ) {
+    throw new Error(
+      `A recurring instruction repeats at most every ${MIN_RECURRENCE_MINUTES} minutes; ask for an interval of ${MIN_RECURRENCE_MINUTES} minutes or more`,
+    );
+  }
   try {
     new Intl.DateTimeFormat("en", { timeZone: recurrence.timezone }).format(0);
   } catch (error) {
@@ -325,6 +352,7 @@ export const scheduleTool: ToolRegistration = {
           instruction: source.instruction,
           runAt: nextRecurrenceRunAt(source.runAt, sourceRecurrence, now),
           recurrence: sourceRecurrence,
+          routine: source.routine ?? source.scheduleId,
         };
         source.successor = scheduled;
         await tx.createTask(DeliverScheduledInstruction, scheduled, {
@@ -336,13 +364,6 @@ export const scheduleTool: ToolRegistration = {
       }, context);
     } else {
       const recurrence = validateRecurrence(args.recurrence);
-      // Looking at this session's own work is the harness's, in code and on its own schedule: a recurring instruction
-      // that asks a turn of it would spend a model turn an hour to find what the supervisor already knows.
-      if (recurrence !== undefined && supervisesByTurn(args.instruction)) {
-        throw new Error(
-          "This session supervises its own work itself, without a model turn: it reads the work items and their pull requests on its own schedule. Schedule the report or the reminder you want instead.",
-        );
-      }
       const followUp = await scheduleFollowUp(args, recurrence, now, api, context);
       if (followUp !== undefined) return scheduleResult(followUp, now);
       const requested: ScheduledInstruction = {
@@ -364,6 +385,11 @@ export const scheduleTool: ToolRegistration = {
       persisted = await api.commit(async (tx) => {
         const intent = await tx.doc(ScheduleIntent, api.taskId);
         if (intent.scheduled !== undefined) return intent.scheduled;
+        if ((await scheduledCount(tx, api.conversationId)) >= MAX_SCHEDULED_PER_CONVERSATION) {
+          throw new Error(
+            `This conversation already holds ${MAX_SCHEDULED_PER_CONVERSATION} scheduled instructions, the most one may; cancel one it no longer needs before scheduling another`,
+          );
+        }
         intent.scheduled = requested;
         await tx.createTask(DeliverScheduledInstruction, requested, {
           ownership: { kind: "conversation" },
@@ -383,22 +409,35 @@ export const LIST_SCHEDULES_TOOL_NAME = "list_schedules";
 export const listSchedulesTool: ToolRegistration = {
   name: LIST_SCHEDULES_TOOL_NAME,
   description:
-    "List this conversation's scheduled instructions: the id cancel_schedule and change_schedule take, what each will do, when it is next due and whether it repeats. Use it when someone asks what is scheduled, or to find an id before changing one.",
+    "List this conversation's scheduled instructions: the id cancel_schedule, change_schedule, pause_schedule and resume_schedule take, what each will do, when it is next due, whether it repeats and whether it is paused. Use it when someone asks what is scheduled, or to find an id before changing one.",
   parameters: obj({}),
   replay: "safe",
   execute: async (_args: Record<string, never>, api, context) => {
     const now = api.now();
-    const waiting = await api.commit(
-      async (tx) =>
-        (await liveDeliveries(tx, api.conversationId))
-          .filter(({ delivering, cancelled }) => !delivering && !cancelled)
-          .map(({ instruction }) => instruction),
-      context,
-    );
-    const ordered = waiting.sort(
+    const [waiting, paused] = await api.commit(async (tx) => {
+      // A plain copy: the draft is settled when the commit returns.
+      const held: ScheduledInstruction[] = JSON.parse(
+        JSON.stringify(
+          (await tx.doc(PausedSchedules)).paused.filter(
+            ({ conversationId }) => conversationId === api.conversationId,
+          ),
+        ),
+      );
+      const live = (await liveDeliveries(tx, api.conversationId))
+        .filter(({ delivering, cancelled }) => !delivering && !cancelled)
+        .map(({ instruction }) => instruction)
+        .filter(({ id }) => !held.some((each) => each.id === id));
+      return [live, held] as const;
+    }, context);
+    const pausedIds = new Set(paused.map(({ id }) => id));
+    const ordered = [...waiting, ...paused].sort(
       (left, right) => left.runAt - right.runAt || left.id.localeCompare(right.id),
     );
-    const lines = ordered.map((instruction) => `- ${describeScheduled(instruction, now)}.`);
+    const lines = ordered.map((instruction) =>
+      pausedIds.has(instruction.id)
+        ? `- ${instruction.id}: ${JSON.stringify(instruction.instruction)} — ${cadenceWords(instruction.recurrence)}, paused.`
+        : `- ${describeScheduled(instruction, now)}.`,
+    );
     return {
       output: [
         {
@@ -415,6 +454,7 @@ export const listSchedulesTool: ToolRegistration = {
           instruction: instruction.instruction,
           runAt: new Date(instruction.runAt).toISOString(),
           ...(instruction.recurrence === undefined ? {} : { recurrence: instruction.recurrence }),
+          ...(pausedIds.has(instruction.id) ? { paused: true } : {}),
         })),
       },
     };
@@ -475,10 +515,26 @@ export const createCancelScheduleTool = (harness: HarnessAccess): ToolRegistrati
   execute: async ({ id }, api, context) => {
     const session = harness();
     if (session === undefined) throw new Error("This session has no Harness to cancel with");
-    const found = await api.commit(
-      async (tx) => liveInstruction(tx, api.conversationId, id),
-      context,
-    );
+    // A paused instruction is cancelled by dropping it from the paused ones; a delivery of it still waiting ends below.
+    const [wasPaused, found] = await api.commit(async (tx) => {
+      const unpaused = removePaused(await tx.doc(PausedSchedules), id, api.conversationId);
+      const live = await liveInstruction(tx, api.conversationId, id);
+      // The routine ends, and its run history with it.
+      const cancelled = live?.instruction ?? unpaused;
+      if (cancelled !== undefined) await forgetRoutine(tx, cancelled);
+      return [unpaused !== undefined, live] as const;
+    }, context);
+    if (found === undefined && wasPaused) {
+      return {
+        output: [
+          {
+            type: "text" as const,
+            text: `Cancelled ${JSON.stringify(id)}. It will not run again.`,
+          },
+        ],
+        details: { id, cancelled: true, delivering: false },
+      };
+    }
     if (found === undefined) {
       const ended = await api.commit(
         async (tx) => endedInstruction(tx, api.conversationId, id),
@@ -620,6 +676,12 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
         `${JSON.stringify(args.id)} is being delivered right now; change it once that delivery finishes`,
       );
     }
+    const paused = await api.snapshot(PausedSchedules, context);
+    if (paused?.paused.some(({ id }) => id === args.id) === true) {
+      throw new Error(
+        `${JSON.stringify(args.id)} is paused; resume it with ${RESUME_SCHEDULE_TOOL_NAME} before changing when it runs`,
+      );
+    }
     // A change of deadline alone keeps the cadence the instruction already had.
     const recurrence =
       args.recurrence === undefined
@@ -631,12 +693,14 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
         ? found.instruction.runAt
         : resolveRunAt(args, now);
     if (runAt <= now) throw new Error("the new deadline must be in the future");
+    // A change moves the routine to a new id; its history stays under the routine's own.
     const scheduled: ScheduledInstruction = {
       id: changedId,
       conversationId: api.conversationId,
       instruction: found.instruction.instruction,
       runAt,
       ...(recurrence === undefined ? {} : { recurrence }),
+      routine: routineOf(found.instruction),
     };
     // The new delivery first, then the old one ends: a rerun after a crash finds both and finishes the same way,
     // rather than leaving the instruction unscheduled.
@@ -661,6 +725,97 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
     return changeResult(scheduled, now);
   },
 });
+
+export const PAUSE_SCHEDULE_TOOL_NAME = "pause_schedule";
+export const RESUME_SCHEDULE_TOOL_NAME = "resume_schedule";
+
+/** Pauses one instruction so it does not run until resumed, keeping its words and its cadence. */
+export const pauseScheduleTool: ToolRegistration = {
+  name: PAUSE_SCHEDULE_TOOL_NAME,
+  description:
+    "Pause one of this conversation's scheduled instructions by the id list_schedules reports, so it does not run until resume_schedule resumes it; its words and cadence are kept. Pausing a recurring instruction that is running right now pauses its next occurrence; the current run may finish.",
+  parameters: obj({
+    id: str({
+      minLength: 1,
+      maxLength: 200,
+      description: "The schedule id to pause, such as schedule:12",
+    }),
+  }),
+  replay: "safe",
+  execute: async ({ id }: { id: string }, api, context) => {
+    const outcome = await api.commit((tx) => pauseInstruction(tx, id, api.conversationId), context);
+    if (outcome.kind === "missing") {
+      const ended = await api.commit(
+        async (tx) => endedInstruction(tx, api.conversationId, id),
+        context,
+      );
+      throw endedError(id, ended);
+    }
+    if (outcome.kind === "running-once") {
+      throw new Error(
+        `${JSON.stringify(id)} is running right now and does not repeat, so there is nothing left to pause`,
+      );
+    }
+    const name = JSON.stringify(outcome.instruction.id);
+    return {
+      output: [
+        {
+          type: "text" as const,
+          text:
+            outcome.kind === "already"
+              ? `${name} was already paused; it runs again once resumed.`
+              : `Paused ${name}. It does not run until resumed.`,
+        },
+      ],
+      details: { id: outcome.instruction.id, paused: true },
+    };
+  },
+};
+
+/** Resumes one paused instruction: a recurring one at its next occurrence after now, a one-off that is due at once. */
+export const resumeScheduleTool: ToolRegistration = {
+  name: RESUME_SCHEDULE_TOOL_NAME,
+  description:
+    "Resume one of this conversation's paused scheduled instructions by its id. A recurring instruction runs again at its next occurrence after now, skipping the ones it missed; a one-off instruction whose time passed while paused runs at once.",
+  parameters: obj({
+    id: str({
+      minLength: 1,
+      maxLength: 200,
+      description: "The schedule id to resume, such as schedule:12",
+    }),
+  }),
+  replay: "safe",
+  execute: async ({ id }: { id: string }, api, context) => {
+    const now = api.now();
+    const outcome = await api.commit(
+      (tx) => resumeInstruction(tx, id, now, api.conversationId),
+      context,
+    );
+    if (outcome.kind === "missing") {
+      const ended = await api.commit(
+        async (tx) => endedInstruction(tx, api.conversationId, id),
+        context,
+      );
+      throw endedError(id, ended);
+    }
+    return {
+      output: [
+        {
+          type: "text" as const,
+          text:
+            outcome.kind === "not-paused"
+              ? `${JSON.stringify(id)} is not paused. ${describeScheduled(outcome.instruction, now)}.`
+              : `Resumed. ${describeScheduled(outcome.instruction, now)}.`,
+        },
+      ],
+      details: {
+        id: outcome.instruction.id,
+        runAt: new Date(outcome.instruction.runAt).toISOString(),
+        paused: false,
+      },
+    };
+  },
+};
 
 export const DEPLOYED_VERSION_TOOL_NAME = "deployed_version";
 

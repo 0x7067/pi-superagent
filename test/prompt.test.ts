@@ -36,7 +36,10 @@ const promptOfMessages = (messages: readonly Message[]): string =>
     .join("\n");
 
 /** The prompt the main agent's first request carries, and the tools that request offers it. */
-async function promptOf(repo: string | undefined): Promise<{
+async function promptOf(
+  repo: string | undefined,
+  servesOwnCode = repo !== undefined,
+): Promise<{
   readonly prompt: string;
   readonly tools: readonly string[];
 }> {
@@ -55,6 +58,7 @@ async function promptOf(repo: string | undefined): Promise<{
     sessionKey: "test",
     version: COMMIT,
     ...(repo === undefined ? {} : { repo }),
+    servesOwnCode,
   });
   const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
   try {
@@ -91,10 +95,26 @@ describe("the main agent's prompt", () => {
     ]);
   });
 
-  it("makes the same claim where the deployment names no repository", async () => {
+  // A workspace a person created serves no repository, and an instance serves another team's: neither is the agent's
+  // own code, so neither prompt says it is.
+  it("says nothing of its own code in a workspace without a repository", async () => {
     const { prompt } = await promptOf(undefined);
 
-    expect(prompt).toContain("The repository this session serves is your own code:");
-    expect(prompt).toContain("read those files before you call a capability unavailable");
+    expect(prompt).not.toContain("is your own code");
+    expect(prompt).not.toContain("read those files before you call a capability unavailable");
+  });
+
+  it("does not call another team's repository its own code", async () => {
+    const { prompt } = await promptOf("ravn/product", false);
+
+    expect(prompt).not.toContain("is your own code");
+  });
+
+  it("offers the gh read path only in a workspace that serves a repository through the GitHub connector", () => {
+    const github = { api: async () => ({ status: 200, body: "{}" }) };
+    const connected = createAgent({ sessionKey: "test", repo: "acme/widgets", github });
+    const none = createAgent({ sessionKey: "test" });
+    expect(connected.mainTools).toContain("gh");
+    expect(none.mainTools).not.toContain("gh");
   });
 });

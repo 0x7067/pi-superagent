@@ -1,12 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { InstanceId, InstanceOwner, InstanceSummary } from "./instances.ts";
 import type { GitHubSetup } from "./instance-github.ts";
-import {
-  GitHubSetupError,
-  installationToken,
-  writePolicy,
-  type GitHubConnection,
-} from "./github/app.ts";
+import { installationToken, type GitHubConnection } from "./github/app.ts";
 import {
   durableCredentials,
   instanceModels,
@@ -16,6 +11,8 @@ import {
 } from "./instance-inference.ts";
 import type { Credential } from "@earendil-works/pi-ai";
 import { KeyedSerialQueue } from "./serial.ts";
+import { newTemplateCode, parseTemplate, type TemplateStore } from "./templates.ts";
+import type { WorkspaceId, WorkspaceOwner, WorkspaceSummary } from "./workspaces.ts";
 
 /** One session as the landing page lists it. */
 export type SessionListing = {
@@ -29,10 +26,22 @@ export type SessionListing = {
 
 const MAX_LISTED = 200;
 
+/** A workspace as the directory keeps it. */
+type WorkspaceRow = {
+  readonly id: WorkspaceId;
+  readonly name: string;
+  readonly title: string | null;
+  readonly created_at: number;
+};
+
+const workspaceSummary = (row: WorkspaceRow): WorkspaceSummary => {
+  const title = row.name !== "" ? row.name : (row.title ?? "");
+  return { id: row.id, ...(title === "" ? {} : { title }), createdAt: row.created_at };
+};
+
 /**
  * A word of a title that is shaped like a repository: `owner/name` in GitHub's characters — the owner's letters,
- * digits and hyphens, the name's letters, digits, hyphens, underscores and dots — as `.pi/superagent.yml` checks a
- * `repo` and `GITHUB_REPO` carries it.
+ * digits and hyphens, the name's letters, digits, hyphens, underscores and dots — as `GITHUB_REPO` carries it.
  */
 const NAMED_REPOSITORY = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/u;
 
@@ -58,6 +67,7 @@ export function namesAnotherRepository(title: string, repo: string): boolean {
 
 export type FinishedSetup = {
   readonly selection: InstanceModel;
+  /** The pull request that added the repository's policy, for a setup finished before the policy left. */
   readonly policyPull?: string;
 };
 
@@ -149,6 +159,81 @@ export class SessionIndex extends DurableObject<Env> {
       .toArray();
   }
 
+  /** Only the workspace directory uses this table: the workspaces people created, and whose each one is. */
+  #workspaceDirectory() {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS workspaces (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      title TEXT,
+      created_at INTEGER NOT NULL
+    )`);
+    sql.exec("CREATE INDEX IF NOT EXISTS workspaces_by_owner ON workspaces (owner, created_at)");
+    return sql;
+  }
+
+  /**
+   * Records a workspace for its person. Creating one with an id that already exists is the same request repeated, and
+   * answers the workspace it made; an id another person holds answers nothing.
+   */
+  createWorkspace(
+    owner: WorkspaceOwner,
+    id: WorkspaceId,
+    name: string,
+    at: number,
+  ): WorkspaceSummary | undefined {
+    this.#workspaceDirectory().exec(
+      "INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
+      id,
+      owner,
+      name,
+      at,
+    );
+    return this.ownedWorkspace(owner, id);
+  }
+
+  ownedWorkspace(owner: WorkspaceOwner, id: WorkspaceId): WorkspaceSummary | undefined {
+    const row = this.#workspaceDirectory()
+      .exec<WorkspaceRow>(
+        "SELECT id, name, title, created_at FROM workspaces WHERE owner = ? AND id = ?",
+        owner,
+        id,
+      )
+      .toArray()[0];
+    return row === undefined ? undefined : workspaceSummary(row);
+  }
+
+  listWorkspaces(owner: WorkspaceOwner): WorkspaceSummary[] {
+    return this.#workspaceDirectory()
+      .exec<WorkspaceRow>(
+        "SELECT id, name, title, created_at FROM workspaces WHERE owner = ? ORDER BY created_at DESC, id",
+        owner,
+      )
+      .toArray()
+      .map(workspaceSummary);
+  }
+
+  /** Whether a workspace with this id was created, whoever holds it: what a trigger's public call may ask. */
+  hasWorkspace(id: WorkspaceId): boolean {
+    return (
+      this.#workspaceDirectory().exec("SELECT 1 FROM workspaces WHERE id = ?", id).toArray()
+        .length === 1
+    );
+  }
+
+  /** The title a workspace's main bot gave it; a name its person gave wins over it in the list. */
+  workspaceTitle(id: WorkspaceId): string | undefined {
+    const row = this.#workspaceDirectory()
+      .exec<{ title: string | null }>("SELECT title FROM workspaces WHERE id = ?", id)
+      .toArray()[0];
+    return row?.title ?? undefined;
+  }
+
+  setWorkspaceTitle(id: WorkspaceId, title: string): void {
+    this.#workspaceDirectory().exec("UPDATE workspaces SET title = ? WHERE id = ?", title, id);
+  }
+
   reserveInstanceRepository(id: string, repository: number): boolean {
     const sql = this.#instanceDirectory();
     sql.exec(`CREATE TABLE IF NOT EXISTS instance_repositories (
@@ -165,6 +250,49 @@ export class SessionIndex extends DurableObject<Env> {
         .exec("SELECT 1 FROM instance_repositories WHERE id = ? AND repository = ?", id, repository)
         .toArray().length === 1
     );
+  }
+
+  /**
+   * Email addresses, in the directory object: each workspace's one local part, for good (src/email.ts). A random part
+   * after the readable one keeps the address from being guessed from the workspace's name.
+   */
+  #emailDirectory() {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS email_addresses (
+      local TEXT PRIMARY KEY,
+      session TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL
+    )`);
+    return sql;
+  }
+
+  /** The local part of a workspace's address: the one it was given, or a new one made from `readable`. */
+  emailAddress(session: string, readable: string, at: number): string {
+    const sql = this.#emailDirectory();
+    for (;;) {
+      const kept = sql
+        .exec<{ local: string }>("SELECT local FROM email_addresses WHERE session = ?", session)
+        .toArray()[0];
+      if (kept !== undefined) return kept.local;
+      const letters = "abcdefghijkmnpqrstuvwxyz23456789";
+      const random = [...crypto.getRandomValues(new Uint8Array(8))]
+        .map((byte) => letters[byte % letters.length])
+        .join("");
+      // A local part taken by another workspace is drawn again; the session's own row, once written, is the answer.
+      sql.exec(
+        "INSERT INTO email_addresses (local, session, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        `${readable}-${random}`,
+        session,
+        at,
+      );
+    }
+  }
+
+  /** The workspace an address's local part (without its `+tag`) belongs to. */
+  emailWorkspace(local: string): string | undefined {
+    return this.#emailDirectory()
+      .exec<{ session: string }>("SELECT session FROM email_addresses WHERE local = ?", local)
+      .toArray()[0]?.session;
   }
 
   #installation: { token: string; expiresAt: number } | undefined;
@@ -279,25 +407,46 @@ export class SessionIndex extends DurableObject<Env> {
             ok: false,
             message: "This repository is already connected to a shared instance.",
           };
-        let policyPull: string | undefined;
-        try {
-          policyPull = await writePolicy(github, instance);
-        } catch (error) {
-          return {
-            ok: false,
-            message:
-              error instanceof GitHubSetupError
-                ? error.message
-                : "Could not set up the repository policy. Try again.",
-          };
-        }
-        const result = { selection, ...(policyPull === undefined ? {} : { policyPull }) };
+        const result = { selection };
         await this.ctx.storage.put("finished-setup", result);
         return { ok: true, result };
       } finally {
         this.#finishing = false;
       }
     });
+  }
+
+  /**
+   * Bot templates (src/templates.ts), kept by the one object `templateStore` names: a template outlives the workspace
+   * that shared it, and any workspace of the deployment reads it by its code.
+   */
+  #templates() {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS templates (
+      code TEXT PRIMARY KEY,
+      body TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`);
+    return sql;
+  }
+
+  putTemplate(code: string, body: string, at: number): void {
+    this.#templates().exec(
+      "INSERT INTO templates (code, body, updated_at) VALUES (?, ?, ?) ON CONFLICT (code) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
+      code,
+      body,
+      at,
+    );
+  }
+
+  template(code: string): string | undefined {
+    return this.#templates()
+      .exec<{ body: string }>("SELECT body FROM templates WHERE code = ?", code)
+      .toArray()[0]?.body;
+  }
+
+  deleteTemplate(code: string): void {
+    this.#templates().exec("DELETE FROM templates WHERE code = ?", code);
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -401,9 +550,39 @@ export class SessionIndex extends DurableObject<Env> {
   }
 }
 
+/** The directory of the workspaces people created: one object, so a person's list is one read. */
+export const workspaceDirectory = (
+  env: Pick<Env, "SESSION_INDEX">,
+): DurableObjectStub<SessionIndex> => env.SESSION_INDEX.getByName("workspace-directory");
+
 /** The one index of this deployment. */
 export const sessionIndex = (
   env: Pick<Env, "SESSION_INDEX">,
   instance?: InstanceId,
 ): DurableObjectStub<SessionIndex> =>
   env.SESSION_INDEX.getByName(instance === undefined ? "index" : `instance:${instance}`);
+
+/** The deployment's bot templates: one object of this class, apart from every index, so no workspace owns them. */
+export const templateStore = (env: Pick<Env, "SESSION_INDEX">): TemplateStore => {
+  const stub = env.SESSION_INDEX.getByName("templates");
+  return {
+    put: async (template, code) => {
+      const kept = code ?? newTemplateCode();
+      await stub.putTemplate(kept, JSON.stringify(template), Date.now());
+      return kept;
+    },
+    get: async (code) => {
+      const body = await stub.template(code);
+      if (body === undefined) return undefined;
+      try {
+        return parseTemplate(JSON.parse(body));
+      } catch {
+        // A stored body that is no JSON is no template: it reads as absent, as a deleted one does.
+        return undefined;
+      }
+    },
+    delete: async (code) => {
+      await stub.deleteTemplate(code);
+    },
+  };
+};

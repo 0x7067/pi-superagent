@@ -28,16 +28,6 @@ import {
   summarizeWorkCapsule,
   toolTarget,
 } from "./shared/client/work-capsules.ts";
-import {
-  conversationLabel,
-  holdersOf,
-  itemByReference,
-  itemHeading,
-  itemsByConversation,
-  proposalOrigin,
-  startPrompt,
-  workItemDetail,
-} from "./shared/client/work-items.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
   completeImageBytes,
@@ -55,20 +45,28 @@ import {
   MAX_MESSAGE_IMAGE_BYTES,
   MAX_PROMPT_CHARACTERS,
   MAX_SEARCH_TERM_CHARACTERS,
+  MAX_VOICE_BYTES,
   ROOT_CONVERSATION_ID,
+  MAIN_BOT_NAME,
+  MAIN_BOT_PICTURE,
+  defaultBotPicture,
+  isBotPicture,
+  VOICE_REFUSALS,
+  voiceLength,
+  voiceType,
   parseServerEventEnvelope,
-  queuedWords,
+  type ActivityGraph,
+  type ApprovalCard,
+  type ApprovalRuleSummary,
+  type ApprovalRulesChange,
+  type ApprovalRulesSummary,
   type ChatManageAction,
   type ClientCommand,
   type ConversationSummary,
   type ImageType,
   type PromptImage,
-  type ProposalSummary,
+  type ScheduledRun,
   type SearchMatch,
-  type WorkItemSummary,
-  type WorkStage,
-  waitsForPerson,
-  workStage,
 } from "./shared/protocol.ts";
 import type {
   Answer,
@@ -84,7 +82,8 @@ const origin = import.meta.env.FIXTURE_URL ?? "https://backend.invalid";
 const socketOrigin = origin.replace(/^http/, "ws");
 const socketGrant = import.meta.env.FIXTURE_SOCKET_URL ?? "wss://backend.invalid";
 const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
-export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data`;
+// The microphone records a voice note into app:/tmp, which the upload reads from disk (src/voice-route.ts).
+export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data\ndevice.microphone purpose.microphone`;
 
 type PendingPage = { readonly conversationId: number; readonly read: TranscriptRead };
 
@@ -111,8 +110,13 @@ type Runtime = {
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
   chats: Map<string, { settle: (made: Made) => void }>;
-  /** The chat management a person asked for, by request id, until the Worker answers or the socket drops. */
+  /**
+   * The chat management, and the approval answers, a person asked for, by request id, until the Worker answers or the
+   * socket drops.
+   */
   manages: Map<string, { settle: (managed: Managed) => void }>;
+  /** Reads and changes of the approval rules a person asked for, by request id, until the Worker answers. */
+  rules: Map<string, (answered: RulesView) => void>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
   outbox: CommandOutbox;
   /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
@@ -125,7 +129,6 @@ type Runtime = {
   /** This connection has said something: until it has, the session is connecting, whatever the socket reports. */
   heard: boolean;
   selectedConversation: number;
-  wanted: string;
   username: string;
   /** Each distinct draft the session reports for this person arrives once; the composer takes it once. */
   draftSeq: number;
@@ -153,8 +156,93 @@ const redirected = (response: Response): boolean =>
 
 type ListState = "ok" | "none" | "token" | "signin" | "error";
 
+/**
+ * The API of a scope: "" is the repository's workspace, `ws:<uuid>` a workspace a person created, and any other value a
+ * shared instance's id. A workspace answers the same calls under its own path as an instance does under its own.
+ */
+const WORKSPACE_SCOPE = "ws:";
 const instanceApi = (instance: string): string =>
-  instance === "" ? "/api" : `/api/instances/${encodeURIComponent(instance)}`;
+  instance === ""
+    ? "/api"
+    : instance.startsWith(WORKSPACE_SCOPE)
+      ? `/api/workspaces/${encodeURIComponent(instance.slice(WORKSPACE_SCOPE.length))}`
+      : `/api/instances/${encodeURIComponent(instance)}`;
+
+/** The workspaces a person created, and the repository's workspace when the deployment serves one. */
+const listWorkspaces = async (token: string): Promise<Result<"listWorkspaces">> => {
+  const failure = (state: Exclude<ListState, "ok" | "none">): Result<"listWorkspaces"> => ({
+    state,
+    repository: "",
+    workspaces: [],
+  });
+  let response: Response;
+  try {
+    response = await fetch(`${origin}/api/workspaces`, {
+      headers: authorized(token),
+      redirect: "manual",
+    });
+  } catch {
+    return failure("error");
+  }
+  if (redirected(response)) return failure("signin");
+  if (response.status === 401) return failure("token");
+  if (!response.ok) return failure("error");
+  const body: unknown = await response.json().catch(() => undefined);
+  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  const repository =
+    typeof record.repository === "object" && record.repository !== null
+      ? (record.repository as Record<string, unknown>)
+      : {};
+  const listed = Array.isArray(record.workspaces) ? (record.workspaces as unknown[]) : [];
+  return {
+    state: "ok",
+    repository: typeof repository.name === "string" ? repository.name : "",
+    workspaces: listed.flatMap((value) =>
+      typeof value === "object" && value !== null && "id" in value && typeof value.id === "string"
+        ? [
+            {
+              id: value.id,
+              title:
+                "title" in value && typeof value.title === "string" && value.title !== ""
+                  ? value.title
+                  : "New workspace",
+            },
+          ]
+        : [],
+    ),
+  };
+};
+
+/** Creates a workspace that serves no repository. The client names it, so a repeated request makes one. */
+const createWorkspace = async (token: string): Promise<Result<"createWorkspace">> => {
+  const generic = "Could not create a workspace.";
+  try {
+    const response = await fetch(`${origin}/api/workspaces`, {
+      method: "POST",
+      headers: { ...authorized(token), "content-type": "application/json" },
+      body: JSON.stringify({ id: crypto.randomUUID() }),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    const workspace =
+      typeof body === "object" && body !== null && "workspace" in body
+        ? (body.workspace as Record<string, unknown> | null)
+        : null;
+    const id = typeof workspace?.id === "string" ? workspace.id : "";
+    if (!response.ok || id === "") {
+      const message =
+        typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
+      return {
+        ok: false,
+        id: "",
+        error: typeof message === "string" && message !== "" ? message : generic,
+      };
+    }
+    return { ok: true, id, error: "" };
+  } catch {
+    return { ok: false, id: "", error: generic };
+  }
+};
 
 const listSessions = async (token: string, instance: string): Promise<Result<"listSessions">> => {
   const failure = (state: Exclude<ListState, "ok">): Result<"listSessions"> => ({
@@ -293,6 +381,203 @@ const writeConfig = async (
   }
 };
 
+/** What a write of the weekly pool answered, as the config sheet shows it. */
+type SpendWrite = { ok: boolean; error: string };
+
+/** Sets the workspace's weekly pool, or clears it with `undefined`: the Worker refuses one out of its range. */
+const writeSpend = async (
+  token: string,
+  instance: string,
+  usd: number | undefined,
+): Promise<SpendWrite> => {
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/spend`, {
+      method: usd === undefined ? "DELETE" : "PUT",
+      headers: {
+        ...authorized(token),
+        ...(usd === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(usd === undefined ? {} : { body: JSON.stringify({ usd }) }),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (response.ok) return { ok: true, error: "" };
+    const stated =
+      typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
+    return {
+      ok: false,
+      error: typeof stated === "string" && stated !== "" ? stated : "The pool was refused.",
+    };
+  } catch {
+    return { ok: false, error: "Could not reach the session." };
+  }
+};
+
+/** Dollars as a person types them, with or without the sign: `50`, `$12.50`; `undefined` for anything else. */
+const dollarsOf = (text: string): number | undefined => {
+  const trimmed = text.trim().replace(/^\$\s*/u, "");
+  const usd = trimmed === "" ? Number.NaN : Number(trimmed);
+  return Number.isFinite(usd) ? usd : undefined;
+};
+/** The workspace's apps as the Settings sheet lists them (src/workspace-apps.ts): names and hosts, never a credential. */
+type AppsView = Result<"readApps">;
+
+const emptyApps = (error = ""): AppsView => ({
+  ok: false,
+  error,
+  ready: true,
+  connectors: [],
+  servers: [],
+  logins: [],
+});
+
+const recordsOf = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value)
+    ? value.filter(
+        (each): each is Record<string, unknown> => typeof each === "object" && each !== null,
+      )
+    : [];
+
+const appsOf = (body: unknown): AppsView => {
+  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  return {
+    ok: true,
+    error: "",
+    ready: record.ready !== false,
+    connectors: recordsOf(record.connectors).map((each) => ({
+      id: textOf(each.id),
+      title: textOf(each.label),
+      detail: listOf(each.hosts),
+    })),
+    servers: recordsOf(record.mcp).map((each) => {
+      const tools = Array.isArray(each.tools) ? each.tools.length : 0;
+      return {
+        id: textOf(each.id),
+        title: textOf(each.name),
+        detail: `${textOf(each.url)} · ${tools === 1 ? "1 tool" : `${tools} tools`}`,
+      };
+    }),
+    logins: recordsOf(record.logins).map((each) => ({
+      id: textOf(each.id),
+      title: textOf(each.site),
+      detail: `${textOf(each.username)}${each.totp === true ? " · one-time code" : ""}`,
+    })),
+  };
+};
+
+/** One call of the apps API, answered with the sheet's new state or the Worker's refusal in its own words. */
+const appsCall = async (
+  token: string,
+  instance: string,
+  path: string,
+  init: { method: "GET" | "POST" | "DELETE"; body?: Record<string, string | boolean | undefined> },
+): Promise<AppsView> => {
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/apps${path}`, {
+      method: init.method,
+      headers: {
+        ...authorized(token),
+        ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const error =
+        typeof body === "object" && body !== null
+          ? textOf((body as { error?: unknown }).error)
+          : "";
+      return emptyApps(error || "The Worker refused that.");
+    }
+    return appsOf(body);
+  } catch {
+    return emptyApps("Could not reach the session.");
+  }
+};
+
+const blankless = (value: string): string | undefined => (value.trim() === "" ? undefined : value);
+
+/**
+ * A change the sheet asks for: `what` is the kind being added (github, slack, http, mcp, login), or a removal or a
+ * refresh with the item's id in `first`.
+ */
+const changeApps = (
+  token: string,
+  instance: string,
+  what: string,
+  first: string,
+  second: string,
+  secret: string,
+  extra: string,
+): Promise<AppsView> => {
+  switch (what) {
+    case "github":
+    case "slack":
+      return appsCall(token, instance, "/connectors", {
+        method: "POST",
+        body: { kind: what, credential: secret },
+      });
+    case "http":
+      return appsCall(token, instance, "/connectors", {
+        method: "POST",
+        body: {
+          kind: "http",
+          label: first,
+          host: second,
+          credential: secret,
+          header: blankless(extra),
+        },
+      });
+    case "mcp":
+      return appsCall(token, instance, "/mcp", {
+        method: "POST",
+        body: { name: first, url: second, token: blankless(secret) },
+      });
+    case "login":
+      return appsCall(token, instance, "/logins", {
+        method: "POST",
+        body: { site: first, username: second, password: secret, totp: blankless(extra) },
+      });
+    case "remove-connector":
+      return appsCall(token, instance, `/connectors/${encodeURIComponent(first)}`, {
+        method: "DELETE",
+      });
+    case "remove-mcp":
+      return appsCall(token, instance, `/mcp/${encodeURIComponent(first)}`, { method: "DELETE" });
+    case "remove-login":
+      return appsCall(token, instance, `/logins/${encodeURIComponent(first)}`, {
+        method: "DELETE",
+      });
+    case "refresh-mcp":
+      return appsCall(token, instance, `/mcp/${encodeURIComponent(first)}/refresh`, {
+        method: "POST",
+      });
+    default:
+      return Promise.resolve(emptyApps(`Nothing to add as ${what}.`));
+  }
+};
+
+/** A Secure Form's answer: a login's fields, a key, or a refusal. It goes over HTTPS, never into the chat. */
+const answerForm = (
+  token: string,
+  instance: string,
+  id: string,
+  kind: string,
+  first: string,
+  second: string,
+  third: string,
+): Promise<AppsView> =>
+  appsCall(token, instance, `/forms/${encodeURIComponent(id)}`, {
+    method: "POST",
+    body:
+      kind === "decline"
+        ? { decline: true }
+        : kind === "login"
+          ? { username: first, password: second, totp: blankless(third) }
+          : { value: second },
+  });
+
 const createToken = async (): Promise<Result<"createToken">> => {
   const generic = "Could not create a device token.";
   try {
@@ -350,12 +635,7 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (
-  conversation: number,
-  username: string,
-  wanted: string,
-  instanceId: string,
-): Runtime => ({
+const newRuntime = (conversation: number, username: string, instanceId: string): Runtime => ({
   instanceId,
   state: initialSessionState,
   views: new Map(),
@@ -364,6 +644,7 @@ const newRuntime = (
   searches: new Map(),
   chats: new Map(),
   manages: new Map(),
+  rules: new Map(),
   forks: new Map(),
   outbox: new CommandOutbox(),
   probes: new Set(),
@@ -374,7 +655,6 @@ const newRuntime = (
   conversationOpened: false,
   heard: false,
   selectedConversation: conversation,
-  wanted,
   username,
   draftSeq: 0,
   draftSeen: "null",
@@ -560,12 +840,29 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     );
     return;
   }
-  if (parsed.type === "command.result" && parsed.command === "conversation.manage") {
+  if (
+    parsed.type === "command.result" &&
+    (parsed.command === "conversation.manage" || parsed.command === "approval.decide")
+  ) {
     const pending = runtime.manages.get(parsed.requestId);
     runtime.manages.delete(parsed.requestId);
     if (pending === undefined) return;
     pending.settle(
       parsed.ok ? { ok: true, error: "" } : { ok: false, error: parsed.error.message },
+    );
+    return;
+  }
+  if (parsed.type === "command.result" && parsed.command === "approval.rules") {
+    const settle = runtime.rules.get(parsed.requestId);
+    runtime.rules.delete(parsed.requestId);
+    if (settle === undefined) return;
+    settle(
+      parsed.ok
+        ? rulesViewOf(parsed.rules)
+        : {
+            ...rulesRefused(parsed.error.message),
+            confirm: parsed.error.code === "confirm",
+          },
     );
     return;
   }
@@ -616,12 +913,7 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   dispatch(runtime, { type: "event", event: parsed });
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
     runtime.conversationOpened = true;
-    // A deep link names the item by its key; the handle the item answers to opens the same conversation.
-    const wanted =
-      runtime.wanted === ""
-        ? undefined
-        : itemByReference(parsed.session.workItems ?? [], runtime.wanted)?.conversationId;
-    const desired = wanted ?? runtime.selectedConversation;
+    const desired = runtime.selectedConversation;
     const conversations = parsed.session.conversations;
     const conversationId = conversations.some(({ id }) => id === desired)
       ? desired
@@ -671,6 +963,7 @@ const connectionOf = ({ connection, heard }: Runtime): string => {
 
 const emptyLive = (status: string): Result<"follow"> => ({
   status,
+  computerUrl: "",
   retryMs: 0,
   error: "",
   active: 0,
@@ -699,25 +992,10 @@ const emptyLive = (status: string): Result<"follow"> => ({
   typing: "",
   needs: [],
   rows: [],
-  doneRows: [],
-  doneCount: 0,
   archivedRows: [],
   archivedCount: 0,
   forks: [],
   decisions: [],
-  itemIssue: "",
-  itemIssueUrl: "",
-  itemPr: false,
-  itemPrLabel: "",
-  itemPrUrl: "",
-  itemGrant: "",
-  itemKey: "",
-  itemHref: "",
-  itemLink: "",
-  itemConversation: 0,
-  itemHold: "",
-  itemForkLabel: "",
-  itemForkConv: 0,
   draftText: "",
   draftQuoteAuthor: "",
   draftQuoteText: "",
@@ -727,9 +1005,16 @@ const emptyLive = (status: string): Result<"follow"> => ({
   configKeys: "",
   configBy: "",
   configSince: 0,
+  spendOn: false,
+  spendUsed: "",
+  spendPool: "",
+  spendLeft: "",
+  spendResetAt: 0,
   activityLoaded: false,
   work: [],
   scheduled: [],
+  library: [],
+  forms: [],
   pulseLabel: "",
 });
 
@@ -758,18 +1043,6 @@ const clipped = (words: string, limit = 120): string => {
   const line = words.replace(/\s+/g, " ").trim();
   return line.length > limit ? `${line.slice(0, limit).trimEnd()}…` : line;
 };
-
-/** How a waiting item reads in a sentence: its handle, or its title with the issue it belongs to. */
-const named = (item: WorkItemSummary): string =>
-  item.issue === undefined ? itemHeading(item) : `${item.title} (issue #${item.issue})`;
-
-const asked = (item: WorkItemSummary): string => {
-  const words = item.question ?? item.wait ?? item.summary;
-  return words === undefined || words.trim() === "" ? `Answer ${item.title}` : clipped(words);
-};
-
-const planned = (proposal: ProposalSummary): string =>
-  proposal.plan.trim() === "" ? `Start ${proposal.title}?` : clipped(proposal.plan);
 
 // ---- Image preparation (picker, paste, and drag-and-drop).
 
@@ -937,6 +1210,8 @@ const failChats = (runtime: Runtime): void => {
     settle({ ok: false, error: "The session is not connected" });
   }
   runtime.manages.clear();
+  for (const settle of runtime.rules.values()) settle(rulesRefused("The session is not connected"));
+  runtime.rules.clear();
 };
 
 /** Settles every fork waiting for an answer with the reason it got none: a lost socket answers none of them. */
@@ -963,8 +1238,8 @@ const foundOf = (
   truncated: boolean,
 ): Found => {
   const state = runtime.state;
-  const { rows, doneRows } = homeOf(state, itemsByConversation(state.workItems));
-  const namedMap = new Map([...rows, ...doneRows].map((row) => [row.id, row]));
+  const { rows } = homeOf(state);
+  const namedMap = new Map(rows.map((row) => [row.id, row]));
   return {
     term,
     error: "",
@@ -1001,10 +1276,9 @@ const withoutQuote = (
 
 const queuedOf = (
   active: ConversationSnapshot | undefined,
-  item: WorkItemSummary | undefined,
   who: string,
-): Result<"follow">["queued"] => [
-  ...(active?.queued ?? []).map(({ submissionId, text, images }) => {
+): Result<"follow">["queued"] =>
+  (active?.queued ?? []).map(({ submissionId, text, images }) => {
     const speaker = SPEAKER.exec(text);
     const author = speaker?.[1] ?? who;
     const key = String(submissionId);
@@ -1021,22 +1295,7 @@ const queuedOf = (
       lines: linesOf(`q-${key}`, spoken.paragraphs),
       photos: photosOf(`q-${key}`, images),
     };
-  }),
-  ...(item?.waiting ?? []).map(({ author, text, images }, index) => {
-    const key = `w${index + 1}`;
-    const spoken = withoutQuote(splitParagraphs(text));
-    return {
-      key,
-      author,
-      initial: initialChar(author),
-      mine: author !== "" && author === who,
-      quoteAuthor: spoken.quote?.author ?? "",
-      quoteText: spoken.quote?.text ?? "",
-      lines: linesOf(`q-${key}`, spoken.paragraphs),
-      photos: photosOf(`q-${key}`, images ?? []),
-    };
-  }),
-];
+  });
 
 /** A span as plain time: "42s", "13m 0s", "1h 6m". A turn reads in this, never in raw milliseconds. */
 const durationLabel = (ms: number): string => {
@@ -1059,7 +1318,6 @@ const failureHeadline = (message: string): string => {
 const messagesOf = (
   active: ConversationSnapshot | undefined,
   who: string,
-  workItems: readonly WorkItemSummary[],
   failure: { readonly taskId: number; readonly kind: string; readonly message: string } | undefined,
 ): {
   messages: Result<"follow">["entries"];
@@ -1125,6 +1383,10 @@ const messagesOf = (
       }
     }
     const relayStrings: string[] = [];
+    // The bot handed the person the browser's screen: the row offers Take over, with what to do there.
+    let takeOver: string | undefined;
+    // A trigger the bot made: its URL, and the key and email address the result's details carry for the person alone.
+    let trigger: { readonly url: string; readonly key: string; readonly email: string } | undefined;
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -1137,12 +1399,19 @@ const messagesOf = (
       const { time: _time, paragraphs: outParagraphs, diagnostics: execDiags, ...rest } = execution;
       const args = recordOf(execution.args);
       if (isRelay(execution)) {
-        const id = typeof args.id === "string" ? args.id : "";
-        // The agent may name the item by its handle as readily as by its key, and both reach the same item.
-        const item = itemByReference(workItems, id);
-        const target = execution.name === "work_item_message" ? "worker" : "subagent";
-        relayStrings.push(item === undefined ? target : `${target}: ${itemHeading(item)}`);
+        relayStrings.push(execution.name === "work_item_message" ? "worker" : "subagent");
         continue;
+      }
+      if (execution.name === TAKE_OVER_TOOL && execution.status === "completed")
+        takeOver ??= typeof args.reason === "string" ? args.reason : "";
+      if (execution.name === CREATE_TRIGGER_TOOL && execution.status === "completed") {
+        const made = recordOf(execution.details);
+        if (typeof made.url === "string" && typeof made.key === "string" && made.key !== "")
+          trigger ??= {
+            url: made.url,
+            key: made.key,
+            email: typeof made.email === "string" ? made.email : "",
+          };
       }
       const idx = tools.length;
       const summary = toolTarget(args);
@@ -1187,6 +1456,7 @@ const messagesOf = (
       quoteText,
       lines: linesOf(`m-${row.id}`, paragraphs),
       photos: photosOf(`m-${row.id}`, row.images),
+      voice: row.voice === undefined ? "" : voiceLength(row.voice.seconds),
       author,
       initial: initialChar(author === "" ? who : author),
       mine: role === "user" && (author === "" || author === who),
@@ -1209,8 +1479,13 @@ const messagesOf = (
         turn === undefined || turn.tokens === 0
           ? ""
           : `${tokensFormatter.format(turn.tokens)} tokens`,
-      // Every reply stays readable when the turn folds; only a row that is nothing but work goes with it.
-      workOnly: !carriesWords(row) && row.turn === undefined,
+      // Every reply stays readable when the turn folds, and so do a hand-over of the screen, which waits for the
+      // person, and a new trigger's key, which they copy; only a row that is nothing but work goes with it.
+      workOnly:
+        !carriesWords(row) &&
+        row.turn === undefined &&
+        takeOver === undefined &&
+        trigger === undefined,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -1225,6 +1500,11 @@ const messagesOf = (
       diagnostics: row.diagnostics.map((d, dIdx) => ({ key: `${dIdx}`, ...d })),
       gapBefore,
       forkable,
+      takeOver: takeOver !== undefined,
+      takeOverReason: takeOver ?? "",
+      triggerUrl: trigger?.url ?? "",
+      triggerKey: trigger?.key ?? "",
+      triggerEmail: trigger?.email ?? "",
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
@@ -1253,6 +1533,17 @@ const messagesOf = (
   };
 };
 
+/** The browser tool whose result hands the workspace's browser screen to the person (src/browser.ts). */
+const TAKE_OVER_TOOL = "browser_take_over";
+/** The trigger tool whose result's details hand the person a new trigger's key (src/triggers.ts). */
+const CREATE_TRIGGER_TOOL = "create_trigger";
+
+/**
+ * The workspace's live browser screen, where a person takes over: the Worker serves it under the scope's API, behind
+ * the same sign-in as the app (src/browser.ts `browserRoute`), at the address `browser_take_over` gives the bot.
+ */
+const computerUrl = (instance: string): string => `${origin}${instanceApi(instance)}/computer/`;
+
 const costFormatter = new Intl.NumberFormat(undefined, {
   style: "currency",
   currency: "USD",
@@ -1264,28 +1555,24 @@ const tokensFormatter = new Intl.NumberFormat();
 
 const workOf = (
   unit: ActivityUnit,
-  items: Map<number, WorkItemSummary>,
   conversations: readonly ConversationSummary[],
 ): Result<"follow">["work"][number] => {
-  const item = items.get(unit.conversationId);
   const summary = conversations.find(({ id }) => id === unit.conversationId);
   const title =
-    item !== undefined
-      ? itemHeading(item)
-      : unit.conversationId === ROOT_CONVERSATION_ID
-        ? "Main chat"
-        : unit.role === "triage"
-          ? "Triage"
-          : unit.role === "subagent"
-            ? unit.label === ""
-              ? "Subagent"
-              : `Subagent: ${unit.label}`
-            : summary === undefined
-              ? `Conversation ${unit.conversationId}`
-              : conversationLabel(summary, undefined, true);
+    unit.conversationId === ROOT_CONVERSATION_ID
+      ? MAIN_BOT_NAME
+      : unit.role === "triage"
+        ? "Triage"
+        : unit.role === "subagent"
+          ? unit.label === ""
+            ? "Subagent"
+            : `Subagent: ${unit.label}`
+          : summary === undefined
+            ? `Conversation ${unit.conversationId}`
+            : conversationLabel(summary, true);
   return {
     id: unit.conversationId,
-    kind: item === undefined ? "chat" : kindOf(item),
+    kind: "chat",
     title,
     doing: unit.doing,
     section: unit.section,
@@ -1332,73 +1619,6 @@ const detailsOf = (
 
 type Row = Result<"follow">["rows"][number];
 
-const pullNumber = (url: string | undefined): string => /\/pull\/(\d+)/.exec(url ?? "")?.[1] ?? "";
-
-const pullRequestOf = (item: WorkItemSummary): string => {
-  const number = pullNumber(item.prUrl);
-  return number === "" ? "the pull request" : `pull request #${number}`;
-};
-
-const prPillLabel = (url: string | undefined): string => {
-  const number = pullNumber(url);
-  return number === "" ? "Pull request" : `PR #${number}`;
-};
-
-const waits = (item: WorkItemSummary): boolean => waitsForPerson(workStage(item));
-
-const kindOf = (item: WorkItemSummary): string =>
-  workStage(item) === "running" ? "branch" : item.prUrl !== undefined ? "pr" : "issue";
-
-const phraseOf = (item: WorkItemSummary): string => {
-  const waiting = item.waiting?.length ?? 0;
-  return waiting === 0 ? stateWords(item) : `${stateWords(item, true)} (${queuedWords(waiting)})`;
-};
-
-const stateWords = (item: WorkItemSummary, brief = false): string => {
-  const issue = item.issue === undefined || brief ? "" : `Issue #${item.issue}`;
-  const plain = (word: string): string => (issue === "" ? word : `${word} (${issue})`);
-  const stage = workStage(item);
-  const held = holdersOf(item);
-  if (held !== "" && stage !== "closed") return plain(held);
-  switch (stage) {
-    case "closed":
-      return issue === "" ? "Closed" : `${issue} (closed)`;
-    case "review": {
-      const pull = pullRequestOf(item);
-      return `${pull[0]!.toUpperCase()}${pull.slice(1)} (ready)`;
-    }
-    case "answer":
-      return plain("Needs your answer");
-    case "failed":
-      return item.error === undefined ? "Paused until you write again" : firstLine(item.error, 70);
-    case "queued":
-      return plain("Queued");
-    case "running":
-      return plain("Running");
-    case "finished":
-      return plain("Finished");
-  }
-};
-
-const RANK: Readonly<Record<WorkStage, number>> = {
-  answer: 0,
-  review: 0,
-  failed: 1,
-  queued: 2,
-  running: 2,
-  finished: 3,
-  closed: 3,
-};
-const DONE_RANK = 3;
-
-const markOf = (item: WorkItemSummary): string => {
-  const stage = workStage(item);
-  if (waitsForPerson(stage)) return "wait";
-  if (stage === "failed") return "failed";
-  if (stage === "running") return "running";
-  return "";
-};
-
 const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
   const entry = snapshot?.entries.findLast((each) => each.role === "assistant" && each.text !== "");
   return entry === undefined ? "" : firstLine(entry.text.replace(/\s+/g, " "), 90);
@@ -1417,16 +1637,29 @@ const chatOrder = (left: ConversationSummary, right: ConversationSummary): numbe
 };
 
 /**
- * Stable sidebar list: Main chat first, then the person's own chats, then every active work item (including ones
- * currently in Needs you, so rows never jump or vanish when state changes), then the forks, then the archived chats
- * and the completed items, each in a section folded under its own toggle.
+ * A conversation's label: "Chat" for the main conversation of a workspace (`inWorkspace`), where a person talks to the
+ * agent; the name its first request gave a chat or a fork; else its place in the session.
  */
-const homeOf = (
-  state: SessionState,
-  items: Map<number, WorkItemSummary>,
-): { rows: Row[]; doneRows: Row[]; forks: Row[]; archivedRows: Row[] } => {
+const conversationLabel = (
+  { id, owner, title }: ConversationSummary,
+  inWorkspace: boolean,
+): string => {
+  if (id === ROOT_CONVERSATION_ID) return inWorkspace ? "Chat" : `Main conversation (id: ${id})`;
+  // A chat a person started is named after its first message; one nobody has named yet reads "New bot".
+  if (title !== undefined && title !== "") return title;
+  if (owner === undefined) return inWorkspace ? "New bot" : `Conversation (id: ${id})`;
+  return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
+};
+
+/** What a group chat's row draws where a bot draws its picture. */
+const GROUP_PICTURE = "👥";
+
+/**
+ * Stable sidebar list: Main, the primary bot, first, then the person's own bots, then the forks, then the archived
+ * chats in a section folded under its own toggle.
+ */
+const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows: Row[] } => {
   const rows: Row[] = [];
-  const done: Row[] = [];
   const forks: Row[] = [];
   const archived: Row[] = [];
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
@@ -1435,222 +1668,188 @@ const homeOf = (
     rows.push({
       id: main.id,
       kind: "chat",
-      title: "Main chat",
+      title: MAIN_BOT_NAME,
       phrase,
-      mark: "",
-      searchText: `main chat ${phrase}`.toLowerCase(),
+      searchText: `${MAIN_BOT_NAME} main chat bot ${phrase}`.toLowerCase(),
       manageable: false,
       pinned: false,
       archived: false,
+      picture: MAIN_BOT_PICTURE,
+      group: false,
     });
   }
-  // A chat a person started is a conversation of their own: it keeps its own row under the main chat, named by the
-  // agent after its first message or by the person themselves (a chat with no name yet reads "New chat"). A pinned
+  // A chat a person started is a bot of their own: it keeps its own row under Main, wearing its picture, named by the
+  // person or by the agent after its first message (a bot with no name yet reads "New bot"). A pinned
   // chat sorts above the rest, in the order it was pinned; an archived one leaves this list for the folded section of
   // its own, so a chat that is both pinned and archived reads there, and unarchiving restores its pinned place.
   const chats = state.conversations
     .filter(({ id, owner }) => id !== ROOT_CONVERSATION_ID && owner === undefined)
     .sort(chatOrder);
   for (const chat of chats) {
-    const title = chat.title === undefined || chat.title === "" ? "New chat" : chat.title;
-    const phrase = lastSaid(state.snapshots[chat.id]) || "A chat of its own";
+    // A group chat of bots is a chat of the person's too: it wears its bots' count where a bot wears its picture.
+    const group = chat.members !== undefined;
+    const title =
+      chat.title === undefined || chat.title === ""
+        ? group
+          ? "New group"
+          : "New bot"
+        : chat.title;
+    const phrase =
+      lastSaid(state.snapshots[chat.id]) ||
+      (group ? `${chat.members?.length ?? 0} bots` : "Give it its job");
     const row: Row = {
       id: chat.id,
       kind: "chat",
       title,
       phrase,
-      mark: "",
-      searchText: `${title} ${phrase} chat`.toLowerCase(),
-      // The four things a person may do to a chat of their own reach this row and no other: the main chat, a work
-      // item's conversation and a fork belong to the session, the item and the task that owns them.
+      searchText: `${title} ${phrase} chat bot`.toLowerCase(),
+      // The four things a person may do to a chat of their own reach this row and no other: the main chat and a fork
+      // belong to the session and the task that owns them.
       manageable: true,
       pinned: chat.pinnedAt !== undefined,
       archived: chat.archived === true,
+      picture: group ? GROUP_PICTURE : (chat.picture ?? defaultBotPicture(chat.id)),
+      group,
     };
     (row.archived ? archived : rows).push(row);
-  }
-  const work = [...items.values()]
-    .map((item, index) => ({ item, index }))
-    .sort((a, b) => RANK[workStage(a.item)] - RANK[workStage(b.item)] || a.index - b.index);
-  for (const { item } of work) {
-    const phrase = phraseOf(item);
-    const prNum = pullNumber(item.prUrl);
-    const row: Row = {
-      id: item.conversationId,
-      kind: kindOf(item),
-      // The handle is what a person says the item by; its title stays searchable, so the row is found by either.
-      title: itemHeading(item),
-      phrase,
-      mark: markOf(item),
-      searchText: [
-        item.title,
-        item.handle ?? "",
-        phrase,
-        item.id,
-        item.issue === undefined ? "" : `#${item.issue} issue ${item.issue}`,
-        prNum === "" ? "" : `#${prNum} pr ${prNum}`,
-      ]
-        .join(" ")
-        .toLowerCase(),
-      // A work item's conversation is the item's and its worker's: the four verbs on a chat do not reach it.
-      manageable: false,
-      pinned: false,
-      archived: false,
-    };
-    (RANK[workStage(item)] === DONE_RANK ? done : rows).push(row);
   }
   // A conversation a person forked from a message keeps a row of its own, named by the request that opened it, so a
   // person can open it again after leaving it. A subagent's conversation carries no such name and stays in Activity.
   for (const conversation of state.conversations) {
-    if (
-      conversation.title === undefined ||
-      conversation.owner === undefined ||
-      items.has(conversation.id)
-    )
-      continue;
-    const title = conversationLabel(conversation, items.get(conversation.id), true);
+    if (conversation.title === undefined || conversation.owner === undefined) continue;
+    const title = conversationLabel(conversation, true);
     const phrase = lastSaid(state.snapshots[conversation.id]) || "Forked conversation";
     forks.push({
       id: conversation.id,
       kind: "fork",
       title,
       phrase,
-      mark: "",
       searchText: `${title} ${phrase}`.toLowerCase(),
       manageable: false,
       pinned: false,
       archived: false,
+      picture: "",
+      group: false,
     });
   }
-  return { rows, doneRows: done, forks, archivedRows: archived };
+  return { rows, forks, archivedRows: archived };
 };
 
-const needsOf = (
-  items: readonly WorkItemSummary[],
-  proposals: readonly ProposalSummary[],
-): Result<"follow">["needs"] => [
-  ...proposals.map((proposal) => {
-    const sentence = planned(proposal);
-    const sub = `${proposal.title} (proposed from ${proposalOrigin(proposal)})`;
-    return {
-      key: `p-${proposal.id}`,
-      kind: "start",
-      sentence,
-      sub,
-      conversationId: ROOT_CONVERSATION_ID,
-      prompt: startPrompt(proposal),
-      prLabel: "",
-      prUrl: "",
-      searchText: `${sentence} ${sub} ${proposal.id}`.toLowerCase(),
-    };
-  }),
-  ...items.filter(waits).map((item) => {
-    const isReview = workStage(item) === "review";
-    const detail = workItemDetail(item);
-    const sentence = isReview ? `Review ${pullRequestOf(item)}` : asked(item);
-    const sub = isReview ? item.title : named(item);
-    return {
-      key: `i-${item.conversationId}`,
-      kind: isReview ? "review" : "answer",
-      sentence,
-      sub,
-      conversationId: item.conversationId,
-      prompt: "",
-      prLabel: prPillLabel(item.prUrl),
-      prUrl: isReview ? detail.prUrl : "",
-      searchText: `${sentence} ${sub} ${item.title} ${item.id}`.toLowerCase(),
-    };
-  }),
-];
+/** A call parked at the approvals gate, as the activity graph carries it, oldest first. */
+type ParkedCall = {
+  readonly taskId: number;
+  readonly conversationId: number;
+  readonly card: ApprovalCard;
+};
 
+const parkedCalls = (activity: ActivityGraph | undefined): ParkedCall[] =>
+  Object.values(activity?.tasks ?? {})
+    .flatMap((task) =>
+      task.approval === undefined
+        ? []
+        : [
+            {
+              taskId: task.id as number,
+              conversationId: task.conversationId as number,
+              card: task.approval,
+            },
+          ],
+    )
+    .toSorted((a, b) => a.taskId - b.taskId);
+
+/** What a card's heading says: a message is a draft that waits to be sent, anything else an action that waits. */
+const approvalHeading = (card: ApprovalCard): string =>
+  card.kind === "message"
+    ? "Needs approval · Draft"
+    : card.kind === "settings"
+      ? "Change Auto Review"
+      : "Needs approval";
+
+/** What waits on a person's OK: the work behind each is stopped until they answer. */
+const needsOf = (parked: readonly ParkedCall[]): Result<"follow">["needs"] =>
+  parked.map(({ taskId, conversationId, card }) => ({
+    key: `a-${taskId}`,
+    sentence: card.title,
+    sub: approvalHeading(card),
+    conversationId,
+    searchText: `${card.title} ${card.action} ${card.target ?? ""}`.toLowerCase(),
+  }));
+
+/** The card of a parked call: what it would do, its inputs, the message a person may edit, and its answers. */
+const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decisions"][number] => ({
+  key: `a-${taskId}`,
+  identity: `a-${taskId}`,
+  title: card.title,
+  taskId,
+  heading: approvalHeading(card),
+  inputs: card.inputs.map(({ label, value }, index) => ({
+    key: `${taskId}-${index}`,
+    label,
+    value,
+  })),
+  bodyLabel: card.body?.label ?? "",
+  body: card.body?.text ?? "",
+  editable: card.body !== undefined,
+  offerAlways: card.offerAlways,
+  allowLabel: card.kind === "message" ? "Send" : card.offerAlways ? "Allow once" : "Allow",
+  denyLabel: card.kind === "message" ? "Discard" : "Deny",
+  expiresAt: card.expiresAt ?? 0,
+});
+
+/** The calls of the open conversation waiting for the person's OK: its work is stopped until they answer. */
 const decisionsOf = (
   activeId: number,
-  items: readonly WorkItemSummary[],
-  proposals: readonly ProposalSummary[],
-): Result<"follow">["decisions"] => {
-  if (activeId === ROOT_CONVERSATION_ID) {
-    return proposals.map((proposal) => {
-      const origin = proposalOrigin(proposal);
-      return {
-        key: `p-${proposal.id}`,
-        identity: `p-${proposal.id}`,
-        kind: "start",
-        title: planned(proposal),
-        sub: `${proposal.title} (proposed from ${origin}). Nothing runs until you start it.`,
-        label: "Start",
-        prompt: startPrompt(proposal),
-        url: "",
-      };
-    });
-  }
-  return items
-    .filter((item) => item.conversationId === activeId && waits(item))
-    .map((item) =>
-      workStage(item) === "review"
-        ? {
-            key: `i-${item.conversationId}`,
-            identity: `i-${item.conversationId}:${item.questionKey ?? JSON.stringify(item.question ?? item.wait ?? item.summary ?? item.error ?? "")}`,
-            kind: "review",
-            title: `Review ${pullRequestOf(item)}`,
-            sub: "The worker is finished and waits for your review.",
-            label: "Open pull request",
-            prompt: "",
-            url: workItemDetail(item).prUrl,
-          }
-        : {
-            key: `i-${item.conversationId}`,
-            identity: `i-${item.conversationId}:${item.questionKey ?? JSON.stringify(item.question ?? item.wait ?? item.summary ?? item.error ?? "")}`,
-            kind: "answer",
-            title: asked(item),
-            sub: named(item),
-            label: "Send",
-            prompt: "",
-            url: "",
-          },
-    );
-};
+  parked: readonly ParkedCall[],
+): Result<"follow">["decisions"] =>
+  parked.filter(({ conversationId }) => conversationId === activeId).map(approvalDecision);
+
+/** An amount of US dollars as a person reads it: `$12.40`. */
+const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
 
 const cadenceOf = (every: string | undefined): string =>
   every === undefined ? "Once" : `Every ${every}`;
 
+/** How a run went, in the words its row shows: a failed run says why. */
+const runLabelOf = (run: ScheduledRun): string =>
+  run.outcome === "running"
+    ? "Running"
+    : run.outcome === "succeeded"
+      ? "Succeeded"
+      : run.reason === undefined || run.reason === ""
+        ? "Failed"
+        : `Failed: ${run.reason}`;
+
 const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   if (runtime === undefined) return emptyLive("connecting");
   const state = runtime.state;
-  const wanted = runtime.wanted;
   const activeId = state.activeConversationId ?? 0;
   const active = state.activeConversationId === undefined ? undefined : state.snapshots[activeId];
   const { messages, gapEnd, runningTurn, runningVerb } = messagesOf(
     active,
     runtime.username,
-    state.workItems,
     active?.failure,
   );
-  const items = itemsByConversation(state.workItems);
-  const activeItem = items.get(activeId);
   const newestIsFailure = active?.entries.at(-1)?.role === "failure";
-  const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
   const activity = buildActivity(state.activity);
+  const parked = parkedCalls(state.activity);
   const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
-  const { rows, doneRows, forks, archivedRows } = homeOf(state, items);
+  const { rows, forks, archivedRows } = homeOf(state);
   return {
     activeLabel:
-      activeSummary === undefined
-        ? "Conversation"
-        : conversationLabel(activeSummary, activeItem, items.size > 0),
+      activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary, false),
     activeTitle:
-      activeItem !== undefined
-        ? itemHeading(activeItem)
-        : activeId === ROOT_CONVERSATION_ID
-          ? "Main chat"
-          : activeSummary === undefined
-            ? "Conversation"
-            : conversationLabel(activeSummary, undefined, true),
-    // A chat a person started: a conversation of the session that no task owns and no work item reports to.
+      activeId === ROOT_CONVERSATION_ID
+        ? MAIN_BOT_NAME
+        : activeSummary === undefined
+          ? "Conversation"
+          : conversationLabel(activeSummary, true),
+    // A chat a person started: a conversation of the session that no task owns.
     chat:
       activeSummary !== undefined &&
       activeId !== ROOT_CONVERSATION_ID &&
       activeSummary.owner === undefined,
     ...detailsOf(active),
+    computerUrl: computerUrl(runtime.instanceId),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
     error: state.error ?? "",
@@ -1661,7 +1860,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     earlier: active?.earlier ?? false,
     gaps: active?.gaps.length ?? 0,
     gapEnd,
-    queued: queuedOf(active, activeItem, runtime.username),
+    queued: queuedOf(active, runtime.username),
     responding: active?.live != null,
     runningTurn,
     runningVerb,
@@ -1675,36 +1874,14 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       ? ""
       : active?.failure !== undefined && !messages.some((m) => m.turnFailure !== "")
         ? `${active.failure.kind} failed: ${active.failure.message}`
-        : active !== undefined && activeItem?.status === "failed" && activeItem.error
-          ? `Work stopped: ${activeItem.error}`
-          : "",
+        : "",
     typing: typingLabel(active?.typing ?? []),
-    needs: needsOf(state.workItems, state.proposals),
+    needs: needsOf(parked),
     rows,
-    doneRows,
-    doneCount: doneRows.length,
     archivedRows,
     archivedCount: archivedRows.length,
     forks,
-    decisions: decisionsOf(activeId, state.workItems, state.proposals),
-    itemIssue: detail?.issue ?? "",
-    itemIssueUrl: detail?.issueUrl ?? "",
-    itemPr: detail?.hasPr ?? false,
-    itemPrLabel: prPillLabel(activeItem?.prUrl),
-    itemPrUrl: detail?.prUrl ?? "",
-    itemGrant: detail?.grant ?? "",
-    itemKey: detail?.key ?? "",
-    itemHref: detail?.href ?? "",
-    itemLink:
-      detail === undefined
-        ? ""
-        : `${origin}${runtime.instanceId === "" ? "" : `/i/${runtime.instanceId}`}${detail.href}`,
-    // As the deep link does: the item's key or the handle it answers to.
-    itemConversation:
-      wanted === "" ? 0 : (itemByReference(state.workItems, wanted)?.conversationId ?? 0),
-    itemHold: detail?.hold ?? "",
-    itemForkLabel: detail?.fork?.label ?? "",
-    itemForkConv: detail?.fork?.conversationId ?? 0,
+    decisions: decisionsOf(activeId, parked),
     draftText: state.draft?.text ?? "",
     draftQuoteAuthor: state.draft?.quoteAuthor ?? "",
     draftQuoteText: state.draft?.quoteText ?? "",
@@ -1719,13 +1896,45 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     configKeys: state.config?.keys.join(", ") ?? "",
     configBy: state.config?.by ?? "",
     configSince: state.config?.at ?? 0,
+    spendOn: state.spend?.poolUsd !== undefined,
+    spendUsed: dollars(state.spend?.usedUsd ?? 0),
+    spendPool: dollars(state.spend?.poolUsd ?? 0),
+    spendLeft: dollars(Math.max(0, (state.spend?.poolUsd ?? 0) - (state.spend?.usedUsd ?? 0))),
+    spendResetAt: state.spend?.resetAt ?? 0,
     activityLoaded: activity.loaded,
-    work: activity.units.map((unit) => workOf(unit, items, state.conversations)),
+    work: activity.units.map((unit) => workOf(unit, state.conversations)),
     scheduled: state.scheduled.map((each) => ({
       id: each.id,
       title: each.title,
       nextAt: each.nextAt,
       cadence: cadenceOf(each.every),
+      paused: each.paused === true,
+      routine: each.routine,
+      runs: (each.runs ?? []).map((run) => ({
+        id: run.id,
+        at: run.at,
+        outcome: run.outcome,
+        label: runLabelOf(run),
+      })),
+    })),
+    // The Worker's paths, on the backend the app talks to: opening one needs the person's sign-in, a shared one none.
+    library: state.library.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      bot: item.bot,
+      conversationId: item.conversationId,
+      at: item.updatedAt,
+      open: `${origin}${item.open}`,
+      shared: item.shared === undefined ? "" : `${origin}${item.shared}`,
+    })),
+    forms: state.forms.map((form) => ({
+      id: form.id,
+      kind: form.kind,
+      conversation: form.conversationId,
+      label: form.label,
+      reason: form.reason,
+      host: form.host,
     })),
     pulseLabel: pulseOf(activity.units),
   };
@@ -1734,6 +1943,105 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
 const BAD_LINK = "not a conversation";
 
 const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
+
+/** The approval rules as the sheet shows them, or why a read or a change was refused. */
+type RulesView = Result<"readRules">;
+
+const rulesRefused = (error: string): RulesView => ({
+  ok: false,
+  error,
+  confirm: false,
+  autoReview: true,
+  asks: [],
+  allows: [],
+});
+
+/** What narrows a rule beyond its tool, in one line: "gh pr comment · #12 · contains “deploy”". */
+const ruleDetail = (rule: ApprovalRuleSummary): string =>
+  [
+    rule.tool,
+    rule.operation ?? "",
+    rule.target ?? "",
+    rule.contains === undefined ? "" : `contains “${rule.contains}”`,
+  ]
+    .filter((part) => part !== "")
+    .join(" · ");
+
+const rulesViewOf = (rules: ApprovalRulesSummary): RulesView => {
+  const row = (rule: ApprovalRuleSummary) => ({
+    id: rule.id,
+    when: rule.when,
+    detail: ruleDetail(rule),
+  });
+  return {
+    ok: true,
+    error: "",
+    confirm: false,
+    autoReview: rules.autoReview,
+    asks: rules.rules.filter(({ effect }) => effect === "ask").map(row),
+    allows: rules.rules.filter(({ effect }) => effect === "allow").map(row),
+  };
+};
+
+/**
+ * Reads the rules, or makes one change to them: the Worker answers with the rules after it, or refuses. A change that
+ * lets more run without asking is refused with `confirm` until the person confirms it and it is sent `confirmed`.
+ */
+const askRules = (
+  runtime: Runtime | undefined,
+  change: ApprovalRulesChange | undefined,
+  confirmed: boolean,
+): Promise<RulesView> => {
+  if (runtime === undefined) return Promise.resolve(rulesRefused("The session is not connected"));
+  const requestId = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const sent = sendFrame(runtime, {
+      type: "approval.rules",
+      requestId,
+      ...(change === undefined ? {} : { change }),
+      ...(confirmed ? { confirmed: true as const } : {}),
+    });
+    if (!sent) {
+      resolve(rulesRefused(runtime.state.error ?? "The session is not connected"));
+      return;
+    }
+    runtime.rules.set(requestId, resolve);
+  });
+};
+
+/** A change as the sheet names it: its action, and the fields that action takes. */
+const rulesChange = (
+  action: string,
+  effect: string,
+  when: string,
+  tool: string,
+  operation: string,
+  target: string,
+  contains: string,
+  id: string,
+  on: boolean,
+): ApprovalRulesChange | string => {
+  switch (action) {
+    case "add":
+      if (when.trim() === "" || tool.trim() === "")
+        return "Say when the rule applies, and its tool.";
+      return {
+        action: "add",
+        effect: effect === "allow" ? "allow" : "ask",
+        when: when.trim(),
+        tool: tool.trim(),
+        ...(operation.trim() === "" ? {} : { operation: operation.trim() }),
+        ...(target.trim() === "" ? {} : { target: target.trim() }),
+        ...(contains === "" ? {} : { contains }),
+      };
+    case "remove":
+      return { action: "remove", id };
+    case "auto_review":
+      return { action: "auto_review", on };
+    default:
+      return `Nothing to change as ${action}.`;
+  }
+};
 
 /** A chat the Worker made: its conversation id, or why it made none. */
 type Made = Result<"createChat">;
@@ -1801,17 +2109,15 @@ const follow = (
   username: string,
   attempt: number,
   deepLink: string,
-  wanted: string,
 ): Promise<Result<"follow">> => {
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
   const instance = id === "repo" ? "" : id;
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, wanted, instance);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, instance);
     runtimes.set(id, runtime);
   }
   const current = runtime;
-  current.wanted = wanted;
   current.username = username;
   const query = new URLSearchParams({ username });
   if (token !== "") query.set("token", token);
@@ -1873,10 +2179,24 @@ const follow = (
 
 const sources: Sources = {
   listSessions: ([token, scope]) => listSessions(token, scope),
+  listWorkspaces: ([token]) => listWorkspaces(token),
+  createWorkspace: ([token]) => createWorkspace(token),
   loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
   readConfig: ([token, scope]) => readConfig(token, scope),
   saveConfig: ([token, scope, text]) => writeConfig(token, scope, "PUT", text),
   clearConfig: ([token, scope]) => writeConfig(token, scope, "DELETE", ""),
+  saveSpend: ([token, scope, text]) => {
+    const usd = dollarsOf(text);
+    return usd === undefined
+      ? { ok: false, error: "Enter the pool in US dollars, such as 50." }
+      : writeSpend(token, scope, usd);
+  },
+  clearSpend: ([token, scope]) => writeSpend(token, scope, undefined),
+  readApps: ([token, scope]) => appsCall(token, scope, "", { method: "GET" }),
+  changeApps: ([token, scope, what, first, second, secret, extra]) =>
+    changeApps(token, scope, what, first, second, secret, extra),
+  answerForm: ([token, scope, id, kind, first, second, third]) =>
+    answerForm(token, scope, id, kind, first, second, third),
   retryList: () => ack(true),
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);
@@ -1923,8 +2243,8 @@ const sources: Sources = {
     return { stalled: false, retryMs: 0 };
   },
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
-  follow: ([id, token, username, attempt, deepLink, wanted]) =>
-    follow(id, token, username, attempt, deepLink, wanted),
+  follow: ([id, token, username, attempt, deepLink]) =>
+    follow(id, token, username, attempt, deepLink),
   prepareShot: preparePicked,
   prepareFiles,
   submitPrompt: async (
@@ -1984,8 +2304,59 @@ const sources: Sources = {
     });
   },
   /**
-   * Forks one message: a work item's into a work item of its own, a message of any other conversation into a
-   * conversation of its own. The direction is required, so a fork with none starts nothing; the server's refusal is
+   * Sends a recorded voice note: the file goes from disk as the request's body, never through JavaScript, to the
+   * Worker, which transcribes it and admits the transcript as the person's message. Its request id is made here once,
+   * so the Worker admits it once. The answer is the Worker's own words when it refuses.
+   */
+  sendVoiceNote: async ([
+    ,
+    token,
+    instance,
+    conversationId,
+    username,
+    path,
+    mimeType,
+    duration,
+    size,
+  ]) => {
+    const type = voiceType(mimeType);
+    if (type === undefined) return { ok: false, error: VOICE_REFUSALS.type };
+    // Refused here rather than after an upload the Worker would refuse anyway.
+    if (size > MAX_VOICE_BYTES) return { ok: false, error: VOICE_REFUSALS.size };
+    const query = new URLSearchParams({
+      conversationId: String(conversationId),
+      requestId: crypto.randomUUID(),
+      durationMs: String(Math.max(0, Math.round(duration))),
+      username,
+    });
+    try {
+      const response = await fetch(
+        `${origin}${instanceApi(instance)}/voice-notes?${query.toString()}`,
+        {
+          method: "POST",
+          headers: { ...authorized(token), "Content-Type": type },
+          redirect: "error",
+          exactBodyFrom: path,
+        } as RequestInit,
+      );
+      const body: unknown = await response.json().catch(() => null);
+      const error =
+        typeof body === "object" &&
+        body !== null &&
+        "error" in body &&
+        typeof body.error === "string"
+          ? body.error
+          : "";
+      if (response.status === 413) return { ok: false, error: VOICE_REFUSALS.size };
+      return response.ok
+        ? { ok: true, error: "" }
+        : { ok: false, error: error || VOICE_REFUSALS.failed };
+    } catch {
+      return { ok: false, error: "The voice note was not sent: the connection failed." };
+    }
+  },
+  /**
+   * Forks one message into a conversation of its own. The direction is required, so a fork with none starts nothing; the server's refusal is
    * the app's own error line.
    */
   forkMessage: ([id, conversationId, entryId, direction]) => {
@@ -2066,6 +2437,31 @@ const sources: Sources = {
     for (const path of paths) await storage.fs.rm(path).catch(() => undefined);
     return { ok: true, error: "" };
   },
+  /**
+   * A person's answer to a call parked at the approvals gate. `edited` says the card's message was changed, and the
+   * changed words go with the answer; the card leaves once the session's graph no longer holds the call.
+   */
+  decideApproval: ([id, taskId, decision, body, edited]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return Promise.resolve(ack(false, "The session is not connected"));
+    if (decision !== "allow" && decision !== "always" && decision !== "deny")
+      return Promise.resolve(ack(false, "That is not an answer this card offers"));
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const sent = sendFrame(runtime, {
+        type: "approval.decide",
+        requestId,
+        taskId,
+        decision,
+        ...(edited && decision !== "deny" ? { body } : {}),
+      });
+      if (!sent) {
+        resolve(ack(false, runtime.state.error ?? "The session is not connected"));
+        return;
+      }
+      runtime.manages.set(requestId, { settle: resolve });
+    });
+  },
   cancelSchedule: ([id, scheduleId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
@@ -2073,6 +2469,32 @@ const sources: Sources = {
       type: "schedule.cancel",
       requestId: crypto.randomUUID(),
       scheduleId,
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  // A person paused or resumed a scheduled instruction from the Activity list: the session marks the row once the
+  // pause is committed, so the mark is never drawn before the server has it.
+  pauseSchedule: ([id, scheduleId, pause]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    const sent = sendFrame(runtime, {
+      type: pause ? "schedule.pause" : "schedule.resume",
+      requestId: crypto.randomUUID(),
+      scheduleId,
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  // A person shares a Library item, stops sharing it or removes it: the session sends the Library after the change.
+  manageLibrary: ([id, itemId, action]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    if (action !== "share" && action !== "unshare" && action !== "remove")
+      return ack(false, `Unknown Library action: ${action}`);
+    const sent = sendFrame(runtime, {
+      type: "library.manage",
+      requestId: crypto.randomUUID(),
+      itemId,
+      action,
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
@@ -2105,15 +2527,40 @@ const sources: Sources = {
     manage(runtimes.get(id), conversationId, { kind: "archive", archived }),
   pinChat: ([id, conversationId, pinned]) =>
     manage(runtimes.get(id), conversationId, { kind: "pin", pinned }),
-  deleteChat: ([id, conversationId]) =>
-    manage(runtimes.get(id), conversationId, { kind: "delete" }),
-  createChat: ([id]) => {
+  // A bot's picture is one of the set the Worker accepts; the menu offers no other.
+  pictureChat: ([id, conversationId, picture]) =>
+    isBotPicture(picture)
+      ? manage(runtimes.get(id), conversationId, { kind: "picture", picture })
+      : { ok: false, error: "That picture is not one a bot can wear" },
+  // A group chat of the bots the person picked: the Worker refuses any that is not a bot of the workspace.
+  createGroupChat: ([id, name, members]) => {
     const runtime = runtimes.get(id);
     const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
     if (runtime === undefined) return failed("The session is not connected");
     const requestId = crypto.randomUUID();
     return new Promise<Made>((resolve) => {
-      const sent = sendFrame(runtime, { type: "conversation.create", requestId });
+      const sent = sendFrame(runtime, {
+        type: "conversation.create",
+        requestId,
+        ...(name === "" ? {} : { name }),
+        members,
+      });
+      if (!sent) {
+        resolve(failed(runtime.state.error ?? "The session is not connected"));
+        return;
+      }
+      runtime.chats.set(requestId, { settle: resolve });
+    });
+  },
+  deleteChat: ([id, conversationId]) =>
+    manage(runtimes.get(id), conversationId, { kind: "delete" }),
+  createChat: ([id, name]) => {
+    const runtime = runtimes.get(id);
+    const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
+    if (runtime === undefined) return failed("The session is not connected");
+    const requestId = crypto.randomUUID();
+    return new Promise<Made>((resolve) => {
+      const sent = sendFrame(runtime, { type: "conversation.create", requestId, name });
       if (!sent) {
         resolve(failed(runtime.state.error ?? "The session is not connected"));
         return;
@@ -2193,6 +2640,25 @@ const sources: Sources = {
     return done(true, true);
   },
   createToken: () => createToken(),
+  readRules: ([id]) => askRules(runtimes.get(id), undefined, false),
+  changeRules: ([
+    id,
+    action,
+    effect,
+    when,
+    tool,
+    operation,
+    target,
+    contains,
+    ruleId,
+    on,
+    confirmed,
+  ]) => {
+    const change = rulesChange(action, effect, when, tool, operation, target, contains, ruleId, on);
+    return typeof change === "string"
+      ? rulesRefused(change)
+      : askRules(runtimes.get(id), change, confirmed);
+  },
   searchSession: ([id, term]) => {
     const runtime = runtimes.get(id);
     const failed = (error: string): Found => ({ term, error, truncated: false, results: [] });

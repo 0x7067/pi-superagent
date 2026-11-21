@@ -1,7 +1,6 @@
 import { env as bindings, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
-import { hmacSha256Hex } from "../src/signatures.ts";
 import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS, type Fetch } from "../src/auth.ts";
 
 const TEAM = "team.cloudflareaccess.com";
@@ -458,6 +457,55 @@ describe("Ravn instance ownership", () => {
       instance: expected,
     });
   });
+
+  it("hosts a person's workspaces beside the instances when it serves no repository", async () => {
+    const { sign, certs } = await accessIssuer();
+    vi.stubGlobal("fetch", certs);
+    const alice = {
+      "Cf-Access-Jwt-Assertion": await sign({
+        iss: `https://${TEAM}`,
+        aud: [AUD],
+        exp: NOW_SECONDS + 60,
+        email: "alice@ravn.co",
+        sub: "alice-workspace-subject",
+      }),
+    };
+    const staging = { ...shared, GITHUB_REPO: "" };
+    const call = (route: string, init?: RequestInit) =>
+      worker.fetch(new Request(origin + route, init), staging);
+
+    const made = await call("/api/workspaces", {
+      method: "POST",
+      headers: { ...alice, Origin: origin },
+      body: JSON.stringify({ name: "Staging check" }),
+    });
+    expect(made.status).toBe(200);
+    const { workspace } = (await made.json()) as { workspace: { id: string; url: string } };
+    expect(workspace.url).toBe(`/ws/${workspace.id}/chat/1`);
+    expect(await (await call("/api/workspaces", { headers: alice })).json()).toEqual({
+      workspaces: [expect.objectContaining({ id: workspace.id, title: "Staging check" })],
+    });
+    expect(
+      await (await call(`/api/workspaces/${workspace.id}/sessions`, { headers: alice })).json(),
+    ).toMatchObject({ sessions: [{ id: "repo", repo: "", url: workspace.url }] });
+    // A body reaches the workspace's routes through the Worker: its settings are written and read back.
+    const written = await call(`/api/workspaces/${workspace.id}/config`, {
+      method: "PUT",
+      headers: { ...alice, Origin: origin },
+      body: JSON.stringify({ text: "maxDailySpend: 5" }),
+    });
+    expect(written.status).toBe(200);
+    expect(
+      await (await call(`/api/workspaces/${workspace.id}/config`, { headers: alice })).json(),
+    ).toMatchObject({ override: { text: "maxDailySpend: 5" } });
+    // No repository is served: its list is empty, and the instances keep their own router.
+    expect(await (await call("/api/sessions", { headers: alice })).json()).toMatchObject({
+      sessions: [],
+    });
+    expect(await (await call(path, { headers: alice })).json()).toEqual({ instances: [] });
+    expect((await call("/api/workspaces")).status).toBe(401);
+  });
+
   it("lists the existing repository for every Ravn member and preserves its API and webhook", async () => {
     const { sign, certs } = await accessIssuer();
     vi.stubGlobal("fetch", certs);
@@ -501,10 +549,9 @@ describe("Ravn instance ownership", () => {
       });
     }
 
-    const body = "{";
-    const signed = "sha256=" + (await hmacSha256Hex(deployed.GITHUB_WEBHOOK_SECRET, body));
-    const hook = { method: "POST", body, headers: { "X-Hub-Signature-256": signed } };
-    expect((await call("/api/github/webhook", hook)).status).toBe(400);
+    // GitHub's deliveries started work items, which left the core: their path is no longer open without a sign-in.
+    const hook = { method: "POST", body: "{}" };
+    expect((await call("/api/github/webhook", hook)).status).toBe(401);
     expect((await call(`/api/github/webhook?instance=${id}`, hook)).status).toBe(401);
   });
 
@@ -535,7 +582,6 @@ describe("Ravn instance ownership", () => {
       await actor.updateGitHubSetup(undefined, {
         kind: "connected",
         revision: "connected-test-fixture",
-        policy: { kind: "existing" },
         connection: {
           app: {
             id: 11,

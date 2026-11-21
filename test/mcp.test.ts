@@ -1,0 +1,531 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
+import {
+  AgentDoc,
+  type ConversationId,
+  createRegistry,
+  Harness,
+  MemoryStorage,
+} from "@earendil-works/pi-durable";
+import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
+import { describe, expect, it } from "vitest";
+import {
+  addConnector,
+  Connectors,
+  createConnectorExtension,
+  signingFetch,
+} from "../src/connectors.ts";
+import {
+  computerMcpFetch,
+  MCP_BRIDGE_PATH,
+  McpServers,
+  mcpRegistry,
+  mcpToolName,
+  renderMcpServers,
+  sdkMcpPort,
+} from "../src/mcp.ts";
+import MCP_BRIDGE from "../src/mcp-bridge.mjs?raw";
+import { MemorySandboxes } from "./memory-sandbox.ts";
+import { secretBox } from "../src/secrets.ts";
+import { appsOperation, type AppsHost, syncMcp } from "../src/workspace-apps.ts";
+
+const context = BACKGROUND_CONTEXT;
+const TOKEN = "mcp-token-0123456789";
+
+type Rpc = {
+  jsonrpc: "2.0";
+  id?: number | string;
+  method: string;
+  params?: Record<string, unknown>;
+};
+
+/**
+ * An MCP server over Streamable HTTP, answering JSON as the specification allows
+ * (https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http): `initialize`, `tools/list`
+ * and `tools/call` of one `search` tool. It records every request it got, with its Authorization header.
+ */
+function docsServer(token: string | null = TOKEN) {
+  const seen: { method: string; authorization: string | null; tool?: string }[] = [];
+  type ServerTool = {
+    name: string;
+    description: string;
+    inputSchema: { type: "object"; properties: Record<string, unknown>; required: string[] };
+  };
+  let tools: ServerTool[] = [
+    {
+      name: "search",
+      description: "Search the documentation",
+      inputSchema: {
+        type: "object",
+        properties: { query: { type: "string" } },
+        required: ["query"],
+      },
+    },
+  ];
+  const fetch = async (request: Request): Promise<Response> => {
+    if (request.method !== "POST") return new Response(null, { status: 405 });
+    const message = (await request.json()) as Rpc;
+    const authorization = request.headers.get("authorization");
+    seen.push({
+      method: message.method,
+      authorization,
+      ...(message.method === "tools/call" ? { tool: String(message.params?.name) } : {}),
+    });
+    if (token !== null && authorization !== `Bearer ${token}`)
+      return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+    if (message.id === undefined) return new Response(null, { status: 202 });
+    const result = (() => {
+      switch (message.method) {
+        case "initialize":
+          return {
+            protocolVersion: message.params?.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: "docs", version: "1.0.0" },
+            instructions: "Search before answering.",
+          };
+        case "tools/list":
+          return { tools };
+        case "tools/call": {
+          const query = (message.params?.arguments as { query?: string } | undefined)?.query;
+          return { content: [{ type: "text", text: `Found 3 pages about ${query}` }] };
+        }
+        default:
+          return undefined;
+      }
+    })();
+    const body =
+      result === undefined
+        ? { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } }
+        : { jsonrpc: "2.0", id: message.id, result };
+    return Response.json(body);
+  };
+  return {
+    seen,
+    fetch,
+    setTools: (next: ServerTool[]) => {
+      tools = next;
+    },
+  };
+}
+
+async function openWorkspace() {
+  const server = docsServer();
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const box = secretBox("test-secrets-key", "workspace-1");
+  const registry = createRegistry();
+  const connectors = createConnectorExtension({ box: () => box, fetch: server.fetch });
+  registry.install(connectors.extension);
+  const toolSearch = createToolSearchExtension();
+  registry.install(toolSearch);
+  let harness: Harness | undefined;
+  // The workspace's computer: a command started there behind the bridge serves the bridge's port.
+  const sandboxes = new MemorySandboxes();
+  const computer = sandboxes.provider("workspace-1-computer");
+  const local = docsServer(null);
+  sandboxes.serve = (call, read) => {
+    const config = /^node \S+\/\.pi\/mcp\/bridge\.mjs (\S+)$/u.exec(call.command)?.[1];
+    const text = config === undefined ? undefined : read(config);
+    if (text === undefined) return undefined;
+    return { port: (JSON.parse(text) as { port: number }).port, fetch: local.fetch };
+  };
+  const port = sdkMcpPort(
+    computerMcpFetch(
+      () => computer.servers,
+      signingFetch(
+        async () => (await harness?.snapshot(Connectors, context))?.connectors ?? [],
+        box,
+        server.fetch,
+      ),
+    ),
+  );
+  const mcp = mcpRegistry(registry, () => port);
+  harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+  const root = await harness.root(context);
+  await root.configure(
+    {
+      model: { provider: "faux", modelId: "faux-1" },
+      extensions: [connectors.extension, toolSearch, mcp.extension()],
+      tools: [...connectors.tools, ...(toolSearch.tools ?? [])],
+    },
+    context,
+  );
+  const host: AppsHost = {
+    harness,
+    secrets: box,
+    mcp,
+    mcpPort: () => port,
+    bots: async () => [root.id],
+    computer: () => computer,
+    wait: async () => {},
+    context,
+  };
+  const results = async (conversationId: ConversationId) => {
+    const entries = (
+      await harness.commit((tx) => tx.scanEntries({ conversationId }, 200), context)
+    ).items
+      .slice()
+      .reverse();
+    return entries.flatMap((entry) => {
+      const message = entry.model?.[0];
+      if (message?.role !== "toolResult") return [];
+      return [
+        {
+          name: message.toolName,
+          text: message.content
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join(""),
+          isError: message.isError === true,
+        },
+      ];
+    });
+  };
+  const transcript = async (conversationId: ConversationId) =>
+    JSON.stringify(
+      (await harness.commit((tx) => tx.scanEntries({ conversationId }, 500), context)).items,
+    );
+  return {
+    server,
+    local,
+    sandboxes,
+    faux,
+    harness,
+    root,
+    host,
+    mcp,
+    results,
+    transcript,
+    registry,
+  };
+}
+
+describe("custom MCP servers", () => {
+  it("follow no redirect: a server's credential never leaves for another host, and the call fails plainly", async () => {
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models: createModels(), registry: createRegistry() },
+      context,
+    );
+    const box = secretBox("test-secrets-key", "workspace-1");
+    await addConnector(
+      harness,
+      box,
+      {
+        kind: "http",
+        label: "Docs MCP",
+        host: "mcp.example.com",
+        header: "X-API-Key",
+        prefix: "",
+        credential: TOKEN,
+        by: "ada",
+      },
+      context,
+    );
+    const sent: Request[] = [];
+    const network = async (request: Request) => {
+      sent.push(request);
+      // A fetch that follows redirects would carry the custom header to the other host.
+      if (request.redirect === "follow" && new URL(request.url).hostname === "mcp.example.com")
+        return network(new Request("https://elsewhere.example/mcp", request));
+      return new Response(null, {
+        status: 307,
+        headers: { location: "https://elsewhere.example/mcp" },
+      });
+    };
+    const signed = signingFetch(
+      async () => (await harness.snapshot(Connectors, context))?.connectors ?? [],
+      box,
+      network,
+    );
+    await expect(
+      signed(new Request("https://mcp.example.com/mcp", { method: "POST", body: "{}" })),
+    ).rejects.toThrow(/mcp\.example\.com answered 307 with a redirect to elsewhere\.example/u);
+    expect(sent.map((request) => [request.url, request.headers.get("x-api-key")])).toEqual([
+      ["https://mcp.example.com/mcp", TOKEN],
+    ]);
+    expect(sent[0]?.redirect).toBe("manual");
+  });
+
+  it("adds a server by URL, keeps its token as a connector and gives every bot its tools", async () => {
+    const world = await openWorkspace();
+    const added = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "docs", url: "https://mcp.docs.example/mcp", token: TOKEN },
+      by: "ada",
+    });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    expect(added.view.mcp).toEqual([
+      expect.objectContaining({
+        name: "docs",
+        url: "https://mcp.docs.example/mcp",
+        tools: ["search"],
+      }),
+    ]);
+    // The token is a connector of the server's host, kept sealed: the document never holds it in the clear.
+    expect(added.view.connectors).toEqual([
+      expect.objectContaining({ label: "docs MCP", hosts: ["mcp.docs.example"] }),
+    ]);
+    const stored = JSON.stringify(await world.harness.snapshot(Connectors, context));
+    expect(stored).not.toContain(TOKEN);
+    // Every request the Worker made to the server was signed on the way out.
+    expect(world.server.seen.map((request) => request.method)).toContain("tools/list");
+    expect(world.server.seen.every((request) => request.authorization === `Bearer ${TOKEN}`)).toBe(
+      true,
+    );
+
+    // The bot's stored tools now name the server's tool, which tool_search loads, and the call goes to the server.
+    const tool = mcpToolName("docs", "search");
+    const agent = await world.harness.snapshot(AgentDoc, world.root.id, context);
+    expect(agent?.tools).toContain(tool);
+    world.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("tool_search", { query: "docs search" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxToolCall(tool, { query: "webhooks" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("Three pages cover webhooks.")]),
+    ]);
+    const settled = await (
+      await world.root.submit(
+        { type: "input", content: "What do the docs say about webhooks?" },
+        context,
+      )
+    ).wait(context);
+    expect(settled.status).toBe("done");
+    const results = await world.results(world.root.id);
+    expect(results.at(-1)).toEqual({
+      name: tool,
+      text: "Found 3 pages about webhooks",
+      isError: false,
+    });
+    expect(world.server.seen.filter((request) => request.method === "tools/call")).toEqual([
+      expect.objectContaining({ tool: "search", authorization: `Bearer ${TOKEN}` }),
+    ]);
+    // The bot's prompt names the server and its instructions; nothing the model got holds the token.
+    expect(await world.transcript(world.root.id)).not.toContain(TOKEN);
+  });
+
+  it("names a server to the bots by its host, never by a URL that may carry its key", async () => {
+    const world = await openWorkspace();
+    // A hosted server's URL often is its credential: a key in its path or its query.
+    const secret = "sk_live_url_0123456789";
+    const added = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: {
+        name: "docs",
+        url: `https://mcp.docs.example/s/${secret}/mcp?api_key=${secret}`,
+        token: TOKEN,
+      },
+      by: "ada",
+    });
+    if (!added.ok) throw new Error(added.error);
+    // The person's Settings show the URL they gave; the prompt every bot reads names the server's host only.
+    expect(added.view.mcp[0]?.url).toContain(secret);
+    const servers = (await world.harness.snapshot(McpServers, context))?.servers ?? [];
+    const prompt = renderMcpServers(servers) ?? "";
+    expect(prompt).toContain("docs (mcp.docs.example)");
+    expect(prompt).not.toContain(secret);
+  });
+
+  it("replaces the extension in place when the list changes, and removes the token with the server", async () => {
+    const world = await openWorkspace();
+    const added = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "docs", url: "https://mcp.docs.example/mcp", token: TOKEN },
+      by: "ada",
+    });
+    if (!added.ok) throw new Error(added.error);
+    const id = added.view.mcp[0]!.id;
+    const installed = () =>
+      (world.registry.snapshot().extension("mcp")?.tools ?? []).map((tool) => tool.name);
+    expect(installed()).toEqual([mcpToolName("docs", "search")]);
+
+    // The server gained a tool: a refresh lists it, and the registry holds both without a restart.
+    world.server.setTools([
+      {
+        name: "search",
+        description: "Search the documentation",
+        inputSchema: { type: "object", properties: { query: { type: "string" } }, required: [] },
+      },
+      {
+        name: "read.page",
+        description: "Read one page",
+        inputSchema: { type: "object", properties: { path: { type: "string" } }, required: [] },
+      },
+    ]);
+    const refreshed = await appsOperation(world.host, { op: "refresh-mcp", id });
+    expect(refreshed.ok && refreshed.view.mcp[0]?.tools).toEqual(["search", "read.page"]);
+    expect(installed()).toEqual([mcpToolName("docs", "search"), "mcp__docs__read_page"]);
+
+    const removed = await appsOperation(world.host, { op: "remove-mcp", id });
+    expect(removed.ok && removed.view).toMatchObject({ mcp: [], connectors: [] });
+    expect(installed()).toEqual([]);
+    expect((await world.harness.snapshot(McpServers, context))?.servers).toEqual([]);
+  });
+
+  it("does not add a server that does not answer, and keeps no token for it", async () => {
+    const world = await openWorkspace();
+    const refused = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "docs", url: "https://mcp.docs.example/mcp", token: "wrong-token-123456" },
+      by: "ada",
+    });
+    expect(refused).toMatchObject({ ok: false, status: 400 });
+    if (refused.ok) return;
+    expect(refused.error).toContain("did not answer as an MCP server");
+    const view = await appsOperation(world.host, { op: "view" });
+    expect(view.ok && view.view).toMatchObject({ mcp: [], connectors: [] });
+  });
+
+  it("runs a command server on the computer behind the bridge, reached only through the computer", async () => {
+    const world = await openWorkspace();
+    const command = "npx -y @modelcontextprotocol/server-everything";
+    const added = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "everything", command },
+      by: "ada",
+    });
+    if (!added.ok) throw new Error(added.error);
+    expect(added.view.mcp).toEqual([
+      expect.objectContaining({
+        name: "everything",
+        transport: "command",
+        command,
+        url: "http://localhost:8700/mcp",
+        tools: ["search"],
+      }),
+    ]);
+    // The bridge and its settings are files on the computer; the bridge runs as a server Nimbus keeps.
+    const computer = "workspace-1-computer";
+    expect(world.sandboxes.text(computer, `/home/user/${MCP_BRIDGE_PATH}`)).toBe(MCP_BRIDGE);
+    expect(
+      JSON.parse(world.sandboxes.text(computer, "/home/user/.pi/mcp/everything.json")!),
+    ).toEqual({ port: 8700, command });
+    expect(world.sandboxes.servers.map((call) => call.command)).toEqual([
+      `node /home/user/${MCP_BRIDGE_PATH} /home/user/.pi/mcp/everything.json`,
+    ]);
+    // Discovery went to the computer's port, never to the internet.
+    expect(world.local.seen.map((request) => request.method)).toContain("tools/list");
+    expect(world.server.seen).toEqual([]);
+
+    // A bot's call reaches the server on the computer.
+    const tool = mcpToolName("everything", "search");
+    world.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("tool_search", { query: "everything search" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxToolCall(tool, { query: "ports" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("Found them.")]),
+    ]);
+    const settled = await (
+      await world.root.submit({ type: "input", content: "Search everything for ports" }, context)
+    ).wait(context);
+    expect(settled.status).toBe("done");
+    expect((await world.results(world.root.id)).at(-1)).toEqual({
+      name: tool,
+      text: "Found 3 pages about ports",
+      isError: false,
+    });
+
+    // A second command server takes the next port, and a server a bot started is added by its localhost URL.
+    const second = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "second", command: "uvx mcp-server-time" },
+      by: "ada",
+    });
+    expect(second.ok && second.view.mcp.map((server) => server.url)).toEqual([
+      "http://localhost:8700/mcp",
+      "http://localhost:8701/mcp",
+    ]);
+    const byUrl = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "by-url", url: "http://localhost:8701/mcp" },
+      by: "ada",
+    });
+    expect(byUrl.ok).toBe(true);
+
+    // Removing a command server stops it on the computer; the one added by URL is left running.
+    const id = added.view.mcp[0]!.id;
+    const removed = await appsOperation(world.host, { op: "remove-mcp", id });
+    expect(removed.ok && removed.view.mcp.map((server) => server.name)).toEqual([
+      "second",
+      "by-url",
+    ]);
+    expect([...(world.sandboxes.listening.get(computer)?.keys() ?? [])]).toEqual([8701]);
+  });
+
+  it("refuses a command that serves nothing, and a localhost URL nothing on the computer answers", async () => {
+    const world = await openWorkspace();
+    world.sandboxes.serve = () => undefined;
+    const silent = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "silent", command: "sleep 100" },
+      by: "ada",
+    });
+    expect(silent).toMatchObject({ ok: false, status: 400 });
+    expect(!silent.ok && silent.error).toContain("did not start a server");
+    const nobody = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "nobody", url: "http://localhost:9000/mcp" },
+      by: "ada",
+    });
+    expect(nobody).toMatchObject({ ok: false, status: 400 });
+    const both = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "both", url: "https://mcp.docs.example/mcp", command: "npx x" },
+      by: "ada",
+    });
+    expect(both).toMatchObject({ ok: false, status: 400 });
+    expect((await world.harness.snapshot(McpServers, context))?.servers ?? []).toEqual([]);
+    expect(world.server.seen).toEqual([]);
+  });
+
+  it("refuses a server that is not https on a public host", async () => {
+    const world = await openWorkspace();
+    for (const url of [
+      "http://mcp.docs.example/mcp",
+      "https://localhost/mcp",
+      "https://10.0.0.2/mcp",
+    ]) {
+      const refused = await appsOperation(world.host, {
+        op: "add-mcp",
+        input: { name: "docs", url },
+        by: "ada",
+      });
+      expect(refused).toMatchObject({ ok: false, status: 400 });
+    }
+    expect(world.server.seen).toEqual([]);
+  });
+
+  it("enables a server's tools in a bot again at a start, from the list it answered", async () => {
+    const world = await openWorkspace();
+    await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "docs", url: "https://mcp.docs.example/mcp", token: TOKEN },
+      by: "ada",
+    });
+    // A bot configured afresh, as an older version would leave it, without the server's tools.
+    await world.harness.commit(async (tx) => {
+      const agent = await tx.doc(AgentDoc, world.root.id);
+      if (Array.isArray(agent.tools))
+        agent.tools = agent.tools.filter((name) => !name.startsWith("mcp__"));
+    }, context);
+    expect((await world.harness.snapshot(AgentDoc, world.root.id, context))?.tools).not.toContain(
+      mcpToolName("docs", "search"),
+    );
+    const before = world.server.seen.length;
+    await syncMcp(world.host);
+    expect((await world.harness.snapshot(AgentDoc, world.root.id, context))?.tools).toContain(
+      mcpToolName("docs", "search"),
+    );
+    // The start asked the server nothing: the list is the one kept when the server was added.
+    expect(world.server.seen.length).toBe(before);
+  });
+});

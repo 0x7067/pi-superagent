@@ -1,4 +1,3 @@
-import { type Grant, parseGrant } from "./grant.ts";
 import {
   checkPromptImage,
   imageDroppedNote,
@@ -18,6 +17,46 @@ import type {
 } from "@earendil-works/pi-durable";
 
 export const ROOT_CONVERSATION_ID = 1;
+
+/**
+ * A bot's picture (ADR 0001, "A bot is a chat a person keeps"): one of these characters, which every platform draws
+ * without an image to load. Grok Bot lets a person pick a shape and colour for a new Bot's picture
+ * (https://docs.x.ai/grok-bot/bots#create-a-bot); a fixed set of emoji is the same choice with nothing to store or
+ * generate.
+ */
+export const BOT_PICTURES = [
+  "🤖",
+  "🦊",
+  "🦉",
+  "🐙",
+  "🐝",
+  "🌱",
+  "🔭",
+  "📚",
+  "🧭",
+  "🛠️",
+  "🎨",
+  "📈",
+] as const;
+export type BotPicture = (typeof BOT_PICTURES)[number];
+
+/** The main conversation is the workspace's primary bot, and these are its name and picture. */
+export const MAIN_BOT_NAME = "Main";
+export const MAIN_BOT_PICTURE: BotPicture = "🤖";
+
+export const isBotPicture = (value: unknown): value is BotPicture =>
+  typeof value === "string" && (BOT_PICTURES as readonly string[]).includes(value);
+
+/** The picture a bot shows until a person picks one: the same for one conversation everywhere, and Main's never. */
+export const defaultBotPicture = (conversationId: number): BotPicture =>
+  BOT_PICTURES[1 + (conversationId % (BOT_PICTURES.length - 1))]!;
+
+/** A group chat holds a person and this many bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat). */
+export const MIN_GROUP_BOTS = 2;
+export const MAX_GROUP_BOTS = 6;
+
+/** How long a bot's name may be: a name, not a paragraph. The list draws one line of it. */
+export const MAX_BOT_NAME_CHARACTERS = 80;
 
 /** The kinds of the tasks the agent defines, which the Activity tab tells apart. */
 export const TASK_KIND = {
@@ -45,7 +84,84 @@ export type ActivityTask = TaskGraphNode & {
   readonly subject?: number;
   /** The name of the work it serves when its conversation has no other: a subagent's label. */
   readonly label?: string;
+  /** A tool call parked at the approvals gate: the card it shows until a person answers. */
+  readonly approval?: ApprovalCard;
 };
+
+/** Why a call asks first. */
+export type ApprovalKind = "message" | "action" | "delete" | "payment" | "settings" | "rule";
+
+/** What an outward call would do, as its approval card shows it. */
+export type ApprovalOperation = {
+  readonly kind: ApprovalKind;
+  /** The operation a rule names: `gh pr comment`, `send_email`. */
+  readonly action: string;
+  readonly target?: string;
+  /** One sentence for the card. */
+  readonly title: string;
+  readonly inputs: readonly { readonly label: string; readonly value: string }[];
+  /**
+   * The message a person may edit before it goes: the argument that holds it, what the card calls it, and its text. It
+   * is not among `inputs`.
+   */
+  readonly body?: { readonly field: string; readonly label: string; readonly text: string };
+};
+
+/** The card of a parked call: what it would do, and what the person may answer. */
+export type ApprovalCard = ApprovalOperation & {
+  readonly tool: string;
+  /** When the call stops waiting: work no person is in. Absent, it waits for an answer. */
+  readonly expiresAt?: number;
+  /** Whether Always allow may save a rule: not for a change of the rules, and not against an Ask first rule. */
+  readonly offerAlways: boolean;
+};
+
+/**
+ * The words the host sends a model whose turn ended with no words for the person and no tool call
+ * (src/empty-answer.ts). They are a user message to the model, never a person's: a transcript shows them as the
+ * host's own quiet line (`EMPTY_ANSWER_LINE`).
+ */
+export const EMPTY_ANSWER_NUDGE =
+  "Your last turn ended with no words for the person and no tool call, so they saw nothing. Carry on: call the tool " +
+  "you meant to call, or answer them.";
+
+/** How a transcript shows the nudge to a person: a line the host wrote, not a message anyone sent. */
+export const EMPTY_ANSWER_LINE =
+  "The bot's turn ended with nothing to show, so it was asked to carry on.";
+
+/** The longest message a person's edit on an approval card may carry. */
+export const MAX_APPROVAL_BODY_CHARACTERS = 20_000;
+
+/** Grok Bot's limits on Auto Review rules: 20 of each kind, each up to 1,000 characters of the person's words. */
+export const MAX_APPROVAL_RULES = 20;
+export const MAX_APPROVAL_RULE_CHARACTERS = 1_000;
+
+/**
+ * One Auto Review rule as a person reads and edits it: Ask first or Allow automatically, the person's words, and the
+ * call it matches (a tool, and optionally an operation such as `gh pr comment`, a target such as `#12`, and text the
+ * call's arguments contain).
+ */
+export interface ApprovalRuleSummary {
+  readonly id: string;
+  readonly effect: "ask" | "allow";
+  readonly when: string;
+  readonly tool: string;
+  readonly operation?: string;
+  readonly target?: string;
+  readonly contains?: string;
+}
+
+/** The workspace's Auto Review: whether it is on, and its rules. */
+export interface ApprovalRulesSummary {
+  readonly autoReview: boolean;
+  readonly rules: readonly ApprovalRuleSummary[];
+}
+
+/** A change a person makes to the rules, the same three the chat's `approval_rules` tool makes. */
+export type ApprovalRulesChange =
+  | ({ readonly action: "add" } & Omit<ApprovalRuleSummary, "id">)
+  | { readonly action: "remove"; readonly id: string }
+  | { readonly action: "auto_review"; readonly on: boolean };
 
 /** Every live task of the session, keyed by its decimal id, as the Activity tab reads them. */
 export interface ActivityGraph {
@@ -210,6 +326,54 @@ function userInputImages(content: unknown): ImagePart[] {
   });
 }
 
+/**
+ * A voice note a person records in the app: the recording goes to the Worker over HTTP (a socket frame is no file
+ * host), Workers AI transcribes it, and the bot receives the transcript as the person's message, with the recording
+ * kept on the workspace's computer. Five minutes is a message, not a meeting; the bytes bound holds five minutes of
+ * any codec a browser or phone records speech in (Opus near 32 kb/s, AAC near 64 kb/s) with room to spare.
+ */
+export const MAX_VOICE_SECONDS = 300;
+export const MAX_VOICE_BYTES = 4 * 1024 * 1024;
+/** The containers a recorder writes: WebM or Ogg (Opus) on the web, MP4 (AAC) on Apple and Android, and plain WAV. */
+export const VOICE_TYPES = [
+  "audio/webm",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/x-m4a",
+  "audio/aac",
+  "audio/mpeg",
+  "audio/wav",
+] as const;
+export type VoiceType = (typeof VOICE_TYPES)[number];
+
+/** The media type of a recording, without its parameters (`audio/webm;codecs=opus` is `audio/webm`), or undefined. */
+export function voiceType(contentType: string | null | undefined): VoiceType | undefined {
+  const bare = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
+  return VOICE_TYPES.find((type) => type === bare);
+}
+
+/** Why a voice note cannot be sent, in a person's words: the server's refusal is the one the app shows. */
+export const VOICE_REFUSALS = {
+  type: "That recording is not audio the transcriber takes.",
+  size: `A voice note can be at most ${MAX_VOICE_BYTES / (1024 * 1024)} MB.`,
+  length: `A voice note can be at most ${MAX_VOICE_SECONDS / 60} minutes long.`,
+  empty: "That recording is empty.",
+  unavailable: "Voice notes are not set up for this workspace.",
+  failed: "The voice note could not be transcribed. Try again, or type the message.",
+} as const;
+
+/** A voice note's length as the transcript shows it: 0:42, 4:05. */
+export const voiceLength = (seconds: number): string => {
+  const whole = Math.max(0, Math.round(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+};
+
+/** What a person's message keeps of the voice note it was: its length, and where the recording is on the computer. */
+export interface VoiceNote {
+  readonly seconds: number;
+  readonly path: string;
+}
+
 /** The person's original message, separate from the worker-only instructions in model context. */
 export const PERSON_INPUT_KIND = "app.person-input";
 /** The model input for a request already recorded in the transcript. */
@@ -217,7 +381,9 @@ export const WORKER_INPUT_KIND = "app.worker-input";
 export const WORK_ITEM_FAILURE_KIND = "app.work-item-failure";
 export function personInput(
   entry: { readonly kind: string; readonly data?: unknown } | undefined,
-): { author: string; text: string; images: PromptImage[]; at?: number } | undefined {
+):
+  | { author: string; text: string; images: PromptImage[]; at?: number; voice?: VoiceNote }
+  | undefined {
   if (
     entry?.kind !== PERSON_INPUT_KIND ||
     !isRecord(entry.data) ||
@@ -231,7 +397,39 @@ export function personInput(
     // The entry is stored history: an image it holds that no longer checks is dropped from the display, not thrown.
     images: storedPromptImages(entry.data.images),
     ...(typeof entry.data.at === "number" ? { at: entry.data.at } : {}),
+    ...(isRecord(entry.data.voice) &&
+    typeof entry.data.voice.seconds === "number" &&
+    typeof entry.data.voice.path === "string"
+      ? { voice: { seconds: entry.data.voice.seconds, path: entry.data.voice.path } }
+      : {}),
   };
+}
+
+/** An answer a member bot posted in a group (src/group.ts): a passive entry of the group's transcript, in the bot's own name. */
+export const BOT_POST_KIND = "app.bot-post";
+
+export type BotPost = {
+  readonly from: number;
+  readonly name: string;
+  readonly picture: BotPicture;
+  readonly text: string;
+  readonly at: number;
+};
+
+export function botPost(
+  entry: { readonly kind: string; readonly data?: unknown } | undefined,
+): BotPost | undefined {
+  if (entry?.kind !== BOT_POST_KIND || !isRecord(entry.data)) return undefined;
+  const { from, name, picture, text, at } = entry.data;
+  if (
+    typeof from !== "number" ||
+    typeof name !== "string" ||
+    !isBotPicture(picture) ||
+    typeof text !== "string" ||
+    typeof at !== "number"
+  )
+    return undefined;
+  return { from, name, picture, text, at };
 }
 
 /**
@@ -314,11 +512,16 @@ export interface ConversationSummary {
   readonly archived?: true;
   /** When the person pinned a chat, in Unix milliseconds: pinned chats sort above the rest, in this order. */
   readonly pinnedAt?: number;
+  /** A bot's picture: present on every chat a person keeps that is a bot. */
+  readonly picture?: BotPicture;
+  /** A group chat's bots, by conversation id: present only on a group. */
+  readonly members?: readonly number[];
 }
 
-/** What a person asked for one of their chats, as the app sends it: one of the four verbs on a chat of their own. */
+/** What a person asked for one of their bots, as the app sends it: one of the verbs on a chat of their own. */
 export type ChatManageAction =
   | { readonly kind: "rename"; readonly title: string }
+  | { readonly kind: "picture"; readonly picture: BotPicture }
   | { readonly kind: "archive"; readonly archived: boolean }
   | { readonly kind: "pin"; readonly pinned: boolean }
   | { readonly kind: "delete" };
@@ -335,141 +538,6 @@ export const inSession = ({
   readonly owner?: unknown;
 }): boolean => id === ROOT_CONVERSATION_ID || owner !== undefined;
 
-export const WORK_STATUSES = [
-  "queued",
-  "running",
-  "done",
-  "needs-human",
-  "failed",
-  "closed",
-] as const;
-export type WorkStatus = (typeof WORK_STATUSES)[number];
-
-/** A request a work item's worker has not picked up yet: what waits, and who asked. */
-export interface WaitingRequest {
-  /**
-   * Who asked: a GitHub login or a display name from the chat, or "" for feedback nobody typed, such as a pull
-   * request's failed checks.
-   */
-  readonly author: string;
-  /** What was sent to the worker, as it was written. */
-  readonly text: string;
-  readonly images?: readonly PromptImage[];
-}
-
-/**
- * How a count of requests waiting for a worker reads, in the row's words and the main agent's alike: "1 request
- * queued", "2 requests queued".
- */
-export const queuedWords = (count: number): string =>
-  `${count} request${count === 1 ? "" : "s"} queued`;
-
-/** What the chat shows of a GitHub work item: the issue behind one conversation. */
-export interface WorkItemSummary {
-  /** The item's key, which its address and its stored record use: the issue number, or `c2` for chat work. */
-  readonly id: string;
-  readonly conversationId: number;
-  /** Absent for work asked for in the chat. */
-  readonly issue?: number;
-  /**
-   * The short handle a person and the agent say the item by, such as `new-chat-button`: taken from its title when the
-   * item was created, and never changed since. Absent on an item with an issue, whose number is already its name, and
-   * on a title that gives no handle. It names the item; `id` stays what addresses and stored records use.
-   */
-  readonly handle?: string;
-  readonly title: string;
-  readonly repo: string;
-  readonly status: WorkStatus;
-  /** The question the worker asked and still waits on, as the person will read it; absent when it asks nothing. */
-  readonly question?: string;
-  /** Why the item waits for a person when the worker asks nothing, in one sentence; absent when nothing waits. */
-  readonly wait?: string;
-  readonly prUrl?: string;
-  /**
-   * The worker gave up or failed: automatic feedback waits until a person writes again. It decides no stage: an item
-   * at rest with it has failed or asked, and one queued or running with it has a person's request to work on.
-   */
-  readonly held?: true;
-  /**
-   * People asked the agent to wait, each with the release condition in their words: the work goes on only once the
-   * person who set a hold lifts it, and automatic feedback waits meanwhile. It decides no stage.
-   */
-  readonly holds?: readonly WorkItemHold[];
-  /** The worker finished and its pull request is ready, not a draft: it waits for a person's review. */
-  readonly prReady?: true;
-  /**
-   * The requests the worker has not picked up yet, oldest first, as the item's `pending` holds them: their count is
-   * what the row and the main agent say, and their words are what the conversation shows waiting. Absent when none.
-   */
-  readonly waiting?: readonly WaitingRequest[];
-  /**
-   * What the worker said last, as it left the item waiting: its question when it asked one, or why it cannot go on.
-   * The app leads with it, so a person answers without opening the conversation and working out what was asked.
-   */
-  readonly summary?: string;
-  /** Stable key of the worker's current question; changes even when a later question repeats its wording. */
-  readonly questionKey?: string;
-  /** Why the worker or the harness gave up: what it failed on. Absent unless the item failed. */
-  readonly error?: string;
-  /** Why the request that opened the item was accepted. */
-  readonly grant?: Grant;
-}
-
-/** A person's request to wait on a work item: who asked, and what lifts it. */
-export interface WorkItemHold {
-  readonly by: string;
-  readonly until: string;
-}
-
-/** Work the agent could take and nobody has started: it has no conversation, worker or branch yet. */
-export interface ProposalSummary {
-  /** What starts it: the issue number, or the Slack message's reference (`slack:…`). */
-  readonly id: string;
-  readonly title: string;
-  /** What the agent would do, in one sentence. */
-  readonly plan: string;
-  readonly source: { readonly kind: "issue"; readonly issue: number } | { readonly kind: "slack" };
-}
-
-/**
- * Where a work item stands for a person: what it does now, and whether it waits for them. Every view of an item, the
- * app's and the main agent's, reads it from `workStage` and nowhere else.
- */
-export type WorkStage =
-  /** A request waits for a free worker. */
-  | "queued"
-  | "running"
-  /** The worker asked, or could not prove its change: it waits for a person's answer. */
-  | "answer"
-  /** Its pull request is ready: it waits for a person's review. */
-  | "review"
-  /** The worker or the harness gave up; it waits until a person writes again. */
-  | "failed"
-  /** Done, and nothing waits: the pull request was closed or merged before it was ready. */
-  | "finished"
-  | "closed";
-
-export const workStage = ({
-  status,
-  prReady,
-}: {
-  readonly status: WorkStatus;
-  readonly prReady?: boolean;
-}): WorkStage => {
-  switch (status) {
-    case "needs-human":
-      return "answer";
-    case "done":
-      return prReady === true ? "review" : "finished";
-    default:
-      return status;
-  }
-};
-
-/** The stages in which an item waits for a person to act. */
-export const waitsForPerson = (stage: WorkStage): boolean =>
-  stage === "answer" || stage === "review";
-
 /** An instruction the session will deliver to itself later: one a person may want to see or cancel. */
 export interface ScheduledSummary {
   /** The schedule's id, as the `schedule` tool reports it. */
@@ -480,12 +548,88 @@ export interface ScheduledSummary {
   readonly nextAt: number;
   /** For a recurring instruction: its cadence, such as `day` or `2 weeks`. */
   readonly every?: string;
+  /** A person or the agent paused it: it does not run until resumed. */
+  readonly paused?: true;
+  /**
+   * The routine it is an occurrence of: the id its first occurrence had, which every later occurrence keeps, while the
+   * occurrence's own `id` changes each run. A one-off is its own routine.
+   */
+  readonly routine: string;
+  /** A recurring instruction's most recent runs, newest first; absent while it has not run. */
+  readonly runs?: readonly ScheduledRun[];
+}
+
+/** How a scheduled instruction's run went: one a person can read back in Activity. */
+export type ScheduledRunOutcome = "running" | "succeeded" | "failed";
+
+/** One run of a routine, as its run history shows it. */
+export interface ScheduledRun {
+  /** The id of the occurrence that ran. */
+  readonly id: string;
+  /** When it started (while running) or ended, in Unix milliseconds. */
+  readonly at: number;
+  readonly outcome: ScheduledRunOutcome;
+  /** Why a failed run failed, in the engine's words. */
+  readonly reason?: string;
+}
+
+/** How many runs a routine's history keeps: its most recent, as Grok Bot keeps 20 run records for each routine. */
+export const MAX_SCHEDULED_RUNS = 20;
+/** The week's model spend against the workspace's weekly pool, as the app shows it. */
+export interface SpendSummary {
+  /** What the week has spent, in US dollars. */
+  readonly usedUsd: number;
+  /** The workspace's weekly pool, in US dollars; absent while none is set. */
+  readonly poolUsd?: number;
+  /** When the pool resets: the next Monday at 00:00 UTC, in Unix milliseconds. */
+  readonly resetAt: number;
+}
+
+/**
+ * One row of the Library: a page or a file a bot made, with the bot that made it and when. `open` and `shared` are
+ * paths on the app's origin: `open` needs the person's sign-in, `shared` is the public link while they share it.
+ */
+export interface LibraryItemSummary {
+  readonly id: string;
+  readonly kind: "page" | "file";
+  readonly title: string;
+  readonly conversationId: number;
+  /** The bot's name, as its chat is named. */
+  readonly bot: string;
+  /** When it was first published and last published, in Unix milliseconds. */
+  readonly at: number;
+  readonly updatedAt: number;
+  readonly open: string;
+  readonly shared?: string;
+}
+
+/** What a person does to a Library item: share it by link, stop sharing it, or remove it. */
+export const LIBRARY_ACTIONS = ["share", "unshare", "remove"] as const;
+export type LibraryAction = (typeof LIBRARY_ACTIONS)[number];
+
+/** The longest item id `library.manage` takes. */
+export const MAX_LIBRARY_ID_CHARACTERS = 100;
+/**
+ * A Secure Form a bot asked the person to fill (src/vault.ts): what it asks for and why, never a value. The app shows
+ * it beside the bot's conversation and posts the answer over HTTPS, never over the session's socket, so a value
+ * cannot enter a transcript.
+ */
+export interface SecureFormSummary {
+  readonly id: string;
+  /** A login for a site, or an API key for a host. */
+  readonly kind: "login" | "secret";
+  readonly conversationId: number;
+  readonly label: string;
+  readonly reason: string;
+  /** The site the login is for, or the host the key signs. */
+  readonly host: string;
+  readonly askedAt: number;
 }
 
 /** The longest term `session.search` takes. */
 export const MAX_SEARCH_TERM_CHARACTERS = 200;
 
-/** The longest schedule id `schedule.cancel` takes. */
+/** The longest schedule id `schedule.cancel`, `schedule.pause` and `schedule.resume` take. */
 export const MAX_SCHEDULE_ID_CHARACTERS = 200;
 
 /** One message that contains the searched term, with the text around it. */
@@ -533,9 +677,16 @@ export type ClientCommand =
       readonly fromEntryId?: number;
     }
   | {
-      /** A chat of the person's own in this repository's session: a fresh transcript, no work item behind it. */
+      /**
+       * A bot of the person's own: a fresh transcript, no work item behind it, with the name and picture they gave it.
+       * Without a name the agent names it after its first message; without a picture it gets one of its own.
+       */
       readonly type: "conversation.create";
       readonly requestId: string;
+      readonly name?: string;
+      readonly picture?: BotPicture;
+      /** A group chat of these bots instead of a bot: two to six of them, by conversation id. */
+      readonly members?: readonly number[];
     }
   | {
       /**
@@ -588,10 +739,20 @@ export type ClientCommand =
       readonly term: string;
     }
   | {
-      /** Cancel one scheduled instruction of the session, by the id the Activity list shows. */
-      readonly type: "schedule.cancel";
+      /**
+       * Cancel, pause or resume one scheduled instruction of the session, by the id the Activity list shows. A paused
+       * instruction does not run until resumed; a recurring one resumes at its next occurrence after now.
+       */
+      readonly type: "schedule.cancel" | "schedule.pause" | "schedule.resume";
       readonly requestId: string;
       readonly scheduleId: string;
+    }
+  | {
+      /** A person shares a Library item by link, stops sharing it (its link stops working), or removes it. */
+      readonly type: "library.manage";
+      readonly requestId: string;
+      readonly itemId: string;
+      readonly action: LibraryAction;
     }
   | {
       /**
@@ -606,6 +767,28 @@ export type ClientCommand =
       /** The person's draft is gone: they sent it, or emptied the composer. */
       readonly type: "draft.clear";
       readonly requestId: string;
+    }
+  | {
+      /**
+       * A person answers a call parked at the approvals gate, by its task id: Allow once, Always allow (which saves an
+       * Allow rule), or Deny. `body` is their edit of the card's message, sent instead of the model's.
+       */
+      readonly type: "approval.decide";
+      readonly requestId: string;
+      readonly taskId: number;
+      readonly decision: "allow" | "always" | "deny";
+      readonly body?: string;
+    }
+  | {
+      /**
+       * A person reads the workspace's Auto Review rules, or changes them, from the app. A change that lets more run
+       * without asking (an Allow rule, a removal, Auto Review off) is refused with code `confirm` unless `confirmed`
+       * says the person confirmed it, as the chat tool's change asks first.
+       */
+      readonly type: "approval.rules";
+      readonly requestId: string;
+      readonly change?: ApprovalRulesChange;
+      readonly confirmed?: true;
     };
 export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing" | "client.report">;
 
@@ -627,8 +810,12 @@ export type CommandResult =
             readonly matches: readonly SearchMatch[];
             readonly truncated?: boolean;
           }
+        | { readonly command: "approval.rules"; readonly rules: ApprovalRulesSummary }
         | {
-            readonly command: Exclude<ClientCommandType, "conversation.entries" | "session.search">;
+            readonly command: Exclude<
+              ClientCommandType,
+              "conversation.entries" | "session.search" | "approval.rules"
+            >;
           }
       ))
   | {
@@ -648,19 +835,21 @@ export type ServerEvent =
       readonly session: {
         readonly conversations: readonly ConversationSummary[];
         readonly activity?: ActivityGraph;
-        /** Absent while the session holds no work item. */
-        readonly workItems?: readonly WorkItemSummary[];
-        /** Absent while nothing is proposed. */
-        readonly proposals?: readonly ProposalSummary[];
         /** Absent while nothing is scheduled. */
         readonly scheduled?: readonly ScheduledSummary[];
+        /** The week's spend against the workspace's weekly pool; absent while the workspace has no pool. */
+        readonly spend?: SpendSummary;
+        /** What the bots made, newest first; absent while the Library is empty. */
+        readonly library?: readonly LibraryItemSummary[];
+        /** The Secure Forms waiting for a person; absent while none waits. */
+        readonly forms?: readonly SecureFormSummary[];
         /**
          * The commit the session's own code runs, its version's tag. A deploy can leave a working session on its old
          * code for a while, so this, not `/api/sessions`'s `version` (the Worker's), says what the session runs. Absent
          * for a build without a tag.
          */
         readonly version?: string;
-        /** The config override in force over `.pi/superagent.yml`; absent while there is none. */
+        /** The workspace's settings a person set; absent while there are none. */
         readonly config?: {
           /** The keys it sets. */
           readonly keys: readonly string[];
@@ -674,15 +863,24 @@ export type ServerEvent =
       };
     }
   | {
-      /** The session's scheduled instructions after one was added, delivered or cancelled. */
+      /** The session's scheduled instructions, each with its recent runs, after one was added, run, paused or cancelled. */
       readonly type: "session.scheduled";
       readonly scheduled: readonly ScheduledSummary[];
     }
   | {
-      /** The session's work items and proposals after one of them changed. */
-      readonly type: "session.work-items";
-      readonly workItems: readonly WorkItemSummary[];
-      readonly proposals: readonly ProposalSummary[];
+      /** The week's spend after a costed answer, or after a person changed the workspace's pool. */
+      readonly type: "session.spend";
+      readonly spend: SpendSummary;
+    }
+  | {
+      /** The Library after a bot published to it or a person changed it. */
+      readonly type: "session.library";
+      readonly library: readonly LibraryItemSummary[];
+    }
+  | {
+      /** The Secure Forms waiting for a person, after one was asked for, answered or withdrawn. */
+      readonly type: "session.forms";
+      readonly forms: readonly SecureFormSummary[];
     }
   | {
       readonly type: "conversation.created";
@@ -889,8 +1087,13 @@ const commandTypes = new Set<ClientCommandType>([
   "fork.submit",
   "session.search",
   "schedule.cancel",
+  "schedule.pause",
+  "schedule.resume",
+  "library.manage",
   "draft.save",
   "draft.clear",
+  "approval.decide",
+  "approval.rules",
 ]);
 
 const requireCommandType = (value: unknown): ClientCommandType => {
@@ -985,6 +1188,67 @@ const taskGraphState = (value: unknown): TaskGraphState => {
   throw new Error("Activity task status is invalid");
 };
 
+const APPROVAL_KINDS = new Set<string>([
+  "message",
+  "action",
+  "delete",
+  "payment",
+  "settings",
+  "rule",
+]);
+
+const approvalCard = (value: unknown): ApprovalCard => {
+  const invalid = () => new Error("Activity task approval is invalid");
+  if (
+    !isRecord(value) ||
+    typeof value.kind !== "string" ||
+    !APPROVAL_KINDS.has(value.kind) ||
+    typeof value.action !== "string" ||
+    typeof value.title !== "string" ||
+    typeof value.tool !== "string" ||
+    typeof value.offerAlways !== "boolean" ||
+    !Array.isArray(value.inputs) ||
+    (value.target !== undefined && typeof value.target !== "string") ||
+    (value.expiresAt !== undefined && !Number.isFinite(value.expiresAt))
+  ) {
+    throw invalid();
+  }
+  const inputs = value.inputs.map((input) => {
+    if (!isRecord(input) || typeof input.label !== "string" || typeof input.value !== "string")
+      throw invalid();
+    return { label: input.label, value: input.value };
+  });
+  const body = value.body;
+  if (
+    body !== undefined &&
+    (!isRecord(body) ||
+      typeof body.field !== "string" ||
+      typeof body.label !== "string" ||
+      typeof body.text !== "string")
+  ) {
+    throw invalid();
+  }
+  return {
+    kind: value.kind as ApprovalKind,
+    action: value.action,
+    ...(value.target === undefined ? {} : { target: value.target as string }),
+    title: value.title,
+    inputs,
+    ...(body === undefined
+      ? {}
+      : {
+          body: {
+            field: (body as { field: string }).field,
+            label: (body as { label: string }).label,
+            text: (body as { text: string }).text,
+          },
+        }),
+    tool: value.tool,
+    ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
+    offerAlways: value.offerAlways,
+  };
+};
+
 const parseActivityGraph = (value: unknown): ActivityGraph => {
   if (!isRecord(value) || !isRecord(value.tasks)) throw new Error("Activity graph is invalid");
   const tasks: Record<string, ActivityTask> = {};
@@ -1006,6 +1270,8 @@ const parseActivityGraph = (value: unknown): ActivityGraph => {
     if (candidate.label !== undefined && typeof candidate.label !== "string") {
       throw new Error("Activity task label is invalid");
     }
+    const approval =
+      candidate.approval === undefined ? undefined : approvalCard(candidate.approval);
     tasks[key] = {
       id: id as TaskGraphNode["id"],
       kind: candidate.kind,
@@ -1023,6 +1289,7 @@ const parseActivityGraph = (value: unknown): ActivityGraph => {
       ) as unknown as TaskGraphNode["conversations"],
       ...(subject === undefined ? {} : { subject }),
       ...(candidate.label === undefined ? {} : { label: candidate.label }),
+      ...(approval === undefined ? {} : { approval }),
     };
   }
   return { tasks };
@@ -1052,11 +1319,99 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
       throw new Error("Conversation pinnedAt is invalid");
     summary.pinnedAt = value.pinnedAt;
   }
+  if (value.picture !== undefined) {
+    if (!isBotPicture(value.picture)) throw new Error("Conversation picture is invalid");
+    summary.picture = value.picture;
+  }
+  if (value.members !== undefined) {
+    if (!Array.isArray(value.members)) throw new Error("Conversation members are invalid");
+    summary.members = value.members.map((id) => requireId(id, "conversation.members"));
+  }
   return summary;
 };
 
-const isWorkStatus = (value: unknown): value is WorkStatus =>
-  WORK_STATUSES.some((status) => status === value);
+const RUN_OUTCOMES: readonly ScheduledRunOutcome[] = ["running", "succeeded", "failed"];
+
+const parseRuns = (value: unknown): ScheduledRun[] => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error("Scheduled runs payload is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      typeof item.at !== "number" ||
+      !Number.isFinite(item.at) ||
+      !RUN_OUTCOMES.includes(item.outcome as ScheduledRunOutcome) ||
+      (item.reason !== undefined && typeof item.reason !== "string")
+    ) {
+      throw new Error("Scheduled run is invalid");
+    }
+    return {
+      id: item.id,
+      at: item.at,
+      outcome: item.outcome as ScheduledRunOutcome,
+      ...(item.reason === undefined ? {} : { reason: item.reason }),
+    };
+  });
+};
+
+const parseLibrary = (value: unknown): LibraryItemSummary[] => {
+  if (!Array.isArray(value)) throw new Error("Library payload is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      (item.kind !== "page" && item.kind !== "file") ||
+      typeof item.title !== "string" ||
+      typeof item.conversationId !== "number" ||
+      typeof item.bot !== "string" ||
+      typeof item.at !== "number" ||
+      typeof item.updatedAt !== "number" ||
+      typeof item.open !== "string" ||
+      (item.shared !== undefined && typeof item.shared !== "string")
+    ) {
+      throw new Error("Library item is invalid");
+    }
+    return {
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      conversationId: item.conversationId,
+      bot: item.bot,
+      at: item.at,
+      updatedAt: item.updatedAt,
+      open: item.open,
+      ...(item.shared === undefined ? {} : { shared: item.shared }),
+    };
+  });
+};
+
+const parseForms = (value: unknown): SecureFormSummary[] => {
+  if (!Array.isArray(value)) throw new Error("Forms payload is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      (item.kind !== "login" && item.kind !== "secret") ||
+      typeof item.conversationId !== "number" ||
+      typeof item.label !== "string" ||
+      typeof item.reason !== "string" ||
+      typeof item.host !== "string" ||
+      typeof item.askedAt !== "number"
+    ) {
+      throw new Error("Form is invalid");
+    }
+    return {
+      id: item.id,
+      kind: item.kind,
+      conversationId: item.conversationId,
+      label: item.label,
+      reason: item.reason,
+      host: item.host,
+      askedAt: item.askedAt,
+    };
+  });
+};
 
 const parseScheduled = (value: unknown): ScheduledSummary[] => {
   if (!Array.isArray(value)) throw new Error("Scheduled payload is invalid");
@@ -1067,125 +1422,43 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       typeof item.title !== "string" ||
       typeof item.nextAt !== "number" ||
       !Number.isFinite(item.nextAt) ||
-      (item.every !== undefined && typeof item.every !== "string")
+      (item.every !== undefined && typeof item.every !== "string") ||
+      (item.paused !== undefined && item.paused !== true) ||
+      (item.routine !== undefined && typeof item.routine !== "string")
     ) {
       throw new Error("Scheduled item is invalid");
     }
+    const runs = parseRuns(item.runs);
     return {
       id: item.id,
       title: item.title,
       nextAt: item.nextAt,
       ...(item.every === undefined ? {} : { every: item.every }),
+      ...(item.paused === true ? { paused: true as const } : {}),
+      // An older Worker sent no routine: the occurrence's id is the best it has.
+      routine: typeof item.routine === "string" ? item.routine : item.id,
+      ...(runs.length === 0 ? {} : { runs }),
     };
   });
 };
 
-/** The requests a work item has not picked up yet, as the summary sends them; none when the payload holds none. */
-const parseWaiting = (value: unknown): WaitingRequest[] => {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new Error("Work item's waiting requests are invalid");
-  return value.map((request: unknown) => {
-    if (
-      !isRecord(request) ||
-      typeof request.author !== "string" ||
-      typeof request.text !== "string"
-    ) {
-      throw new Error("Work item's waiting request is invalid");
-    }
-    return {
-      author: request.author,
-      text: request.text,
-      ...(request.images === undefined ? {} : { images: parsePromptImages(request.images) }),
-    };
-  });
-};
+const finiteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
 
-const parseWorkItems = (value: unknown): WorkItemSummary[] => {
-  if (!Array.isArray(value)) throw new Error("Work items payload is invalid");
-  return value.map((item: unknown) => {
-    if (
-      !isRecord(item) ||
-      typeof item.id !== "string" ||
-      typeof item.title !== "string" ||
-      typeof item.repo !== "string" ||
-      (item.handle !== undefined && typeof item.handle !== "string") ||
-      !isWorkStatus(item.status) ||
-      (item.question !== undefined && typeof item.question !== "string") ||
-      (item.wait !== undefined && typeof item.wait !== "string") ||
-      (item.prUrl !== undefined && typeof item.prUrl !== "string") ||
-      (item.summary !== undefined && typeof item.summary !== "string") ||
-      (item.error !== undefined && typeof item.error !== "string") ||
-      (item.grant !== undefined && parseGrant(item.grant) === undefined) ||
-      (item.holds !== undefined &&
-        (!Array.isArray(item.holds) ||
-          !item.holds.every(
-            (hold: unknown) =>
-              isRecord(hold) && typeof hold.by === "string" && typeof hold.until === "string",
-          )))
-    ) {
-      throw new Error("Work item is invalid");
-    }
-    const grant = parseGrant(item.grant);
-    const waiting = parseWaiting(item.waiting);
-    return {
-      id: item.id,
-      conversationId: requireId(item.conversationId, "workItem.conversationId"),
-      ...(item.issue === undefined ? {} : { issue: requireId(item.issue, "workItem.issue") }),
-      ...(typeof item.handle === "string" ? { handle: item.handle } : {}),
-      title: item.title,
-      repo: item.repo,
-      status: item.status,
-      ...(item.question === undefined ? {} : { question: item.question }),
-      ...(item.wait === undefined ? {} : { wait: item.wait }),
-      ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
-      ...(item.held === true ? { held: true as const } : {}),
-      ...(Array.isArray(item.holds) && item.holds.length > 0
-        ? {
-            holds: (item.holds as Array<{ by: string; until: string }>).map(({ by, until }) => ({
-              by,
-              until,
-            })),
-          }
-        : {}),
-      ...(item.prReady === true ? { prReady: true as const } : {}),
-      ...(waiting.length === 0 ? {} : { waiting }),
-      ...(typeof item.summary === "string" ? { summary: item.summary } : {}),
-      ...(typeof item.questionKey === "string" ? { questionKey: item.questionKey } : {}),
-      ...(typeof item.error === "string" ? { error: item.error } : {}),
-      ...(grant === undefined ? {} : { grant }),
-    };
-  });
-};
-
-const parseProposals = (value: unknown): ProposalSummary[] => {
-  if (!Array.isArray(value)) throw new Error("Proposals payload is invalid");
-  return value.map((proposal: unknown) => {
-    if (
-      !isRecord(proposal) ||
-      typeof proposal.id !== "string" ||
-      typeof proposal.title !== "string" ||
-      typeof proposal.plan !== "string" ||
-      !isRecord(proposal.source)
-    ) {
-      throw new Error("Proposal is invalid");
-    }
-    const { source } = proposal;
-    if (source.kind === "slack") {
-      return {
-        id: proposal.id,
-        title: proposal.title,
-        plan: proposal.plan,
-        source: { kind: "slack" },
-      };
-    }
-    if (source.kind !== "issue") throw new Error("Proposal source is invalid");
-    return {
-      id: proposal.id,
-      title: proposal.title,
-      plan: proposal.plan,
-      source: { kind: "issue", issue: requireId(source.issue, "proposal.source.issue") },
-    };
-  });
+const parseSpend = (value: unknown): SpendSummary => {
+  if (
+    !isRecord(value) ||
+    !finiteNumber(value.usedUsd) ||
+    !finiteNumber(value.resetAt) ||
+    (value.poolUsd !== undefined && !finiteNumber(value.poolUsd))
+  ) {
+    throw new Error("Spend payload is invalid");
+  }
+  return {
+    usedUsd: value.usedUsd,
+    resetAt: value.resetAt,
+    ...(value.poolUsd === undefined ? {} : { poolUsd: value.poolUsd }),
+  };
 };
 
 export function parseClientCommand(message: string): ClientCommand {
@@ -1243,11 +1516,41 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(fromEntryId === undefined ? {} : { fromEntryId }),
       };
     }
-    case "conversation.create":
-      return { type: value.type, requestId };
+    case "conversation.create": {
+      if (value.name !== undefined && typeof value.name !== "string")
+        throw new InvalidClientCommand("name must be a string");
+      if (value.picture !== undefined && !isBotPicture(value.picture))
+        throw new InvalidClientCommand("picture must be one of the bot pictures");
+      const name = (value.name ?? "").trim().slice(0, MAX_BOT_NAME_CHARACTERS);
+      let members: number[] | undefined;
+      if (value.members !== undefined) {
+        if (!Array.isArray(value.members))
+          throw new InvalidClientCommand("members must be a list of conversation ids");
+        members = [...new Set(value.members.map((id) => requireId(id, "members")))];
+        if (members.length < MIN_GROUP_BOTS || members.length > MAX_GROUP_BOTS)
+          throw new InvalidClientCommand(
+            `a group chat holds ${MIN_GROUP_BOTS} to ${MAX_GROUP_BOTS} bots`,
+          );
+        if (value.picture !== undefined)
+          throw new InvalidClientCommand("a group chat wears no picture of its own");
+      }
+      return {
+        type: value.type,
+        requestId,
+        ...(name === "" ? {} : { name }),
+        ...(value.picture === undefined ? {} : { picture: value.picture }),
+        ...(members === undefined ? {} : { members }),
+      };
+    }
     case "conversation.manage": {
       const action = value.action as
-        | { kind?: unknown; title?: unknown; archived?: unknown; pinned?: unknown }
+        | {
+            kind?: unknown;
+            title?: unknown;
+            archived?: unknown;
+            pinned?: unknown;
+            picture?: unknown;
+          }
         | undefined;
       if (!isRecord(action)) throw new InvalidClientCommand("action must be an object");
       const conversationId = requireId(value.conversationId, "conversationId");
@@ -1259,6 +1562,16 @@ export function parseClientCommand(message: string): ClientCommand {
           requestId,
           conversationId,
           action: { kind: "rename", title: action.title },
+        };
+      }
+      if (action.kind === "picture") {
+        if (!isBotPicture(action.picture))
+          throw new InvalidClientCommand("picture must be one of the bot pictures");
+        return {
+          type: value.type,
+          requestId,
+          conversationId,
+          action: { kind: "picture", picture: action.picture },
         };
       }
       if (action.kind === "archive" || action.kind === "pin") {
@@ -1354,7 +1667,9 @@ export function parseClientCommand(message: string): ClientCommand {
       }
       return { type: value.type, requestId, term: value.term };
     }
-    case "schedule.cancel": {
+    case "schedule.cancel":
+    case "schedule.pause":
+    case "schedule.resume": {
       if (typeof value.scheduleId !== "string" || value.scheduleId.trim().length === 0) {
         throw new InvalidClientCommand("scheduleId must name a scheduled instruction");
       }
@@ -1365,14 +1680,127 @@ export function parseClientCommand(message: string): ClientCommand {
       }
       return { type: value.type, requestId, scheduleId: value.scheduleId };
     }
+    case "library.manage": {
+      if (
+        typeof value.itemId !== "string" ||
+        value.itemId.trim().length === 0 ||
+        value.itemId.length > MAX_LIBRARY_ID_CHARACTERS
+      ) {
+        throw new InvalidClientCommand("itemId must name a Library item");
+      }
+      if (!LIBRARY_ACTIONS.some((action) => action === value.action)) {
+        throw new InvalidClientCommand(`action must be one of ${LIBRARY_ACTIONS.join(", ")}`);
+      }
+      return {
+        type: value.type,
+        requestId,
+        itemId: value.itemId,
+        action: value.action as LibraryAction,
+      };
+    }
     case "draft.save":
       return { type: value.type, requestId, draft: requireDraft(value.draft) };
     case "draft.clear":
       return { type: value.type, requestId };
+    case "approval.decide": {
+      const decision = value.decision;
+      if (decision !== "allow" && decision !== "always" && decision !== "deny") {
+        throw new InvalidClientCommand("decision must be allow, always or deny");
+      }
+      if (value.body !== undefined && typeof value.body !== "string") {
+        throw new InvalidClientCommand("body must be text");
+      }
+      if (typeof value.body === "string" && value.body.length > MAX_APPROVAL_BODY_CHARACTERS) {
+        throw new InvalidClientCommand(
+          `body cannot exceed ${MAX_APPROVAL_BODY_CHARACTERS} characters`,
+        );
+      }
+      return {
+        type: value.type,
+        requestId,
+        taskId: requireId(value.taskId, "taskId"),
+        decision,
+        ...(value.body === undefined ? {} : { body: value.body as string }),
+      };
+    }
+    case "approval.rules": {
+      if (value.confirmed !== undefined && value.confirmed !== true) {
+        throw new InvalidClientCommand("confirmed must be true when present");
+      }
+      return {
+        type: value.type,
+        requestId,
+        ...(value.change === undefined ? {} : { change: parseRulesChange(value.change) }),
+        ...(value.confirmed === true ? { confirmed: true as const } : {}),
+      };
+    }
     default:
       throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   }
 }
+
+/** Optional text of a rule: absent, or words within the rule's bound. */
+const ruleText = (value: unknown, name: string): string | undefined => {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.length > MAX_APPROVAL_RULE_CHARACTERS) {
+    throw new InvalidClientCommand(
+      `${name} must be text of at most ${MAX_APPROVAL_RULE_CHARACTERS} characters`,
+    );
+  }
+  return value;
+};
+
+const parseRulesChange = (value: unknown): ApprovalRulesChange => {
+  if (!isRecord(value)) throw new InvalidClientCommand("change must be an object");
+  switch (value.action) {
+    case "add": {
+      if (value.effect !== "ask" && value.effect !== "allow") {
+        throw new InvalidClientCommand("effect must be ask or allow");
+      }
+      const when = ruleText(value.when, "when")?.trim() ?? "";
+      const tool = ruleText(value.tool, "tool")?.trim() ?? "";
+      if (when === "" || tool === "") throw new InvalidClientCommand("a rule needs when and tool");
+      const operation = ruleText(value.operation, "operation")?.trim();
+      const target = ruleText(value.target, "target")?.trim();
+      const contains = ruleText(value.contains, "contains");
+      return {
+        action: "add",
+        effect: value.effect,
+        when,
+        tool,
+        ...(operation === undefined || operation === "" ? {} : { operation }),
+        ...(target === undefined || target === "" ? {} : { target }),
+        ...(contains === undefined || contains === "" ? {} : { contains }),
+      };
+    }
+    case "remove":
+      if (typeof value.id !== "string" || value.id === "") {
+        throw new InvalidClientCommand("id must name a rule");
+      }
+      return { action: "remove", id: value.id };
+    case "auto_review":
+      if (typeof value.on !== "boolean") throw new InvalidClientCommand("on must be a boolean");
+      return { action: "auto_review", on: value.on };
+    default:
+      throw new InvalidClientCommand("action must be add, remove or auto_review");
+  }
+};
+
+const isRulesSummary = (value: unknown): value is ApprovalRulesSummary =>
+  isRecord(value) &&
+  typeof value.autoReview === "boolean" &&
+  Array.isArray(value.rules) &&
+  value.rules.every(
+    (rule) =>
+      isRecord(rule) &&
+      typeof rule.id === "string" &&
+      (rule.effect === "ask" || rule.effect === "allow") &&
+      typeof rule.when === "string" &&
+      typeof rule.tool === "string" &&
+      ["operation", "target", "contains"].every(
+        (key) => rule[key] === undefined || typeof rule[key] === "string",
+      ),
+  );
 
 const isSearchMatches = (value: unknown): value is SearchMatch[] =>
   Array.isArray(value) &&
@@ -1453,15 +1881,14 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.activity === undefined
             ? {}
             : { activity: parseActivityGraph(value.session.activity) }),
-          ...(value.session.workItems === undefined
-            ? {}
-            : { workItems: parseWorkItems(value.session.workItems) }),
-          ...(value.session.proposals === undefined
-            ? {}
-            : { proposals: parseProposals(value.session.proposals) }),
           ...(value.session.scheduled === undefined
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
+          ...(value.session.spend === undefined ? {} : { spend: parseSpend(value.session.spend) }),
+          ...(value.session.library === undefined
+            ? {}
+            : { library: parseLibrary(value.session.library) }),
+          ...(value.session.forms === undefined ? {} : { forms: parseForms(value.session.forms) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
           ...(config === undefined ? {} : { config }),
           ...(value.session.draft === undefined ? {} : { draft: parseDraft(value.session.draft) }),
@@ -1469,13 +1896,16 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
       };
     }
     case "session.scheduled":
-      return { type: value.type, scheduled: parseScheduled(value.scheduled) };
-    case "session.work-items":
       return {
         type: value.type,
-        workItems: parseWorkItems(value.workItems),
-        proposals: parseProposals(value.proposals),
+        scheduled: parseScheduled(value.scheduled),
       };
+    case "session.spend":
+      return { type: value.type, spend: parseSpend(value.spend) };
+    case "session.library":
+      return { type: value.type, library: parseLibrary(value.library) };
+    case "session.forms":
+      return { type: value.type, forms: parseForms(value.forms) };
     case "conversation.created":
       return { type: value.type, conversation: parseConversationSummary(value.conversation) };
     case "session.activity":
@@ -1545,6 +1975,10 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
             matches: value.matches,
             ...(value.truncated === true ? { truncated: true } : {}),
           };
+        }
+        if (command === "approval.rules") {
+          if (!isRulesSummary(value.rules)) throw new Error("Approval rules are invalid");
+          return { ...receipt, command, rules: value.rules };
         }
         return { ...receipt, command };
       }

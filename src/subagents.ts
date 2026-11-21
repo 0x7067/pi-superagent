@@ -174,10 +174,15 @@ export const SubagentLink = defineDoc<{ parent?: { conversationId: ConversationI
 export const SandboxAssignment = defineDoc<{
   id?: string;
   kind?: SandboxKind;
-  /** The conversation's commands get `gh`, signed in as the agent, to attach evidence to its pull request. */
+  /** Set by the retired work items, whose commands got `gh` signed in as the agent; read by nothing now. */
   github?: boolean;
   /** A closed conversation keeps readable history and admits no further work. */
   historical?: true;
+  /**
+   * The workspace's computer (`src/computer.ts`): the session keeps it, so no task releases it, and a conversation
+   * forked from one that runs on it runs on it too.
+   */
+  shared?: true;
 }>({
   kind: "app.sandbox",
   version: 1,
@@ -818,9 +823,13 @@ export function createSubagentExtensions(
       section(
         "subagents",
         () =>
-          "Use subagent_spawn for independent, long or parallelizable tasks, and for anything that needs files, a " +
-          "shell, git or code execution: you have no sandbox of your own. After subagent_spawn, do not poll " +
-          "subagent_list in a loop; reports and results are delivered to you as messages starting with [subagent …].",
+          (options.sandboxes === undefined
+            ? "Use subagent_spawn for independent, long or parallelizable tasks, and for anything that needs files, a " +
+              "shell, git or code execution: you have no sandbox of your own. "
+            : "Use subagent_spawn for independent, long or parallelizable tasks: a subagent works in a sandbox of its " +
+              "own, apart from your computer, and returns its result to you. ") +
+          "After subagent_spawn, do not poll subagent_list in a loop; reports and results are delivered to you as " +
+          "messages starting with [subagent …].",
         { tag: false },
       ),
     ],

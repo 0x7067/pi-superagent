@@ -1,0 +1,132 @@
+// A call parked at the approvals gate is a card in its conversation and a row under Needs you: the operation, its
+// inputs, the message a person may edit, a deadline for background work, and Allow once, Always allow or Deny.
+test "a parked call shows its operation and inputs, and Allow once answers that call"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-title" == "Comment on pull request #12"
+  expect text "approval-heading" == "Needs approval · Draft"
+  expect text "approval-input-31-0" == "Thanks for the review, the retry now covers the deploy step."
+  expect text "decision-step-count" == "1 of 2"
+  // A person asked for this one: it waits for an answer, and the command it would run is not editable.
+  expect tree missing "approval-expiry"
+  expect tree missing "approval-body"
+  expect tree has "approval-always"
+  tap "approval-allow"
+  request GET "/test/decided/31/allow"
+  clock until state live.decisions.length == 1 within 15000
+  expect text "approval-title" == "Post in #releases"
+
+test "a routine's drafted message expires, and goes with the words the person edited"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  tap "decision-next"
+  expect text "approval-title" == "Post in #releases"
+  expect tree has "approval-expiry"
+  expect tree has "approval-body"
+  type "approval-body" "Version 2.4 is out."
+  tap "approval-allow"
+  request GET "/test/decided/32/allow?body=Version%202.4%20is%20out."
+  clock until state live.decisions.length == 1 within 15000
+  expect text "approval-title" == "Comment on pull request #12"
+
+test "Deny and Always allow are answers of their own"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  tap "approval-deny"
+  request GET "/test/decided/31/deny"
+  clock until state live.decisions.length == 1 within 15000
+  tap "approval-always"
+  request GET "/test/decided/32/always"
+  clock until state live.decisions.length == 0 within 15000
+  expect tree missing "approval"
+
+test "Needs you lists each parked call first and opens its card"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  reload
+  clock settle
+  clock until state live.needs.length == 2 within 15000
+  expect text "need-text-a-31" == "Comment on pull request #12"
+  tap "need-a-32"
+  clock settle
+  expect text "approval-title" == "Post in #releases"
+  // On a phone, two or more cards form a horizontal strip, so the list below keeps its place above the fold.
+  resize 390x844
+  back
+  clock settle
+  expect tree has "attention-strip"
+  expect text "row-title-1" == "Main"
+
+test "the approval rules sheet adds an Ask first rule at once, and confirms an Allow rule, a removal and Auto Review off"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  clock settle
+  tap "menu-rules"
+  clock settle
+  clock data
+  expect tree has "rules-screen"
+  expect text "rules-auto-state" == "On: outward actions ask first"
+  expect text "rules-asks-heading" == "Ask first (0 of 20)"
+  expect tree has "rules-allows-empty"
+  // Asking first is stricter: it is made at once.
+  type "rules-add-when" "Before any payment"
+  type "rules-add-tool" "http_request"
+  tap "rules-add-submit"
+  clock data
+  expect text "rules-asks-heading" == "Ask first (1 of 20)"
+  expect text "rule-when-1" == "Before any payment"
+  expect text "rule-detail-1" == "http_request"
+  expect text "rules-add-when" == ""
+  // An Allow rule lets more run without asking: the platform's own alert asks first, and Cancel leaves the rules.
+  tap "rules-add-allow"
+  type "rules-add-when" "Comments on pull requests"
+  type "rules-add-tool" "bash"
+  type "rules-add-operation" "gh pr comment"
+  tap "rules-add-submit"
+  clock data
+  clock settle
+  expect text "rules-confirm-message" == "Calls this rule matches will run without asking you first."
+  tap "rules-confirm-cancel"
+  clock settle
+  expect text "rules-allows-heading" == "Allow automatically (0 of 20)"
+  tap "rules-add-submit"
+  clock data
+  clock settle
+  tap "rules-confirm-ok"
+  clock data
+  expect text "rules-allows-heading" == "Allow automatically (1 of 20)"
+  expect text "rule-detail-2" == "bash · gh pr comment"
+  // A removal asks first too.
+  tap "rule-remove-1"
+  clock data
+  clock settle
+  expect text "rules-confirm-message" == "Removing this rule changes what asks you first."
+  tap "rules-confirm-ok"
+  clock data
+  expect text "rules-asks-heading" == "Ask first (0 of 20)"
+  // Turning Auto Review off asks first; turning it back on asks nothing.
+  tap "rules-auto-toggle"
+  clock data
+  clock settle
+  expect text "rules-confirm-message" == "With Auto Review off, your bots send, post and write without asking you first."
+  tap "rules-confirm-ok"
+  clock data
+  expect text "rules-auto-state" == "Off: outward actions run without asking"
+  tap "rules-auto-toggle"
+  clock data
+  expect text "rules-auto-state" == "On: outward actions ask first"

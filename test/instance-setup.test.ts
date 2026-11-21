@@ -2,9 +2,8 @@ import { env } from "cloudflare:test";
 import { generateKeyPairSync } from "node:crypto";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
-import { appManifest, githubUser, previewPolicy, registerApp } from "../src/github/app.ts";
+import { appManifest, githubUser, registerApp } from "../src/github/app.ts";
 import { configureGitHub } from "../src/instance-github.ts";
-import { parseConfig } from "../src/github/config.ts";
 import { instanceModels, ProviderSetup, providerChoices } from "../src/instance-inference.ts";
 
 it("registers the private GitHub App under the repository owner with instance-specific endpoints", () => {
@@ -24,15 +23,14 @@ it("registers the private GitHub App under the repository owner with instance-sp
   expect(action.searchParams.get("state")).toBe("state-returned-by-github");
   expect(JSON.parse(form.manifest)).toMatchObject({
     public: false,
-    hook_attributes: {
-      active: true,
-      url: `${origin}/api/github/webhook?instance=be444783-f552-428f-a88c-22775bb4bda1`,
-    },
+    // The App subscribes to no events: they started work items, which left the core with the coding agent.
+    hook_attributes: { active: false },
     redirect_url: `${origin}${apiPath}/github/registered`,
     setup_url: `${origin}${apiPath}/github/installed`,
     callback_urls: [`${origin}${apiPath}/github/authorized`],
     default_permissions: { contents: "write", issues: "write", pull_requests: "write" },
   });
+  expect(JSON.parse(form.manifest)).not.toHaveProperty("default_events");
 });
 
 it("lets the browser drive Pi's built-in key sign-in and never echoes the secret back", async () => {
@@ -133,52 +131,6 @@ it("rejects redirects during both GitHub credential exchanges in Workerd", async
         "example-verifier",
       ),
     ).rejects.toMatchObject({ status: 307 });
-  } finally {
-    vi.unstubAllGlobals();
-  }
-});
-
-it("previews a starter repository policy accepted by the runtime", async () => {
-  const { privateKey } = generateKeyPairSync("rsa", {
-    modulusLength: 2048,
-    publicKeyEncoding: { type: "spki", format: "pem" },
-    privateKeyEncoding: { type: "pkcs1", format: "pem" },
-  });
-  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = new Request(input, init);
-    if (request.method === "POST")
-      return Response.json(
-        {
-          token: "fixture-installation-token",
-          expires_at: "2026-11-20T00:00:00Z",
-        },
-        { status: 201 },
-      );
-    return new Response(null, { status: 404 });
-  });
-  try {
-    const preview = await previewPolicy({
-      app: {
-        id: 21,
-        slug: "staging-app",
-        pem: privateKey,
-        webhookSecret: "test",
-        clientId: "id",
-        clientSecret: "secret",
-      },
-      installation: 19,
-      repository: { id: 17, name: "ravn/demo", branch: "main" },
-      login: "alice",
-    });
-    expect(preview.kind).toBe("create");
-    if (preview.kind !== "create") throw new Error("Expected a policy draft");
-    expect(parseConfig(preview.text)).toMatchObject({
-      repo: "ravn/demo",
-      mention: "@staging-app",
-      allow: ["alice"],
-      triage: "off",
-      merge: "person",
-    });
   } finally {
     vi.unstubAllGlobals();
   }

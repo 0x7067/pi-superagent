@@ -20,17 +20,22 @@ import {
   type Draft,
   parseScheduledInstruction,
   queuedInputs,
+  botPost,
+  EMPTY_ANSWER_LINE,
+  EMPTY_ANSWER_NUDGE,
   personInput,
   PERSON_INPUT_KIND,
   WORKER_INPUT_KIND,
   workItemFailure,
   workItemNote,
   type ConversationSummary,
+  type LibraryItemSummary,
   type ScheduledSummary,
-  type ProposalSummary,
-  type WorkItemSummary,
+  type SpendSummary,
+  type SecureFormSummary,
   type QueuedInput,
   type ServerEvent,
+  type VoiceNote,
 } from "../protocol.ts";
 
 /** An image a message carries, as its entry stored it: its type, and its bytes in base64. */
@@ -74,10 +79,14 @@ export interface TranscriptEntry {
   readonly durationMs?: number;
   /** The images the message carries, drawn after its words; absent when it has none. */
   readonly images?: readonly TranscriptImage[];
+  /** The voice note a person's message was, when it was one: its words are the transcript. */
+  readonly voice?: VoiceNote;
   readonly timestamp?: number;
   readonly diagnostics?: readonly ToolDiagnostic[];
   readonly toolCalls?: readonly TranscriptToolCall[];
   readonly toolResult?: TranscriptToolResult;
+  /** Who said it, when a bot spoke in a group chat: its picture and name, which the row shows for its label. */
+  readonly speaker?: string;
 }
 
 /** Entries the client has not loaded, between two it has: `after` and `upTo` are exclusive. */
@@ -138,15 +147,19 @@ export interface SessionState {
   readonly activeConversationId?: number;
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
   readonly activity?: ActivityGraph;
-  readonly workItems: readonly WorkItemSummary[];
-  readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
+  /** The week's spend against the workspace's pool; absent while it has none. */
+  readonly spend?: SpendSummary;
+  /** What the bots made, newest first. */
+  readonly library: readonly LibraryItemSummary[];
+  /** The Secure Forms waiting for a person. */
+  readonly forms: readonly SecureFormSummary[];
   /**
    * What this person was writing when they left, as the session keeps it: their own draft, restored into the composer
    * wherever they open the app. Absent while they have written nothing, or after they sent it.
    */
   readonly draft?: Draft;
-  /** The config override in force over `.pi/superagent.yml`; absent while the file decides alone. */
+  /** The workspace's settings a person set; absent while there are none. */
   readonly config?: {
     readonly keys: readonly string[];
     readonly by: string;
@@ -166,9 +179,9 @@ export type SessionAction =
 export const initialSessionState: SessionState = {
   conversations: [],
   snapshots: {},
-  workItems: [],
-  proposals: [],
   scheduled: [],
+  library: [],
+  forms: [],
 };
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
@@ -202,14 +215,17 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
       const activeConversationId = selectedStillExists
         ? state.activeConversationId
         : (conversations.find(({ id }) => id === ROOT_CONVERSATION_ID)?.id ?? conversations[0]?.id);
+      // A snapshot says the whole session: a pool it does not carry is gone.
+      const { spend: _spend, ...kept } = state;
       return {
-        ...state,
+        ...kept,
         conversations,
         activeConversationId,
         ...(event.session.activity === undefined ? {} : { activity: event.session.activity }),
-        workItems: event.session.workItems ?? [],
-        proposals: event.session.proposals ?? [],
         scheduled: event.session.scheduled ?? [],
+        ...(event.session.spend === undefined ? {} : { spend: event.session.spend }),
+        library: event.session.library ?? [],
+        forms: event.session.forms ?? [],
         // One line an override sets, one line clearing it clears: every snapshot says what is in force.
         config: event.session.config,
         // The person's draft arrives with their snapshot and leaves with it: a snapshot without one means they have
@@ -219,8 +235,15 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
     }
     case "session.scheduled":
       return { ...state, scheduled: event.scheduled };
-    case "session.work-items":
-      return { ...state, workItems: event.workItems, proposals: event.proposals };
+    case "session.spend": {
+      // No pool takes no space: a cleared pool takes the usage away with it.
+      const { spend: _spend, ...rest } = state;
+      return event.spend.poolUsd === undefined ? rest : { ...rest, spend: event.spend };
+    }
+    case "session.library":
+      return { ...state, library: event.library };
+    case "session.forms":
+      return { ...state, forms: event.forms };
     case "conversation.created": {
       const conversations = [
         ...state.conversations.filter(({ id }) => id !== event.conversation.id),
@@ -384,7 +407,18 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       role: person.author === "" ? "system" : "user",
       text: person.author === "" ? person.text : `[${person.author}]\n${person.text}`,
       images: person.images,
+      ...(person.voice === undefined ? {} : { voice: person.voice }),
       ...(person.at === undefined ? {} : { timestamp: person.at }),
+    };
+  // A bot's answer in a group chat, in the bot's own name and picture.
+  const posted = botPost(entry);
+  if (posted !== undefined)
+    return {
+      ...base,
+      role: "assistant",
+      text: posted.text,
+      speaker: `${posted.picture} ${posted.name}`,
+      timestamp: posted.at,
     };
   // A machine line one of the main agent's controls wrote into a work item's conversation: quiet, outside model context.
   const noted = workItemNote(entry);
@@ -429,6 +463,10 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       : entry.data === undefined
         ? entry.kind
         : JSON.stringify(entry.data));
+  // The host's nudge after an empty answer is a user message to the model and no one's words: it reads as the host's
+  // quiet line, and it continues the turn it follows rather than opening one.
+  if (first?.role === "user" && rawText === EMPTY_ANSWER_NUDGE)
+    return { ...base, role: "system", text: EMPTY_ANSWER_LINE };
   const scheduled = first?.role === "user" ? parseScheduledInstruction(rawText) : undefined;
   const role = scheduled === undefined ? messageRole(first) : "scheduled";
   const text = scheduled ?? rawText;
