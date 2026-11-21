@@ -1068,8 +1068,9 @@ component App
     match voiceOpened
       case some(s)
         voiceTrack = match s.tracks.at(0) { case some(t) => t.id, case none => "" }
-        voiceTakes = voiceTakes + 1
-        send voiceStarted = startMediaRecorder(stream=s.id, path=`app:/tmp/voice-${voiceTakes}`, maxDuration=300000)
+        let take = voiceTakes + 1
+        voiceTakes = take
+        send voiceStarted = startMediaRecorder(stream=s.id, path=`app:/tmp/voice-${take}`, maxDuration=300000)
       case none
         voiceTrack = ""
   action voiceBegun
