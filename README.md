@@ -1110,8 +1110,9 @@ file over 4 MB or a note over five minutes before it costs anything. The session
 Workers AI's Whisper large-v3-turbo (`@cf/openai/whisper-large-v3-turbo`, $0.0005 per audio minute), keeps the
 recording on the workspace's computer under `voice/`, and admits the transcript once, under the app's request id, as
 the person's message. The transcript shows the person's words marked "Voice note · 0:42"; the bot reads them with
-where the recording is. A work item's conversation takes typed requests only. Without the `AI` binding
-(`"ai": { "binding": "AI" }` in `wrangler.jsonc`) a voice note is refused in plain words and costs nothing.
+where the recording is. A work item's conversation takes typed requests only. `wrangler.jsonc` binds Workers AI as
+`AI` (`"ai": { "binding": "AI" }`) for production and verify; a deployment without the binding refuses a voice note in
+plain words, and it costs nothing.
 
 ## Slack
 

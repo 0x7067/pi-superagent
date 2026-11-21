@@ -372,7 +372,7 @@ const conversationSummary = (
 /**
  * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
  */
-type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX" | "BROWSER"> & {
+type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX" | "BROWSER" | "AI"> & {
   readonly LINUX_SANDBOX: DurableObjectNamespace<LinuxSandbox>;
   readonly BROWSER: DurableObjectNamespace<BrowserComputer>;
   readonly CODEMODE_SANDBOX: DurableObjectNamespace<CodemodeSandboxDurableObject>;
@@ -382,8 +382,8 @@ type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX" | "BROWSER"> & 
    */
   readonly EMAIL?: SendEmail;
   /**
-   * Workers AI, which transcribes voice notes (src/voice.ts). The owner adds `"ai": { "binding": "AI" }` to
-   * wrangler.jsonc once the spend is approved; absent, a voice note is refused in plain words and costs nothing.
+   * Workers AI, which transcribes voice notes (src/voice.ts). wrangler.jsonc binds it for production and verify; a
+   * deployment configured without it refuses a voice note in plain words, and it costs nothing.
    */
   readonly AI?: Ai;
 };
