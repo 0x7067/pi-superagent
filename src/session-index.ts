@@ -219,14 +219,6 @@ export class SessionIndex extends DurableObject<Env> {
       .map(workspaceSummary);
   }
 
-  /** Every workspace's id, whoever owns it, those being erased included: what an operator's read across all walks. */
-  workspaceIds(): WorkspaceId[] {
-    return this.#workspaceDirectory()
-      .exec<{ id: WorkspaceId }>("SELECT id FROM workspaces ORDER BY created_at, id")
-      .toArray()
-      .map(({ id }) => id);
-  }
-
   /** Whether a workspace with this id was created and not deleted, whoever holds it: what a public call may ask. */
   hasWorkspace(id: WorkspaceId): boolean {
     return (

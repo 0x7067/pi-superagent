@@ -48,18 +48,14 @@ const conversationOf = (value: JsonValue | undefined): ConversationId | undefine
     ? (value.conversationId as ConversationId)
     : undefined;
 
-/** What the stored work-item document names: the conversations its items and triage ran in, and their Linux sandboxes. */
-export type RetiredWork = {
-  readonly conversations: readonly ConversationId[];
-  /** The Linux sandboxes the items ran in, which src/linux-erasure.ts destroys. */
-  readonly linuxSandboxes: readonly string[];
-};
-
 /**
- * What the stored work items name, read from storage before the Harness opens: the document has no definition the
- * Harness could read it through.
+ * The conversations the stored work items and their triage ran in, read from storage before the Harness opens: the
+ * document has no definition the Harness could read it through.
  */
-export async function retiredWork(storage: Storage, context: Context): Promise<RetiredWork> {
+export async function retiredWorkConversations(
+  storage: Storage,
+  context: Context,
+): Promise<ConversationId[]> {
   const page = await storage.scanDocuments(
     { scope: { kind: "session" }, kind: WORK_ITEMS_KIND, at: "current" },
     1,
@@ -67,20 +63,16 @@ export async function retiredWork(storage: Storage, context: Context): Promise<R
     context,
   );
   const record = page.items[0];
-  if (record === undefined) return { conversations: [], linuxSandboxes: [] };
+  if (record === undefined) return [];
   const value = (await storage.document(record.id, "current", context))?.value;
-  if (!isRecord(value)) return { conversations: [], linuxSandboxes: [] };
+  if (!isRecord(value)) return [];
   const items = isRecord(value.items) ? Object.values(value.items) : [];
   const found = new Set<ConversationId>();
   for (const item of [...items, value.triage]) {
     const id = conversationOf(item);
     if (id !== undefined) found.add(id);
   }
-  const linux = new Set<string>();
-  for (const item of items)
-    if (isRecord(item) && item.sandbox === "linux" && typeof item.sandboxId === "string")
-      linux.add(item.sandboxId);
-  return { conversations: [...found], linuxSandboxes: [...linux] };
+  return [...found];
 }
 
 /**

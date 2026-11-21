@@ -764,7 +764,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     env: async ({ conversationId, cwd, read }, context) => {
       if (sandboxes === undefined) return undefined;
       const assignment = await read.snapshot(SandboxAssignment, conversationId, context);
-      // A retired Linux sandbox is never opened again: the session destroys it as it opens (src/linux-erasure.ts).
+      // A Linux sandbox was deleted with its class: a record that still names one has no environment.
       if (assignment?.id === undefined || assignment.kind === "linux") return undefined;
       if (assignment.id === computerId(sessionKey)) computerUse?.mark();
       // No credential is put in a command's environment: a sandbox is readable by everything that runs on it.
