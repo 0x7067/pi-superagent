@@ -63,13 +63,10 @@ export function createWorkerCoding(sandbox?: CodemodeSandboxBase, approvals?: Ex
       : defineExtension({
           ...code,
           // Keep visibility in the installed extension, not in pi.agent. An older deployment ignores this extension
-          // and can still offer the original coding tools directly.
-          wraps: [
-            scriptRead,
-            ...otherCodingTools.map((tool) =>
-              wrapTool(tool, (original) => ({ ...original, callers: ["tools"] })),
-            ),
-          ],
+          // and can still offer the original coding tools directly. Reading is the scripts' alone; bash, write and
+          // edit stay the model's too, because a call the approvals gate asks the person about parks only when the
+          // model makes it: a script's nested call cannot wait for an answer.
+          wraps: [scriptRead],
         });
 
   const tools = [...(codemode?.tools ?? []), ...codingTools];

@@ -35,7 +35,9 @@ import {
   parkedApprovals,
 } from "../src/approvals.ts";
 import { admitPrompt, personOfTurn } from "../src/prompt-identity.ts";
+import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import { createAgent } from "../src/chat.ts";
+import { MemorySandboxes } from "./memory-sandbox.ts";
 import { type McpPort, type McpServer, mcpToolName } from "../src/mcp.ts";
 import { crashable, runningPhase } from "./crash.ts";
 import { drain } from "./drain.ts";
@@ -128,9 +130,15 @@ const recorder = (ran: Ran) => {
 };
 
 /** A session over `storage`: the approvals gate after the tools, as every conversation selects it. */
-async function open(storage: Storage, clock: Clock, call: Call, ran: Ran) {
+async function open(
+  storage: Storage,
+  clock: Clock,
+  call: Call,
+  ran: Ran,
+  respond: FauxResponseStep = script(call),
+) {
   const faux = fauxProvider();
-  faux.setResponses(Array.from({ length: 40 }, () => script(call)));
+  faux.setResponses(Array.from({ length: 40 }, () => respond));
   const models = createModels();
   models.setProvider(faux.provider);
   let opened: Harness | undefined;
@@ -502,7 +510,7 @@ describe("approvals", () => {
     await harness.close(context);
   });
 
-  it("refuses an outward call a script makes, since a script cannot wait for a person, and says to make it on its own", async () => {
+  it("refuses an outward call a script makes, since a script cannot wait for a person", async () => {
     const clock: Clock = { at: NOW };
     const ran: Ran = [];
     const call: Call = { name: "script", args: { command: COMMENT } };
@@ -512,8 +520,32 @@ describe("approvals", () => {
     expect(ran).toEqual([]);
     const [result] = await toolResults(harness, root);
     expect(result).toContain(NOT_APPROVED.nested);
-    // The way to a card: the same call, made on its own, parks for the person (as the tests above show).
-    expect(NOT_APPROVED.nested).toMatch(/on its own, outside a script/);
+    await harness.close(context);
+  });
+
+  it("asks the person when the model makes a script's refused call again on its own", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    // A model that does what the refusal says: the script's call first, then the same command as its own call.
+    const respond: FauxResponseStep = (request) => {
+      const last = request.messages.at(-1);
+      if (last?.role === "toolResult" && textOf(last.content).includes(NOT_APPROVED.nested))
+        return fauxAssistantMessage([fauxToolCall("bash", { command: COMMENT })], {
+          stopReason: "toolUse",
+        });
+      if (last?.role === "toolResult")
+        return fauxAssistantMessage([fauxText(`Result: ${textOf(last.content)}`)]);
+      return fauxAssistantMessage([fauxToolCall("script", { command: COMMENT })], {
+        stopReason: "toolUse",
+      });
+    };
+    const call: Call = { name: "script", args: { command: COMMENT } };
+    const { harness, root } = await open(new MemoryStorage(), clock, call, ran, respond);
+    await ask(harness, root, "[Alice]\nThank the reviewer on #12", "turn-1");
+
+    const [parked] = await parkedIn(harness, root);
+    expect(ran).toEqual([]);
+    expect(parked!.card).toMatchObject({ kind: "message", action: "gh pr comment", target: "#12" });
     await harness.close(context);
   });
 
@@ -781,5 +813,37 @@ describe("the workspace's own outward tools", () => {
     expect(parked!.card).toMatchObject({ kind: "action", tool, action: tool, target: "tracker" });
     expect(bot.called).toEqual([]);
     await bot.harness.close(context);
+  });
+});
+
+// A call the gate asks the person about parks only when the model makes it itself. On the workspace's computer, code
+// mode runs the model's scripts, and a script's bash, write or edit that needs an answer is refused: the model must be
+// able to make that call on its own, or an Ask first rule on them, and every GitHub write from bash, asks no one.
+describe("the computer's tools under code mode", () => {
+  it("offers bash, write and edit to the model as well as to scripts, and reading to scripts alone", async () => {
+    const codemodeSandbox = createInlineCodemodeSandbox();
+    try {
+      const agent = createAgent({
+        mainModel: { provider: "faux", modelId: "faux-1" },
+        workerModel: { provider: "faux", modelId: "faux-1" },
+        sessionKey: "test",
+        sandboxes: new MemorySandboxes().provider,
+        codemodeSandbox,
+      });
+      const callersOf = (name: string) =>
+        agent.options.registry
+          .snapshot()
+          .tools()
+          .filter(({ tool }) => tool.name === name)
+          .map(({ tool }) => tool.callers ?? ["model", "tools"]);
+      expect(agent.mainTools).toEqual(
+        expect.arrayContaining(["codemode", "bash", "write", "edit"]),
+      );
+      for (const name of ["bash", "write", "edit"])
+        expect(callersOf(name).at(-1)).toEqual(expect.arrayContaining(["model", "tools"]));
+      expect(callersOf("read").at(-1)).toEqual(["tools"]);
+    } finally {
+      await codemodeSandbox.close();
+    }
   });
 });
