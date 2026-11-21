@@ -6,6 +6,7 @@ import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import { grantRedirect } from "./pages.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { spendRoute } from "./spend-route.ts";
+import { computerAction, computerRoute } from "./computer-route.ts";
 import { voiceNoteRoute } from "./voice-route.ts";
 import { appsApi } from "./workspace-apps.ts";
 import {
@@ -30,7 +31,8 @@ import {
  *   a workspace the person does not hold, one already deleted included. The repository's workspace and a shared
  *   instance are not workspaces of this list, and are not deleted here.
  * - `/api/workspaces/<id>/sessions`, `/sessions/repo` (the socket), `/identity`, `/config`, `/triggers[/<id>]`,
- *   `/spend`, `/voice-notes`, `/apps…`, `/pages/<item>` and the browser (`/computer/…`): the same calls a shared
+ *   `/spend`, `/voice-notes`, `/apps…`, `/pages/<item>`, the computer's Settings (`/machine…`) and its browser
+ *   (`/computer/…`): the same calls a shared
  *   instance answers under `/api/instances/<id>/`, so the app speaks to both one way.
  */
 
@@ -169,6 +171,9 @@ export async function workspaceApi(
       session,
       normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
     );
+  // The workspace's computer: its disk, Recover and Reset.
+  const machine = computerAction(operation);
+  if (machine !== undefined) return computerRoute(request.method, machine, session, by, reply);
   // The workspace's connected apps, MCP servers and vault.
   if (operation === "apps" || operation.startsWith("apps/"))
     return appsApi(request, session, by, operation.slice(4));

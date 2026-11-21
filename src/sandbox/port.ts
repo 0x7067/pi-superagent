@@ -19,6 +19,11 @@ export interface SandboxPort {
   /** Releases the sandbox and its disk. Safe to call again. */
   destroy(reason: string): Promise<void>;
   /**
+   * Ends every command, shell and server running in the sandbox and keeps its files: how many it ended. A server the
+   * sandbox keeps running starts again as it would after a failure. A sandbox without it cannot be recovered.
+   */
+  recover?(): Promise<number>;
+  /**
    * Git transport run outside the sandbox, for the harness's own clone and push. A sandbox without it is cloned into
    * and pushed from with commands that receive the credentials in their environment. A worker's own commands get
    * the agent's token separately, through its execution environment.

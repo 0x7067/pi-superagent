@@ -54,7 +54,7 @@ import { outputCapHooks } from "./output-cap.ts";
 import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
-import { assignComputer, computerExtension, computerId } from "./computer.ts";
+import { assignComputer, type ComputerUse, computerExtension, computerId } from "./computer.ts";
 import { skillsExtension, skillTools } from "./skills.ts";
 import { createPagesExtension, type PageStore } from "./pages.ts";
 import { type BrowserToolsOptions, createBrowserExtension, loginBrowser } from "./browser.ts";
@@ -203,6 +203,11 @@ export type AgentConfig = {
    * key, which refuses to keep any credential and says so.
    */
   readonly secrets?: SecretBox;
+  /**
+   * Where a bot's use of the workspace's computer is recorded (a turn of a conversation that runs on it), so the
+   * supervisor reads its disk only after one. Absent, it never reads it.
+   */
+  readonly computerUse?: ComputerUse;
   /** The Worker's own network for connected apps and MCP servers; tests pass a stub. */
   readonly fetch?: FetchLike;
   /** How the session reaches MCP servers; absent, the MCP SDK over {@link fetch}, signed by the connectors. */
@@ -361,9 +366,18 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     name: "repository-state",
     tools: [...stateTools],
   });
+  const computerUse = config.computerUse;
   const supervisor = createSupervisorExtension({
     ...(config.harness === undefined ? {} : { harness: config.harness }),
     spend,
+    ...(sandboxes === undefined || computerUse === undefined
+      ? {}
+      : {
+          computer: {
+            used: () => computerUse.take(),
+            port: () => sandboxes(computerId(sessionKey), "nimbus"),
+          },
+        }),
   });
   const chatExtension = defineExtension({
     name: "chat",
@@ -584,6 +598,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       if (sandboxes === undefined) return undefined;
       const assignment = await read.snapshot(SandboxAssignment, conversationId, context);
       if (assignment?.id === undefined) return undefined;
+      if (assignment.id === computerId(sessionKey)) computerUse?.mark();
       // No credential is put in a command's environment: a sandbox is readable by everything that runs on it.
       return new SandboxExecutionEnv(sandboxes(assignment.id, assignment.kind), cwd, {});
     },

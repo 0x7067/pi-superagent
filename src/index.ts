@@ -6,6 +6,7 @@ import { templateStore } from "./session-index.ts";
 import { templatePreview } from "./templates.ts";
 import { normalizeUsername } from "./identity.ts";
 import { spendRoute } from "./spend-route.ts";
+import { computerAction, computerRoute } from "./computer-route.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 import { hookRoute, slackCall, slackHookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
 import { grantRedirect, PAGE_ROUTE, servePage } from "./pages-route.ts";
@@ -221,6 +222,25 @@ export default {
       const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
       const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
       return spendRoute(request.method, () => verified.text(), session, by, json);
+    }
+
+    // The workspace's computer, as Settings → Computer manages it: its disk, Recover and Reset.
+    const machine = url.pathname.startsWith("/api/")
+      ? computerAction(url.pathname.slice("/api/".length).replace(/\/$/u, ""))
+      : undefined;
+    if (machine !== undefined) {
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      // Recover and Reset answer only this origin's own app, as the browser's controls do: Access adds its assertion
+      // to another site's request too.
+      if (
+        authorization.via === "access" &&
+        request.method !== "GET" &&
+        request.headers.get("Origin") !== url.origin
+      )
+        return json({ error: "Cross-origin request" }, 403);
+      const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
+      const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
+      return computerRoute(request.method, machine, session, by, json);
     }
 
     // A Library item the signed-in person opens: the grant that shows it, good for a few hours.

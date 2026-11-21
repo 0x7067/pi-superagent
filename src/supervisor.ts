@@ -11,7 +11,17 @@ import {
   type Task,
   type Tx,
 } from "@earendil-works/pi-durable";
+import {
+  biggestEntries,
+  DISK_CLEAR_PERCENT,
+  DISK_FULL_PERCENT,
+  diskPercent,
+  type DiskUsage,
+  diskUsage,
+  lowDiskReport,
+} from "./computer.ts";
 import type { SpendGate } from "./model-spend.ts";
+import type { SandboxPort } from "./sandbox/port.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
@@ -83,7 +93,20 @@ export type SupervisorDeps = {
   readonly spend?: SpendGate;
   /** How often a look runs. */
   readonly intervalMs?: number;
+  /**
+   * The workspace's computer, whose disk a look reads after a bot used it: a look that wakes nothing does not wake
+   * the computer either.
+   */
+  readonly computer?: {
+    /** Whether a bot used the computer since the last look asked; asking clears it. */
+    readonly used: () => Promise<boolean>;
+    readonly port: () => SandboxPort;
+  };
 };
+
+/** The condition of a computer that is almost full: one state, said once until the disk falls below the line again. */
+const DISK_CONDITION = "disk";
+const DISK_FULL = "full";
 
 /** What one look found and did: what it watched, what it did without a model, and what it woke a model for. */
 export type SupervisionOutcome = {
@@ -239,7 +262,9 @@ export const stoppedWatchingReport = (reason: string): string =>
  * - a subagent that is queued or running with no task to run it is reported once: it will never report again;
  * - of two instructions that would do the same thing, the later one is cancelled;
  * - a recurring instruction whose delivery ended failed or orphaned without carrying the chain on wakes a person once,
- *   saying which instruction stopped and why.
+ *   saying which instruction stopped and why;
+ * - a computer a bot used that is almost full wakes the main conversation's bot once, to tell the person and offer to
+ *   delete its biggest entries.
  *
  * Everything it did is recorded in `Supervision`, so a look that repeats — or an instance that restarts — acts
  * nothing twice. A healthy session costs nothing: no action, no wake and no store. The look itself is the heartbeat
@@ -374,6 +399,41 @@ export async function superviseSession(
     );
     notes.acted(id, signature, at, said ? "woke" : "said");
     if (said) woke.push(requestId);
+  }
+
+  // The computer almost full: the main conversation's bot is told once, names the biggest entries and offers to
+  // delete them, deleting nothing without the person's yes. Telling it is a model turn, so a paused session tells it
+  // when it may spend again; until then the disk is read at every look, used or not.
+  if (deps.computer !== undefined) {
+    const held = record.conditions[DISK_CONDITION];
+    const pending = held !== undefined && held.did === undefined;
+    let disk: DiskUsage | undefined;
+    try {
+      if ((await deps.computer.used()) || pending) disk = await diskUsage(deps.computer.port());
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          message: "Reading the computer's disk failed",
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+    if (disk === undefined) {
+      if (held !== undefined) notes.keep(DISK_CONDITION);
+    } else if (
+      diskPercent(disk) >= DISK_FULL_PERCENT ||
+      (held !== undefined && diskPercent(disk) >= DISK_CLEAR_PERCENT)
+    ) {
+      const at = notes.seen(DISK_CONDITION, DISK_FULL, now);
+      if (!paused && !notes.handled(DISK_CONDITION, DISK_FULL)) {
+        const biggest = await biggestEntries(deps.computer.port()).catch(() => []);
+        // One request per crossing: a disk that fell below the line and filled again is a new one, said again.
+        const requestId = `${HOST_REQUEST_PREFIX.supervisor}disk:${at}`;
+        const said = await sayOnce(harness, main, lowDiskReport(disk, biggest), requestId, context);
+        notes.acted(DISK_CONDITION, DISK_FULL, at, said ? "woke" : "said");
+        if (said) woke.push(requestId);
+      }
+    }
   }
 
   const conditions = notes.store();

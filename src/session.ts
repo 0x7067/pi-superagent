@@ -38,7 +38,14 @@ import {
   type VoiceNoteResult,
   whisperTranscriber,
 } from "./voice.ts";
-import { computerId } from "./computer.ts";
+import {
+  type ComputerAction,
+  ComputerControls,
+  type ComputerOutcome,
+  type ComputerView,
+  type RestoreOutcome,
+  computerId,
+} from "./computer.ts";
 import { SandboxAssignment, stopRunningSubagents, Subagents } from "./subagents.ts";
 import {
   applyChatChange,
@@ -160,6 +167,7 @@ import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
 import { McpServers } from "./mcp.ts";
+import { restoreComputer } from "./computer-restore.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
 import {
   type AppsAnswer,
@@ -251,6 +259,29 @@ const SPEND_STATE = "model-spend";
 const PUBLIC_ORIGIN = "public-origin";
 /** The workspace's weekly pool of model spend, as a person set it. */
 const SPEND_POOL = "spend-pool";
+/** Set when a bot used the workspace's computer since the supervisor last read its disk, which clears it. */
+const COMPUTER_USED = "computer-used";
+
+/** What the main conversation hears when a person recovered or reset the computer: its bots learn why work stopped. */
+const computerLine = (
+  action: ComputerAction,
+  by: string,
+  outcome: { readonly ended?: number } & RestoreOutcome,
+): string => {
+  const { ended, unrestored = [], serversDown = [] } = outcome;
+  if (action === "recover")
+    return `The computer was recovered by ${by}: ${ended === 1 ? "1 command, shell or server" : `${ended ?? 0} commands, shells and servers`} running on it ended, and its files stayed.`;
+  const skills =
+    unrestored.length === 0
+      ? "its saved skills were written back"
+      : `these saved skills could not be written back and need saving again: ${unrestored.join(", ")}`;
+  const servers =
+    serversDown.length === 0
+      ? ""
+      : ` These MCP servers added by command did not answer once started again, and need fixing or adding again: ${serversDown.join(", ")}.`;
+  return `The computer was reset by ${by}: it was erased, files and installed tools included, and ${skills}.${servers}`;
+};
+
 /**
  * A deleted workspace's record of what it still holds outside itself that only its own storage names: the sandboxes
  * its subagents ran in, and the templates its bots shared before the template store recorded where each came from.
@@ -429,6 +460,9 @@ export class Session extends DurableObject<SessionEnv> {
   #harness!: Harness;
   #agent!: Agent;
   #sandboxes!: SandboxProvider;
+  #computer!: ComputerControls;
+  /** Whether this instance already recorded the computer's use since the supervisor last read its disk. */
+  #computerMarked = false;
   #pages!: PageStore;
   #activity!: WatchHandle<TaskGraph>;
   /** Tags each graph with the conversations its tasks work for, one graph at a time, in the order they came. */
@@ -586,6 +620,19 @@ export class Session extends DurableObject<SessionEnv> {
       this.#refuseErased();
       return this.#reach.wrap(sandboxes(id, kind));
     };
+    this.#computer = new ComputerControls(
+      () => reached(computerId(this.ctx.id.toString()), "nimbus"),
+      async (computer) =>
+        this.#harness === undefined
+          ? {}
+          : restoreComputer(
+              this.#harness,
+              computer,
+              BACKGROUND_CONTEXT,
+              this.#agent.mcpPort(),
+              reportError,
+            ),
+    );
     // Published pages and results, in this object's own SQLite: they outlive the workspace's computer.
     this.#pages = sqlitePageStore(this.ctx.storage);
     const github = this.#github();
@@ -631,6 +678,16 @@ export class Session extends DurableObject<SessionEnv> {
       mainModel: setup?.selection ?? modelRef(this.env.MAIN_MODEL),
       workerModel: setup?.selection ?? modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
+      // Kept in storage, so a use an eviction came after is still read at the next look.
+      computerUse: {
+        mark: () => this.#computerUsed(),
+        take: async () => {
+          const used = (await this.ctx.storage.get<boolean>(COMPUTER_USED)) === true;
+          if (used) await this.ctx.storage.delete(COMPUTER_USED);
+          this.#computerMarked = false;
+          return used;
+        },
+      },
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
       sandboxes: reached,
@@ -1054,6 +1111,38 @@ export class Session extends DurableObject<SessionEnv> {
         }),
       BACKGROUND_CONTEXT,
     );
+  }
+
+  /** Records that a bot used the computer, once per instance until the supervisor reads its disk. */
+  #computerUsed(): void {
+    // A turn that ends while the workspace is erased writes nothing back.
+    if (this.#computerMarked || this.#erased) return;
+    this.#computerMarked = true;
+    void this.ctx.storage.put(COMPUTER_USED, true).catch((error: unknown) => {
+      this.#computerMarked = false;
+      reportError("Recording the computer's use failed", error);
+    });
+  }
+
+  /** The computer as Settings → Computer shows it: its disk, and a recovery or reset under way. */
+  async computerView(): Promise<ComputerView> {
+    return this.#computer.view();
+  }
+
+  /**
+   * Recovers or resets the workspace's computer (src/computer.ts), one at a time, and says so in the main conversation.
+   * The conversations, the browser's sign-ins and the workspace's apps are outside the computer and stay as they were.
+   */
+  async controlComputer(input: {
+    readonly action: ComputerAction;
+    readonly by: string;
+  }): Promise<ComputerOutcome> {
+    const outcome =
+      input.action === "recover"
+        ? await this.#computer.recover()
+        : await this.#computer.reset(`reset by ${input.by} in Settings`);
+    if (outcome.ok) await this.#machineLine(computerLine(input.action, input.by, outcome));
+    return outcome;
   }
 
   /** The week's spend against the workspace's pool, and who set the pool and when. */

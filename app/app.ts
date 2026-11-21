@@ -445,6 +445,115 @@ const dollarsOf = (text: string): number | undefined => {
   const usd = trimmed === "" ? Number.NaN : Number(trimmed);
   return Number.isFinite(usd) ? usd : undefined;
 };
+/** The workspace's computer as Settings → Computer shows it (src/computer-route.ts). */
+type MachineView = Result<"readMachine">;
+
+const emptyMachine = (error = ""): MachineView => ({
+  ok: false,
+  error,
+  used: "",
+  total: "",
+  percent: 0,
+  running: "",
+  notice: "",
+  unrestored: "",
+  serversDown: "",
+});
+
+/** Bytes as src/computer.ts says them: `4.1 GB`, `730.0 MB`, `12 KB`. */
+const sizeWords = (bytes: number): string =>
+  bytes >= 1e9
+    ? `${(bytes / 1e9).toFixed(1)} GB`
+    : bytes >= 1e6
+      ? `${(bytes / 1e6).toFixed(1)} MB`
+      : `${Math.ceil(bytes / 1e3)} KB`;
+
+const machineOf = (body: unknown, notice = ""): MachineView => {
+  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  const disk =
+    typeof record.disk === "object" && record.disk !== null
+      ? (record.disk as Record<string, unknown>)
+      : undefined;
+  const used = typeof disk?.used === "number" ? disk.used : undefined;
+  const total = typeof disk?.total === "number" ? disk.total : undefined;
+  const error = textOf(record.error);
+  return {
+    ok: error === "",
+    error,
+    used: used === undefined || total === undefined ? "" : sizeWords(used),
+    total: used === undefined || total === undefined ? "" : sizeWords(total),
+    percent:
+      used === undefined || total === undefined || total <= 0
+        ? 0
+        : Math.round((used / total) * 100),
+    running: record.running === "recover" || record.running === "reset" ? record.running : "",
+    notice,
+    unrestored: "",
+    serversDown: "",
+  };
+};
+
+/** The computer's disk and the action under way. */
+const readMachine = async (token: string, instance: string): Promise<MachineView> => {
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/machine`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok)
+      return emptyMachine(
+        textOf((body as { error?: unknown })?.error) || "Could not read the computer.",
+      );
+    return machineOf(body);
+  } catch {
+    return emptyMachine("Could not reach the session.");
+  }
+};
+
+/** Recovers or resets the computer, then reads it again: the sheet shows what the action did and the disk after it. */
+const controlMachine = async (
+  token: string,
+  instance: string,
+  action: string,
+): Promise<MachineView> => {
+  if (action !== "recover" && action !== "reset") return emptyMachine("Choose Recover or Reset.");
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/machine/${action}`, {
+      method: "POST",
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    const record =
+      typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+    if (!response.ok || record.ok !== true)
+      return emptyMachine(textOf(record.error) || "The computer was not changed.");
+    const ended = typeof record.ended === "number" ? record.ended : 0;
+    const unrestored = Array.isArray(record.unrestored)
+      ? record.unrestored.filter((each): each is string => typeof each === "string")
+      : [];
+    const serversDown = Array.isArray(record.serversDown)
+      ? record.serversDown.filter((each): each is string => typeof each === "string")
+      : [];
+    const notice =
+      action === "reset"
+        ? unrestored.length === 0
+          ? "Reset: the computer was erased, its saved skills written back."
+          : "Reset: the computer was erased."
+        : `Recovered: ${ended === 1 ? "1 command, shell or server" : `${ended} commands, shells and servers`} ended, and the files stayed.`;
+    const after = await readMachine(token, instance);
+    return {
+      ...after,
+      notice,
+      unrestored: unrestored.join(", "),
+      serversDown: serversDown.join(", "),
+    };
+  } catch {
+    return emptyMachine("Could not reach the session.");
+  }
+};
+
 /** The workspace's apps as the Settings sheet lists them (src/workspace-apps.ts): names and hosts, never a credential. */
 type AppsView = Result<"readApps">;
 
@@ -2252,6 +2361,8 @@ const sources: Sources = {
       : writeSpend(token, scope, usd);
   },
   clearSpend: ([token, scope]) => writeSpend(token, scope, undefined),
+  readMachine: ([token, scope]) => readMachine(token, scope),
+  controlMachine: ([token, scope, action]) => controlMachine(token, scope, action),
   readApps: ([token, scope]) => appsCall(token, scope, "", { method: "GET" }),
   changeApps: ([token, scope, what, first, second, secret, extra]) =>
     changeApps(token, scope, what, first, second, secret, extra),

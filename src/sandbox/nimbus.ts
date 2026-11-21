@@ -80,6 +80,20 @@ export function nimbusSandboxes(
       destroy: async (reason) => {
         await open().destroy({ reason });
       },
+      recover: async () => {
+        const box = open();
+        // The named shells a person or a bot opened go first, so none of them starts another command meanwhile; the
+        // session's own shell has no name and stays.
+        const terminals = await box.terminals.list();
+        await Promise.all(
+          terminals.flatMap(({ name }) => (name === null ? [] : [box.terminals.close(name)])),
+        );
+        const running = (await box.processes.list()).filter(({ endTime }) => endTime === null);
+        const ended = await Promise.all(
+          running.map(async ({ pid }) => (await box.processes.kill(pid)).ok),
+        );
+        return ended.filter(Boolean).length;
+      },
     };
     const servers: SandboxServers = {
       // Nimbus keeps a server it started durable: it starts it again when it fails, and after a reset on the first

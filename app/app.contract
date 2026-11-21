@@ -332,6 +332,20 @@ shape AppItem
   title: string
   detail: string
 
+// The workspace's computer as Settings → Computer shows it (src/computer-route.ts): its disk in words, the action under
+// way ("recover", "reset" or ""), what the last action did, and what a reset could not put back: the saved skills and
+// the command MCP servers, each a list of names.
+shape Machine
+  ok: bool
+  error: string
+  used: string
+  total: string
+  percent: number
+  running: string
+  notice: string
+  unrestored: string
+  serversDown: string
+
 shape Apps
   ok: bool
   error: string
@@ -469,6 +483,7 @@ routes nav
     config "/config"
     apps "/apps"
     rules "/rules"
+    machine "/machine"
     instanceHome "/i/:instance"
       instanceChat "/i/:instance/chat/:id"
       instanceActivity "/i/:instance/activity"
@@ -477,6 +492,7 @@ routes nav
       instanceConfig "/i/:instance/config"
       instanceApps "/i/:instance/apps"
       instanceRules "/i/:instance/rules"
+      instanceMachine "/i/:instance/machine"
     workspaceHome "/ws/:workspace"
       workspaceChat "/ws/:workspace/chat/:id"
       workspaceActivity "/ws/:workspace/activity"
@@ -485,6 +501,7 @@ routes nav
       workspaceLibrary "/ws/:workspace/library"
       workspaceApps "/ws/:workspace/apps"
       workspaceRules "/ws/:workspace/rules"
+      workspaceMachine "/ws/:workspace/machine"
 
 component App
   state token = "" persist
@@ -579,6 +596,16 @@ component App
   state appsSlackBots: AppItem[] = []
   state slackSecretDraft = ""
   state slackUrlCopied = false
+  // Settings → Computer: its disk, the action under way, what the last one did, and the one a person is confirming.
+  state machineError = ""
+  state machineUsed = ""
+  state machineTotal = ""
+  state machinePercent = 0
+  state machineRunning = ""
+  state machineNotice = ""
+  state machineUnrestored = ""
+  state machineServersDown = ""
+  state machineAsked = ""
   // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
   // they confirm it.
   state rulesError = ""
@@ -694,6 +721,8 @@ component App
   mutation formAnswered as shape Apps then afterFormAnswer
   mutation rulesRead as shape Rules then afterRulesRead
   mutation rulesChanged as shape Rules then afterRulesChange
+  mutation machineRead as shape Machine then afterMachineRead
+  mutation machineChanged as shape Machine then afterMachineChange
   mutation found as shape Found
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
@@ -880,6 +909,12 @@ component App
     after(1, openRouted)
   task aliasing when routeView(top(nav).name) == "session" key=`${top(nav).id}`
     after(1, alias)
+  // Settings → Computer reads the computer whenever it opens, and every 5 s while a recovery or reset runs, so the sheet
+  // shows it done without being opened again.
+  task machineOpening when routeView(top(nav).name) == "machine" key=`machine-${instanceId}-${top(nav).id}`
+    after(1, enterMachine)
+  task machineWaiting when routeView(top(nav).name) == "machine" and machineRunning != "" key=`machine-wait-${top(nav).id}`
+    every(5000, loadMachine)
   // Clear minted one-time device token when the device sheet closes.
   task leavingDevice when shownToken != "" and routeView(top(nav).name) != "device" key=`${top(nav).id}`
     after(1, clearToken)
@@ -1259,6 +1294,63 @@ component App
           addExtra = ""
       case none
         appsError = ""
+  action openMachine
+    nav = push(nav, instancePath(instanceId, "/machine"))
+  // The sheet shows one workspace's computer: each time it opens, from the menu, a reload or another workspace, it
+  // starts from nothing and reads that workspace's, so no other workspace's disk or reset outcome stays on it.
+  action enterMachine
+    machineError = ""
+    machineNotice = ""
+    machineUnrestored = ""
+    machineServersDown = ""
+    machineUsed = ""
+    machineTotal = ""
+    machinePercent = 0
+    machineRunning = ""
+    if not pending(machineRead)
+      send machineRead = readMachine(token, instanceId)
+  // The sheet reads the computer as it opens, from the menu or a reload of its address, and again while an action runs.
+  action loadMachine
+    if not pending(machineRead)
+      send machineRead = readMachine(token, instanceId)
+  action afterMachineRead
+    match machineRead
+      case some(r)
+        machineError = r.ok ? "" : r.error
+        machineRunning = r.running
+        if r.used != ""
+          machineUsed = r.used
+          machineTotal = r.total
+          machinePercent = r.percent
+        if r.notice != ""
+          machineNotice = r.notice
+      case none
+        machineError = ""
+  // Recover and Reset each ask first, in the platform's own alert, naming what the action ends or erases.
+  action askMachine(v: string)
+    machineAsked = v
+    machineNotice = ""
+    machineUnrestored = ""
+    machineServersDown = ""
+    showModal("machine-confirm")
+  action confirmMachine
+    if machineAsked != "" and not pending(machineChanged)
+      send machineChanged = controlMachine(token, instanceId, machineAsked)
+  action afterMachineChange
+    match machineChanged
+      case some(r)
+        machineError = r.ok ? "" : r.error
+        machineRunning = r.running
+        if r.used != ""
+          machineUsed = r.used
+          machineTotal = r.total
+          machinePercent = r.percent
+        if r.notice != ""
+          machineNotice = r.notice
+        machineUnrestored = r.unrestored
+        machineServersDown = r.serversDown
+      case none
+        machineError = ""
   action openRules
     rulesError = ""
     nav = push(nav, instancePath(instanceId, "/rules"))
@@ -1419,7 +1511,7 @@ component App
   action follow(url: string)
     nearEnd = true
     targetEntry = 0
-    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "rules"
+    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "rules" or routeView(top(nav).name) == "machine"
     let base = inModal ? back(nav) : nav
     let onDetail = routeView(top(base).name) == "chat"
     // A link into another scope opens that scope's own stack, as loading its URL does: pushed onto this scope's stack,
@@ -1992,6 +2084,8 @@ component App
                   text "Connected apps & vault"
                 button press=openRules popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-rules"
                   text "Approval rules"
+                button press=openMachine popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-machine"
+                  text "Computer settings"
                 hr
                 // Every workspace of the person's, the repository's first, and a new one: where a person switches.
                 if spaceRepo != "" and instanceId != ""
@@ -2807,6 +2901,57 @@ component App
                     button press=changeRule("add", "", true) buttonStyle="bordered-prominent" align-self="flex-start" disabled=(ruleWhen.trim() == "" or ruleTool.trim() == "" or pending(rulesChanged) or live.status != "live") testId="rules-add-submit"
                       text "Add rule"
 
+          // Settings → Computer (https://docs.x.ai/grok-bot/computer-and-apps#update-recover-or-reset-the-computer): the
+          // computer's disk, and Recover and Reset, each confirmed first. Conversations, the browser and the apps are
+          // apart from the computer, and the copy says so.
+          if routeView(e.name) == "machine"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="machine-screen"
+              header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+                button id="back" press=back buttonStyle="glass" aria-label="Close" testId="machine-close"
+                  image "symbol:close"
+                text "Computer" font-size=17 font-weight=600 role="heading" aria-level=1
+                row width=36
+              scroll flex=1 min-height=0
+                column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
+                  text "The computer every bot of this workspace works on: its files, shell and servers. Conversations, the browser's sign-ins and connected apps are kept apart from it, and nothing here touches them." font-size=14 color="text.secondary" testId="machine-caption"
+                  if machineError != ""
+                    text machineError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="machine-error"
+                  if machineNotice != ""
+                    text machineNotice role="status" color="text.secondary" font-size=13 testId="machine-notice"
+                  // What the reset could not put back, by name, for the person to fix.
+                  if machineUnrestored != ""
+                    row gap=4 flex-wrap="wrap" role="alert" font-size=13 color="signal.wait" testId="machine-unrestored-row"
+                      text "Save these skills again:"
+                      text machineUnrestored font-weight=600 overflow-wrap="anywhere" testId="machine-unrestored"
+                  if machineServersDown != ""
+                    row gap=4 flex-wrap="wrap" role="alert" font-size=13 color="signal.wait" testId="machine-servers-down-row"
+                      text "These MCP servers did not answer; fix or add them again:"
+                      text machineServersDown font-weight=600 overflow-wrap="anywhere" testId="machine-servers-down"
+                  column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-disk"
+                    text "Disk" font-size=12 font-weight=600 color="text.secondary"
+                    if machineUsed != ""
+                      text `${machineUsed} of ${machineTotal} used · ${machinePercent}%` font-size=14 color="text.primary" testId="machine-disk-used"
+                      row height=6 border-radius="radius.pill" background-color="surface.chip" overflow="hidden" aria-hidden=true
+                        row height=6 width=`${machinePercent}%` border-radius="radius.pill" background-color=(machinePercent >= 90 ? "signal.wait" : "fill.accent")
+                      if machinePercent >= 90
+                        text "Almost full: your bot names the biggest files and folders in chat and offers to delete them. Nothing is deleted unless you say yes." font-size=13 color="signal.wait" testId="machine-disk-full"
+                    else
+                      text (pending(machineRead) ? "Reading the disk…" : "Not read.") font-size=13 color="text.tertiary" testId="machine-disk-unread"
+                  if machineRunning != ""
+                    text (machineRunning == "reset" ? "Resetting the computer…" : "Recovering the computer…") role="status" font-size=13 color="signal.wait" testId="machine-running"
+                  row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-recover"
+                    column flex=1 min-width=0 gap=2
+                      text "Recover" font-weight=500
+                      text "Ends every command, shell and server running on the computer and starts it fresh. Its files and installed tools stay." font-size=12 color="text.secondary"
+                    button press=askMachine("recover") disabled=(machineRunning != "" or pending(machineChanged)) buttonStyle="bordered" testId="machine-recover-button"
+                      text "Recover"
+                  row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-reset"
+                    column flex=1 min-width=0 gap=2
+                      text "Reset" font-weight=500
+                      text "Erases the computer: every file, installed tool and server on it goes, and it starts empty but for your saved skills. The MCP servers you added by command are started again. Try Recover first." font-size=12 color="text.secondary"
+                    button press=askMachine("reset") disabled=(machineRunning != "" or pending(machineChanged)) buttonStyle="bordered" destructive=true testId="machine-reset-button"
+                      text "Reset"
+
           // The workspace's apps: connected apps, MCP servers and vault logins, every bot's. Credentials are typed here,
           // sent over HTTPS and kept sealed by the Worker; this sheet lists names and hosts, never a value.
           if routeView(e.name) == "apps"
@@ -2979,6 +3124,13 @@ component App
         button press=confirmRuleChange commandfor="rules-confirm" command="close" testId="rules-confirm-ok"
           text "Confirm"
         button commandfor="rules-confirm" command="close" testId="rules-confirm-cancel"
+          text "Cancel"
+      // The platform's own confirmation of Recover or Reset, naming what each ends or erases and what it keeps.
+      dialog id="machine-confirm" role="alertdialog" aria-label=(machineAsked == "reset" ? "Reset the computer?" : "Recover the computer?")
+        text (machineAsked == "reset" ? "Every file, installed tool and server on the computer is erased, for good, and work running there stops. Saved skills come back, and the MCP servers you added by command are started again; any that do not answer are named. Conversations, the browser's sign-ins and connected apps stay." : "Every command, shell and server running on the computer ends, and work a bot is doing there is interrupted. Its files stay.") testId="machine-confirm-message"
+        button press=confirmMachine destructive=(machineAsked == "reset") commandfor="machine-confirm" command="close" testId="machine-confirm-ok"
+          text (machineAsked == "reset" ? "Reset" : "Recover")
+        button commandfor="machine-confirm" command="close" testId="machine-confirm-cancel"
           text "Cancel"
       // The platform's own alert that only tells: what the Worker said when it refused one of the four verbs.
       dialog id="chat-error" role="alertdialog" aria-label="This chat was not changed"

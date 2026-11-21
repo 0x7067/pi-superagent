@@ -64,7 +64,19 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   ([`src/computer.ts`](src/computer.ts), [ADR 0001](docs/adr/0001-bots.md)): the main conversation and every chat a
   person starts run the coding tools there (Code Mode over `read`, `write`, `edit` and `bash`, behind the same
   guard), in every workspace, a repository's included, and they share its files across conversations, restarts and
-  days. No task releases it, and a fork of a conversation that runs on it runs on it too.
+  days. No task releases it, and a fork of a conversation that runs on it runs on it too. The app's **Computer
+  settings** sheet (`GET /api/machine`, or under `/api/instances/<id>/` and `/api/workspaces/<id>/`) shows its disk,
+  used of the 10 GB a Nimbus sandbox holds, and offers Grok Bot's
+  [Recover and Reset](https://docs.x.ai/grok-bot/computer-and-apps#update-recover-or-reset-the-computer), each
+  confirmed first: `POST …/machine/recover` ends every command, shell and server running on it and keeps every file
+  (Nimbus saves each write as it lands, so there is nothing left to save first), and `POST …/machine/reset` erases it
+  (Nimbus `destroy`): files, installed tools and servers go, the skills' files are written back from what the
+  session saved, the MCP servers started by a command start again on it and are asked for their tools, and it starts otherwise empty; a skill it could not write and a server that did not answer are named in its answer, the app and the main conversation. One runs at a time; a second answers 409. Neither touches the conversations, the browser's
+  sign-ins, connected apps or the vault, which live outside the computer, and a line in the main conversation says
+  which ran and who ran it. When a bot used the computer, the supervisor's next look reads its disk (`df`); at 90% it
+  wakes the main conversation's bot once, with the biggest files and folders and their sizes (`du`), to tell the
+  person and offer to delete them, deleting nothing without the person's yes in the chat. It says so again only after
+  the disk fell below 85% and filled again.
 - **Skills.** A skill is a saved way of doing a task ([`src/skills.ts`](src/skills.ts),
   [ADR 0001](docs/adr/0001-bots.md)): a file on the workspace's computer, `skills/<name>/SKILL.md`, that a bot saves
   with `save_skill` when a person asks it to keep how it did something, and that any bot reads and follows when a

@@ -129,15 +129,22 @@ const CLIENT_INFO = { name: "pi-superagent", version: "1.0.0" };
 /**
  * The SDK's client over Streamable HTTP, with `fetch` as its network: the workspace's signing fetch, so a server's
  * token is added on the way out like any other connector's. One connection per use: a call never depends on a session a
- * server may have dropped since.
+ * server may have dropped since. A call's `signal` bounds the connection's `initialize` as well as the call, so a server
+ * that is listening but not yet answering (a command still installing its package) ends the call at its deadline.
  */
 export function sdkMcpPort(fetch: FetchLike): McpPort {
-  const connect = async <T>(url: string, use: (client: Client) => Promise<T>): Promise<T> => {
+  const connect = async <T>(
+    url: string,
+    signal: AbortSignal | undefined,
+    use: (client: Client) => Promise<T>,
+  ): Promise<T> => {
+    // The transport's own requests keep their own signals: the notice that cancels an aborted call and the session's
+    // close go out after the call's signal has fired.
     const transport = new StreamableHTTPClientTransport(new URL(url), {
       fetch: (input, init) => fetch(new Request(input, init)),
     });
     const client = new Client(CLIENT_INFO);
-    await client.connect(transport);
+    await client.connect(transport, signal === undefined ? {} : { signal });
     try {
       return await use(client);
     } finally {
@@ -147,7 +154,7 @@ export function sdkMcpPort(fetch: FetchLike): McpPort {
   };
   return {
     list: (url, signal) =>
-      connect(url, async (client) => {
+      connect(url, signal, async (client) => {
         const { tools } = await client.listTools(undefined, signal === undefined ? {} : { signal });
         return {
           tools: tools.map((tool) => ({
@@ -159,7 +166,7 @@ export function sdkMcpPort(fetch: FetchLike): McpPort {
         };
       }),
     call: (url, tool, args, signal) =>
-      connect(url, async (client) => {
+      connect(url, signal, async (client) => {
         const result = await client.callTool(
           { name: tool, arguments: args },
           signal === undefined ? {} : { signal },
@@ -466,10 +473,7 @@ async function startCommandServer(
   while (busy.has(port)) port++;
   if (port > LAST_BRIDGE_PORT)
     throw new McpRefusal("Every port for command servers is taken; remove one first");
-  const config = `${computer.root}/${bridgeConfigPath(name)}`;
-  await computer.write(`${computer.root}/${MCP_BRIDGE_PATH}`, MCP_BRIDGE);
-  await computer.write(config, `${JSON.stringify({ port, command })}\n`);
-  await servers.start(`node ${computer.root}/${MCP_BRIDGE_PATH} ${config}`);
+  await launchBridge(computer, servers, name, port, command);
   for (let waited = 0; !(await servers.listening()).includes(port); waited += 500) {
     if (waited >= BRIDGE_START_MS) {
       await servers.stop(port);
@@ -478,6 +482,75 @@ async function startCommandServer(
     await wait(500);
   }
   return new URL(`http://localhost:${port}/mcp`);
+}
+
+/** Puts the bridge and its settings on the computer and starts it, on `port`, running `command`. */
+async function launchBridge(
+  computer: SandboxPort,
+  servers: SandboxServers,
+  name: string,
+  port: number,
+  command: string,
+): Promise<void> {
+  const config = `${computer.root}/${bridgeConfigPath(name)}`;
+  await computer.write(`${computer.root}/${MCP_BRIDGE_PATH}`, MCP_BRIDGE);
+  await computer.write(config, `${JSON.stringify({ port, command })}\n`);
+  await servers.start(`node ${computer.root}/${MCP_BRIDGE_PATH} ${config}`);
+}
+
+/**
+ * Starts again, on the ports they were added on, the command servers of a computer that was erased (Settings →
+ * Computer → Reset): their bridges went with its files, and the servers stay the workspace's. Each command runs as it
+ * did when its server was added, so one that fetches its package (`npx -y …`) fetches it again, and one that needs a
+ * file the reset erased does not start. Each is then asked for its tools, as adding it did, all at once and each within
+ * the start window adding one has: answers the names of the servers that did not answer, for the person to fix or add
+ * again.
+ */
+export async function relaunchCommandServers(
+  computer: SandboxPort,
+  servers: readonly McpServer[],
+  mcp: McpPort,
+  wait: (ms: number) => Promise<void> = pause,
+): Promise<string[]> {
+  const host = computer.servers;
+  const commands = servers.flatMap((server) => {
+    const port = server.transport === "command" ? computerPort(new URL(server.url)) : undefined;
+    return port === undefined || server.command === undefined
+      ? []
+      : [{ name: server.name, port, command: server.command, url: server.url }];
+  });
+  if (commands.length === 0) return [];
+  if (host === undefined) return commands.map(({ name }) => name);
+  const down: string[] = [];
+  const launched: typeof commands = [];
+  for (const server of commands) {
+    try {
+      await launchBridge(computer, host, server.name, server.port, server.command);
+      launched.push(server);
+    } catch {
+      down.push(server.name);
+    }
+  }
+  // All at once, each in the start window adding one gives it: a bridge that listens by then is asked for its tools,
+  // and that answer gets the same window again. The reset waits for the slowest one, not their sum.
+  const answered = await Promise.all(
+    launched.map(async (server) => {
+      for (let waited = 0; !(await host.listening()).includes(server.port); waited += 500) {
+        if (waited >= BRIDGE_START_MS) return false;
+        await wait(500);
+      }
+      try {
+        await mcp.list(server.url, AbortSignal.timeout(BRIDGE_START_MS));
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+  );
+  launched.forEach((server, at) => {
+    if (!answered[at]) down.push(server.name);
+  });
+  return down;
 }
 
 /** What a person gives to add a server: its URL, or the command that starts it on the workspace's computer. */

@@ -1,0 +1,158 @@
+// Settings → Computer (https://docs.x.ai/grok-bot/computer-and-apps#update-recover-or-reset-the-computer): the computer's
+// disk, and Recover and Reset, each confirmed first in the platform's own alert. The fixture answers /api/machine as
+// src/computer-route.ts does.
+
+test "Settings → Computer shows the disk, and Recover and Reset each ask first and say what they did"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  expect text "menu-machine" == "Computer settings"
+  tap "menu-machine"
+  clock settle
+  clock data
+  expect tree has "machine-screen"
+  expect text "machine-disk-used" == "2.4 GB of 10.0 GB used · 24%"
+  expect tree missing "machine-disk-full"
+  // Cancelling the confirmation leaves the computer alone: nothing is sent.
+  tap "machine-recover-button"
+  clock settle
+  expect tree has "machine-confirm-message"
+  expect text "machine-confirm-ok" == "Recover"
+  tap "machine-confirm-cancel"
+  clock settle
+  request GET "/test/received/machine.recover/0"
+  // Confirmed, Recover runs and says what it ended.
+  tap "machine-recover-button"
+  clock settle
+  tap "machine-confirm-ok"
+  clock data
+  clock settle
+  request GET "/test/received/machine.recover/1"
+  expect text "machine-notice" == "Recovered: 2 commands, shells and servers ended, and the files stayed."
+  expect text "machine-disk-used" == "2.4 GB of 10.0 GB used · 24%"
+  // Reset names what it erases and what stays, and the disk after it is nearly empty.
+  tap "machine-reset-button"
+  clock settle
+  expect tree has "machine-confirm-message"
+  expect text "machine-confirm-ok" == "Reset"
+  tap "machine-confirm-ok"
+  clock data
+  clock settle
+  request GET "/test/received/machine.reset/1"
+  expect text "machine-notice" == "Reset: the computer was erased, its saved skills written back."
+  expect tree missing "machine-unrestored-row"
+  expect tree missing "machine-servers-down-row"
+  expect text "machine-disk-used" == "200.0 MB of 10.0 GB used · 2%"
+
+test "a computer that is almost full says so beside its disk"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-machine-full"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-machine"
+  clock settle
+  clock data
+  expect text "machine-disk-used" == "9.3 GB of 10.0 GB used · 93%"
+  expect text "machine-disk-full" == "Almost full: your bot names the biggest files and folders in chat and offers to delete them. Nothing is deleted unless you say yes."
+
+test "a reset under way says so in place of the disk, holds both actions, and shows the disk once it is done"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-machine-busy"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-machine"
+  clock settle
+  clock data
+  expect text "machine-running" == "Resetting the computer…"
+  expect tree has "machine-disk-unread"
+  expect state machineRunning == "reset"
+  // The reset ends elsewhere: the open sheet reads the computer again on its own and offers both actions.
+  request POST "/test/mode" {"machine": ""}
+  clock +5000
+  clock data
+  clock settle
+  expect tree missing "machine-running"
+  expect state machineRunning == ""
+  expect text "machine-disk-used" == "2.4 GB of 10.0 GB used · 24%"
+
+test "a reload of the Computer settings address reads the computer"
+  time-zone "UTC"
+  locale "en-US"
+  at "/machine"
+  size 1280x840
+  reload
+  clock settle
+  clock data
+  clock settle
+  expect tree has "machine-screen"
+  expect text "machine-disk-used" == "2.4 GB of 10.0 GB used · 24%"
+
+test "a reset that could not put everything back names the skills and servers to fix"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-machine-partial"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-machine"
+  clock settle
+  clock data
+  tap "machine-reset-button"
+  clock settle
+  tap "machine-confirm-ok"
+  clock data
+  clock settle
+  request GET "/test/received/machine.reset/1"
+  // The reset names, by name, the skill it could not write back and the server that did not answer.
+  expect text "machine-unrestored" == "weekly-summary"
+  expect text "machine-servers-down" == "linear"
+  expect text "machine-disk-used" == "200.0 MB of 10.0 GB used · 2%"
+
+test "a reset's outcome stays with its sheet: opening the sheet again starts from that computer alone"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-machine-partial"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-machine"
+  clock settle
+  clock data
+  tap "machine-reset-button"
+  clock settle
+  tap "machine-confirm-ok"
+  clock data
+  clock settle
+  expect text "machine-unrestored" == "weekly-summary"
+  tap "machine-close"
+  clock settle
+  tap "workspace-menu-button"
+  tap "menu-machine"
+  clock settle
+  clock data
+  clock settle
+  expect tree missing "machine-unrestored-row"
+  expect tree missing "machine-servers-down-row"
+  expect tree missing "machine-notice"
+  expect text "machine-disk-used" == "200.0 MB of 10.0 GB used · 2%"
