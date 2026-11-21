@@ -502,11 +502,21 @@ const controlMachine = async (
     const unrestored = Array.isArray(record.unrestored)
       ? record.unrestored.filter((each): each is string => typeof each === "string")
       : [];
+    const serversDown = Array.isArray(record.serversDown)
+      ? record.serversDown.filter((each): each is string => typeof each === "string")
+      : [];
     const notice =
       action === "reset"
-        ? unrestored.length === 0
-          ? "Reset: the computer was erased, its saved skills written back."
-          : `Reset: the computer was erased, but these saved skills could not be written back; save them again: ${unrestored.join(", ")}.`
+        ? [
+            unrestored.length === 0
+              ? "Reset: the computer was erased, its saved skills written back."
+              : `Reset: the computer was erased, but these saved skills could not be written back; save them again: ${unrestored.join(", ")}.`,
+            ...(serversDown.length === 0
+              ? []
+              : [
+                  `These MCP servers did not answer once started again; fix or add them again: ${serversDown.join(", ")}.`,
+                ]),
+          ].join(" ")
         : `Recovered: ${ended === 1 ? "1 command, shell or server" : `${ended} commands, shells and servers`} ended, and the files stayed.`;
     const after = await readMachine(token, instance);
     return { ...after, notice };

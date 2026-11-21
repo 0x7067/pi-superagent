@@ -494,19 +494,49 @@ async function launchBridge(
 /**
  * Starts again, on the ports they were added on, the command servers of a computer that was erased (Settings →
  * Computer → Reset): their bridges went with its files, and the servers stay the workspace's. Each command runs as it
- * did when its server was added, so one that fetches its package (`npx -y …`) fetches it again.
+ * did when its server was added, so one that fetches its package (`npx -y …`) fetches it again, and one that needs a
+ * file the reset erased does not start. Each is then asked for its tools, as adding it did: answers the names of the
+ * servers that did not answer, for the person to fix or add again.
  */
 export async function relaunchCommandServers(
   computer: SandboxPort,
   servers: readonly McpServer[],
-): Promise<void> {
+  mcp: McpPort,
+  wait: (ms: number) => Promise<void> = pause,
+): Promise<string[]> {
   const host = computer.servers;
-  if (host === undefined) return;
-  for (const server of servers) {
+  const commands = servers.flatMap((server) => {
     const port = server.transport === "command" ? computerPort(new URL(server.url)) : undefined;
-    if (port === undefined || server.command === undefined) continue;
-    await launchBridge(computer, host, server.name, port, server.command);
+    return port === undefined || server.command === undefined
+      ? []
+      : [{ name: server.name, port, command: server.command, url: server.url }];
+  });
+  if (commands.length === 0) return [];
+  if (host === undefined) return commands.map(({ name }) => name);
+  const down: string[] = [];
+  const launched: typeof commands = [];
+  for (const server of commands) {
+    try {
+      await launchBridge(computer, host, server.name, server.port, server.command);
+      launched.push(server);
+    } catch {
+      down.push(server.name);
+    }
   }
+  // One start window for them all, as adding one gives it: a bridge that listens by then is asked for its tools.
+  let waited = 0;
+  for (const server of launched) {
+    while (!(await host.listening()).includes(server.port) && waited < BRIDGE_START_MS) {
+      await wait(500);
+      waited += 500;
+    }
+    try {
+      await mcp.list(server.url);
+    } catch {
+      down.push(server.name);
+    }
+  }
+  return down;
 }
 
 /** What a person gives to add a server: its URL, or the command that starts it on the workspace's computer. */

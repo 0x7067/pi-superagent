@@ -71,7 +71,7 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   confirmed first: `POST …/machine/recover` ends every command, shell and server running on it and keeps every file
   (Nimbus saves each write as it lands, so there is nothing left to save first), and `POST …/machine/reset` erases it
   (Nimbus `destroy`): files, installed tools and servers go, the skills' files are written back from what the
-  session saved, the MCP servers started by a command start again on it, and it starts otherwise empty. One runs at a time; a second answers 409. Neither touches the conversations, the browser's
+  session saved, the MCP servers started by a command start again on it and are asked for their tools, and it starts otherwise empty; a skill it could not write and a server that did not answer are named in its answer, the app and the main conversation. One runs at a time; a second answers 409. Neither touches the conversations, the browser's
   sign-ins, connected apps or the vault, which live outside the computer, and a line in the main conversation says
   which ran and who ran it. When a bot used the computer, the supervisor's next look reads its disk (`df`); at 90% it
   wakes the main conversation's bot once, with the biggest files and folders and their sizes (`du`), to tell the

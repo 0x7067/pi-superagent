@@ -12,9 +12,10 @@
 //                                    (src/workspace-apps.ts), kept here in memory. s-form opens with one Secure Form for
 //                                    conversation 1 asking for a Linear API key; answering it adds that connector.
 //   GET /api/machine, POST /api/machine/recover | reset  the workspace's computer (src/computer-route.ts): 2.4 GB of
-//                                    10 GB used; s-machine-full opens 93% full, and s-machine-busy with a reset running,
-//                                    so every action answers 409 until /test/mode {"machine": ""} ends it. A reset
-//                                    leaves 0.2 GB.
+//                                    10 GB used; s-machine-full opens 93% full; s-machine-busy opens with a reset
+//                                    running, so every action answers 409 until /test/mode {"machine": ""} ends it.
+//                                    A reset leaves 0.2 GB; s-machine-partial's names a skill it could not write back
+//                                    and a command server that did not answer.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
@@ -156,7 +157,12 @@ async function machineAnswer(request: Request, path: string): Promise<Response> 
     );
   if (action === "reset") {
     machine.used = 200_000_000;
-    return json({ ok: true });
+    // s-machine-partial: the reset could not write one saved skill back, and one command server did not answer.
+    return json(
+      mode.scenario === "s-machine-partial"
+        ? { ok: true, unrestored: ["weekly-summary"], serversDown: ["linear"] }
+        : { ok: true },
+    );
   }
   return json({ ok: true, ended: 2 });
 }

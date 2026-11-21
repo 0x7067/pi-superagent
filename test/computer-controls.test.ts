@@ -17,7 +17,12 @@ import {
   parseBiggest,
   parseDf,
 } from "../src/computer.ts";
-import { MCP_BRIDGE_PATH, type McpServer, relaunchCommandServers } from "../src/mcp.ts";
+import {
+  MCP_BRIDGE_PATH,
+  type McpPort,
+  type McpServer,
+  relaunchCommandServers,
+} from "../src/mcp.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 import { restoreComputer } from "../src/computer-restore.ts";
@@ -238,10 +243,19 @@ describe("Recover and Reset of the computer", () => {
     (await workspace.session.snapshot(SkillLibrary, context))?.skills.map(
       ({ name, description }) => `${name}: ${description}`,
     );
+  /** No MCP server is added in these workspaces, so nothing is asked for its tools. */
+  const noServers: McpPort = {
+    list: async () => {
+      throw new Error("no MCP server was added");
+    },
+    call: async () => {
+      throw new Error("no MCP server was added");
+    },
+  };
   /** The Session's own controls: a reset puts back what the session keeps of the computer. */
   const controlsOf = (workspace: Awaited<ReturnType<typeof openWorkspace>>) =>
     new ComputerControls(workspace.computer, (erased) =>
-      restoreComputer(workspace.session, erased, context, (what, error) => {
+      restoreComputer(workspace.session, erased, context, noServers, (what, error) => {
         throw new Error(`${what}: ${String(error)}`);
       }),
     );
@@ -395,7 +409,7 @@ describe("Recover and Reset of the computer", () => {
     expect(controls.running).toBe(undefined);
   });
 
-  it("starts the command MCP servers again on the erased computer, on the ports they were added on", async () => {
+  it("starts the command MCP servers again on the erased computer, and names the ones that do not answer", async () => {
     const sandboxes = new MemorySandboxes();
     const computer = sandboxes.provider(computerId("w"));
     const server = (name: string, port: number, command?: string): McpServer => ({
@@ -410,15 +424,48 @@ describe("Recover and Reset of the computer", () => {
       at: NOW,
       listedAt: NOW,
     });
+    // A bridge listens on its port when its command can start; one whose command needed an erased file never does.
+    sandboxes.serve = (call, read) => {
+      const config = JSON.parse(read(call.command.split(" ").at(-1) ?? "") ?? "{}") as {
+        port?: number;
+        command?: string;
+      };
+      return config.port === undefined || config.command?.includes("./erased") === true
+        ? undefined
+        : { port: config.port, fetch: async () => new Response("{}") };
+    };
+    // The MCP client reaches a server on the computer only where something listens, as the session's does.
+    const asked: string[] = [];
+    const mcp: McpPort = {
+      list: async (url) => {
+        asked.push(url);
+        const port = Number(new URL(url).port);
+        if (!(sandboxes.listening.get(computerId("w"))?.has(port) ?? false))
+          throw new Error("nothing listens on this port");
+        return { tools: [], instructions: "" };
+      },
+      call: async () => {
+        throw new Error("not called");
+      },
+    };
     await computer.destroy("reset in a test");
 
-    await relaunchCommandServers(computer, [
-      server("everything", 8701, "npx -y @modelcontextprotocol/server-everything"),
-      server("remote", 0),
-    ]);
+    const down = await relaunchCommandServers(
+      computer,
+      [
+        server("everything", 8701, "npx -y @modelcontextprotocol/server-everything"),
+        server("local", 8702, "node ./erased/server.js"),
+        server("remote", 0),
+      ],
+      mcp,
+      async () => {},
+    );
 
+    expect(down).toEqual(["local"]);
+    expect(asked).toEqual(["http://localhost:8701/mcp", "http://localhost:8702/mcp"]);
     expect(sandboxes.servers.map(({ command }) => command)).toEqual([
       `node ${HOME}/${MCP_BRIDGE_PATH} ${HOME}/.pi/mcp/everything.json`,
+      `node ${HOME}/${MCP_BRIDGE_PATH} ${HOME}/.pi/mcp/local.json`,
     ]);
     expect(
       JSON.parse(sandboxes.text(computerId("w"), `${HOME}/.pi/mcp/everything.json`) ?? "{}"),

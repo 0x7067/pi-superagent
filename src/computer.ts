@@ -171,8 +171,14 @@ export const lowDiskReport = (disk: DiskUsage, biggest: readonly DiskEntry[]): s
 /** What a person can do to the computer from Settings → Computer. */
 export type ComputerAction = "recover" | "reset";
 
-/** What a reset could not put back: the saved skills whose files it could not write. */
-export type RestoreOutcome = { readonly unrestored?: readonly string[] };
+/**
+ * What a reset could not put back: the saved skills whose files it could not write, and the MCP servers added by
+ * command that did not answer once started again.
+ */
+export type RestoreOutcome = {
+  readonly unrestored?: readonly string[];
+  readonly serversDown?: readonly string[];
+};
 
 export type ComputerOutcome =
   | ({ readonly ok: true; readonly ended?: number } & RestoreOutcome)

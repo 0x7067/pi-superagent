@@ -43,6 +43,7 @@ import {
   ComputerControls,
   type ComputerOutcome,
   type ComputerView,
+  type RestoreOutcome,
   computerId,
 } from "./computer.ts";
 import { SandboxAssignment, stopRunningSubagents, Subagents } from "./subagents.ts";
@@ -259,12 +260,20 @@ const COMPUTER_USED = "computer-used";
 const computerLine = (
   action: ComputerAction,
   by: string,
-  outcome: { readonly ended?: number; readonly unrestored?: readonly string[] },
+  outcome: { readonly ended?: number } & RestoreOutcome,
 ): string => {
-  const { ended, unrestored = [] } = outcome;
-  return action === "recover"
-    ? `The computer was recovered by ${by}: ${ended === 1 ? "1 command, shell or server" : `${ended ?? 0} commands, shells and servers`} running on it ended, and its files stayed.`
-    : `The computer was reset by ${by}: it was erased, files and installed tools included, and ${unrestored.length === 0 ? "its saved skills were written back" : `these saved skills could not be written back and need saving again: ${unrestored.join(", ")}`}.`;
+  const { ended, unrestored = [], serversDown = [] } = outcome;
+  if (action === "recover")
+    return `The computer was recovered by ${by}: ${ended === 1 ? "1 command, shell or server" : `${ended ?? 0} commands, shells and servers`} running on it ended, and its files stayed.`;
+  const skills =
+    unrestored.length === 0
+      ? "its saved skills were written back"
+      : `these saved skills could not be written back and need saving again: ${unrestored.join(", ")}`;
+  const servers =
+    serversDown.length === 0
+      ? ""
+      : ` These MCP servers added by command did not answer once started again, and need fixing or adding again: ${serversDown.join(", ")}.`;
+  return `The computer was reset by ${by}: it was erased, files and installed tools included, and ${skills}.${servers}`;
 };
 
 /** The weekly pool a person set, kept in the workspace rather than in a repository. */
@@ -576,7 +585,13 @@ export class Session extends DurableObject<SessionEnv> {
       async (computer) =>
         this.#harness === undefined
           ? {}
-          : restoreComputer(this.#harness, computer, BACKGROUND_CONTEXT, reportError),
+          : restoreComputer(
+              this.#harness,
+              computer,
+              BACKGROUND_CONTEXT,
+              this.#agent.mcpPort(),
+              reportError,
+            ),
     );
     // Published pages and results, in this object's own SQLite: they outlive the workspace's computer.
     this.#pages = sqlitePageStore(this.ctx.storage);
