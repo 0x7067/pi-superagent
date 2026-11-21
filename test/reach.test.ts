@@ -10,6 +10,19 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+/**
+ * Whether `promise` is still pending after a hundred turns of the microtask queue: far more than an empty wait takes to
+ * settle, with no clock involved.
+ */
+const pending = async (promise: Promise<unknown>): Promise<boolean> => {
+  let done = false;
+  void promise.then(() => {
+    done = true;
+  });
+  for (let turn = 0; turn < 100; turn++) await Promise.resolve();
+  return !done;
+};
+
 describe("what a workspace reaches outside itself while it is deleted", () => {
   it("waits for a call under way, then refuses every new one, at any depth", async () => {
     let erased = false;
@@ -30,17 +43,12 @@ describe("what a workspace reaches outside itself while it is deleted", () => {
     // A voice note's write starts before the deletion and lands after it began.
     const underway = computer.write("/home/user/voice/note.webm");
     erased = true;
-    let settled = false;
-    const waiting = reach.settled().then(() => {
-      settled = true;
-    });
-    await Promise.resolve();
-    expect(settled).toBe(false);
+    // What the write had landed when the wait ended: the deletion destroys the computer only then.
+    const waiting = reach.settled().then(() => [...writes]);
+    expect(await pending(waiting)).toBe(true);
     write.resolve();
+    expect(await waiting).toEqual(["/home/user/voice/note.webm"]);
     await underway;
-    await waiting;
-    expect(settled).toBe(true);
-    expect(writes).toEqual(["/home/user/voice/note.webm"]);
 
     // Once the deletion began nothing new reaches the computer, a nested call included, and its fields still read.
     expect(() => computer.write("/home/user/late.txt")).toThrow("This workspace was deleted");
@@ -58,9 +66,15 @@ describe("what a workspace reaches outside itself while it is deleted", () => {
         throw new Error("Chrome hung");
       },
     });
-    const run = browser.run().catch((error: unknown) => (error as Error).message);
+    let failed = false;
+    const run = browser.run().catch((error: unknown) => {
+      failed = true;
+      return (error as Error).message;
+    });
+    const waiting = reach.settled().then(() => failed);
+    expect(await pending(waiting)).toBe(true);
     failing.resolve();
-    await reach.settled();
+    expect(await waiting).toBe(true);
     expect(await run).toBe("Chrome hung");
   });
 });
