@@ -48,7 +48,9 @@ export const COMPUTER_GUIDE =
   "clang; it has no Docker, no apt and no browser of its own: the browser_ tools reach the workspace's browser. " +
   "Use it for quick work with files, commands and code. Put work " +
   "that is long or can run in parallel in a subagent instead, which gets a sandbox of its own. Never store a " +
-  "password, token or key on it: anything on it is readable by every conversation of the workspace.";
+  "password, token or key on it: anything on it is readable by every conversation of the workspace. It needs none: " +
+  "what it sends to a connected app's host is signed on the way out, and git reaches GitHub over https " +
+  "(https://github.com/<owner>/<repo>.git) with the GitHub connector's token when GitHub is connected.";
 
 /** The computer's prompt section, selected by every conversation that runs on it. */
 export const computerExtension = defineExtension({

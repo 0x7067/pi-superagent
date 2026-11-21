@@ -34,5 +34,5 @@ RUN tar -xzf /tmp/agent-browser.tgz -C /tmp package/bin/agent-browser \
 COPY --from=voxl /usr/local/bin/voxl /usr/local/bin/voxl
 COPY policies.json /etc/opt/chrome/policies/managed/policies.json
 COPY start.sh browser /usr/local/bin/
-EXPOSE 6901
+EXPOSE 6901 9223
 ENTRYPOINT ["/usr/local/bin/start.sh"]

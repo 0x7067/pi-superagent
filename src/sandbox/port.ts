@@ -29,6 +29,23 @@ export interface SandboxPort {
    * without them runs every command attached to its caller.
    */
   readonly runs?: SandboxRuns;
+  /**
+   * Programs that serve on a port of the sandbox, which the host reaches over the sandbox's binding rather than the
+   * internet. A sandbox without them serves nothing to the host.
+   */
+  readonly servers?: SandboxServers;
+}
+
+/** Servers on a sandbox's ports, reached by the host alone. */
+export interface SandboxServers {
+  /** Starts `command` as a server the sandbox keeps running: started again when it fails and after a reset. */
+  start(command: string, options?: SandboxExecOptions): Promise<void>;
+  /** The ports programs listen on now. */
+  listening(): Promise<readonly number[]>;
+  /** Stops the program listening on `port`; whether one was. */
+  stop(port: number): Promise<boolean>;
+  /** A request to the program listening on `port`, from the host. Its URL's path and query are the program's. */
+  fetch(port: number, request: Request): Promise<Response>;
 }
 
 /**

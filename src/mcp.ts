@@ -21,7 +21,9 @@ import {
   type FetchLike,
 } from "./connectors.ts";
 import type { Outward } from "./approvals.ts";
+import type { SandboxPort, SandboxServers } from "./sandbox/port.ts";
 import { recordId, type SecretBox } from "./secrets.ts";
+import MCP_BRIDGE from "./mcp-bridge.mjs?raw";
 
 /**
  * Custom MCP servers: a person adds a server by its URL, and its tools are every bot's, as Grok Bot's custom
@@ -39,18 +41,18 @@ import { recordId, type SecretBox } from "./secrets.ts";
  * the workspace's document, so the extension is built again from it at every start without asking the servers, and is
  * replaced in the registry in place (`Registry.install`) whenever the list changes.
  *
- * A server started by a command (stdio) is not served yet: see {@link McpTransportKind}.
+ * A server started by a command (stdio) runs on the workspace's computer: see {@link McpTransportKind}.
  */
 
 /**
- * How the Worker reaches a server. `http` is Streamable HTTP. `command` (stdio) is the seam for a server run on the
- * workspace's computer. The computer can host one: Nimbus keeps a process alive there (`startProcess(..., { restart:
- * "on-failure" })`) and lets the host write to its input and read its output (`processes.attach(pid).write`,
- * `processes.logs`). What is missing is the pipe: a stdio session is one stream for the process's life, initialized
- * once, while the Session holds no invocation across its own evictions and the test pool has no Nimbus to prove a
- * transport against. The shorter way is to keep `http` the only transport: start the command on the computer behind a
- * stdio-to-Streamable-HTTP bridge on one of its ports, and add that port's URL as a server, once the sandbox Worker
- * routes a computer's ports (its `fetch` answers 404 today, src/sandboxes.ts). Until then no command server is added.
+ * How a server was added. `http`: by its URL, Streamable HTTP. `command`: a stdio server the Session started on the
+ * workspace's computer behind a bridge (src/mcp-bridge.mjs) that serves Streamable HTTP on one of the computer's ports,
+ * so it is reached the same way, at `http://localhost:<port>/mcp`. A stdio session is one stream for the process's
+ * life, which the Session, holding no invocation across its evictions, cannot keep; the bridge keeps it on the
+ * computer, where Nimbus starts the bridge again when it fails and after a reset.
+ *
+ * `http://localhost:<port>/…` is the workspace's computer: the Session reaches that port over the computer's binding
+ * ({@link SandboxServers.fetch}), never over the internet, so a server a bot started there is added by its URL too.
  */
 export type McpTransportKind = "http" | "command";
 
@@ -68,6 +70,8 @@ export type McpServer = {
   readonly name: string;
   readonly transport: McpTransportKind;
   readonly url: string;
+  /** A `command` server's command line, which the bridge runs on the computer. */
+  readonly command?: string;
   /** The connector made for the token given with the server, removed with it. */
   readonly connectorId?: string;
   /** The server's own words on how to use it (`instructions` of its initialize answer), cut. */
@@ -303,7 +307,8 @@ export function renderMcpServers(servers: readonly McpServer[]): string | undefi
   const lines = servers.map((server) => {
     const instructions = server.instructions.trim();
     return (
-      `- ${server.name} (${server.url}): ${server.tools.length} tools, named mcp__${server.name}__<tool>` +
+      `- ${server.name} (${server.command === undefined ? server.url : `\`${server.command}\` on the computer`}): ` +
+      `${server.tools.length} tools, named mcp__${server.name}__<tool>` +
       (instructions === "" ? "" : `. Its instructions: ${instructions}`)
     );
   });
@@ -379,7 +384,34 @@ export async function listMcpServers(
   return ((await reader.snapshot(McpServers, context))?.servers ?? []).map(summaryOf);
 }
 
-/** A server's URL as the Worker will call it: https on a public host. */
+/** The port of the workspace's computer a URL names: `http://localhost:<port>/…`. */
+export function computerPort(url: URL): number | undefined {
+  if (url.protocol !== "http:" || url.hostname !== "localhost" || url.port === "") return undefined;
+  return Number(url.port);
+}
+
+/**
+ * The network the Session's MCP client goes through: a URL on the workspace's computer goes to that port over the
+ * computer's binding, and anything else to `fetch`. A workspace without a computer reaches no localhost at all.
+ */
+export function computerMcpFetch(
+  computer: () => SandboxServers | undefined,
+  fetch: FetchLike,
+): FetchLike {
+  return async (request) => {
+    const port = computerPort(new URL(request.url));
+    if (port === undefined) return fetch(request);
+    const servers = computer();
+    if (servers === undefined)
+      throw new McpRefusal("This workspace has no computer for a server on localhost");
+    return servers.fetch(port, request);
+  };
+}
+
+/**
+ * A server's URL as the Session will call it: https on a public host, or `http://localhost:<port>/…` on the
+ * workspace's computer.
+ */
 export function mcpUrl(input: string): URL {
   let url: URL;
   try {
@@ -387,8 +419,13 @@ export function mcpUrl(input: string): URL {
   } catch {
     throw new McpRefusal(`"${input}" is not a full https:// URL of an MCP server`);
   }
-  if (url.protocol !== "https:" || url.username !== "" || url.password !== "")
-    throw new McpRefusal("An MCP server is added by its https:// URL, with no password in it");
+  if (url.username !== "" || url.password !== "")
+    throw new McpRefusal("An MCP server's URL carries no password");
+  if (computerPort(url) !== undefined) return url;
+  if (url.protocol !== "https:")
+    throw new McpRefusal(
+      "An MCP server is added by its https:// URL, or by http://localhost:<port>/… when it runs on the workspace's computer",
+    );
   try {
     connectorHost(url.hostname);
   } catch (error) {
@@ -397,10 +434,54 @@ export function mcpUrl(input: string): URL {
   return url;
 }
 
-/** What a person gives to add a server. */
+/** Where a command server's bridge and its settings are kept on the computer, under its home. */
+export const MCP_BRIDGE_PATH = ".pi/mcp/bridge.mjs";
+const bridgeConfigPath = (name: string): string => `.pi/mcp/${name}.json`;
+/** The computer's ports command servers take, the first free one each. */
+const FIRST_BRIDGE_PORT = 8700;
+const LAST_BRIDGE_PORT = 8799;
+/** How long a bridge has to listen once started. */
+const BRIDGE_START_MS = 30_000;
+
+/**
+ * Starts `command` on the computer behind the bridge, on the first port free of listeners and of the workspace's other
+ * command servers: the URL it answers at, once it listens.
+ */
+async function startCommandServer(
+  computer: SandboxPort,
+  name: string,
+  command: string,
+  taken: readonly number[],
+  wait: (ms: number) => Promise<void>,
+): Promise<URL> {
+  const servers = computer.servers;
+  if (servers === undefined)
+    throw new McpRefusal("This workspace's computer cannot run a server for a command");
+  const busy = new Set([...(await servers.listening()), ...taken]);
+  let port = FIRST_BRIDGE_PORT;
+  while (busy.has(port)) port++;
+  if (port > LAST_BRIDGE_PORT)
+    throw new McpRefusal("Every port for command servers is taken; remove one first");
+  const config = `${computer.root}/${bridgeConfigPath(name)}`;
+  await computer.write(`${computer.root}/${MCP_BRIDGE_PATH}`, MCP_BRIDGE);
+  await computer.write(config, `${JSON.stringify({ port, command })}\n`);
+  await servers.start(`node ${computer.root}/${MCP_BRIDGE_PATH} ${config}`);
+  for (let waited = 0; !(await servers.listening()).includes(port); waited += 500) {
+    if (waited >= BRIDGE_START_MS) {
+      await servers.stop(port);
+      throw new McpRefusal(`The command did not start a server on the computer: ${command}`);
+    }
+    await wait(500);
+  }
+  return new URL(`http://localhost:${port}/mcp`);
+}
+
+/** What a person gives to add a server: its URL, or the command that starts it on the workspace's computer. */
 export type McpServerInput = {
   readonly name: string;
-  readonly url: string;
+  readonly url?: string;
+  /** A stdio server's command line, such as `npx -y @modelcontextprotocol/server-everything`. */
+  readonly command?: string;
   /** A bearer token, or an OAuth access token, for the server's host: kept as a connector. */
   readonly token?: string;
   readonly by: string;
@@ -409,9 +490,18 @@ export type McpServerInput = {
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** What adding or removing a server needs of the workspace's computer, where command servers run. */
+export type McpComputer = {
+  readonly computer?: () => SandboxPort | undefined;
+  /** How the Session waits between looks at a starting server; tests pass one that does not wait. */
+  readonly wait?: (ms: number) => Promise<void>;
+};
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /**
  * Adds a server: its token becomes a connector of its host, its tools are listed once now and kept, and a server that
- * does not answer is not added (its connector goes with it).
+ * does not answer is not added (its connector, or the server its command started, goes with it).
  */
 export async function addMcpServer(
   harness: Pick<Harness, "commit" | "snapshot">,
@@ -419,13 +509,17 @@ export async function addMcpServer(
   port: McpPort,
   input: McpServerInput,
   context: Context,
+  host: McpComputer = {},
 ): Promise<McpServerSummary> {
   const name = input.name.trim().toLowerCase();
   if (!SERVER_NAME.test(name))
     throw new McpRefusal(
       "Name the server in a short lowercase word, such as linear: letters, digits and dashes, 20 at most",
     );
-  const url = mcpUrl(input.url);
+  const command = input.command?.trim() ?? "";
+  if ((command === "") === (input.url === undefined || input.url.trim() === ""))
+    throw new McpRefusal("Add an MCP server by its URL or by the command that starts it, not both");
+  if (/[\r\n]/u.test(command)) throw new McpRefusal("A server's command is one line");
   const existing = (await harness.snapshot(McpServers, context))?.servers ?? [];
   if (existing.length >= MAX_MCP_SERVERS)
     throw new McpRefusal(
@@ -434,6 +528,26 @@ export async function addMcpServer(
   if (existing.some((server) => server.name === name))
     throw new McpRefusal(`A server named ${name} is already connected`);
   const token = input.token?.trim() ?? "";
+  const computer = host.computer?.();
+  let url: URL;
+  if (command !== "") {
+    if (computer === undefined)
+      throw new McpRefusal("This workspace has no computer to run a server's command on");
+    if (token !== "") throw new McpRefusal("A server started by a command takes no token");
+    const taken = existing.flatMap((server) => {
+      const each = server.transport === "command" ? computerPort(new URL(server.url)) : undefined;
+      return each === undefined ? [] : [each];
+    });
+    url = await startCommandServer(computer, name, command, taken, host.wait ?? pause);
+  } else {
+    url = mcpUrl(input.url ?? "");
+    if (computerPort(url) !== undefined && token !== "")
+      throw new McpRefusal("A server on the workspace's computer takes no token");
+  }
+  const stopStarted = async () => {
+    const started = command === "" ? undefined : computerPort(url);
+    if (started !== undefined) await computer?.servers?.stop(started);
+  };
   let connectorId: string | undefined;
   if (token !== "") {
     try {
@@ -461,14 +575,18 @@ export async function addMcpServer(
     listed = await port.list(url.href, context.abortSignal);
   } catch (error) {
     if (connectorId !== undefined) await removeConnector(harness, connectorId, context);
-    throw new McpRefusal(`${url.href} did not answer as an MCP server: ${errorText(error)}`);
+    await stopStarted();
+    throw new McpRefusal(
+      `${command === "" ? url.href : command} did not answer as an MCP server: ${errorText(error)}`,
+    );
   }
   const now = Date.now();
   const server: McpServer = {
     id: recordId("mcp"),
     name,
-    transport: "http",
+    transport: command === "" ? "http" : "command",
     url: url.href,
+    ...(command === "" ? {} : { command }),
     ...(connectorId === undefined ? {} : { connectorId }),
     instructions: cut(listed.instructions, MAX_INSTRUCTIONS_CHARACTERS),
     tools: listed.tools.slice(0, MAX_MCP_TOOLS_PER_SERVER).map((tool) => ({
@@ -480,12 +598,17 @@ export async function addMcpServer(
     at: now,
     listedAt: now,
   };
-  await harness.commit(async (tx) => {
-    const doc = await tx.doc(McpServers);
-    if (doc.servers.some((other) => other.name === name))
-      throw new McpRefusal(`A server named ${name} is already connected`);
-    doc.servers.push(server);
-  }, context);
+  try {
+    await harness.commit(async (tx) => {
+      const doc = await tx.doc(McpServers);
+      if (doc.servers.some((other) => other.name === name))
+        throw new McpRefusal(`A server named ${name} is already connected`);
+      doc.servers.push(server);
+    }, context);
+  } catch (error) {
+    await stopStarted();
+    throw error;
+  }
   return summaryOf(server);
 }
 
@@ -522,11 +645,15 @@ export async function refreshMcpServer(
   }, context);
 }
 
-/** Removes a server and the connector made for its token. True when one was removed. */
+/**
+ * Removes a server and the connector made for its token, and stops the server its command started on the computer.
+ * True when one was removed.
+ */
 export async function removeMcpServer(
   harness: Pick<Harness, "commit">,
   id: string,
   context: Context,
+  host: McpComputer = {},
 ): Promise<boolean> {
   const removed = await harness.commit(async (tx) => {
     const doc = await tx.doc(McpServers);
@@ -534,10 +661,14 @@ export async function removeMcpServer(
     if (index === -1) return undefined;
     const [server] = doc.servers.splice(index, 1);
     // A plain value: the draft the commit hands out is gone once it returns.
-    return { connectorId: server?.connectorId };
+    return {
+      connectorId: server?.connectorId,
+      started: server?.transport === "command" ? computerPort(new URL(server.url)) : undefined,
+    };
   }, context);
   if (removed === undefined) return false;
   if (removed.connectorId !== undefined)
     await removeConnector(harness, removed.connectorId, context);
+  if (removed.started !== undefined) await host.computer?.()?.servers?.stop(removed.started);
   return true;
 }

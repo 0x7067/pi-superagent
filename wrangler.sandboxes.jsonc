@@ -35,9 +35,11 @@
   ],
   "durable_objects": {
     // Nimbus finds its own namespace by this binding, and the Linux sandbox's container its workspace by that one.
+    // SESSIONS is the agent's: a workspace's Session signs what its sandboxes send out (src/sandbox/egress.ts).
     "bindings": [
       { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
       { "name": "NIMBUS_SESSION", "class_name": "NimbusSession" },
+      { "name": "SESSIONS", "class_name": "Session", "script_name": "pi-superagent" },
     ],
     // A deploy leaves a sandbox that is working on its old code until it goes idle, for up to an hour, so it does not
     // cut off a build or a push in flight. Work a reset cuts off anyway starts over by itself.
@@ -96,6 +98,7 @@
         "bindings": [
           { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
           { "name": "NIMBUS_SESSION", "class_name": "NimbusSession" },
+          { "name": "SESSIONS", "class_name": "Session", "script_name": "pi-superagent-verify" },
         ],
         "code_update_strategy": { "mode": "deferred", "max_delay": 3600 },
       },

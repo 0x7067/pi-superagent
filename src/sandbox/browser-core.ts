@@ -12,8 +12,32 @@
  * the wrong thing.
  */
 
+import {
+  type Demonstration,
+  type DemonstrationSink,
+  DemonstrationRecorder,
+  type DevtoolsSocket,
+  MAX_DEMONSTRATION_MS,
+} from "./browser-record.ts";
+
 /** A browser nobody has used, or watched, for this long is stopped, as the Linux sandbox is. */
 export const BROWSER_IDLE_STOP_MS = 10 * 60_000;
+/** While a demonstration records, the browser looks this often that its recorder is still connected. */
+export const RECORDING_CHECK_MS = 30_000;
+/** How long a stop waits for the last picture of a demonstration. */
+const LAST_FRAME_MS = 5_000;
+
+/** Where a demonstration is kept while it records: this object's storage, so a restart of the object keeps it. */
+export interface DemonstrationStore extends DemonstrationSink {
+  /** When the demonstration kept now started; `undefined` when none is kept. */
+  started(): number | undefined;
+  /** Forgets any demonstration kept, and starts keeping one. */
+  begin(at: number): void;
+  read(): Omit<Demonstration, "endedAt"> | undefined;
+  clear(): void;
+}
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface BrowserExecResult {
   readonly exitCode: number;
@@ -44,13 +68,18 @@ export interface BrowserHost {
   exec(command: readonly string[], stdin?: readonly Uint8Array[]): Promise<BrowserExecResult>;
   /** A request to Voxl, on the container's port 6901. */
   screen(request: Request): Promise<Response>;
+  /** A connection to the running Chrome's DevTools, the whole browser's. */
+  devtools(): Promise<DevtoolsSocket>;
   readonly profile: ProfileStore;
+  readonly demonstration: DemonstrationStore;
 }
 
 export type BrowserStatus = {
   readonly running: boolean;
   /** The saved profile: when, and how large. */
   readonly saved?: { readonly at: number; readonly bytes: number };
+  /** The demonstration being recorded: when it started, and how many steps it has. */
+  readonly recording?: { readonly startedAt: number; readonly steps: number };
 };
 
 const decoder = new TextDecoder();
@@ -70,6 +99,8 @@ export class BrowserCore {
   #lifecycle: Promise<unknown> = Promise.resolve();
   #using = 0;
   #lastUsed = 0;
+  /** The recorder of the demonstration under way, while its connection lives. */
+  #recorder: DemonstrationRecorder | undefined;
 
   constructor(host: BrowserHost) {
     this.#host = host;
@@ -120,6 +151,69 @@ export class BrowserCore {
       this.#lastUsed = this.#host.now();
       await this.#host.setAlarm(this.#lastUsed + BROWSER_IDLE_STOP_MS);
     }
+  }
+
+  /** Whether a demonstration started and its ten minutes have not run out. */
+  #recording(): boolean {
+    const started = this.#host.demonstration.started();
+    return started !== undefined && this.#host.now() < started + MAX_DEMONSTRATION_MS;
+  }
+
+  /** Connects a recorder to the running Chrome for the demonstration under way, unless one is connected. */
+  async #attach(): Promise<void> {
+    const started = this.#host.demonstration.started();
+    if (started === undefined || this.#recorder !== undefined || !this.#recording()) return;
+    const recorder = new DemonstrationRecorder(
+      await this.#host.devtools(),
+      this.#host.demonstration,
+      {
+        now: () => this.#host.now(),
+        until: started + MAX_DEMONSTRATION_MS,
+      },
+    );
+    this.#recorder = recorder;
+    void recorder.closed.then(() => {
+      if (this.#recorder === recorder) this.#recorder = undefined;
+    });
+    await recorder.start();
+  }
+
+  /** Ends the recorder's connection; what it recorded stays kept. */
+  #detach(): void {
+    this.#recorder?.close();
+    this.#recorder = undefined;
+  }
+
+  /**
+   * Starts recording a demonstration of the person's: what they do in the browser from now on, for ten minutes at
+   * most. A demonstration under way goes on; one whose time ran out is forgotten for the new one.
+   */
+  record(): Promise<{ readonly startedAt: number }> {
+    return this.#use(async () => {
+      if (!this.#recording()) {
+        this.#detach();
+        this.#host.demonstration.begin(this.#host.now());
+      }
+      await this.#attach();
+      await this.#host.setAlarm(this.#host.now() + RECORDING_CHECK_MS);
+      return { startedAt: this.#host.demonstration.started() ?? this.#host.now() };
+    });
+  }
+
+  /**
+   * Stops the demonstration and hands it over: its steps, and its pictures with a last one of the page the person was
+   * on. `undefined` when none was recorded. The browser keeps nothing of it afterwards.
+   */
+  stopRecording(): Promise<Demonstration | undefined> {
+    return this.#touch(async () => {
+      const recorder = this.#recorder;
+      this.#recorder = undefined;
+      if (recorder !== undefined)
+        await Promise.race([recorder.stop(), wait(LAST_FRAME_MS).then(() => recorder.close())]);
+      const kept = this.#host.demonstration.read();
+      this.#host.demonstration.clear();
+      return kept === undefined ? undefined : { ...kept, endedAt: this.#host.now() };
+    });
   }
 
   /** Closes Chrome cleanly and keeps its profile. Runs inside `#serial`, on a running container. */
@@ -216,6 +310,7 @@ export class BrowserCore {
   stop(): Promise<void> {
     return this.#serial(async () => {
       if (!this.#host.running()) return;
+      this.#detach();
       try {
         await this.#save();
       } finally {
@@ -229,20 +324,42 @@ export class BrowserCore {
   /** Forgets every sign-in: stops the container without saving and deletes the saved profile. */
   reset(): Promise<void> {
     return this.#serial(async () => {
+      this.#detach();
       if (this.#host.running()) await this.#host.stop();
       this.#host.profile.clear();
+      this.#host.demonstration.clear();
     });
   }
 
   status(): BrowserStatus {
     const saved = this.#host.profile.saved();
-    return { running: this.#host.running(), ...(saved === undefined ? {} : { saved }) };
+    const started = this.#host.demonstration.started();
+    return {
+      running: this.#host.running(),
+      ...(saved === undefined ? {} : { saved }),
+      ...(started === undefined
+        ? {}
+        : {
+            recording: { startedAt: started, steps: this.#host.demonstration.counts().steps },
+          }),
+    };
   }
 
   /** Stops a browser nobody used or watched for `BROWSER_IDLE_STOP_MS`. */
   async alarm(): Promise<void> {
     if (!this.#host.running()) return;
     const now = this.#host.now();
+    // A demonstration under way is use: its recorder is connected again after a restart of this object, and looked at
+    // again soon.
+    if (this.#recording()) {
+      try {
+        await this.#attach();
+      } finally {
+        this.#lastUsed = now;
+        await this.#host.setAlarm(now + RECORDING_CHECK_MS);
+      }
+      return;
+    }
     if (this.#using > 0 || now - this.#lastUsed < BROWSER_IDLE_STOP_MS) {
       await this.#host.setAlarm(Math.max(now, this.#lastUsed) + BROWSER_IDLE_STOP_MS);
       return;

@@ -138,6 +138,8 @@ import {
 } from "./triggers.ts";
 import { searchConversations } from "./search.ts";
 import { secretBox } from "./secrets.ts";
+import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
+import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
 import { McpServers } from "./mcp.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
 import {
@@ -518,7 +520,10 @@ export class Session extends DurableObject<SessionEnv> {
       );
     }
     // The sandboxes are the sandbox Worker's NimbusSession and LinuxSandbox objects, bound by `script_name`.
-    const nimbus = nimbusSandboxes(Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG));
+    const nimbus = nimbusSandboxes(
+      Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG),
+      this.env.NIMBUS_SESSION,
+    );
     const linux = linuxSandboxes(
       this.env.LINUX_SANDBOX,
       instanceGitHub === undefined
@@ -1105,6 +1110,7 @@ export class Session extends DurableObject<SessionEnv> {
       mcp: this.#agent.mcp,
       mcpPort: this.#agent.mcpPort,
       bots: () => this.#bots(),
+      computer: () => this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
       context: BACKGROUND_CONTEXT,
     };
   }
@@ -1115,6 +1121,17 @@ export class Session extends DurableObject<SessionEnv> {
    */
   async apps(request: AppsRequest): Promise<AppsAnswer> {
     return appsOperation(this.#apps(), request);
+  }
+
+  /**
+   * The way out of the workspace's sandboxes (src/sandbox/egress.ts): the sandbox Worker asks, for each HTTPS request a
+   * sandbox of this workspace makes, which hosts the workspace signs and the header that signs this URL. The header is
+   * added in the sandbox Worker as the request leaves, so a connector's credential never reaches the computer.
+   */
+  async signEgress(url: string): Promise<EgressAnswer> {
+    const connectors =
+      (await this.#harness.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [];
+    return egressAnswer(connectors, this.#agent.secrets, url);
   }
 
   /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */
@@ -1283,6 +1300,33 @@ export class Session extends DurableObject<SessionEnv> {
       await this.#listPrompt(conversation.id, result.text);
       await dismissApprovals(this.#harness, conversation.id, note.author, BACKGROUND_CONTEXT);
     }
+    return result;
+  }
+
+  /**
+   * A demonstration a person recorded in the workspace's browser (src/teach.ts): admitted as their message in a bot's
+   * conversation, the main one when they name none, with its files on the workspace's computer.
+   */
+  async demonstrated(
+    conversationId: number | undefined,
+    input: DemonstrationInput,
+  ): Promise<DemonstrationResult> {
+    const conversation = await this.#sessionConversation(
+      (conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
+    );
+    if (conversation === undefined) return { ok: false, error: "No such conversation" };
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const result = await admitDemonstration(
+      {
+        harness: this.#harness,
+        conversation,
+        computer: this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+      },
+      input,
+      BACKGROUND_CONTEXT,
+    );
+    if (result.ok)
+      await dismissApprovals(this.#harness, conversation.id, input.author, BACKGROUND_CONTEXT);
     return result;
   }
 

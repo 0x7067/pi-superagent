@@ -105,6 +105,18 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   and keeps the profile, without caches, in the object's SQLite storage, and every start puts it back: sign-ins last
   across the 10-minute idle stop, restarts and days. A passkey stays on the person's own device and cannot be used
   through the screen. The image links x264 (GPL) and is never published.
+
+  **Teach a task** on the same page records a demonstration ([`src/sandbox/browser-record.ts`](src/sandbox/browser-record.ts),
+  [`src/teach.ts`](src/teach.ts)): the person says what they will show and does it once, for up to ten minutes. The
+  browser's object holds one DevTools connection to Chrome (relayed in the image on port 9223, which only the object
+  reaches): every tab gets a binding and a small script on each document that reports clicks, changes, submits and
+  Enter, with the value typed except in a password field or one named like a secret, and each page the person reaches
+  gets a JPEG picture. The steps and pictures are kept in the object's SQLite as they arrive, and a restart of the
+  object connects a new recorder. When the person stops (`POST …/computer/record/stop`), the recording becomes their
+  message to the main bot (or the one `?chat=<id>` names): the steps in words and up to four pictures, with all of it
+  on the computer under `demonstrations/`. The bot drafts a skill, shows it, and saves it with `save_skill` once the
+  person approves. No video and no paid service: Voxl's MP4 would need frames cut out of it, and gives no actions.
+
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the
@@ -123,8 +135,12 @@ What a workspace kept of them is under [Sessions from before the coding agent le
 
   The agent's own `gh` reads do not run in a sandbox: [`src/github/gh.ts`](src/github/gh.ts) is a read-only command
   path in the Worker that speaks GitHub's API with the bot token, so one look costs one request rather than a
-  container. The computer has no token and no `gh`: Nimbus's egress Fetcher, which would add the token on the way
-  out, is not wired yet, so git on the computer reaches public repositories only.
+  container. The computer has no token and no `gh`. Everything a workspace's Nimbus sandbox sends goes out through
+  the sandbox Worker's `ComputerEgress` ([`src/sandbox/egress.ts`](src/sandbox/egress.ts)), which asks the workspace's
+  Session to sign it (`signEgress`): a request to a connected app's host gets that connector's header, and git's
+  transport on github.com gets the GitHub connector's token as git's password, so git on the computer clones and pushes
+  private repositories with no token on the computer. Plain TCP and TLS sockets pass through it unsigned; a
+  STARTTLS upgrade is refused under an egress.
 
 - **Guard.** The computer's tools and subagents run without approval prompts, so a denylist blocks dangerous `bash`
   calls (sudo, `rm -rf /`, force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the
@@ -454,6 +470,10 @@ repository again.
 The repository keeps [Ravn staging](https://pi-superagent-verify.pedroguimaraes.workers.dev/) deployed for testing
 shared instances. `pnpm run deploy:verify` preserves its shared mode and reads the current staging Access audience
 using the `ravn` profile in the Cloudflare CLI. Staging deployment and test cleanup leave production alone.
+
+The instance router answers only its own paths (`/setup`, `/api/instances`). Everything else answers as on any
+deployment, so staging, which serves no repository, also hosts a person's workspaces: `POST /api/workspaces` makes
+one and the app opens it at `/ws/<id>/chat/1`.
 
 ## Serve a repository
 
@@ -792,8 +812,15 @@ again.
   (`@modelcontextprotocol/client`); the token becomes a connector of the server's host. The server's tools are listed
   once and kept, and become deferred tools named `mcp__<server>__<tool>` of one `mcp` extension, replaced in the
   registry in place whenever the list changes and enabled in every bot; a bot finds them with `tool_search`. A call
-  goes from the Session to the server and back. `POST /api/apps/mcp/<id>/refresh` lists a server's tools again. A
-  server started by a command (stdio) is not served yet (`McpTransportKind` says what it needs).
+  goes from the Session to the server and back. `POST /api/apps/mcp/<id>/refresh` lists a server's tools again.
+  A server started by a command (stdio) runs on the workspace's computer: `POST /api/apps/mcp {"name": "everything",
+  "command": "npx -y @modelcontextprotocol/server-everything"}` writes a bridge ([`src/mcp-bridge.mjs`](src/mcp-bridge.mjs),
+  Node's own modules only) and its settings to `~/.pi/mcp/`, starts it as a server Nimbus restarts when it fails and
+  after a reset, on the first free port from 8700, and adds `http://localhost:<port>/mcp` through the same path. The
+  bridge keeps the one stdio session (initialized once, ids of its own) and answers Streamable HTTP as JSON. A URL on
+  `http://localhost:<port>` is the workspace's computer: the Session reaches that port through the `NimbusSession`
+  binding (the object's `/port/<n>/` route), never through the internet or a public route, so a server a bot started
+  there is added by that URL too. Removing a command server ends it on the computer.
 - **The vault** ([`src/vault.ts`](src/vault.ts)) keeps logins: a site, a username, a password and an optional TOTP
   seed (`POST /api/apps/logins`). A bot opens a site's sign-in page in the workspace's browser and calls
   `use_login(site)`, which answers only `filled` or `no login for that site`: the host types the username, the

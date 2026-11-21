@@ -40,10 +40,12 @@ export default {
     const page = PAGE_ROUTE.exec(url.pathname);
     if (page !== null) return servePage(request, env, page);
 
+    // A shared deployment hosts Ravn instances beside everything else: the instance router takes its own paths, and the
+    // rest of the API, a person's workspaces among it, answers as on any deployment, with or without a repository.
     if (env.SHARED_INSTANCES === "true") {
       if (url.pathname === "/" && request.method === "GET")
         return new Response(null, { status: 303, headers: { Location: "/setup" } });
-      if (env.GITHUB_REPO === "" || isInstanceRoute(url)) return sharedInstances(request, env);
+      if (isInstanceRoute(url)) return sharedInstances(request, env);
     }
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
 
@@ -53,8 +55,9 @@ export default {
     const verified = withVerifiedIdentity(request, authorization);
 
     // The workspaces a person creates, which serve no repository: listed, created and reached under their own path.
+    // `verified` holds the request's body now: the request it was made from has none left to read.
     const workspace = workspaceRoute.exec(url.pathname);
-    if (workspace !== null) return workspaceApi(request, env, authorization, workspace);
+    if (workspace !== null) return workspaceApi(verified, env, authorization, workspace);
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
       if (request.method !== "GET") {
@@ -118,6 +121,10 @@ export default {
         env.BROWSER as DurableObjectNamespace<BrowserComputer>,
         env.SESSIONS.idFromName(repoSessionName(env.GITHUB_REPO)).toString(),
         url.pathname.slice(browserPrefix.length),
+        {
+          session: env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
+          author: normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
+        },
       );
     }
 

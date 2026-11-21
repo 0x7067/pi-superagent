@@ -30,6 +30,19 @@ export class MemorySandboxes {
    * write that failed and left the file as it was.
    */
   onWrite?: (sandboxId: string, path: string, content: string) => void | Promise<void>;
+  /** Servers listening on each sandbox's ports (`SandboxPort.servers`), by sandbox id and port. */
+  readonly listening = new Map<string, Map<number, (request: Request) => Promise<Response>>>();
+  /** Commands started as servers, each also among `calls`. */
+  readonly servers: ExecCall[] = [];
+  /**
+   * What a command started as a server serves: the port it listens on and how it answers. `read` reads the sandbox's
+   * files. None by default: the command listens on no port.
+   */
+  serve: (
+    call: ExecCall,
+    read: (path: string) => string | undefined,
+  ) => { port: number; fetch: (request: Request) => Promise<Response> } | undefined = () =>
+    undefined;
   run: (call: ExecCall) => SandboxExecResult | Promise<SandboxExecResult> = () => ({
     exitCode: 0,
     stdout: "ok\n",
@@ -91,6 +104,23 @@ export class MemorySandboxes {
           if (run.result !== undefined) return { status: "done", result: run.result };
           return { status: run.failed === true ? "lost" : "running", startedAt: 0 };
         },
+      },
+      servers: {
+        start: async (command, options) => {
+          const call = { sandboxId: id, command, ...options };
+          this.calls.push(call);
+          this.servers.push(call);
+          const server = this.serve(call, (path) => this.text(id, path));
+          if (server === undefined) return;
+          let ports = this.listening.get(id);
+          if (ports === undefined) this.listening.set(id, (ports = new Map()));
+          ports.set(server.port, server.fetch);
+        },
+        listening: async () => [...(this.listening.get(id)?.keys() ?? [])],
+        stop: async (listened) => this.listening.get(id)?.delete(listened) ?? false,
+        fetch: async (listened, request) =>
+          (await this.listening.get(id)?.get(listened)?.(request)) ??
+          new Response("nothing listens on this port", { status: 502 }),
       },
       readBytes: async (path) => files().get(path) ?? null,
       write: async (path, content) => {

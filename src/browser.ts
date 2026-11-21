@@ -3,6 +3,15 @@ import { defineExtension, section, type ToolRegistration } from "@earendil-works
 import { computerId } from "./computer.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import type { LoginBrowser } from "./vault.ts";
+import { IDENTITY_HEADER } from "./auth.ts";
+import {
+  type DemonstrationInput,
+  type DemonstrationResult,
+  MAX_DEMONSTRATION_DESCRIPTION,
+} from "./teach.ts";
+
+const field = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 
 /**
  * The browser half of the workspace's computer (ADR 0001), as the agent sees it: the sandbox Worker's
@@ -80,7 +89,9 @@ export const BROWSER_GUIDE =
   "factor, solve a CAPTCHA, or confirm a payment — call browser_take_over and give them the link it returns, say " +
   "what to do there, and wait for them to tell you they are done; never ask for a password in the chat. When they " +
   "are done, browser_tab shows the tabs, in case they left the page in another one. If the " +
-  "browser hangs, browser_restart closes and reopens it with its sign-ins.";
+  "browser hangs, browser_restart closes and reopens it with its sign-ins. A person can also teach you a task by " +
+  "doing it once: on the page browser_take_over links to, Teach a task records what they do in the browser for up " +
+  "to ten minutes and hands you the steps and pictures, from which you draft a skill for them to approve.";
 
 export type BrowserToolsOptions = {
   readonly browser: BrowserPort;
@@ -213,19 +224,64 @@ export function createBrowserExtension(options: BrowserToolsOptions) {
 /** Where a workspace's take-over page lives, under the path that admits its people. */
 export const BROWSER_PATH = "computer/";
 
+/** Who a demonstration goes to: the workspace's Session, and the signed-in person who recorded it. */
+export type BrowserTeacher = {
+  readonly session: {
+    demonstrated(
+      conversationId: number | undefined,
+      input: DemonstrationInput,
+    ): Promise<DemonstrationResult>;
+  };
+  readonly author: string;
+};
+
 /**
  * Serves a workspace's take-over page to a person the caller already signed in: `rest` is the path after the
  * workspace's prefix and `computer/`. `""` is the page, `screen/...` is Voxl's viewer, which this Worker proxies so its
- * port and its sign-in stay inside the sandbox Worker, and `restart` and `reset` (POST) recover the browser.
+ * port and its sign-in stay inside the sandbox Worker, and `restart` and `reset` (POST) recover the browser. `record`
+ * (POST) starts recording a demonstration and `record/stop` (POST `{"description", "chat"?}`) stops it and gives it to
+ * the bot of `chat`, the main one by default (src/teach.ts).
  */
 export async function browserRoute(
   request: Request,
   namespace: DurableObjectNamespace<BrowserComputer>,
   sessionKey: string,
   rest: string,
+  teacher: BrowserTeacher,
 ): Promise<Response> {
   const stub = namespace.getByName(computerId(sessionKey));
+  const json = (body: unknown, status = 200) =>
+    Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
   if (rest === "" && request.method === "GET") return takeOverPage();
+  if (rest === "record" && request.method === "POST") return json(await stub.record());
+  if (rest === "record/stop" && request.method === "POST") {
+    const body: unknown = await request.json().catch(() => ({}));
+    const description =
+      typeof field(body, "description") === "string" ? String(field(body, "description")) : "";
+    const chat = Number(field(body, "chat"));
+    if (description.length > MAX_DEMONSTRATION_DESCRIPTION)
+      return json(
+        {
+          ok: false,
+          error: `Say what the task is for in ${MAX_DEMONSTRATION_DESCRIPTION} characters at most`,
+        },
+        400,
+      );
+    const demonstration = await stub.stopRecording();
+    if (demonstration === undefined)
+      return json({ ok: false, error: "Nothing is being recorded" }, 404);
+    const identity = request.headers.get(IDENTITY_HEADER);
+    const result = await teacher.session.demonstrated(
+      Number.isSafeInteger(chat) && chat >= 1 ? chat : undefined,
+      {
+        author: teacher.author,
+        ...(identity === null || identity === "" ? {} : { identity }),
+        description,
+        demonstration,
+      },
+    );
+    return json(result, result.ok ? 200 : 422);
+  }
   if (rest === "status" && request.method === "GET")
     return Response.json(await stub.status(), { headers: { "Cache-Control": "no-store" } });
   if ((rest === "restart" || rest === "reset" || rest === "stop") && request.method === "POST") {
@@ -263,12 +319,15 @@ function takeOverPage(): Response {
   header p { margin: 0 auto 0 0; color: var(--muted); }
   button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
+  input { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; min-width: 16rem; }
   iframe { flex: 1; width: 100%; border: 0; background: #000; }
 </style>
 </head>
 <body>
 <header>
   <p id="note">Your bots' browser. Sign in or answer the page, then tell the bot you are done.</p>
+  <input id="task" type="text" maxlength="1000" placeholder="The task you will show, such as: file this week's expenses" aria-label="The task you will show" hidden>
+  <button id="teach" type="button">Teach a task</button>
   <button id="restart" type="button">Restart browser</button>
   <button id="reset" type="button">Sign out of everything</button>
 </header>
@@ -289,6 +348,71 @@ function takeOverPage(): Response {
       for (const button of document.querySelectorAll("button")) button.disabled = false;
     }
   }
+  // Teach a task: the person says what they will show, records it for ten minutes at most, and the bot drafts a skill.
+  const teach = document.getElementById("teach");
+  const task = document.getElementById("task");
+  const LIMIT = 10 * 60 * 1000;
+  let started = 0;
+  let ticking = 0;
+  const clock = (ms) => Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0");
+  function recording(at) {
+    started = at;
+    task.hidden = false;
+    teach.textContent = "Stop and teach";
+    clearInterval(ticking);
+    ticking = setInterval(() => {
+      const left = started + LIMIT - Date.now();
+      if (left <= 0) return stop();
+      note.textContent = "Recording what you do in the browser, " + clock(Date.now() - started) +
+        " of 10:00. Keep passwords for the bot's secure forms.";
+    }, 1000);
+  }
+  async function stop() {
+    clearInterval(ticking);
+    teach.disabled = true;
+    note.textContent = "Handing the recording to your bot…";
+    try {
+      const chat = new URLSearchParams(location.search).get("chat");
+      const response = await fetch("record/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ description: task.value, ...(chat ? { chat: Number(chat) } : {}) }),
+      });
+      const answer = await response.json();
+      if (!response.ok) throw new Error(answer.error || "HTTP " + response.status);
+      note.textContent = "Your bot has the " + answer.steps + " steps you showed: it drafts a skill and asks you to approve it in the chat.";
+      task.value = "";
+      task.hidden = true;
+    } catch (error) {
+      note.textContent = "That did not work: " + error.message;
+    } finally {
+      started = 0;
+      teach.textContent = "Teach a task";
+      teach.disabled = false;
+    }
+  }
+  teach.onclick = async () => {
+    if (started !== 0) return stop();
+    if (task.hidden) {
+      task.hidden = false;
+      task.focus();
+      note.textContent = "Say what you will show, then press Teach a task again and do it once in the browser.";
+      return;
+    }
+    teach.disabled = true;
+    try {
+      const response = await fetch("record", { method: "POST" });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      recording((await response.json()).startedAt);
+    } catch (error) {
+      note.textContent = "That did not work: " + error.message;
+    } finally {
+      teach.disabled = false;
+    }
+  };
+  fetch("status").then((response) => response.json()).then((status) => {
+    if (status.recording && Date.now() < status.recording.startedAt + LIMIT) recording(status.recording.startedAt);
+  }, () => {});
   document.getElementById("restart").onclick = () =>
     act("restart", "Restarting the browser…", "The browser restarted, with its sign-ins.");
   document.getElementById("reset").onclick = () => {

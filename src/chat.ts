@@ -35,7 +35,14 @@ import {
   type FetchLike,
   signingFetch,
 } from "./connectors.ts";
-import { type McpPort, type McpRegistry, mcpOutward, mcpRegistry, sdkMcpPort } from "./mcp.ts";
+import {
+  computerMcpFetch,
+  type McpPort,
+  type McpRegistry,
+  mcpOutward,
+  mcpRegistry,
+  sdkMcpPort,
+} from "./mcp.ts";
 import { type SecretBox, secretBox } from "./secrets.ts";
 import { createVaultExtension } from "./vault.ts";
 import { createHandoffExtension } from "./handoff.ts";
@@ -46,7 +53,7 @@ import { outputCapHooks } from "./output-cap.ts";
 import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
-import { assignComputer, computerExtension } from "./computer.ts";
+import { assignComputer, computerExtension, computerId } from "./computer.ts";
 import { skillsExtension, skillTools } from "./skills.ts";
 import { createPagesExtension, type PageStore } from "./pages.ts";
 import { type BrowserToolsOptions, createBrowserExtension, loginBrowser } from "./browser.ts";
@@ -314,11 +321,15 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const mcpPort = (): McpPort =>
     config.mcp ??
     (sdkPort ??= sdkMcpPort(
-      signingFetch(
-        async () =>
-          (await sessionHarness()?.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [],
-        secrets,
-        config.fetch,
+      // A server on the workspace's computer (http://localhost:<port>) is reached over its binding; any other is signed.
+      computerMcpFetch(
+        () => sandboxes?.(computerId(sessionKey), "nimbus").servers,
+        signingFetch(
+          async () =>
+            (await sessionHarness()?.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [],
+          secrets,
+          config.fetch,
+        ),
       ),
     ));
   // The GitHub connector's read path: one read-only gh command line through the Worker, with the bot's token kept

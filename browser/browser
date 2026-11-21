@@ -1,7 +1,8 @@
 #!/bin/sh
 # What the Durable Object runs in the container (src/sandbox/browser.ts), with `ctx.container.exec`:
 #   browser start      start Chrome on the profile, unless it runs; returns once its DevTools port answers
-#   browser save       close Chrome cleanly, then write the profile, without its caches, to stdout as a tar.gz
+#   browser save       close Chrome cleanly, then write Local State and the profiles, without their caches, to stdout
+#                      as a tar.gz
 #   browser restore    replace the profile with the tar.gz on stdin (Chrome must not be running)
 #   browser ab ARGS    run agent-browser on the running Chrome
 #   browser tabs       the open tabs, as DevTools lists them (JSON)
@@ -72,13 +73,20 @@ case "${1:-}" in
   save)
     close_chrome
     mkdir -p "$PROFILE"
-    # What makes a sign-in last (cookies, local storage, preferences) without what Chrome fetches or rebuilds itself.
-    tar -C "$PROFILE" -czf - \
-      --exclude=Cache --exclude='Code Cache' --exclude=GPUCache --exclude=GrShaderCache \
+    cd "$PROFILE"
+    # What makes a sign-in last: Local State and each profile (Default, Profile 1, ...), whose cookies, local storage,
+    # IndexedDB, logins and preferences they hold, without their caches. Every other entry of the user data directory
+    # is a component Chrome downloads and updates by itself, and fetches again when it is missing: in 12 minutes with
+    # the internet, CertificateRevocation (9 MB), OnDeviceHeadSuggestModel (8 MB), ActorSafetyLists, hyphen-data,
+    # ZxcvbnData, Subresource Filter, PKIMetadata and a dozen more, which made a save 19 MB where this one is 2 MB.
+    : > /tmp/profile-keep
+    [ -e 'Local State' ] && echo 'Local State' >> /tmp/profile-keep
+    for profile in Default 'Profile '*; do
+      if [ -d "$profile" ]; then echo "$profile" >> /tmp/profile-keep; fi
+    done
+    tar -czf - --exclude=Cache --exclude='Code Cache' --exclude=GPUCache --exclude=GrShaderCache \
       --exclude=GraphiteDawnCache --exclude=ShaderCache --exclude=DawnGraphiteCache --exclude=DawnWebGPUCache \
-      --exclude=CacheStorage --exclude=ScriptCache --exclude=component_crx_cache --exclude=extensions_crx_cache \
-      --exclude=WasmTtsEngine --exclude=OptimizationGuidePredictionModels --exclude=optimization_guide_model_store \
-      --exclude='Safe Browsing' --exclude=Crashpad --exclude='BrowserMetrics*' --exclude='Singleton*' .
+      --exclude=CacheStorage --exclude=ScriptCache --exclude='Singleton*' -T /tmp/profile-keep
     ;;
   restore)
     if chrome_running; then echo "browser: Chrome is running; save it first" >&2; exit 1; fi
