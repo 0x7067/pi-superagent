@@ -24,8 +24,7 @@ import {
 import type { GitHubPort } from "./github/client.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createHandoffExtension } from "./handoff.ts";
-import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
-import { createRepositoryStateTools, stateGhRunner } from "./github/state.ts";
+import { createGhTool, createGhRunner } from "./github/gh.ts";
 import { imageGuardHooks } from "./image-guard.ts";
 import { emptyAnswerHooks } from "./empty-answer.ts";
 import { outputCapHooks } from "./output-cap.ts";
@@ -140,11 +139,6 @@ export type AgentConfig = {
   /** The commit the deployed Worker runs, as `/api/sessions` reports it; empty when its build has no tag. */
   readonly version?: string;
   /**
-   * The commit the deployed Worker runs, read each time it is needed: a deploy reaches a live session's object without
-   * reopening it, so `deploy_state` asks rather than keeping the value it saw first.
-   */
-  readonly deployedVersion?: () => string;
-  /**
    * The session's Harness, read when a tool needs it: `cancel_schedule` and `change_schedule` end and move delivery
    * tasks, which a tool's own transaction cannot reach. The session hands it in as it opens one.
    */
@@ -229,22 +223,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     name: "deployed-version",
     tools: [versionTool],
   });
-  /**
-   * The session's one gh runner: the read-only command path the `gh` tool and the state tools below go through, so
-   * every read of CI, checks and deploys is one seam, and a fix or a bound in it is a fix in both. It is offered even where GitHub is not configured, because a read that cannot
-   * run must say so plainly rather than leave the agent to infer there is no CI.
-   */
-  const gh: GhRunner = stateGhRunner({ github: config.github, repo: config.repo });
-  const stateTools = [
-    createGhTool(gh),
-    ...createRepositoryStateTools({
-      gh,
-      repo: config.repo ?? "",
-      // The base branch the state tools compare against: the repository's own default.
-      baseBranch: async () => "main",
-      deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
-    }),
-  ];
+  // The GitHub connector's read path: one read-only gh command line through the Worker, with the bot's token kept
+  // here. Only a workspace that serves a repository has it; elsewhere there is nothing for it to read.
+  const stateTools =
+    config.github === undefined || config.repo === undefined
+      ? []
+      : [createGhTool(createGhRunner({ api: config.github.api, repo: config.repo }))];
   const repositoryStateExtension = defineExtension({
     name: "repository-state",
     tools: [...stateTools],

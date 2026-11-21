@@ -453,8 +453,6 @@ export class Session extends DurableObject<SessionEnv> {
       // repository this deployment does not serve is no title, so a request names the session again.
       sessionTitles: this.#titles(),
       version: this.env.VERSION.tag ?? "",
-      // Asked at each read, so a deploy that reaches this object without reopening it is seen.
-      deployedVersion: () => this.env.VERSION.tag ?? "",
       mainModel: setup?.selection ?? modelRef(this.env.MAIN_MODEL),
       workerModel: setup?.selection ?? modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
@@ -720,8 +718,7 @@ export class Session extends DurableObject<SessionEnv> {
   #github(): GitHubPort | undefined {
     // A workspace a person created serves no repository: the deployment's token is the repository workspace's alone.
     if (this.#workspace !== undefined) return undefined;
-    if (this.#instanceGitHub !== undefined)
-      return githubClient({ repo: this.#repo, token: this.#instanceToken });
+    if (this.#instanceGitHub !== undefined) return githubClient({ token: this.#instanceToken });
 
     const { GITHUB_REPO: repo, GITHUB_TOKEN: token } = this.env;
     const name = this.ctx.id.name;
@@ -729,7 +726,7 @@ export class Session extends DurableObject<SessionEnv> {
       name !== undefined && name.startsWith(REPO_SESSION_PREFIX) && name !== repoSessionName(repo);
     return repo === "" || token === undefined || token === "" || formerRepository
       ? undefined
-      : githubClient({ repo, token });
+      : githubClient({ token });
   }
 
   /** Where the session's title is kept: a person's workspace keeps it in the directory its person's list reads. */

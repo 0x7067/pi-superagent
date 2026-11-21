@@ -109,4 +109,13 @@ describe("the main agent's prompt", () => {
 
     expect(prompt).not.toContain("is your own code");
   });
+
+  it("offers the gh read path only in a workspace that serves a repository through the GitHub connector", () => {
+    const github = { api: async () => ({ status: 200, body: "{}" }) };
+    const connected = createAgent({ sessionKey: "test", repo: "acme/widgets", github });
+    const none = createAgent({ sessionKey: "test" });
+    expect(connected.mainTools).toContain("gh");
+    expect(none.mainTools).not.toContain("gh");
+    expect(none.chatTools).not.toContain("gh");
+  });
 });

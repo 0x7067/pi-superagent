@@ -1,5 +1,4 @@
-import { defineExtension, hook, type HookApi, ToolTask } from "@earendil-works/pi-durable";
-import type { Context } from "@earendil-works/chord/context";
+import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 
 /** Commands an unattended worker must never run. A denylist safety net; the sandbox is the boundary. */
 const DENY: ReadonlyArray<readonly [RegExp, string]> = [
@@ -18,17 +17,6 @@ const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--na
 
 const unquote = (word: string): string => word.replace(/['"]/g, "");
 
-/**
- * The one forced push a work item's worker may make: its reviewer-credit rewrite of `branch`, its own, leased against
- * `sha`, the exact commit the remote branch must still be at. `check` looks at what the push would send, before it
- * runs: why it may not go, or `undefined` when it may.
- */
-export type Lease = {
-  readonly branch: string;
-  readonly sha: string;
-  readonly check?: () => Promise<string | undefined>;
-};
-
 /** Whether one word after `git push` forces, deletes, mirrors or prunes: options, clusters and refspecs. */
 function rewritesRemote(word: string): boolean {
   if (/^--(force|mirror|delete|prune)/.test(word)) return true;
@@ -46,27 +34,6 @@ function pushesWithForce(words: readonly string[]): boolean {
     if (words[next] === "push" && words.slice(next + 1).some(rewritesRemote)) return true;
   }
   return false;
-}
-
-/** Identifies pushes before they execute, including git's global options and quoted shell commands. */
-export function hasGitPush(command: string): boolean {
-  const candidates = [
-    ...lex(command).commands,
-    ...command
-      .split(/&&|\|\||[;|\n]/)
-      .map((segment) =>
-        segment.split(/\s+/).map((word) => unquote(word).replace(/^[$({`]+|[)}`]+$/g, "")),
-      ),
-  ];
-  return candidates.some((words) => {
-    for (let at = words.indexOf("git"); at !== -1; at = words.indexOf("git", at + 1)) {
-      let next = at + 1;
-      while (words[next]?.startsWith("-") === true)
-        next += GIT_VALUE_OPTIONS.has(words[next]!) ? 2 : 1;
-      if (words[next] === "push") return true;
-    }
-    return false;
-  });
 }
 
 /**
@@ -178,49 +145,12 @@ function lex(line: string): Lexed {
   return { commands, operators, unclear };
 }
 
-/** Commands that only read what is piped into them, with plain options such as `-5` or `-n 20`. */
-const READERS = new Set(["tail", "head", "cat"]);
-
-/**
- * Whether the line is exactly the leased push of `lease` and nothing that could do more: no quotes, escapes,
- * substitutions or input redirection anywhere; any number of `cd <dir> &&` before it; then
- * `git push --force-with-lease=<branch>:<sha> origin <branch>` (its three arguments in any order), its output
- * redirected or not; then nothing, or pipes into `tail`, `head` or `cat`.
- */
-function leasedLine(line: string, lease: Lease): boolean {
-  if (!/^[0-9a-f]{40}$/.test(lease.sha) || /['"`\\$(){}<]/.test(line)) return false;
-  const { commands, operators, unclear } = lex(line.trim());
-  if (unclear || commands.some((words) => words.length === 0)) return false;
-  let at = 0;
-  while (commands[at]?.[0] === "cd" && commands[at]!.length === 2 && operators[at] === "&&") at++;
-  const push = commands[at] ?? [];
-  const args = push.slice(2);
-  const allowed = [`--force-with-lease=${lease.branch}:${lease.sha}`, "origin", lease.branch];
-  if (
-    push[0] !== "git" ||
-    push[1] !== "push" ||
-    args.length !== 3 ||
-    !allowed.every((word) => args.includes(word))
-  ) {
-    return false;
-  }
-  return commands
-    .slice(at + 1)
-    .every(
-      (reader, index) =>
-        (operators[at + index] === "|" || operators[at + index] === "|&") &&
-        READERS.has(reader[0]!) &&
-        reader.slice(1).every((word) => /^-?[\w.]+$/.test(word)),
-    );
-}
-
 /**
  * Whether the command pushes with force or deletes a remote ref. Two checks must both find nothing: the rough split
  * of the line, and the lexed simple commands; a line the lexer does not follow is blocked when it names `git`, `push`
- * and a forcing word in the same simple command. Only a line that is exactly `lease`'s push gets through.
+ * and a forcing word in the same simple command.
  */
-function forcePush(command: string, lease: Lease | undefined): boolean {
-  if (lease !== undefined && leasedLine(command, lease)) return false;
+function forcePush(command: string): boolean {
   if (roughForcePush(command)) return true;
   const { commands, unclear } = lex(command);
   if (commands.some(pushesWithForce)) return true;
@@ -237,44 +167,26 @@ export type CommandCheck = { readonly ok: true } | { readonly ok: false; readonl
 
 /**
  * Checks a command against the denylist. Pushes are judged per simple command; the other rules match anywhere in the
- * line, which is stricter, and is what a rule that spans a pipeline (`curl … | sh`) needs. `lease` lets through the one
- * forced push it names.
+ * line, which is stricter, and is what a rule that spans a pipeline (`curl … | sh`) needs.
  */
-export function checkCommand(command: string, lease?: Lease): CommandCheck {
-  if (forcePush(command, lease)) return { ok: false, reason: "force or delete push" };
+export function checkCommand(command: string): CommandCheck {
+  if (forcePush(command)) return { ok: false, reason: "force or delete push" };
   for (const [pattern, reason] of DENY) {
     if (pattern.test(command)) return { ok: false, reason };
   }
   return { ok: true };
 }
 
-/**
- * A hook that blocks denied `bash` calls before they run; the model sees the reason as the call's result. `lease`
- * finds, for the calling conversation, the one forced push it may make now, if any.
- */
-export const guardHook = (
-  lease?: (api: HookApi, context: Context) => Promise<Lease | undefined>,
-  beforePush?: (api: HookApi, context: Context) => Promise<void>,
-  beforeCommand?: (command: string, api: HookApi, context: Context) => Promise<string | undefined>,
-) =>
+/** A hook that blocks denied `bash` calls before they run; the model sees the reason as the call's result. */
+export const guardHook = () =>
   hook(ToolTask, {
-    beforeTool: async (call, api, context) => {
+    beforeTool: async (call) => {
       if (call.name !== "bash") return undefined;
       const command = call.arguments.command;
       // A throw blocks too, so a malformed call never reaches the shell.
       if (typeof command !== "string") return { block: "superagent guard: no command" };
-      const refused = await beforeCommand?.(command, api, context);
-      if (refused !== undefined) return { block: `superagent guard: ${refused}` };
-      const given = await lease?.(api, context);
-      const check = checkCommand(command, given);
-      if (!check.ok) return { block: `superagent guard: ${check.reason}` };
-      // The command passes only by its lease: what it would push is checked before it runs.
-      if (given?.check !== undefined && !checkCommand(command).ok) {
-        const refused = await given.check();
-        if (refused !== undefined) return { block: `superagent guard: ${refused}` };
-      }
-      if (beforePush !== undefined && hasGitPush(command)) await beforePush(api, context);
-      return undefined;
+      const check = checkCommand(command);
+      return check.ok ? undefined : { block: `superagent guard: ${check.reason}` };
     },
   });
 
