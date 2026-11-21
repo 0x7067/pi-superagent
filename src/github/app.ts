@@ -4,7 +4,6 @@ export type GitHubApp = {
   readonly id: number;
   readonly slug: string;
   readonly pem: string;
-  readonly webhookSecret: string;
   readonly clientId: string;
   readonly clientSecret: string;
 };
@@ -150,7 +149,6 @@ export async function registerApp(code: string): Promise<GitHubApp> {
     id: githubId(result.id),
     slug: githubLogin(result.slug),
     pem: field(result.pem),
-    webhookSecret: field(result.webhook_secret),
     clientId: field(result.client_id),
     clientSecret: field(result.client_secret),
   };

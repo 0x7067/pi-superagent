@@ -11,8 +11,8 @@ export const BLOCKED_REASON: Readonly<Record<BlockedReason, string>> = {
 /** Where a piece of work stands: it cannot go on, something runs now, or all of it sleeps or waits its turn. */
 export type ActivitySection = "stuck" | "working" | "waiting";
 
-/** What a piece of work is, as far as its tasks tell; its title comes from the conversation and its work item. */
-export type ActivityRole = "work" | "subagent" | "triage" | "chat";
+/** What a piece of work is, as far as its tasks tell; its title comes from the conversation. */
+export type ActivityRole = "subagent" | "chat";
 
 /** One piece of work: the live tasks of one conversation, told as one row. */
 export interface ActivityUnit {
@@ -42,18 +42,6 @@ const QUIET: ReadonlySet<string> = new Set([
   TASK_KIND.supervisor,
 ]);
 
-/** A work item's run, by the phase it is in or wakes into. */
-const WORK_PHASE: Readonly<Record<string, string>> = {
-  ack: "Starting",
-  prepare: "Preparing the sandbox",
-  run: "Working",
-  publish: "Opening the pull request",
-  evidence: "Attaching the evidence",
-  checks: "Waiting for checks",
-  reply: "Replying",
-  report: "Reporting back",
-};
-
 /** The engine's own tasks, by what they do; the later of two running at once is the one a person wants to hear of. */
 const ENGINE: Readonly<Record<string, string>> = {
   "pi.generation": "Thinking",
@@ -63,11 +51,7 @@ const ENGINE: Readonly<Record<string, string>> = {
 const ENGINE_RANK = Object.keys(ENGINE);
 
 /** The tasks that drive a piece of work: they say what it is about when nothing more telling runs. */
-const DRIVERS: ReadonlySet<string> = new Set([
-  TASK_KIND.workItemRun,
-  TASK_KIND.subagentRun,
-  TASK_KIND.triage,
-]);
+const DRIVERS: ReadonlySet<string> = new Set([TASK_KIND.subagentRun]);
 
 const isRunning = ({ state }: ActivityTask): boolean =>
   state.status === "running" || state.status === "completing";
@@ -77,12 +61,6 @@ const doingOf = (task: ActivityTask): string => {
   const { state } = task;
   if (task.abortRequested || state.status === "completing") return "Stopping";
   if (state.status === "pending") return "Queued";
-  if (task.kind === TASK_KIND.workItemRun) {
-    // A reply that sleeps tries Slack again later.
-    if (state.phase === "reply" && state.status === "sleeping") return "Retrying the reply";
-    return WORK_PHASE[state.phase] ?? "Working";
-  }
-  if (task.kind === TASK_KIND.triage) return "Reading the request";
   // A call parked at the approvals gate waits for a person, not for a retry.
   if (task.approval !== undefined) return "Waiting for your OK";
   const engine = ENGINE[task.kind];
@@ -109,13 +87,7 @@ const weight = (task: ActivityTask): number =>
       : 0;
 
 const roleOf = (tasks: readonly ActivityTask[]): ActivityRole =>
-  tasks.some(({ kind }) => kind === TASK_KIND.workItemRun)
-    ? "work"
-    : tasks.some(({ kind }) => kind === TASK_KIND.triage)
-      ? "triage"
-      : tasks.some(({ kind }) => kind === TASK_KIND.subagentRun)
-        ? "subagent"
-        : "chat";
+  tasks.some(({ kind }) => kind === TASK_KIND.subagentRun) ? "subagent" : "chat";
 
 const ORDER: Readonly<Record<ActivitySection, number>> = { stuck: 0, working: 1, waiting: 2 };
 
@@ -145,15 +117,9 @@ export const buildActivity = (graph: ActivityGraph | undefined): Activity => {
       });
       continue;
     }
-    // A watch is a resting item's, asleep between looks at a pull request that needs nobody: a healthy state takes
-    // no space, so the watch shows nothing.
-    const shown = tasks.filter(
-      ({ kind, state }) =>
-        !QUIET.has(kind) &&
-        !(kind === TASK_KIND.workItemRun && "phase" in state && state.phase === "watch"),
-    );
+    const shown = tasks.filter(({ kind }) => !QUIET.has(kind));
     // While the engine has steps in the conversation, they are its state: a driver that runs only awaits them (a
-    // work item's run waits on its worker's turn), so a model that sleeps before trying again leaves the work waiting.
+    // subagent's run waits on its turn), so a model that sleeps before trying again leaves the work waiting.
     const engine = shown.filter(({ kind }) => kind in ENGINE);
     const steps = (engine.length > 0 ? engine : shown).toSorted(
       (left, right) => weight(right) - weight(left) || left.id - right.id,

@@ -7,9 +7,9 @@ in its pull request.
 
 The text below is DeepSeek's
 [000-philosophy.md](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/000-philosophy.md),
-unchanged. It names parts of their system that this one calls differently: their Source is this repository's GitHub
-webhook and chat, their Executor is a work item's worker, their main Session is the main conversation, and their
-panel is the web UI.
+unchanged. It names parts of their system that this one calls differently: their Source is a person's chat, a
+schedule, an event trigger, email or Slack, their Executor is a subagent, their main Session is the main conversation,
+and their panel is the web UI.
 
 ---
 

@@ -1005,7 +1005,7 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   // A row that goes to sleep moves to Waiting once, and its next-look time takes no more room than its words did.
   request POST "/test/activity" {"tasks": "busy", "step": 4}
   clock settle
-  expect text "work-doing-5" == "Waiting for checks"
+  expect text "work-doing-5" == "Waiting to try again"
   expect layout "work-5" height == 61
   expect layout "work-doing-5" height == 16
   expect state live.work.0.id == 1
@@ -1031,7 +1031,7 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   clock settle
   expect layout "work-1" height == 59
   expect layout "work-9" height == 59
-  expect text "work-doing-5" == "Waiting for checks"
+  expect text "work-doing-5" == "Waiting to try again"
   expect state live.work.3.id == 10
 
 test "Activity holds its rows and its footer line through a momentary gap in the session's tasks"

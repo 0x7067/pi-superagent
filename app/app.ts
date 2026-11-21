@@ -1730,15 +1730,13 @@ const workOf = (
   const title =
     unit.conversationId === ROOT_CONVERSATION_ID
       ? MAIN_BOT_NAME
-      : unit.role === "triage"
-        ? "Triage"
-        : unit.role === "subagent"
-          ? unit.label === ""
-            ? "Subagent"
-            : `Subagent: ${unit.label}`
-          : summary === undefined
-            ? `Conversation ${unit.conversationId}`
-            : conversationLabel(summary, true);
+      : unit.role === "subagent"
+        ? unit.label === ""
+          ? "Subagent"
+          : `Subagent: ${unit.label}`
+        : summary === undefined
+          ? `Conversation ${unit.conversationId}`
+          : conversationLabel(summary, true);
   return {
     id: unit.conversationId,
     kind: "chat",
@@ -1750,15 +1748,11 @@ const workOf = (
 };
 
 const pulseOf = (units: readonly ActivityUnit[]): string => {
-  const background = units.filter(
-    (unit) => unit.section === "working" && (unit.role === "triage" || unit.role === "subagent"),
-  );
+  const background = units.filter((unit) => unit.section === "working" && unit.role === "subagent");
   if (background.length === 0) return "";
   const first = background[0]!;
-  if (background.length === 1) {
-    if (first.role === "triage") return "Triaging a request…";
+  if (background.length === 1)
     return first.label === "" ? "Subagent working…" : `Subagent: ${first.label}`;
-  }
   return `${background.length} background tasks active`;
 };
 
