@@ -37,6 +37,11 @@ shape WorkspaceMade
   id: string
   error: string
 
+// What deleting a workspace answered: `ok` once it is gone from every route, a deletion already done included.
+shape WorkspaceDeleted
+  ok: bool
+  error: string
+
 shape Viewport
   width: number
   height: number
@@ -523,6 +528,9 @@ component App
   // The chat a person is managing: its id and the name its row shows, which the platform's own alerts name.
   state chatAimed = 0
   state chatAimedTitle = ""
+  // The name a person types to confirm deleting the workspace, and why the last deletion was refused.
+  state workspaceDeleteDraft = ""
+  state workspaceDeleteError = ""
   state chatNameDraft = ""
   state chatError = ""
   // The name a person types for a new bot, in the platform's own prompt.
@@ -694,6 +702,7 @@ component App
   mutation decided as shape Ack then afterDecided
   mutation workspaceMade as shape WorkspaceMade then afterWorkspaceMade
   mutation spacesAgain as shape Ack refreshes spaces
+  mutation workspaceDeleted as shape WorkspaceDeleted then afterWorkspaceDelete
 
   derive stackEntries = stack(nav)
   derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => (match stackEntries.filter(e => e.name == "workspaceHome").at(-1) { case some(w) => `ws:${w.params.workspace}`, case none => "" }) }
@@ -713,6 +722,8 @@ component App
   resource spaces = listWorkspaces(token) when not blocked as shape WorkspaceList else empty()
   derive spaceList = spaces.workspaces
   derive spaceRepo = spaces.repository
+  // The name of the workspace a person created that is open: what its deletion is confirmed with.
+  derive spaceName = match spaceList.filter(w => `ws:${w.id}` == instanceId).at(0) { case some(w) => w.title, case none => "" }
   derive who = username != "" ? username : identity.name
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
   resource time = exactTime() as shape Time
@@ -1838,6 +1849,27 @@ component App
     if madeSpace != ""
       follow(path("workspaceChat", madeSpace, "1"))
       send spacesAgain = retryList()
+  // Deleting the workspace a person created (https://docs.x.ai/grok-bot/bots#delete-a-bot): the platform's own
+  // confirmation names everything that goes, and the workspace's name typed there confirms it. Done, the app leaves the
+  // workspace for the list of the person's workspaces.
+  action askWorkspaceDelete
+    workspaceDeleteDraft = ""
+    workspaceDeleteError = ""
+    showModal("workspace-delete")
+  action editWorkspaceDeleteDraft(v: string)
+    workspaceDeleteDraft = v
+  action confirmWorkspaceDelete
+    if spaceName != "" and workspaceDeleteDraft.trim() == spaceName and not pending(workspaceDeleted)
+      send workspaceDeleted = deleteWorkspace(token, instanceId)
+  action afterWorkspaceDelete
+    match workspaceDeleted
+      case some(r)
+        workspaceDeleteError = r.ok ? "" : r.error
+        if r.ok
+          follow("/")
+          send spacesAgain = retryList()
+      case none
+        workspaceDeleteError = ""
   action afterMint
     shownToken = match minted { case some(r) => r.token, case none => "" }
     mintFailure = match minted { case some(r) => r.error, case none => "" }
@@ -2718,6 +2750,15 @@ component App
                 row gap=8 align-items="center" flex-wrap="wrap"
                   button press=clearConfigOverride buttonStyle="bordered" disabled=(configInForce == "") testId="config-clear"
                     text "Clear override"
+                // A workspace a person created can be deleted; the repository's and a shared instance's cannot.
+                if instanceId.startsWith("ws:")
+                  column gap=8 margin-top=12 padding="10px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" testId="workspace-delete-section"
+                    text "Delete workspace" font-size=12 font-weight=600 color="text.secondary" testId="workspace-delete-heading"
+                    text "Deletes this workspace and everything it holds, for good." font-size=13 color="text.secondary" testId="workspace-delete-caption"
+                    button press=askWorkspaceDelete destructive=true buttonStyle="bordered" align-self="flex-start" disabled=(spaceName == "" or pending(workspaceDeleted)) testId="workspace-delete"
+                      text "Delete workspace"
+                    if workspaceDeleteError != ""
+                      text workspaceDeleteError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="workspace-delete-error"
 
           // The workspace's Auto Review and its rules, read and changed as the chat's approval_rules tool does: up to 20
           // Ask first and 20 Allow automatically rules. A change that lets more run without asking asks first.
@@ -2921,6 +2962,16 @@ component App
         button press=confirmChatDelete destructive=true commandfor="chat-delete" command="close" testId="chat-delete-confirm"
           text "Delete"
         button commandfor="chat-delete" command="close" testId="chat-delete-cancel"
+          text "Cancel"
+      // The platform's own confirmation for deleting a workspace: it names everything that goes, and asks for the
+      // workspace's name, so a slip of the finger deletes nothing. Only its Delete button confirms, which also closes
+      // it; the name field's Enter does not.
+      dialog id="workspace-delete" role="alertdialog" aria-label=`Delete ${spaceName}?`
+        text `“${spaceName}” and everything it holds are deleted for good: its bots and their chats, memory and routines, its triggers and email address, its pages and their links, its connected apps and their sign-ins, its computer and its browser, and the templates its bots shared. Type its name to confirm.` testId="workspace-delete-message"
+        input value=workspaceDeleteDraft input=editWorkspaceDeleteDraft placeholder=spaceName aria-label="Workspace name" autofocus=true testId="workspace-delete-input"
+        button press=confirmWorkspaceDelete destructive=true disabled=(workspaceDeleteDraft.trim() != spaceName) commandfor="workspace-delete" command="close" testId="workspace-delete-confirm"
+          text "Delete"
+        button commandfor="workspace-delete" command="close" testId="workspace-delete-cancel"
           text "Cancel"
       // The platform's own confirmation for a change that lets more run without asking, as the chat tool's asks first.
       dialog id="rules-confirm" role="alertdialog" aria-label="Let more run without asking?"

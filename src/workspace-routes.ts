@@ -25,6 +25,10 @@ import {
  *
  * - `GET /api/workspaces`: the person's workspaces, newest first, and the repository this deployment serves, if any.
  * - `POST /api/workspaces` `{name?, id?}`: creates one. A client that sends its own `id` may repeat the request safely.
+ * - `DELETE /api/workspaces/<id>`: deletes it and everything it holds (`SessionIndex.deleteWorkspace`). 200 once
+ *   nothing of it is left; 202 when it is gone from every route and the rest is released in the background; 404 for
+ *   a workspace the person does not hold, one already deleted included. The repository's workspace and a shared
+ *   instance are not workspaces of this list, and are not deleted here.
  * - `/api/workspaces/<id>/sessions`, `/sessions/repo` (the socket), `/identity`, `/config`, `/triggers[/<id>]`,
  *   `/spend`, `/voice-notes`, `/apps…`, `/pages/<item>` and the browser (`/computer/…`): the same calls a shared
  *   instance answers under `/api/instances/<id>/`, so the app speaks to both one way.
@@ -94,6 +98,13 @@ export async function workspaceApi(
   }
 
   if (!isWorkspaceId(id)) return reply({ error: "Not found" }, 404);
+  // Before the ownership check below, which no longer finds a workspace once its deletion began: asking again while
+  // it runs waits for it and answers the same.
+  if (operation === undefined && request.method === "DELETE") {
+    const deletion = await directory.deleteWorkspace(owner, id);
+    if (deletion === "absent") return reply({ error: "Not found" }, 404);
+    return reply({ deleted: deletion === "deleted" }, deletion === "deleted" ? 200 : 202);
+  }
   const workspace = await directory.ownedWorkspace(owner, id);
   if (workspace === undefined) return reply({ error: "Not found" }, 404);
   const session = env.SESSIONS.getByName(workspaceSessionName(id));
@@ -101,7 +112,7 @@ export async function workspaceApi(
 
   if (operation === undefined) {
     if (request.method !== "GET")
-      return reply({ error: "Method not allowed" }, 405, { Allow: "GET" });
+      return reply({ error: "Method not allowed" }, 405, { Allow: "GET, DELETE" });
     return reply({ workspace: listed(workspace) }, 200);
   }
   if (operation === "sessions" && request.method === "GET") {

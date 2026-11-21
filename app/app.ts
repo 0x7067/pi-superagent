@@ -243,6 +243,33 @@ const createWorkspace = async (token: string): Promise<Result<"createWorkspace">
   }
 };
 
+/**
+ * Deletes the workspace a person created that `scope` names, and everything it holds. The Worker answers 200 once
+ * nothing of it is left and 202 while it finishes in the background; a workspace already deleted is not found, which
+ * is the same outcome for the person.
+ */
+const deleteWorkspace = async (
+  token: string,
+  scope: string,
+): Promise<Result<"deleteWorkspace">> => {
+  const generic = "Could not delete this workspace.";
+  if (!scope.startsWith(WORKSPACE_SCOPE)) return { ok: false, error: generic };
+  try {
+    const response = await fetch(`${origin}${instanceApi(scope)}`, {
+      method: "DELETE",
+      headers: authorized(token),
+      redirect: "error",
+    });
+    if (response.ok || response.status === 404) return { ok: true, error: "" };
+    const body: unknown = await response.json().catch(() => undefined);
+    const message =
+      typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
+    return { ok: false, error: typeof message === "string" && message !== "" ? message : generic };
+  } catch {
+    return { ok: false, error: generic };
+  }
+};
+
 const listSessions = async (token: string, instance: string): Promise<Result<"listSessions">> => {
   const failure = (state: Exclude<ListState, "ok">): Result<"listSessions"> => ({
     state,
@@ -2211,6 +2238,7 @@ const sources: Sources = {
   listSessions: ([token, scope]) => listSessions(token, scope),
   listWorkspaces: ([token]) => listWorkspaces(token),
   createWorkspace: ([token]) => createWorkspace(token),
+  deleteWorkspace: ([token, scope]) => deleteWorkspace(token, scope),
   loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
   readConfig: ([token, scope]) => readConfig(token, scope),
   saveConfig: ([token, scope, text]) => writeConfig(token, scope, "PUT", text),
