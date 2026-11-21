@@ -452,6 +452,16 @@ export class Session extends DurableObject<SessionEnv> {
   #erased = false;
   /** The erasure under way, which a second request for it joins. */
   #erasure: Promise<void> | undefined;
+  /**
+   * The workspace's deletion began before this object opened, and its erasure has not stopped it yet: it opens only to
+   * be read for the erasure, and runs nothing, arms nothing and claims nothing meanwhile.
+   */
+  #deletionBegun = false;
+  /**
+   * Calls this object made to the workspace's computer, sandboxes and browser that have not settled: the erasure waits
+   * for them before it releases what they reach, so none brings back a sandbox it destroyed.
+   */
+  readonly #reaching = new Set<Promise<unknown>>();
 
   #instance: InstanceId | undefined;
   /** The workspace a person created, which serves no repository; absent for a repository's or an instance's. */
@@ -507,6 +517,7 @@ export class Session extends DurableObject<SessionEnv> {
         this.#erased = true;
         return;
       }
+      this.#deletionBegun = state === "deleting";
     }
     const index = this.#index;
     const setup = this.#instance === undefined ? undefined : await index.setupResult();
@@ -536,10 +547,13 @@ export class Session extends DurableObject<SessionEnv> {
         signal: AbortSignal.timeout(10_000),
       });
 
-    // A fallback before anything can throw: an object whose open or recovery fails is started again.
-    const fallback = Date.now() + HEARTBEAT_MS;
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > fallback) await this.ctx.storage.setAlarm(fallback);
+    // A fallback before anything can throw: an object whose open or recovery fails is started again. A workspace being
+    // deleted is woken by the erasure, not by itself.
+    if (!this.#deletionBegun) {
+      const fallback = Date.now() + HEARTBEAT_MS;
+      const current = await this.ctx.storage.getAlarm();
+      if (current === null || current > fallback) await this.ctx.storage.setAlarm(fallback);
+    }
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
     const pending = (await this.ctx.storage.get<PendingDeletion[]>(CONVERSATION_DELETIONS)) ?? [];
@@ -570,6 +584,10 @@ export class Session extends DurableObject<SessionEnv> {
       );
     }
     const sandboxes = this.#sandboxProvider(instanceGitHub);
+    const reached: SandboxProvider = (id, kind) => {
+      this.#refuseErased();
+      return this.#untilErased(sandboxes(id, kind));
+    };
     // Published pages and results, in this object's own SQLite: they outlive the workspace's computer.
     this.#pages = sqlitePageStore(this.ctx.storage);
     const github = this.#github();
@@ -617,11 +635,11 @@ export class Session extends DurableObject<SessionEnv> {
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
-      sandboxes,
+      sandboxes: reached,
       pages: this.#pages,
       // The computer's browser half, one per workspace like the Nimbus computer, named after the same session key.
       browser: {
-        browser: browserPort(this.env.BROWSER, this.ctx.id.toString()),
+        browser: this.#untilErased(browserPort(this.env.BROWSER, this.ctx.id.toString())),
         // On the origin people reach this session at, as a trigger's URL is (#noteOrigin).
         takeOverUrl: async () => {
           const origin = this.#origin ?? "";
@@ -640,7 +658,7 @@ export class Session extends DurableObject<SessionEnv> {
     });
     this.#agent = agent;
     agent.spend.pool((await this.ctx.storage.get<SpendPool>(SPEND_POOL))?.usd);
-    this.#sandboxes = sandboxes;
+    this.#sandboxes = reached;
     // The workspace reads its settings from its own storage, once here and again whenever a person changes them.
     agent.spend.configure(readSettings((await this.#settings())?.text).settings);
     const harness = await Harness.open(
@@ -673,7 +691,8 @@ export class Session extends DurableObject<SessionEnv> {
     const retiredWork = await retireWorkItems(harness, retired, BACKGROUND_CONTEXT);
     if (retiredWork.aborted > 0 || retiredWork.stopped > 0 || retiredWork.closed > 0)
       console.log(JSON.stringify({ message: "Retired the work items", ...retiredWork }));
-    if (requested.length > 0) {
+    // A workspace being deleted reports nothing: a report is a submission, which would start its work again.
+    if (requested.length > 0 && !this.#deletionBegun) {
       await harness.commit(async (tx) => {
         const { agents } = await tx.doc(Subagents, ROOT_CONVERSATION_ID);
         for (const [id, subagent] of Object.entries(agents))
@@ -894,6 +913,8 @@ export class Session extends DurableObject<SessionEnv> {
       // After the observer, so no commit falls between; a task seen by both is set twice to the same entry.
       await this.#loadScheduled();
       await this.#restoreViews();
+      // A workspace being deleted is open only for its erasure to read it: nothing of its work starts again.
+      if (this.#deletionBegun) return;
       await this.#claimEmailAddress(harness);
       if (gone.size > 0 && this.#connections().length > 0) await this.#broadcastSessionSnapshot();
       // Armed before `resume()` runs anything, as for any call that can start work.
@@ -911,7 +932,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async fetch(request: Request): Promise<Response> {
-    if (this.#erased) return json({ error: "Not found" }, 404);
+    if (this.#erased || this.#deletionBegun) return json({ error: "Not found" }, 404);
     if (request.method !== "GET") {
       return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
     }
@@ -1484,7 +1505,31 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** Every entry point of a deleted workspace refuses: nothing it is asked reads or writes anything again. */
   #refuseErased(): void {
-    if (this.#erased) throw new Error(ERASED);
+    if (this.#erased || this.#deletionBegun) throw new Error(ERASED);
+  }
+
+  /**
+   * `target`, a sandbox or the browser, as the open session reaches it: every call refuses once the erasure began, and
+   * a call under way is one the erasure waits for before it releases what the call reaches.
+   */
+  #untilErased<T extends object>(target: T): T {
+    return new Proxy(target, {
+      get: (object, key, receiver) => {
+        const value: unknown = Reflect.get(object, key, receiver);
+        if (typeof value === "function")
+          return (...args: unknown[]) => {
+            this.#refuseErased();
+            const result: unknown = Reflect.apply(value, object, args);
+            if (result instanceof Promise) {
+              this.#reaching.add(result);
+              const settled = () => this.#reaching.delete(result);
+              result.then(settled, settled);
+            }
+            return result;
+          };
+        return typeof value === "object" && value !== null ? this.#untilErased(value) : value;
+      },
+    });
   }
 
   /**
@@ -1517,21 +1562,24 @@ export class Session extends DurableObject<SessionEnv> {
       // A failure here resets the object, which opens again as it was and is erased by the next request.
       erasure = await this.ctx.blockConcurrencyWhile(() => this.#stopForErasure());
     }
-    const key = this.ctx.id.toString();
+    // What other people reach goes first, so a release below that fails leaves none of it: a template's link stops
+    // working (a bot someone imported from it is their own copy and stays theirs), and mail to the address is refused,
+    // as to one that never existed.
     const name = this.ctx.id.name ?? "";
+    const templates = templateStore(this.env);
+    for (const code of erasure.templates) await templates.delete(code);
+    await deleteTemplatesFrom(this.env, name);
+    await sessionIndex(this.env).forgetEmailAddress(name);
+    await this.#index.erase();
+    // A call to the computer or the browser under way when the work stopped settles before they are released.
+    await Promise.allSettled([...this.#reaching]);
+    const key = this.ctx.id.toString();
     // A workspace serves no repository, so its Linux sandboxes clone nothing with an instance's token.
     const sandboxes = this.#sandboxProvider(undefined);
     for (const { id, kind } of erasure.sandboxes) await sandboxes(id, kind).destroy(ERASED);
     await sandboxes(computerId(key), "nimbus").destroy(ERASED);
     // The browser stops without saving, and its saved profile goes: sign-ins, cookies, a demonstration it kept.
     await this.env.BROWSER.getByName(computerId(key)).reset();
-    // A template's link stops working; a bot someone imported from it is their own copy and stays theirs.
-    const templates = templateStore(this.env);
-    for (const code of erasure.templates) await templates.delete(code);
-    await deleteTemplatesFrom(this.env, name);
-    // Mail to the workspace's address is refused, as to one that never existed.
-    await sessionIndex(this.env).forgetEmailAddress(name);
-    await this.#index.erase();
     // Last: until here the record says what is left to release.
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
@@ -1590,7 +1638,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async alarm(): Promise<void> {
-    if (this.#erased) return;
+    if (this.#erased || this.#deletionBegun) return;
     if (this.#pendingDeletion && !this.#harness.wake().active) {
       // Raw conversation removal runs only before opening a Harness. Do not interrupt unrelated running work.
       await this.ctx.blockConcurrencyWhile(async () => {
@@ -1611,7 +1659,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async webSocketMessage(socket: WebSocket, message: WSMessage): Promise<void> {
-    if (this.#erased) {
+    if (this.#erased || this.#deletionBegun) {
       socket.close(1000, ERASED);
       return;
     }
@@ -2633,7 +2681,7 @@ export class Session extends DurableObject<SessionEnv> {
    */
   async #supervise(): Promise<void> {
     const harness = this.#harness;
-    if (harness === undefined) return;
+    if (harness === undefined || this.#erased || this.#deletionBegun) return;
     try {
       const arming = await this.#agent.supervisor.ensure(harness, BACKGROUND_CONTEXT);
       if (arming.armed) return;
@@ -2653,8 +2701,8 @@ export class Session extends DurableObject<SessionEnv> {
    * whichever comes first.
    */
   #arm(wake: Wake): Promise<void> {
-    // A wake the closing Harness reports after the erasure began sets no alarm again.
-    if (this.#erased) return Promise.resolve();
+    // A wake the closing Harness reports after the erasure began, or one of a workspace being deleted, sets no alarm.
+    if (this.#erased || this.#deletionBegun) return Promise.resolve();
     // Serialized, so an older wake cannot overwrite a newer, earlier deadline.
     const write = this.#alarmWrites.then(async () => {
       const heartbeat = wake.active ? Date.now() + HEARTBEAT_MS : undefined;

@@ -2964,10 +2964,11 @@ component App
         button commandfor="chat-delete" command="close" testId="chat-delete-cancel"
           text "Cancel"
       // The platform's own confirmation for deleting a workspace: it names everything that goes, and asks for the
-      // workspace's name, so a slip of the finger deletes nothing.
+      // workspace's name, so a slip of the finger deletes nothing. Only its Delete button confirms, which also closes
+      // it; the name field's Enter does not.
       dialog id="workspace-delete" role="alertdialog" aria-label=`Delete ${spaceName}?`
         text `“${spaceName}” and everything it holds are deleted for good: its bots and their chats, memory and routines, its triggers and email address, its pages and their links, its connected apps and their sign-ins, its computer and its browser, and the templates its bots shared. Type its name to confirm.` testId="workspace-delete-message"
-        input value=workspaceDeleteDraft input=editWorkspaceDeleteDraft submit=confirmWorkspaceDelete placeholder=spaceName aria-label="Workspace name" autofocus=true testId="workspace-delete-input"
+        input value=workspaceDeleteDraft input=editWorkspaceDeleteDraft placeholder=spaceName aria-label="Workspace name" autofocus=true testId="workspace-delete-input"
         button press=confirmWorkspaceDelete destructive=true disabled=(workspaceDeleteDraft.trim() != spaceName) commandfor="workspace-delete" command="close" testId="workspace-delete-confirm"
           text "Delete"
         button commandfor="workspace-delete" command="close" testId="workspace-delete-cancel"

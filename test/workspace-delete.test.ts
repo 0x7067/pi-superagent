@@ -342,6 +342,36 @@ describe("deleting a workspace", () => {
     expect([first.status, second.status]).toEqual([200, 200]);
     expect((await remove(ana, id)).status).toBe(404);
     expect(await workspaceDirectory(env).workspaceState(id)).toBe("absent");
+    // A create request replayed after the deletion does not bring the id back.
+    expect(
+      (await ana("/api/workspaces", { method: "POST", body: JSON.stringify({ id }) })).status,
+    ).toBe(409);
+  });
+
+  it("runs nothing of a workspace whose deletion began before its session opened, until it is erased", async () => {
+    const ana = as(person());
+    const id = await create(ana);
+    const { stub } = names(id);
+    // Opened once, so its heartbeat is armed, then evicted with its deletion marked and its erasure not yet run.
+    expect(
+      (
+        await ana(`/api/workspaces/${id}/config`, {
+          method: "PUT",
+          body: JSON.stringify({ text: "maxDailySpend: 5" }),
+        })
+      ).status,
+    ).toBe(200);
+    await evictDurableObject(stub);
+    await runInDurableObject(workspaceDirectory(env), (_instance, state) => {
+      state.storage.sql.exec("UPDATE workspaces SET deleting_at = ? WHERE id = ?", AT, id);
+    });
+    // Its alarm resumes nothing and arms nothing again, and every call is refused.
+    await runDurableObjectAlarm(stub);
+    expect((await stored(id)).alarm).toBeNull();
+    expect(await refusal(stub.configView())).toBe("This workspace was deleted");
+    // The erasure, when it comes, finds it and finishes.
+    expect((await remove(ana, id)).status).toBe(200);
+    expect(await stored(id)).toEqual({ keys: [], tables: [], alarm: null });
   });
 
   it("is gone from every route at once when its computer cannot be released, and finished later", async () => {

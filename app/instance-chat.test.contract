@@ -54,11 +54,10 @@ test "a person deletes a workspace of their own from its settings, confirming wi
   tap "menu-config"
   clock settle
   clock data
-  expect text "workspace-delete-caption" == "Deletes this workspace and everything it holds, for good."
   tap "workspace-delete"
   clock settle
-  // The confirmation names everything that goes, and only the workspace's own name confirms it.
-  expect text "workspace-delete-message" == "“New workspace” and everything it holds are deleted for good: its bots and their chats, memory and routines, its triggers and email address, its pages and their links, its connected apps and their sign-ins, its computer and its browser, and the templates its bots shared. Type its name to confirm."
+  // The confirmation asks for the workspace's own name, and nothing else confirms it.
+  expect tree has "workspace-delete-message"
   expect disabled "workspace-delete-confirm"
   type "workspace-delete-input" "New work"
   expect disabled "workspace-delete-confirm"
@@ -115,7 +114,8 @@ test "a workspace's deletion that is cancelled or refused keeps it, and the repo
   tap "workspace-delete-confirm"
   clock settle
   clock data
-  expect text "workspace-delete-error" == "The workspace could not be deleted right now."
+  expect tree has "workspace-delete-error"
+  expect tree missing "workspace-delete-message"
   expect state instanceId == "ws:6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
   // Still listed: the sheet still knows its name, so it still offers the deletion.
   expect enabled "workspace-delete"

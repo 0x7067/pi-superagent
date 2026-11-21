@@ -200,6 +200,9 @@ export class SessionIndex extends DurableObject<Env> {
       deleting_at INTEGER
     )`);
     sql.exec("CREATE INDEX IF NOT EXISTS workspaces_by_owner ON workspaces (owner, created_at)");
+    // The ids of deleted workspaces, and nothing else of them: an id is never given again, so a create request replayed
+    // after a deletion does not reopen a session that still holds itself deleted.
+    sql.exec("CREATE TABLE IF NOT EXISTS deleted_workspaces (id TEXT PRIMARY KEY)");
     // `deleting_at` came after the table did.
     const columns = sql
       .exec<{ name: string }>("PRAGMA table_info(workspaces)")
@@ -213,7 +216,7 @@ export class SessionIndex extends DurableObject<Env> {
 
   /**
    * Records a workspace for its person. Creating one with an id that already exists is the same request repeated, and
-   * answers the workspace it made; an id another person holds, or one being deleted, answers nothing.
+   * answers the workspace it made; an id another person holds, or one being or once deleted, answers nothing.
    */
   createWorkspace(
     owner: WorkspaceOwner,
@@ -221,7 +224,10 @@ export class SessionIndex extends DurableObject<Env> {
     name: string,
     at: number,
   ): WorkspaceSummary | undefined {
-    this.#workspaceDirectory().exec(
+    const sql = this.#workspaceDirectory();
+    if (sql.exec("SELECT 1 FROM deleted_workspaces WHERE id = ?", id).toArray().length > 0)
+      return undefined;
+    sql.exec(
       "INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
       id,
       owner,
@@ -329,10 +335,11 @@ export class SessionIndex extends DurableObject<Env> {
         );
         return false;
       }
-      this.#workspaceDirectory().exec(
-        "DELETE FROM workspaces WHERE id = ? AND deleting_at IS NOT NULL",
-        id,
-      );
+      this.ctx.storage.transactionSync(() => {
+        const sql = this.#workspaceDirectory();
+        sql.exec("INSERT INTO deleted_workspaces (id) VALUES (?) ON CONFLICT DO NOTHING", id);
+        sql.exec("DELETE FROM workspaces WHERE id = ? AND deleting_at IS NOT NULL", id);
+      });
       return true;
     });
   }
