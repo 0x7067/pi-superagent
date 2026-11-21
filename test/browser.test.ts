@@ -558,10 +558,16 @@ describe("teaching a task by demonstration", () => {
       input,
       context,
     );
-    expect(admitted).toEqual({ ok: true, conversationId: root.id, steps: 6 });
+    // A new demonstration carries the person's message, which names a chat it starts; a replay names nothing again.
+    expect(admitted).toEqual({
+      ok: true,
+      conversationId: root.id,
+      steps: 6,
+      text: "Demonstrated a task (6 steps): File this week's expense report",
+    });
     expect(
       await admitDemonstration({ harness, conversation: root, computer }, input, context),
-    ).toEqual(admitted);
+    ).toEqual({ ok: true, conversationId: root.id, steps: 6 });
     const files = [...(sandboxes.files.get("test-computer")?.keys() ?? [])];
     expect(files.filter((path) => path.startsWith("/home/user/demonstrations/"))).toHaveLength(4);
     const entries = (

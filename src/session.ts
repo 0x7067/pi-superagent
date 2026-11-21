@@ -1325,8 +1325,12 @@ export class Session extends DurableObject<SessionEnv> {
       input,
       BACKGROUND_CONTEXT,
     );
-    if (result.ok)
+    if (result.ok) {
+      // A new demonstration (a replay brings no text): a chat it starts is named after the person's message, as a typed
+      // first message names it.
+      if (result.text !== undefined) await this.#listPrompt(conversation.id, result.text);
       await dismissApprovals(this.#harness, conversation.id, input.author, BACKGROUND_CONTEXT);
+    }
     return result;
   }
 
