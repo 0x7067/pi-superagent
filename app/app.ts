@@ -2202,7 +2202,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       kind: "chat",
       title,
       phrase,
-      searchText: `${title} ${phrase} chat bot`.toLowerCase(),
+      searchText: `${title} ${chat.label ?? ""} ${phrase} chat bot`.toLowerCase(),
       // The four things a person may do to a chat of their own reach this row and no other: the main chat and a fork
       // belong to the session and the task that owns them.
       manageable: true,

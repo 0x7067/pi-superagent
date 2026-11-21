@@ -2026,9 +2026,13 @@ describe("teaching a task on a bot's screen", () => {
         rest.split("?")[0]!,
         teacher,
       );
-    await route("record", { method: "POST", body: JSON.stringify({ chat: 3 }) });
+    const recorded = await route("record", { method: "POST", body: JSON.stringify({ chat: 3 }) });
+    const { startedAt } = (await recorded.json()) as { startedAt: number };
     await settle();
-    const cancelled = await route("record/cancel", { method: "POST" });
+    const cancelled = await route("record/cancel", {
+      method: "POST",
+      body: JSON.stringify({ startedAt }),
+    });
     expect(await cancelled.json()).toEqual({ ok: true });
     expect(core.status().recording).toBeUndefined();
     // Gone for good: a stop after it has nothing to hand over, and no bot was given it.

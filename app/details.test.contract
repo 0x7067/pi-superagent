@@ -12,6 +12,12 @@ test "the details panel is closed by default, opens from the bot's name and the 
   clock until state live.active == 40 within 15000
   clock settle
   expect tree missing "details-panel"
+  expect text "row-label-40" == "Analyst"
+  expect tree has "row-primary"
+  type "search-input" "Analyst"
+  expect tree has "conversation-40"
+  expect tree missing "conversation-1"
+  type "search-input" ""
   // The header shows no model, thinking or usage: Grok Bot shows no model, and usage belongs to Settings.
   expect tree missing "runtime-model"
   expect tree missing "runtime-usage"

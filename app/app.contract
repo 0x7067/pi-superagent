@@ -4437,7 +4437,12 @@ component ConversationRow
         else
           Icon(kind=r.kind, size=15)
       column flex=1 min-width=0 gap=1
-        text r.title font-size=14 font-weight=(selected ? 650 : 500) color="text.primary" line-clamp=1 testId=`row-title-${r.id}`
+        row gap=5 align-items="center" min-width=0
+          text r.title font-size=14 font-weight=(selected ? 650 : 500) color="text.primary" line-clamp=1 testId=`row-title-${r.id}` min-width=0
+          if r.id == 1 and r.kind == "chat"
+            text "★" aria-label="Primary bot" font-size=11 color="text.secondary" flex-shrink=0 testId="row-primary"
+          if r.label != ""
+            text r.label font-size=10 line-clamp=1 max-width="45%" color="text.secondary" background-color="surface.chip" border-radius="radius.tag" padding="1px 5px" testId=`row-label-${r.id}`
         text r.phrase font-size=12 color="text.secondary" line-clamp=1 testId=`row-phrase-${r.id}`
 
 component ChatRow
