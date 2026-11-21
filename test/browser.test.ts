@@ -15,7 +15,8 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrowserPort } from "../src/browser.ts";
+import { type BrowserPort, browserRoute } from "../src/browser.ts";
+import type { BrowserComputer } from "../src/sandbox/browser.ts";
 import { secretBox } from "../src/secrets.ts";
 import { saveLogin } from "../src/vault.ts";
 import { createAgent } from "../src/chat.ts";
@@ -162,7 +163,14 @@ class FakeContainer {
   /** The tabs Chrome has open when a DevTools connection is made. */
   tabs: Record<string, string> = { T1: "about:blank" };
   /** The demonstration the object keeps. */
-  kept: { startedAt: number; steps: DemonstrationStep[]; frames: DemonstrationFrame[] } | undefined;
+  kept:
+    | {
+        startedAt: number;
+        endedAt?: number;
+        steps: DemonstrationStep[];
+        frames: DemonstrationFrame[];
+      }
+    | undefined;
   readonly commands: string[] = [];
   /** The tab agent-browser drives: where it is, the sign-in fields it shows, and what was typed into which. */
   readonly tab = {
@@ -213,13 +221,20 @@ class FakeContainer {
       begin: (at) => {
         this.kept = { startedAt: at, steps: [], frames: [] };
       },
+      end: (at) => {
+        if (this.kept !== undefined) this.kept.endedAt ??= at;
+      },
+      ended: () => this.kept?.endedAt,
       step: (step) => this.kept?.steps.push(step),
       frame: (frame) => this.kept?.frames.push(frame),
       counts: () => ({
         steps: this.kept?.steps.length ?? 0,
         frames: this.kept?.frames.length ?? 0,
       }),
-      read: () => this.kept,
+      read: () =>
+        this.kept === undefined
+          ? undefined
+          : { startedAt: this.kept.startedAt, steps: this.kept.steps, frames: this.kept.frames },
       clear: () => {
         this.kept = undefined;
       },
@@ -588,6 +603,10 @@ describe("teaching a task by demonstration", () => {
     expect(recorded?.steps.map((step) => step.kind === "click" && step.target.label)).toEqual([
       "Save",
     ]);
+    // It is kept until the bot has it: a second stop hands over the same demonstration, and once it is forgotten,
+    // nothing.
+    expect(await again.stopRecording()).toEqual(recorded);
+    await again.forgetRecording(recorded!.startedAt);
     expect(await again.stopRecording()).toBeUndefined();
   });
 
@@ -607,6 +626,64 @@ describe("teaching a task by demonstration", () => {
     container.now += 1_000;
     await browser.stopRecording();
     expect(container.alarm).toBe(container.now + BROWSER_IDLE_STOP_MS);
+  });
+
+  it("keeps a demonstration whose hand-off to the bot failed, records nothing more into it, and hands it over once on the next stop", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const { startedAt } = await core.record();
+    await settle();
+    container.devtools[0]!.act("T1", { kind: "click", target: { tag: "button", label: "Save" } });
+    await settle();
+    const namespace = {
+      getByName: () => core,
+    } as unknown as DurableObjectNamespace<BrowserComputer>;
+    const handed: number[] = [];
+    let failing = true;
+    const teacher = {
+      author: "ada",
+      session: {
+        demonstrated: async (
+          _chat: number | undefined,
+          input: {
+            readonly demonstration: {
+              readonly startedAt: number;
+              readonly steps: readonly unknown[];
+            };
+          },
+        ) => {
+          if (failing) throw new Error("the session was reset");
+          handed.push(input.demonstration.startedAt);
+          return { ok: true as const, conversationId: 1, steps: input.demonstration.steps.length };
+        },
+      },
+    };
+    const stop = () =>
+      browserRoute(
+        new Request("https://bots.example/computer/record/stop", {
+          method: "POST",
+          body: JSON.stringify({ description: "Save the report" }),
+        }),
+        namespace,
+        "test",
+        "record/stop",
+        teacher,
+      );
+    await expect(stop()).rejects.toThrow("the session was reset");
+    // Stopped: no recording shows, and the alarm connects no new recorder to add to it.
+    expect(core.status().recording).toBeUndefined();
+    container.now += 60_000;
+    await core.alarm();
+    await settle();
+    expect(container.devtools).toHaveLength(1);
+
+    failing = false;
+    const retried = await stop();
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toEqual({ ok: true, conversationId: 1, steps: 1 });
+    expect(handed).toEqual([startedAt]);
+    // Handed over, it is forgotten.
+    expect((await stop()).status).toBe(404);
   });
 });
 

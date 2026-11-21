@@ -280,6 +280,9 @@ export async function browserRoute(
         demonstration,
       },
     );
+    // Forgotten only once the bot has it: a hand-off that failed or threw leaves it for the person's next stop, which
+    // hands over the same demonstration under the same request id.
+    if (result.ok) await stub.forgetRecording(demonstration.startedAt);
     return json(result, result.ok ? 200 : 422);
   }
   if (rest === "status" && request.method === "GET")

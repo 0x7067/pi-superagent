@@ -33,6 +33,10 @@ export interface DemonstrationStore extends DemonstrationSink {
   started(): number | undefined;
   /** Forgets any demonstration kept, and starts keeping one. */
   begin(at: number): void;
+  /** Marks the demonstration kept as stopped, the first time only: nothing more is recorded into it. */
+  end(at: number): void;
+  /** When the demonstration kept was stopped; `undefined` while it records, or when none is kept. */
+  ended(): number | undefined;
   read(): Omit<Demonstration, "endedAt"> | undefined;
   clear(): void;
 }
@@ -157,10 +161,14 @@ export class BrowserCore {
     }
   }
 
-  /** Whether a demonstration started and its ten minutes have not run out. */
+  /** Whether a demonstration started, was not stopped, and its ten minutes have not run out. */
   #recording(): boolean {
     const started = this.#host.demonstration.started();
-    return started !== undefined && this.#host.now() < started + MAX_DEMONSTRATION_MS;
+    return (
+      started !== undefined &&
+      this.#host.demonstration.ended() === undefined &&
+      this.#host.now() < started + MAX_DEMONSTRATION_MS
+    );
   }
 
   /** Connects a recorder to the running Chrome for the demonstration under way, unless one is connected. */
@@ -205,7 +213,8 @@ export class BrowserCore {
 
   /**
    * Stops the demonstration and hands it over: its steps, and its pictures with a last one of the page the person was
-   * on. `undefined` when none was recorded. The browser keeps nothing of it afterwards.
+   * on. `undefined` when none was recorded. It stays kept, stopped, until {@link forgetRecording} says the bot has it,
+   * so a hand-off that failed is made again from the same demonstration by the next stop.
    */
   stopRecording(): Promise<Demonstration | undefined> {
     return this.#touch(async () => {
@@ -214,8 +223,16 @@ export class BrowserCore {
       if (recorder !== undefined)
         await Promise.race([recorder.stop(), wait(LAST_FRAME_MS).then(() => recorder.close())]);
       const kept = this.#host.demonstration.read();
-      this.#host.demonstration.clear();
-      return kept === undefined ? undefined : { ...kept, endedAt: this.#host.now() };
+      if (kept === undefined) return undefined;
+      this.#host.demonstration.end(this.#host.now());
+      return { ...kept, endedAt: this.#host.demonstration.ended() ?? this.#host.now() };
+    });
+  }
+
+  /** Forgets the demonstration that started at `startedAt`, once the bot has it; a newer one stays. */
+  forgetRecording(startedAt: number): Promise<void> {
+    return this.#serial(async () => {
+      if (this.#host.demonstration.started() === startedAt) this.#host.demonstration.clear();
     });
   }
 
@@ -340,7 +357,7 @@ export class BrowserCore {
     return {
       running: this.#host.running(),
       ...(saved === undefined ? {} : { saved }),
-      ...(started === undefined
+      ...(started === undefined || this.#host.demonstration.ended() !== undefined
         ? {}
         : {
             recording: { startedAt: started, steps: this.#host.demonstration.counts().steps },

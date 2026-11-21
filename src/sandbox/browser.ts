@@ -73,19 +73,29 @@ function sqlDemonstration(sql: SqlStorage): DemonstrationStore {
   sql.exec(
     "CREATE TABLE IF NOT EXISTS demonstration_step (seq INTEGER PRIMARY KEY AUTOINCREMENT, step TEXT NOT NULL)",
   );
+  // When it was stopped: a row once it is, so it is kept for its hand-off and nothing more is recorded into it.
+  sql.exec("CREATE TABLE IF NOT EXISTS demonstration_end (ended_at INTEGER NOT NULL)");
   sql.exec(
     "CREATE TABLE IF NOT EXISTS demonstration_frame (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, url TEXT NOT NULL, jpeg BLOB NOT NULL)",
   );
   const clear = () => {
     sql.exec("DELETE FROM demonstration");
+    sql.exec("DELETE FROM demonstration_end");
     sql.exec("DELETE FROM demonstration_step");
     sql.exec("DELETE FROM demonstration_frame");
   };
   const started = () =>
     sql.exec<{ started_at: number }>("SELECT started_at FROM demonstration").toArray()[0]
       ?.started_at;
+  const ended = () =>
+    sql.exec<{ ended_at: number }>("SELECT ended_at FROM demonstration_end").toArray()[0]?.ended_at;
   return {
     started,
+    ended,
+    end: (at) => {
+      if (started() !== undefined && ended() === undefined)
+        sql.exec("INSERT INTO demonstration_end (ended_at) VALUES (?)", at);
+    },
     begin: (at) => {
       clear();
       sql.exec("INSERT INTO demonstration (started_at) VALUES (?)", at);
@@ -262,9 +272,13 @@ export class BrowserComputer extends DurableObject<Env> {
   record(): Promise<{ readonly startedAt: number }> {
     return this.#core.record();
   }
-  /** Stops it and hands it over; `undefined` when nothing was recorded. */
+  /** Stops it and hands it over; `undefined` when nothing was recorded. It is kept until `forgetRecording`. */
   stopRecording(): Promise<Demonstration | undefined> {
     return this.#core.stopRecording();
+  }
+  /** Forgets the demonstration that started at `startedAt`, once the bot has it. */
+  forgetRecording(startedAt: number): Promise<void> {
+    return this.#core.forgetRecording(startedAt);
   }
   stop(): Promise<void> {
     return this.#core.stop();
