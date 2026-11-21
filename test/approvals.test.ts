@@ -513,6 +513,52 @@ describe("approvals", () => {
     await harness.close(context);
   });
 
+  it("keeps a denial when the rules change before the call wakes", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), clock, comment, ran);
+    await ask(harness, root, "[Alice]\nThank the reviewer on #12", "turn-1");
+    const [parked] = await parkedIn(harness, root);
+    // The denial and Auto Review turned off land together: the call, woken under rules that ask nothing, stays denied.
+    await harness.commit(async (tx) => {
+      expect(
+        await decideApproval(tx, {
+          taskId: parked!.taskId,
+          decision: "deny",
+          by: "Alice",
+          now: NOW,
+        }),
+      ).toBe("delivered");
+      (await tx.doc(ApprovalRules)).autoReview = false;
+    }, context);
+    await drain(harness);
+    expect(ran).toEqual([]);
+    expect((await toolResults(harness, root))[0]).toContain(NOT_APPROVED.deny);
+    await harness.close(context);
+  });
+
+  it("lets a script's call that an Allow rule covers run, since it needs no wait", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const call: Call = { name: "script", args: { command: COMMENT } };
+    const { harness, root } = await open(new MemoryStorage(), clock, call, ran);
+    await harness.commit(async (tx) => {
+      (await tx.doc(ApprovalRules)).rules.push({
+        id: "1",
+        effect: "allow",
+        when: "comments on #12",
+        tool: "bash",
+        action: "gh pr comment",
+        target: "#12",
+        at: NOW,
+      });
+    }, context);
+    await ask(harness, root, "[Alice]\nThank the reviewer", "turn-1");
+    await drain(harness);
+    expect(ran).toEqual([`bash: ${COMMENT}`]);
+    await harness.close(context);
+  });
+
   it("asks before a rule change that loosens review, and makes a stricter one at once", async () => {
     const clock: Clock = { at: NOW };
     const ran: Ran = [];
@@ -561,6 +607,16 @@ describe("which commands write", () => {
     });
     expect(describeCommand("gh api --method DELETE repos/o/r/git/refs/heads/x")).toMatchObject({
       kind: "delete",
+    });
+    // Text passed as data is not a command: a search for a gh command asks nothing.
+    expect(describeCommand("rg 'gh issue comment' README.md")).toBeUndefined();
+    expect(describeCommand('grep -rn "gh pr merge" src')).toBeUndefined();
+    expect(describeCommand("GH_REPO=o/r env gh pr close 5")).toMatchObject({
+      action: "gh pr close",
+    });
+    // A write the lexer cannot follow, inside a substitution, still asks.
+    expect(describeCommand('echo "$(gh issue close 4)"')).toMatchObject({
+      action: "gh issue close",
     });
     // A write inside a quoted script, or after another command, is found too.
     expect(describeCommand("cd repo && sh -c 'gh issue close 4'")).toMatchObject({

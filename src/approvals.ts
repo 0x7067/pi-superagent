@@ -17,7 +17,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { simpleCommands } from "./guard.ts";
+import { shellCommands, simpleCommands } from "./guard.ts";
 import {
   type ApprovalCard,
   type ApprovalKind,
@@ -182,51 +182,101 @@ function subject(words: readonly string[], at: number): string | undefined {
   return undefined;
 }
 
-/** The write a `gh` command line makes, the first one, or undefined when it only reads. */
+/** Words that run the command after them: assignments and these. */
+const PREFIXES = new Set(["env", "command", "exec", "nohup", "time"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
+
+/**
+ * The programs a line runs, each as its words from the program on: the shell's simple commands past their assignments
+ * and prefixes, with a `sh -c` script read as a line of its own. A word passed as data, such as a search term, is not a
+ * program.
+ */
+function programs(
+  line: string,
+  depth = 0,
+): { readonly runs: string[][]; readonly unclear: boolean } {
+  const { commands, unclear } = shellCommands(line);
+  const runs: string[][] = [];
+  let hidden = unclear;
+  for (const words of commands) {
+    let at = 0;
+    while (at < words.length && (/^[A-Za-z_]\w*=/.test(words[at]!) || PREFIXES.has(words[at]!)))
+      at++;
+    const run = words.slice(at);
+    if (run.length === 0) continue;
+    const script = run[run.indexOf("-c") + 1];
+    if (SHELLS.has(run[0]!) && run.includes("-c") && script !== undefined && depth < 3) {
+      const inner = programs(script, depth + 1);
+      runs.push(...inner.runs);
+      hidden ||= inner.unclear;
+      continue;
+    }
+    runs.push(run);
+  }
+  return { runs, unclear: hidden };
+}
+
+/** The write `gh` makes with `words[at]` as its program, or undefined when it only reads. */
+function describeGh(words: readonly string[], at: number, command: string): Operation | undefined {
+  const group = words[at + 1];
+  if (group === "api") {
+    const raw = option(words, at + 2, ["-X", "--method"])?.toUpperCase();
+    const fields = words.some((word) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(word));
+    const method = raw ?? (fields ? "POST" : "GET");
+    if (method === "GET" || method === "HEAD") return undefined;
+    const path = subject(words, at + 2) ?? "";
+    return {
+      kind: method === "DELETE" ? "delete" : "action",
+      action: `gh api ${method}`,
+      target: path,
+      title: `${method} ${path} on GitHub`,
+      inputs: [{ label: "Command", value: command }],
+    };
+  }
+  const name = `${group ?? ""} ${words[at + 2] ?? ""}`;
+  const kind = GH_WRITES[name];
+  if (kind === undefined) return undefined;
+  const repo = option(words, at + 3, ["-R", "--repo"]);
+  const thing = subject(words, at + 3);
+  const target =
+    thing === undefined
+      ? repo
+      : /^\d+$/.test(thing)
+        ? `${repo ?? ""}#${thing}`
+        : repo === undefined
+          ? thing
+          : `${repo} ${thing}`;
+  const body = option(words, at + 3, ["-b", "--body"]);
+  const title = option(words, at + 3, ["-t", "--title"]);
+  return {
+    kind,
+    action: `gh ${name}`,
+    ...(target === undefined ? {} : { target }),
+    title: `${GH_WORDS[name]}${target === undefined ? "" : ` ${target}`}`,
+    inputs: [
+      ...(title === undefined ? [] : [{ label: "Title", value: title }]),
+      ...(body === undefined ? [] : [{ label: "Message", value: body }]),
+      { label: "Command", value: command },
+    ],
+  };
+}
+
+/**
+ * The write a `gh` command line makes, the first one, or undefined when it only reads. Only `gh` run as a program
+ * counts; a line the lexer cannot follow (a substitution, a here-document) is read roughly, so a write hidden in one
+ * still asks.
+ */
 export function describeCommand(command: string): Operation | undefined {
+  const { runs, unclear } = programs(command);
+  for (const run of runs) {
+    const found = run[0] === "gh" ? describeGh(run, 0, command) : undefined;
+    if (found !== undefined) return found;
+  }
+  if (!unclear) return undefined;
   for (const words of simpleCommands(command)) {
     for (let at = words.indexOf("gh"); at !== -1; at = words.indexOf("gh", at + 1)) {
-      const group = words[at + 1];
-      if (group === "api") {
-        const raw = option(words, at + 2, ["-X", "--method"])?.toUpperCase();
-        const fields = words.some((word) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(word));
-        const method = raw ?? (fields ? "POST" : "GET");
-        if (method === "GET" || method === "HEAD") continue;
-        const path = subject(words, at + 2) ?? "";
-        return {
-          kind: method === "DELETE" ? "delete" : "action",
-          action: `gh api ${method}`,
-          target: path,
-          title: `${method} ${path} on GitHub`,
-          inputs: [{ label: "Command", value: command }],
-        };
-      }
-      const name = `${group ?? ""} ${words[at + 2] ?? ""}`;
-      const kind = GH_WRITES[name];
-      if (kind === undefined) continue;
-      const repo = option(words, at + 3, ["-R", "--repo"]);
-      const thing = subject(words, at + 3);
-      const target =
-        thing === undefined
-          ? repo
-          : /^\d+$/.test(thing)
-            ? `${repo ?? ""}#${thing}`
-            : repo === undefined
-              ? thing
-              : `${repo} ${thing}`;
-      const body = option(words, at + 3, ["-b", "--body"]);
-      const title = option(words, at + 3, ["-t", "--title"]);
-      return {
-        kind,
-        action: `gh ${name}`,
-        ...(target === undefined ? {} : { target }),
-        title: `${GH_WORDS[name]}${target === undefined ? "" : ` ${target}`}`,
-        inputs: [
-          ...(title === undefined ? [] : [{ label: "Title", value: title }]),
-          ...(body === undefined ? [] : [{ label: "Message", value: body }]),
-          { label: "Command", value: command },
-        ],
-      };
+      const found = describeGh(words, at, command);
+      if (found !== undefined) return found;
     }
   }
   return undefined;
@@ -380,7 +430,7 @@ export const NOT_APPROVED = {
   expired:
     "Not approved in time: nobody answered within 30 minutes, so this was not done. Say so once when you report, and do not try it again unless asked.",
   nested:
-    "This needs the person's approval, which a script cannot wait for. Make the call directly so the person can approve it, or leave what you would send in your answer.",
+    "This needs the person's approval, which a script cannot wait for, so it was not done. Leave what you would send, and to whom, in your answer for the person to decide.",
 } as const;
 
 export type ApprovalsOptions = {
@@ -405,11 +455,8 @@ export function approvalGate(options: ApprovalsOptions) {
   const outward = { ...OUTWARD, ...options.outward };
   return hook(ToolTask, {
     beforeTool: async (call, api, context) => {
-      const state = (await api.snapshot(ApprovalRules, context)) ?? emptyRules();
-      const reviewed = review(call, state, outward);
-      if (reviewed === undefined) return undefined;
-      // A nested call's caller holds its own invocation while it waits, so a script never parks on a person.
-      if (call.parent !== undefined) return { block: NOT_APPROVED.nested };
+      // A decision binds the call it answered, whatever the rules say by the time the call wakes: a rule changed since
+      // never runs a call the person denied, nor stops one they allowed.
       const decided = await api.readSignal(ApprovalDecision, DECISION_KEY, context);
       if (decided !== undefined) {
         if ("expired" in decided) return { block: NOT_APPROVED.expired };
@@ -423,6 +470,9 @@ export function approvalGate(options: ApprovalsOptions) {
           ? undefined
           : { arguments: { ...(call.arguments as JsonObject), [field]: body } };
       }
+      const state = (await api.snapshot(ApprovalRules, context)) ?? emptyRules();
+      const reviewed = review(call, state, outward);
+      if (reviewed === undefined) return undefined;
       // Background work is work no person is in right now: the run answers no person's message. It is decided once
       // per call, so a wake after the person left keeps the deadline the card was shown with.
       const background = await memoOnce(
@@ -440,6 +490,8 @@ export function approvalGate(options: ApprovalsOptions) {
           (rule) => rule.effect === "allow" && matches(rule, call, reviewed.operation),
         );
       if (allowed) return undefined;
+      // A nested call's caller holds its own invocation while it waits, so a script never parks on a person.
+      if (call.parent !== undefined) return { block: NOT_APPROVED.nested };
       const until = background
         ? await memoOnce(
             api,

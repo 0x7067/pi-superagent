@@ -171,6 +171,18 @@ function lex(line: string): Lexed {
 }
 
 /**
+ * The simple commands of a shell line as the shell reads them, and whether the lexer followed all of it (`unclear` marks
+ * substitutions, groups, here-documents and unterminated quotes).
+ */
+export function shellCommands(line: string): {
+  readonly commands: readonly string[][];
+  readonly unclear: boolean;
+} {
+  const { commands, unclear } = lex(line);
+  return { commands, unclear };
+}
+
+/**
  * The simple commands of a shell line, as words, two ways: as the shell lexes them, and split roughly at every operator
  * even inside quotes, as `hasGitPush` reads a line, so a command hidden in a quoted script is found too.
  */

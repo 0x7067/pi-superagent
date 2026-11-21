@@ -1323,8 +1323,9 @@ export class Session extends DurableObject<SessionEnv> {
       case "approval.decide": {
         // A person's answer to a parked call. A signal checks nothing about who sends it, so the session does: only a
         // verified person answers, and the commit that delivers it is the one that saves an Always allow rule.
+        // The admin token is a service, not a person: only someone signed in (Access or a person's device token) answers.
         const connection = connectionState(socket);
-        if (connection?.identity === undefined)
+        if (connection?.draftPrincipal === undefined || connection.identity === undefined)
           throw new Error("Sign in as a person to answer an approval");
         const by = connection.username || connection.identity;
         // Arm before the signal: the parked call can run as soon as it is stored.
@@ -1388,12 +1389,20 @@ export class Session extends DurableObject<SessionEnv> {
         // A new message instead of an answer closes the conversation's open cards, as Grok Bot's do: the run that waits
         // on them goes on, and reads this message next instead of waiting behind a question nobody is answering.
         await this.#arm({ ...this.#harness.wake(), active: true });
-        await dismissApprovals(
-          this.#harness,
-          conversation.id,
-          connection?.username ?? "Guest",
+        // A replay of a message the session already took (a reconnect resending it) is no new message: the cards its
+        // own run raised stay open.
+        const replayed = await this.#harness.commit(
+          async (tx) =>
+            (await tx.submissionByRequest(conversation.id, command.requestId)) !== undefined,
           BACKGROUND_CONTEXT,
         );
+        if (!replayed)
+          await dismissApprovals(
+            this.#harness,
+            conversation.id,
+            connection?.username ?? "Guest",
+            BACKGROUND_CONTEXT,
+          );
         // A person's message in a work item's conversation is a request to its worker, as one passed on from the chat
         // is: the harness prepares the sandbox, opens the pull request and answers. Any other conversation takes it.
         const routed = await dispatchChatPrompt(

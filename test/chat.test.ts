@@ -399,11 +399,12 @@ describe("chat application", () => {
 
     // The session that opens next finds the call still waiting, and carries its card in the activity it sends.
     const stub = env.SESSIONS.getByName(sessionName(sessionId));
-    const connect = async (client: string, identity?: string) => {
+    const connect = async (client: string, identity?: string, principal?: string) => {
       const response = await stub.fetch(sessionSocketUrl(sessionId, client, client), {
         headers: {
           Upgrade: "websocket",
           ...(identity === undefined ? {} : { "x-superagent-identity": identity }),
+          ...(principal === undefined ? {} : { "x-superagent-draft-principal": principal }),
         },
       });
       const socket = response.webSocket!;
@@ -411,7 +412,7 @@ describe("chat application", () => {
       socket.accept();
       return { socket, messages };
     };
-    const person = await connect("kim", "kim@example.com");
+    const person = await connect("kim", "kim@example.com", "kim%40example.com");
     const snapshot = await person.messages.nextMatching<{
       type: string;
       session: {
@@ -443,12 +444,19 @@ describe("chat application", () => {
         error?: { code: string };
       }>((message) => message.type === "command.result" && message.requestId === requestId);
     };
-    // Nothing checks who sends a signal, so the session does: a connection with no verified identity answers nothing.
+    // Nothing checks who sends a signal, so the session does: a connection with no verified person answers nothing,
+    // and neither does the admin token, a service.
     const stranger = await connect("guest");
     expect(await answer(stranger.messages, stranger.socket, "stranger", "allow")).toMatchObject({
       ok: false,
       error: { code: "command_failed" },
     });
+    const service = await connect("ops", "admin token");
+    expect(await answer(service.messages, service.socket, "service", "allow")).toMatchObject({
+      ok: false,
+      error: { code: "command_failed" },
+    });
+    service.socket.close(1000, "test complete");
     // A rule change offers no Always allow, and a task that is not parked here has no card to answer.
     expect(await answer(person.messages, person.socket, "always", "always")).toMatchObject({
       ok: false,
