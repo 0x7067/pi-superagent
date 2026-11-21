@@ -1,6 +1,6 @@
 // The repository session's data: the sessions API (which lists the one session, or none), and its socket read through the shared
 // reducer (../src/client/session-state.ts, mounted as ./shared), command outbox, work capsules, and protocol.
-import type { Tokens } from "marked";
+import type { Token, Tokens } from "marked";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
@@ -1568,7 +1568,8 @@ const linesOf = (prefix: string, paragraphs: readonly string[]) =>
 function mediaSource(href: string): URL | undefined {
   try {
     const url = new URL(href, "https://local.invalid");
-    if (url.protocol !== "https:" || url.username || url.password) return undefined;
+    const fixture = url.origin === origin && url.hostname === "127.0.0.1";
+    if ((!fixture && url.protocol !== "https:") || url.username || url.password) return undefined;
     if (
       url.origin === "https://local.invalid" &&
       (!href.startsWith("/") || url.pathname.startsWith("//"))
@@ -1578,6 +1579,40 @@ function mediaSource(href: string): URL | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Keep references clickable when each Markdown fragment is drawn on its own. */
+function resolvedMarkdown(source: string, tokens: Token[]): string {
+  let cursor = 0;
+  let result = "";
+  const write = (parts: Token[]) => {
+    for (const token of parts) {
+      const guarded = ["link", "image", "code", "codespan", "escape", "html"].includes(token.type);
+      if (!guarded) {
+        if (token.type === "list") {
+          for (const item of (token as Tokens.List).items) write(item.tokens);
+        } else if ("tokens" in token && Array.isArray(token.tokens)) {
+          write(token.tokens);
+        }
+        continue;
+      }
+      const start = source.indexOf(token.raw, cursor);
+      if (start < 0) continue;
+      result += source.slice(cursor, start);
+      cursor = start + token.raw.length;
+      if (token.type === "link" || token.type === "image") {
+        const link = token as Tokens.Link | Tokens.Image;
+        if (link.raw.startsWith("[") || link.raw.startsWith("![")) {
+          const href = link.href.replace(/[<>\s]/gu, encodeURIComponent);
+          result += `${link.type === "image" ? "!" : ""}[${link.text}](<${href}>)`;
+          continue;
+        }
+      }
+      result += token.raw;
+    }
+  };
+  write(tokens);
+  return result + source.slice(cursor);
 }
 
 function replyBlocks(
@@ -1598,15 +1633,16 @@ function replyBlocks(
     });
   };
   // Read the full turn so a blank line inside a fenced block stays part of its code.
-  let rich = false;
-  for (const token of readMarkdown(source)) {
-    if (token.type === "space") continue;
+  const markdown = readMarkdown(source);
+  const hasReferences = Object.keys(markdown.links).length > 0;
+  let rich = hasReferences;
+  for (const token of markdown) {
+    if (token.type === "space" || token.type === "def") continue;
     if (token.type === "table") {
       const { header, rows } = token as Tokens.Table;
-      add("table", "", "", [
-        header.map((cell) => cell.text),
-        ...rows.map((row) => row.map((cell) => cell.text)),
-      ]);
+      const cells = (row: Tokens.TableCell[]) =>
+        row.map((cell) => (hasReferences ? resolvedMarkdown(cell.text, cell.tokens) : cell.text));
+      add("table", "", "", [cells(header), ...rows.map(cells)]);
       rich = true;
     } else if (token.type === "code") {
       add("code", token.text);
@@ -1626,7 +1662,9 @@ function replyBlocks(
           : /\.(mp3|m4a|aac|wav|ogg|opus)$/.test(path)
             ? "audio"
             : media.type === "image"
-              ? "image"
+              ? src.origin === "https://local.invalid" || src.origin === origin
+                ? "image"
+                : "external-image"
               : /\.(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt)$/.test(path)
                 ? "file"
                 : "";
@@ -1640,7 +1678,7 @@ function replyBlocks(
           continue;
         }
       }
-      add("prose", token.raw.trimEnd());
+      add("prose", (hasReferences ? resolvedMarkdown(token.raw, [token]) : token.raw).trimEnd());
     }
   }
   if (rich) return blocks;

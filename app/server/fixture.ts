@@ -1180,13 +1180,15 @@ const view = (socket: Socket, conversationId: number): unknown => {
         3,
         1,
         [
-          "## Three ways to take notes\n\nThe **offline** choice depends on your workflow.",
-          "| App | Price | Offline use | Export |\n| --- | --- | --- | --- |\n| **Obsidian** | Free | Local files | Markdown |\n| [Notion](https://notion.so) | Free tier | Selected pages | Markdown and CSV |\n| Evernote | Free tier | Varies by plan | ENEX and HTML |",
+          "## Three ways to take notes\n\nThe **offline** choice depends on your workflow. See [the guide][docs].",
+          "| App | Price | Offline use | Export |\n| --- | --- | --- | --- |\n| **Obsidian** | Free | Local files | Markdown |\n| [Notion][notion] | Free tier | Selected pages | Markdown and CSV |\n| Evernote | Free tier | Varies by plan | ENEX and HTML |",
           "```python\nprint('first line')\n\nprint('last line')\n```",
-          "![Comparison chart](/qa/chart.png)",
-          "[Quick demo](/qa/demo.mp4)",
-          "[Listen to the notes](/qa/notes.mp3)",
-          "[Download the report](/qa/report.pdf)",
+          `![Comparison chart](http://127.0.0.1:${PORT}/qa/chart.png)`,
+          `[Quick demo](http://127.0.0.1:${PORT}/qa/demo.mp4)`,
+          `[Listen to the notes](http://127.0.0.1:${PORT}/qa/notes.mp3)`,
+          `[Download the report](http://127.0.0.1:${PORT}/qa/report.pdf)`,
+          "![Vendor diagram](https://media.example.com/vendor.png)",
+          "[notion]: https://notion.so\n[docs]: https://example.com/notes-guide",
         ].join("\n\n"),
       ),
     ];
@@ -2624,6 +2626,17 @@ const server = Bun.serve<Data>({
   fetch(request, srv) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    const media = {
+      "/qa/chart.png": "photo.png",
+      "/qa/demo.mp4": "reply-demo.mp4",
+      "/qa/notes.mp3": "reply-notes.mp3",
+      "/qa/report.pdf": "reply-report.pdf",
+    }[url.pathname];
+    if (request.method === "GET" && media !== undefined) {
+      return new Response(Bun.file(new URL(`../fixtures/${media}`, import.meta.url)), {
+        headers: cors,
+      });
+    }
     if (url.pathname === "/test/mode" && request.method === "POST") {
       return request
         .json()

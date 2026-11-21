@@ -3166,7 +3166,7 @@ component App
                                     Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
                             if m.role == "assistant"
                               for block in m.blocks key=block.idx
-                                ReplyContent(block=block, node=`text-${m.id}-${block.idx}`, selected=markSelection(m.id, block.idx), viewImage=openLightbox)
+                                ReplyContent(block=block, node=`text-${m.id}-${block.idx}`, selected=markSelection(m.id), viewImage=openLightbox)
                             else
                               for p in m.lines key=p.key
                                 text p.text user-select="text" line-height="23px" color="text.secondary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
@@ -3305,7 +3305,7 @@ component App
                       column gap=6 padding="0 14px" testId="live-message"
                         if live.liveText != ""
                           for block in live.liveBlocks key=block.idx
-                            ReplyContent(block=block, node=(block.idx == 0 ? "live-text" : `live-text-${block.idx}`), selected=clearSelection, viewImage=openLightbox)
+                            ReplyContent(block=block, node=(block.idx == 0 ? "live-text" : `live-text-${block.idx}`), selected=markSelection(0), viewImage=openLightbox)
                         // What the turn is doing and for how long: one quiet line that updates in place. Nothing
                         // announces the wait, and the words are the capsule's own.
                         text runningLine font-size=13 color="text.secondary" testId="live-status"
@@ -4407,9 +4407,16 @@ component ReplyContent
     node: string
     selected: action
     viewImage: action
+  action selectBlock(s: Selection)
+    selected(block.idx, s)
+  action selectCell(row: number, column: number, s: Selection)
+    let columns = match block.rows.at(0) { case some(header) => header.cells.length, case none => 0 }
+    // Cell positions sort between this block and the following prose when they are selected together.
+    let position = (row * columns + column + 1) / (block.rows.length * columns + 1)
+    selected(block.idx + position, s)
   view
     if block.kind == "prose"
-      text block.text markup="markdown" user-select="text" line-height="25px" color="text.primary" overflow-wrap="anywhere" selectionchange=selected testId=node
+      text block.text markup="markdown" user-select="text" line-height="25px" color="text.primary" overflow-wrap="anywhere" selectionchange=selectBlock testId=node
     if block.kind == "table"
       view role="region" aria-label="Table in reply" tabindex=0 overflow-x="auto" min-width=0 max-width="100%" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" testId=node
         table width="100%" border-spacing=0 font-size=14 line-height="21px"
@@ -4418,18 +4425,22 @@ component ReplyContent
               for cell in r.cells key=cell.column
                 if r.idx == 0
                   th scope="col" padding="9px 8px" text-align="start" min-width=56
-                    text cell.text markup="markdown" font-weight=650 overflow-wrap="break-word"
+                    text cell.text markup="markdown" font-weight=650 overflow-wrap="break-word" user-select="text" selectionchange=selectCell(r.idx, cell.column) testId=`${node}-cell-${r.idx}-${cell.column}`
                 else
                   td padding="9px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair"
-                    text cell.text markup="markdown" overflow-wrap="break-word" user-select="text"
+                    text cell.text markup="markdown" overflow-wrap="break-word" user-select="text" selectionchange=selectCell(r.idx, cell.column) testId=`${node}-cell-${r.idx}-${cell.column}`
     if block.kind == "code"
-      text block.text user-select="text" font-family="Ioskeley Mono" font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" background-color="surface.well" padding="12px 14px" border-radius="radius.card" selectionchange=selected testId=node
+      text block.text user-select="text" font-family="Ioskeley Mono" font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" background-color="surface.well" padding="12px 14px" border-radius="radius.card" selectionchange=selectBlock testId=node
     if block.kind == "image"
       column align-items="flex-start" gap=5 min-width=0
         button press=viewImage(block.url) appearance="none" padding=0 max-width="100%" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" overflow="hidden" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
           image block.url max-width="100%" max-height="24rem" width="auto" height="auto" object-fit="contain" display="block" aria-label=block.text
         if block.text != ""
           text block.text font-size=13 color="text.secondary" overflow-wrap="anywhere"
+    if block.kind == "external-image"
+      button press=viewImage(block.url) appearance="none" display="flex" align-items="center" align-self="flex-start" min-height=44 padding="8px 12px" gap=8 border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" testId=node
+        Icon(kind="arrow", size=15)
+        text (block.text == "" ? "Open external image" : `Open image: ${block.text}`) font-size=14 overflow-wrap="break-word"
     if block.kind == "video" or block.kind == "audio" or block.kind == "file"
       column gap=7 min-width=0 max-width="100%" padding="10px 12px" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" testId=node
         if block.kind == "video"
