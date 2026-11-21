@@ -64,6 +64,12 @@
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends
 // both again).
 //   GET  /test/cancelled/<id>               200 only when the last schedule.cancel names that instruction.
+// Approvals: s-approvals holds two calls parked at the approvals gate in the main conversation, as the Worker's activity
+// graph carries them: a worker's GitHub comment a person asked for (no deadline, Always allow offered), and a message
+// a routine drafted (expires, its words editable). approval.decide drops the call it answers from the graph, as a call
+// that runs or ends leaves it.
+//   GET  /test/decided/<taskId>/<decision>  200 only when the last approval.decide answered that task so; with
+//                                           ?body=<words>, only when it carried those edited words too.
 // Drafts: s-draft starts with a stored draft for the person who connects (words, a quote and an image reference), and
 // every session keeps drafts per person, as the Worker does. POST /test/draft clears them; GET /test/draft reads the
 // last one saved and whose it was.
@@ -1232,6 +1238,69 @@ const scheduledCancelled = new Set<string>();
 const scheduledLeft = (): unknown[] =>
   scheduledTwo().filter((each) => !scheduledCancelled.has((each as { id: string }).id));
 let lastCancelled = "";
+/** The last approval.decide a client sent, and the calls answered in this test. */
+let lastDecided: { taskId: number; decision: string; body?: string } | undefined;
+const decidedTasks = new Set<number>();
+
+const GATE = {
+  status: "sleeping",
+  phase: "call",
+  signals: [{ signal: "app.approval", key: "decision" }],
+};
+
+/** s-approvals' two parked calls, without the ones a person answered. */
+const approvalGraph = (): unknown => ({
+  tasks: Object.fromEntries(
+    [
+      task(30, "pi.generation", 1, {
+        background: false,
+        state: { status: "waiting", phase: "tools", on: [31, 32], policy: "allSettled" },
+      }),
+      task(31, "pi.tool", 1, {
+        background: false,
+        owner: 30,
+        state: GATE,
+        approval: {
+          kind: "message",
+          action: "gh pr comment",
+          target: "#12",
+          title: "Comment on pull request #12",
+          inputs: [
+            {
+              label: "Message",
+              value: "Thanks for the review, the retry now covers the deploy step.",
+            },
+            {
+              label: "Command",
+              value:
+                'gh pr comment 12 --body "Thanks for the review, the retry now covers the deploy step."',
+            },
+          ],
+          tool: "bash",
+          offerAlways: true,
+        },
+      }),
+      task(32, "pi.tool", 1, {
+        background: false,
+        owner: 30,
+        state: { ...GATE, until: 1_700_003_600_000 },
+        approval: {
+          kind: "message",
+          action: "post_message",
+          target: "#releases",
+          title: "Post in #releases",
+          inputs: [{ label: "Channel", value: "#releases" }],
+          body: { field: "text", label: "Message", text: "Version 2.4 is out: faster deploys." },
+          tool: "post_message",
+          expiresAt: 1_700_003_600_000,
+          offerAlways: true,
+        },
+      }),
+    ]
+      .filter((each) => !decidedTasks.has((each as { id: number }).id))
+      .map((each) => [String((each as { id: number }).id), each]),
+  ),
+});
 
 const task = (id: number, kind: string, conversationId: number, fields: object): unknown => ({
   id,
@@ -1471,6 +1540,7 @@ const sessionOf = (socket: Socket): unknown => {
       ? { activity: activityGraph(), scheduled: scheduledLeft() }
       : {}),
     ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
+    ...(socket.data.id === "s-approvals" ? { activity: approvalGraph() } : {}),
     ...(items.length === 0 ? {} : { workItems: items }),
     // The person's own draft: what they were writing, and no one else's.
     ...(drafts.has(socket.data.username) ? { draft: drafts.get(socket.data.username) } : {}),
@@ -1595,6 +1665,18 @@ const handle = (socket: Socket, raw: string): void => {
       ok: true,
       page: { items, ...(ordered.length > items.length ? { next: { more: true } } : {}) },
     });
+  } else if (command.type === "approval.decide") {
+    // As the Worker does: the answer is the parked call's signal, and the call leaves the graph as it runs or ends.
+    lastDecided = {
+      taskId: command.taskId,
+      decision: command.decision,
+      ...(command.body === undefined ? {} : { body: command.body }),
+    };
+    decidedTasks.add(command.taskId);
+    send(socket, { ...result, ok: true });
+    for (const each of sockets)
+      if (each.data.id === "s-approvals")
+        send(each, { type: "session.activity", activity: approvalGraph() });
   } else if (command.type === "schedule.cancel") {
     // As the Worker does: the instruction's delivery ends, and the session sends its list without it.
     lastCancelled = String(command.scheduleId);
@@ -1880,6 +1962,8 @@ const server = Bun.serve<Data>({
             if (body.scenario !== undefined) {
               scheduledCancelled.clear();
               lastCancelled = "";
+              decidedTasks.clear();
+              lastDecided = undefined;
               selectScenario(body.scenario);
             }
             if (body.served !== undefined) mode.served = body.served;
@@ -1979,6 +2063,15 @@ const server = Bun.serve<Data>({
         return json({ ok: true });
       }
       return json({ of: lastDraftOf, draft: lastDraft }, 200);
+    }
+    const decided = /^\/test\/decided\/(\d+)\/(\w+)$/.exec(url.pathname);
+    if (decided !== null && request.method === "GET") {
+      const body = url.searchParams.get("body");
+      const holds =
+        lastDecided?.taskId === Number(decided[1]) &&
+        lastDecided.decision === decided[2] &&
+        (body === null || lastDecided.body === body);
+      return json({ holds, last: lastDecided ?? null }, holds ? 200 : 409);
     }
     const cancelledId = /^\/test\/cancelled\/([^/]+)$/.exec(url.pathname);
     if (cancelledId !== null && request.method === "GET") {

@@ -58,6 +58,8 @@ import {
   ROOT_CONVERSATION_ID,
   parseServerEventEnvelope,
   queuedWords,
+  type ActivityGraph,
+  type ApprovalCard,
   type ChatManageAction,
   type ClientCommand,
   type ConversationSummary,
@@ -111,7 +113,10 @@ type Runtime = {
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
   chats: Map<string, { settle: (made: Made) => void }>;
-  /** The chat management a person asked for, by request id, until the Worker answers or the socket drops. */
+  /**
+   * The chat management, and the approval answers, a person asked for, by request id, until the Worker answers or the
+   * socket drops.
+   */
   manages: Map<string, { settle: (managed: Managed) => void }>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
   outbox: CommandOutbox;
@@ -560,7 +565,10 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     );
     return;
   }
-  if (parsed.type === "command.result" && parsed.command === "conversation.manage") {
+  if (
+    parsed.type === "command.result" &&
+    (parsed.command === "conversation.manage" || parsed.command === "approval.decide")
+  ) {
     const pending = runtime.manages.get(parsed.requestId);
     runtime.manages.delete(parsed.requestId);
     if (pending === undefined) return;
@@ -1525,10 +1533,53 @@ const homeOf = (
   return { rows, doneRows: done, forks, archivedRows: archived };
 };
 
+/** A call parked at the approvals gate, as the activity graph carries it, oldest first. */
+type ParkedCall = {
+  readonly taskId: number;
+  readonly conversationId: number;
+  readonly card: ApprovalCard;
+};
+
+const parkedCalls = (activity: ActivityGraph | undefined): ParkedCall[] =>
+  Object.values(activity?.tasks ?? {})
+    .flatMap((task) =>
+      task.approval === undefined
+        ? []
+        : [
+            {
+              taskId: task.id as number,
+              conversationId: task.conversationId as number,
+              card: task.approval,
+            },
+          ],
+    )
+    .toSorted((a, b) => a.taskId - b.taskId);
+
+/** What a card's heading says: a message is a draft that waits to be sent, anything else an action that waits. */
+const approvalHeading = (card: ApprovalCard): string =>
+  card.kind === "message"
+    ? "Needs approval · Draft"
+    : card.kind === "settings"
+      ? "Change Auto Review"
+      : "Needs approval";
+
 const needsOf = (
   items: readonly WorkItemSummary[],
   proposals: readonly ProposalSummary[],
+  parked: readonly ParkedCall[],
 ): Result<"follow">["needs"] => [
+  // What waits on a person's OK comes first: the work behind it is stopped until they answer.
+  ...parked.map(({ taskId, conversationId, card }) => ({
+    key: `a-${taskId}`,
+    kind: "approve",
+    sentence: card.title,
+    sub: approvalHeading(card),
+    conversationId,
+    prompt: "",
+    prLabel: "",
+    prUrl: "",
+    searchText: `${card.title} ${card.action} ${card.target ?? ""}`.toLowerCase(),
+  })),
   ...proposals.map((proposal) => {
     const sentence = planned(proposal);
     const sub = `${proposal.title} (proposed from ${proposalOrigin(proposal)})`;
@@ -1563,7 +1614,60 @@ const needsOf = (
   }),
 ];
 
+/** What a decision that is not an approval leaves empty. */
+const noApproval = () => ({
+  taskId: 0,
+  heading: "",
+  inputs: [],
+  bodyLabel: "",
+  body: "",
+  editable: false,
+  offerAlways: false,
+  allowLabel: "",
+  denyLabel: "",
+  expiresAt: 0,
+});
+
+/** The card of a parked call: what it would do, its inputs, the message a person may edit, and its answers. */
+const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decisions"][number] => ({
+  key: `a-${taskId}`,
+  identity: `a-${taskId}`,
+  kind: "approve",
+  title: card.title,
+  sub: "",
+  label: "",
+  prompt: "",
+  url: "",
+  taskId,
+  heading: approvalHeading(card),
+  inputs: card.inputs.map(({ label, value }, index) => ({
+    key: `${taskId}-${index}`,
+    label,
+    value,
+  })),
+  bodyLabel: card.body?.label ?? "",
+  body: card.body?.text ?? "",
+  editable: card.body !== undefined,
+  offerAlways: card.offerAlways,
+  allowLabel: card.kind === "message" ? "Send" : card.offerAlways ? "Allow once" : "Allow",
+  denyLabel: card.kind === "message" ? "Discard" : "Deny",
+  expiresAt: card.expiresAt ?? 0,
+});
+
 const decisionsOf = (
+  activeId: number,
+  items: readonly WorkItemSummary[],
+  proposals: readonly ProposalSummary[],
+  parked: readonly ParkedCall[],
+): Result<"follow">["decisions"] => {
+  // A call waiting for the person's OK leads: the work in this conversation is stopped until they answer.
+  const approvals = parked
+    .filter(({ conversationId }) => conversationId === activeId)
+    .map(approvalDecision);
+  return [...approvals, ...otherDecisions(activeId, items, proposals)];
+};
+
+const otherDecisions = (
   activeId: number,
   items: readonly WorkItemSummary[],
   proposals: readonly ProposalSummary[],
@@ -1580,6 +1684,7 @@ const decisionsOf = (
         label: "Start",
         prompt: startPrompt(proposal),
         url: "",
+        ...noApproval(),
       };
     });
   }
@@ -1596,6 +1701,7 @@ const decisionsOf = (
             label: "Open pull request",
             prompt: "",
             url: workItemDetail(item).prUrl,
+            ...noApproval(),
           }
         : {
             key: `i-${item.conversationId}`,
@@ -1606,6 +1712,7 @@ const decisionsOf = (
             label: "Send",
             prompt: "",
             url: "",
+            ...noApproval(),
           },
     );
 };
@@ -1630,6 +1737,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const newestIsFailure = active?.entries.at(-1)?.role === "failure";
   const detail = activeItem === undefined ? undefined : workItemDetail(activeItem);
   const activity = buildActivity(state.activity);
+  const parked = parkedCalls(state.activity);
   const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
   const { rows, doneRows, forks, archivedRows } = homeOf(state, items);
   return {
@@ -1679,14 +1787,14 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
           ? `Work stopped: ${activeItem.error}`
           : "",
     typing: typingLabel(active?.typing ?? []),
-    needs: needsOf(state.workItems, state.proposals),
+    needs: needsOf(state.workItems, state.proposals, parked),
     rows,
     doneRows,
     doneCount: doneRows.length,
     archivedRows,
     archivedCount: archivedRows.length,
     forks,
-    decisions: decisionsOf(activeId, state.workItems, state.proposals),
+    decisions: decisionsOf(activeId, state.workItems, state.proposals, parked),
     itemIssue: detail?.issue ?? "",
     itemIssueUrl: detail?.issueUrl ?? "",
     itemPr: detail?.hasPr ?? false,
@@ -2065,6 +2173,31 @@ const sources: Sources = {
   forgetShots: async ([paths], _store, storage) => {
     for (const path of paths) await storage.fs.rm(path).catch(() => undefined);
     return { ok: true, error: "" };
+  },
+  /**
+   * A person's answer to a call parked at the approvals gate. `edited` says the card's message was changed, and the
+   * changed words go with the answer; the card leaves once the session's graph no longer holds the call.
+   */
+  decideApproval: ([id, taskId, decision, body, edited]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return Promise.resolve(ack(false, "The session is not connected"));
+    if (decision !== "allow" && decision !== "always" && decision !== "deny")
+      return Promise.resolve(ack(false, "That is not an answer this card offers"));
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const sent = sendFrame(runtime, {
+        type: "approval.decide",
+        requestId,
+        taskId,
+        decision,
+        ...(edited && decision !== "deny" ? { body } : {}),
+      });
+      if (!sent) {
+        resolve(ack(false, runtime.state.error ?? "The session is not connected"));
+        return;
+      }
+      runtime.manages.set(requestId, { settle: resolve });
+    });
   },
   cancelSchedule: ([id, scheduleId]) => {
     const runtime = runtimes.get(id);

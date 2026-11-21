@@ -1,0 +1,64 @@
+// A call parked at the approvals gate is a card in its conversation and a row under Needs you: the operation, its
+// inputs, the message a person may edit, a deadline for background work, and Allow once, Always allow or Deny.
+test "a parked call shows its operation and inputs, and Allow once answers that call"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  expect state live.decisions.0.kind == "approve"
+  expect text "approval-title" == "Comment on pull request #12"
+  expect text "approval-heading" == "Needs approval · Draft"
+  expect text "approval-input-31-0" == "Thanks for the review, the retry now covers the deploy step."
+  expect text "decision-step-count" == "1 of 2"
+  // A person asked for this one: it waits for an answer, and the command it would run is not editable.
+  expect tree missing "approval-expiry"
+  expect tree missing "approval-body"
+  expect tree has "approval-always"
+  tap "approval-allow"
+  request GET "/test/decided/31/allow"
+  clock until state live.decisions.length == 1 within 15000
+  expect text "approval-title" == "Post in #releases"
+
+test "a routine's drafted message expires, and goes with the words the person edited"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  tap "decision-next"
+  expect text "approval-title" == "Post in #releases"
+  expect tree has "approval-expiry"
+  expect tree has "approval-body"
+  type "approval-body" "Version 2.4 is out."
+  tap "approval-allow"
+  request GET "/test/decided/32/allow?body=Version%202.4%20is%20out."
+  clock until state live.decisions.length == 1 within 15000
+  expect text "approval-title" == "Comment on pull request #12"
+
+test "Deny and Always allow are answers of their own"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  tap "approval-deny"
+  request GET "/test/decided/31/deny"
+  clock until state live.decisions.length == 1 within 15000
+  tap "approval-always"
+  request GET "/test/decided/32/always"
+  clock until state live.decisions.length == 0 within 15000
+  expect tree missing "approval"
+
+test "Needs you lists each parked call first and opens its card"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  reload
+  clock settle
+  clock until state live.needs.length == 2 within 15000
+  expect state live.needs.0.kind == "approve"
+  expect text "need-text-a-31" == "Comment on pull request #12"
+  tap "need-a-32"
+  clock settle
+  expect text "approval-title" == "Post in #releases"

@@ -206,6 +206,28 @@ describe("the Activity tab's pieces of work", () => {
     ).toMatchObject({ section: "waiting", doing: "Waiting to try again", wakeAt: 7 });
   });
 
+  it("says a call parked at the approvals gate waits for a person's OK, with no time to wake", () => {
+    const activity = buildActivity(
+      graph(
+        task(3, "pi.generation", ROOT, {
+          state: { status: "waiting", phase: "tools", on: [4], policy: "allSettled" },
+        }),
+        task(4, "pi.tool", ROOT, {
+          owner: 3,
+          state: {
+            status: "sleeping",
+            phase: "call",
+            signals: [{ signal: "app.approval", key: "decision" }],
+          },
+          approval: { kind: "message", action: "gh pr comment", title: "Comment", inputs: [] },
+        }),
+      ),
+    );
+    expect(activity.units).toEqual([
+      expect.objectContaining({ section: "waiting", doing: "Waiting for your OK", wakeAt: 0 }),
+    ]);
+  });
+
   it("says a task that was asked to stop is stopping", () => {
     const activity = buildActivity(graph(task(3, "pi.generation", ROOT, { abortRequested: true })));
     expect(activity.units[0]!.doing).toBe("Stopping");
