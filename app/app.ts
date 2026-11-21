@@ -556,16 +556,17 @@ const controlMachine = async (
   }
 };
 
-/** The workspace's apps as the Settings sheet lists them (src/workspace-apps.ts): names and hosts, never a credential. */
+/** The workspace's apps as Connect apps lists them (src/workspace-apps.ts): names and statuses, never a credential. */
 type AppsView = Result<"readApps">;
 
 const emptyApps = (error = ""): AppsView => ({
   ok: false,
   error,
   ready: true,
-  connectors: [],
-  servers: [],
+  installed: [],
+  catalog: [],
   logins: [],
+  signInUrl: "",
   slackUrl: "",
   slackConfigured: false,
   slackReplies: false,
@@ -580,34 +581,58 @@ const recordsOf = (value: unknown): Record<string, unknown>[] =>
       )
     : [];
 
+const objectOf = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+
 const appsOf = (body: unknown): AppsView => {
-  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-  const slack =
-    typeof record.slack === "object" && record.slack !== null
-      ? (record.slack as Record<string, unknown>)
-      : {};
+  const record = objectOf(body);
+  const slack = objectOf(record.slack);
   return {
     ok: true,
     error: "",
     ready: record.ready !== false,
-    connectors: recordsOf(record.connectors).map((each) => ({
+    installed: recordsOf(record.apps).map((each) => ({
       id: textOf(each.id),
-      title: textOf(each.label),
-      detail: listOf(each.hosts),
+      name: textOf(each.name),
+      title: textOf(each.title),
+      catalog: textOf(each.catalog),
+      type: textOf(each.type),
+      line: textOf(each.line),
+      site: textOf(each.site),
+      status: textOf(each.status),
+      signIn: textOf(each.signIn),
+      many: each.many === true,
+      tokenHint: textOf(each.tokenHint),
+      url: textOf(each.url),
+      command: textOf(each.command),
+      accounts: recordsOf(each.accounts).map((account) => ({
+        id: textOf(account.id),
+        label: textOf(account.label),
+        who: textOf(account.who),
+        status: textOf(account.status),
+      })),
+      tools: recordsOf(each.tools).map((tool) => ({
+        name: textOf(tool.name),
+        description: textOf(tool.description),
+        on: tool.on !== false,
+      })),
     })),
-    servers: recordsOf(record.mcp).map((each) => {
-      const tools = Array.isArray(each.tools) ? each.tools.length : 0;
-      return {
-        id: textOf(each.id),
-        title: textOf(each.name),
-        detail: `${textOf(each.url)} · ${tools === 1 ? "1 tool" : `${tools} tools`}`,
-      };
-    }),
+    catalog: recordsOf(record.catalog).map((each) => ({
+      id: textOf(each.id),
+      title: textOf(each.title),
+      line: textOf(each.line),
+      category: textOf(each.category),
+      featured: each.featured === true,
+      many: each.many === true,
+      signIn: textOf(each.signIn),
+      added: textOf(each.added),
+    })),
     logins: recordsOf(record.logins).map((each) => ({
       id: textOf(each.id),
       title: textOf(each.site),
       detail: `${textOf(each.username)}${each.totp === true ? " · one-time code" : ""}`,
     })),
+    signInUrl: textOf(objectOf(record.signIn).url),
     // Slack (src/slack.ts): the events URL, whether it is set up, and the bot that answers, by id as text.
     slackUrl: textOf(slack.url),
     slackConfigured: slack.configured === true,
@@ -621,15 +646,17 @@ const appsOf = (body: unknown): AppsView => {
   };
 };
 
+type AppsBody = Record<
+  string,
+  string | number | boolean | undefined | readonly string[] | readonly Record<string, string>[]
+>;
+
 /** One call of the apps API, answered with the sheet's new state or the Worker's refusal in its own words. */
 const appsCall = async (
   token: string,
   instance: string,
   path: string,
-  init: {
-    method: "GET" | "POST" | "DELETE";
-    body?: Record<string, string | number | boolean | undefined>;
-  },
+  init: { method: "GET" | "POST" | "DELETE"; body?: AppsBody },
 ): Promise<AppsView> => {
   try {
     const response = await fetch(`${origin}${instanceApi(instance)}/apps${path}`, {
@@ -643,10 +670,7 @@ const appsCall = async (
     });
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
-      const error =
-        typeof body === "object" && body !== null
-          ? textOf((body as { error?: unknown }).error)
-          : "";
+      const error = textOf(objectOf(body).error);
       return emptyApps(error || "The Worker refused that.");
     }
     return appsOf(body);
@@ -658,8 +682,43 @@ const appsCall = async (
 const blankless = (value: string): string | undefined => (value.trim() === "" ? undefined : value);
 
 /**
- * A change the sheet asks for: `what` is the kind being added (github, slack, http, mcp, login), or a removal or a
- * refresh with the item's id in `first`; for Slack, its signing secret in `secret` or the answering bot's id in `first`.
+ * A sign-in opens the provider's page in a new tab. The tab opens while the press is still the browser's user
+ * activation, before the Worker answers, and goes to the provider's page once it does; a host that opens no tab (or a
+ * blocker) leaves the sheet's **Reopen** link.
+ */
+const signInTab = (): { go(url: string): void; close(): void } => {
+  type Tab = { location: { href: string }; close(): void };
+  const open = (globalThis as { open?: (url: string, target: string) => Tab | null }).open;
+  const tab = typeof open === "function" ? open.call(globalThis, "about:blank", "_blank") : null;
+  return {
+    go: (url) => {
+      if (tab !== null) tab.location.href = url;
+    },
+    close: () => tab?.close(),
+  };
+};
+
+const signIn = async (
+  token: string,
+  instance: string,
+  app: string,
+  account: string,
+  label: string,
+): Promise<AppsView> => {
+  const tab = signInTab();
+  const answer = await appsCall(token, instance, `/${encodeURIComponent(app)}/accounts`, {
+    method: "POST",
+    body: { account: blankless(account), label: blankless(label) },
+  });
+  if (answer.ok && answer.signInUrl !== "") tab.go(answer.signInUrl);
+  else tab.close();
+  return answer;
+};
+
+/**
+ * A change the sheet asks for: `what` names it, `first` the app (or a catalog entry, a login's site, a Slack bot) and
+ * `second` an account; `secret` carries a token, a password or Slack's signing secret, and `extra` a label, a
+ * one-time code seed or the tools left off, one per line.
  */
 const changeApps = (
   token: string,
@@ -670,28 +729,31 @@ const changeApps = (
   secret: string,
   extra: string,
 ): Promise<AppsView> => {
+  const app = `/${encodeURIComponent(first)}`;
   switch (what) {
-    case "github":
-    case "slack":
-      return appsCall(token, instance, "/connectors", {
+    case "install":
+      return appsCall(token, instance, `/catalog/${encodeURIComponent(first)}`, {
         method: "POST",
-        body: { kind: what, credential: secret },
       });
-    case "http":
-      return appsCall(token, instance, "/connectors", {
+    case "sign-in":
+      return signIn(token, instance, first, second, extra);
+    case "save-token":
+      return appsCall(token, instance, `${app}/accounts`, {
         method: "POST",
-        body: {
-          kind: "http",
-          label: first,
-          host: second,
-          credential: secret,
-          header: blankless(extra),
-        },
+        body: { token: secret, account: blankless(second), label: blankless(extra) },
       });
-    case "mcp":
-      return appsCall(token, instance, "/mcp", {
+    case "remove-account":
+      return appsCall(token, instance, `${app}/accounts/${encodeURIComponent(second)}`, {
+        method: "DELETE",
+      });
+    case "remove-app":
+      return appsCall(token, instance, app, { method: "DELETE" });
+    case "refresh-app":
+      return appsCall(token, instance, `${app}/refresh`, { method: "POST" });
+    case "set-tools":
+      return appsCall(token, instance, `${app}/tools`, {
         method: "POST",
-        body: { name: first, url: second, token: blankless(secret) },
+        body: { off: extra.split("\n").filter((name) => name !== "") },
       });
     case "login":
       return appsCall(token, instance, "/logins", {
@@ -707,24 +769,50 @@ const changeApps = (
       return appsCall(token, instance, "/slack", { method: "POST", body: { bot: Number(first) } });
     case "remove-slack":
       return appsCall(token, instance, "/slack", { method: "DELETE" });
-    case "remove-connector":
-      return appsCall(token, instance, `/connectors/${encodeURIComponent(first)}`, {
-        method: "DELETE",
-      });
-    case "remove-mcp":
-      return appsCall(token, instance, `/mcp/${encodeURIComponent(first)}`, { method: "DELETE" });
     case "remove-login":
       return appsCall(token, instance, `/logins/${encodeURIComponent(first)}`, {
         method: "DELETE",
       });
-    case "refresh-mcp":
-      return appsCall(token, instance, `/mcp/${encodeURIComponent(first)}/refresh`, {
-        method: "POST",
-      });
     default:
-      return Promise.resolve(emptyApps(`Nothing to add as ${what}.`));
+      return Promise.resolve(emptyApps(`Nothing to do as ${what}.`));
   }
 };
+
+/** Splits a command's arguments as a shell would for plain words and quoted strings. */
+const argumentsOf = (line: string): string[] =>
+  [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/gu)].map(
+    (match) => match[1] ?? match[2] ?? match[3] ?? "",
+  );
+
+/** **Add a custom connector**: a Remote HTTPS server (with one optional header and OAuth client) or a command. */
+const addCustom = (
+  token: string,
+  instance: string,
+  name: string,
+  type: string,
+  url: string,
+  headerName: string,
+  headerValue: string,
+  clientId: string,
+  clientSecret: string,
+  command: string,
+  args: string,
+): Promise<AppsView> =>
+  appsCall(token, instance, "/custom", {
+    method: "POST",
+    body:
+      type === "command"
+        ? { name: name.trim(), type, command: command.trim(), arguments: argumentsOf(args) }
+        : {
+            name: name.trim(),
+            type: "remote",
+            url: url.trim(),
+            headers:
+              headerName.trim() === "" ? [] : [{ name: headerName.trim(), value: headerValue }],
+            clientId: blankless(clientId),
+            clientSecret: blankless(clientSecret),
+          },
+  });
 
 /** A Secure Form's answer: a login's fields, a key, or a refusal. It goes over HTTPS, never into the chat. */
 const answerForm = (
@@ -2391,6 +2479,32 @@ const sources: Sources = {
   readApps: ([token, scope]) => appsCall(token, scope, "", { method: "GET" }),
   changeApps: ([token, scope, what, first, second, secret, extra]) =>
     changeApps(token, scope, what, first, second, secret, extra),
+  addCustom: ([
+    token,
+    scope,
+    name,
+    type,
+    url,
+    headerName,
+    headerValue,
+    clientId,
+    clientSecret,
+    command,
+    args,
+  ]) =>
+    addCustom(
+      token,
+      scope,
+      name,
+      type,
+      url,
+      headerName,
+      headerValue,
+      clientId,
+      clientSecret,
+      command,
+      args,
+    ),
   answerForm: ([token, scope, id, kind, first, second, third]) =>
     answerForm(token, scope, id, kind, first, second, third),
   retryList: () => ack(true),
