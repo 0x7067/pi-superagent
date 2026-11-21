@@ -882,7 +882,7 @@ test "a routine on chosen days names its timezone when the viewer is in another,
   expect text "scheduled-cadence-sch1" == "Weekdays at 08:00 Lisbon time"
   expect text "scheduled-cadence-sch2" == "Once"
 
-test "a routine on chosen days in the viewer's own timezone shows its time alone"
+test "a routine on chosen days in the viewer's own timezone shows its time alone, whatever name the Worker gave the zone"
   time-zone "Europe/Lisbon"
   locale "en-US"
   at "/"
@@ -893,6 +893,7 @@ test "a routine on chosen days in the viewer's own timezone shows its time alone
   clock until state live.scheduled.length == 2 within 15000
   tap "background-pulse"
   clock settle
+  // The fixture names the zone Portugal; this host spells it Europe/Lisbon, the viewer's own, so no zone is named.
   expect text "scheduled-cadence-sch1" == "Weekdays at 08:00"
 
 

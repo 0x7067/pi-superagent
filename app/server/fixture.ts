@@ -1199,7 +1199,8 @@ const scheduledTwo = (): unknown[] => [
     every: "weekday",
     days: ["mon", "tue", "wed", "thu", "fri"],
     time: "08:00",
-    timezone: "Europe/Lisbon",
+    // Lisbon, under its alias: a Worker and a host may spell one zone two ways, and the app compares this host's spelling.
+    timezone: "Portugal",
     // Its third occurrence: the routine keeps the first one's id, and its last two runs under it.
     routine: "sch-1",
     runs: routineRuns(),
