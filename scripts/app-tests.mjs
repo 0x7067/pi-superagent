@@ -18,18 +18,31 @@ export const linkShardFixtures = () => {
   if (!existsSync(link)) symlinkSync(resolve(appDir, "fixtures"), link, "dir");
 };
 
-/** Every test of app/*.test.contract, in file order: its name and its text from its `test "` line to the next. */
+/**
+ * Every test of app/*.test.contract, in file order: its name and its text from its `test "` line to the next. A shard
+ * mixes tests of many files, so a file's own settings before its first test (such as `prefer permission.microphone
+ * granted`) go into each of its tests, as the test's first lines; the file's comments stay behind.
+ */
 export const appTests = () =>
   readdirSync(appDir)
     .filter((file) => file.endsWith(".test.contract"))
     .sort()
-    .flatMap((file) =>
-      // Lines before a file's first test are the file's own notes.
-      readFileSync(resolve(appDir, file), "utf8")
-        .split(/^(?=test ")/m)
+    .flatMap((file) => {
+      const [preamble, ...blocks] = readFileSync(resolve(appDir, file), "utf8").split(
+        /^(?=test ")/m,
+      );
+      const settings = (preamble.startsWith('test "') ? "" : preamble)
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== "" && !line.startsWith("//"));
+      return [preamble, ...blocks]
         .filter((block) => block.startsWith('test "'))
-        .map((block) => ({ name: /^test "([^"]*)"/.exec(block)[1], text: `${block.trimEnd()}\n` })),
-    );
+        .map((block) => {
+          const [first, ...rest] = block.trimEnd().split("\n");
+          const text = [first, ...settings.map((line) => `  ${line}`), ...rest].join("\n");
+          return { name: /^test "([^"]*)"/.exec(block)[1], text: `${text}\n` };
+        });
+    });
 
 /** The tests of shard `index` (1-based) of `count`, in file order. */
 export const shardTests = (tests, index, count) => {
