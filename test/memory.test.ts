@@ -97,8 +97,14 @@ const remember = (args: { kind: string; text: string; shared?: boolean }) =>
   fauxAssistantMessage([fauxToolCall("remember", args)], { stopReason: "toolUse" });
 const answer = (words: string) => fauxAssistantMessage([fauxText(words)]);
 
+/**
+ * A scripted model shows what a bot's memory gives the model and what its tools change, not that a model follows it:
+ * these tests check the notes the model receives, by their text, and the notes stored. That the real model follows
+ * them was checked with it in #197's real-model check: after a Worker restart, chat A still answered in the two
+ * sentences its rule asked for, and chat B's memory section held only the shared fact, with no trace of A's rule.
+ */
 describe("a bot's memory", () => {
-  it("keeps a rule it was given and follows it in every later request, after the session reopens too", async () => {
+  it("keeps a rule it was given and gives it to the model in every later request, after the session reopens too", async () => {
     // A storage that outlives its host, as a Durable Object's SQLite outlives an eviction.
     const world = await openWorkspace(crashable(new MemoryStorage(), []).storage);
     world.script(
@@ -113,7 +119,12 @@ describe("a bot's memory", () => {
     reopened.script(answer("I draft it and wait for your yes."));
     await reopened.say(reopened.root, "Email the landlord about the leak.");
 
-    expect(reopened.prompts[0]).toContain("Lasting rules (follow them):");
+    expect((await reopened.harness.snapshot(BotMemory, reopened.root.id, context))!.notes).toEqual([
+      expect.objectContaining({
+        kind: "rule",
+        text: "Never send an email without the person's approval.",
+      }),
+    ]);
     expect(reopened.prompts[0]).toContain("Never send an email without the person's approval.");
     await reopened.harness.close(context);
   });
@@ -135,9 +146,16 @@ describe("a bot's memory", () => {
     world.script(answer("Hello, Pedro."));
     await world.say(other, "Hi.");
 
+    expect(
+      (await world.harness.snapshot(SharedMemory, context))!.notes.map(({ text }) => text),
+    ).toEqual(["The person's name is Pedro; time zone America/Sao_Paulo."]);
+    expect(
+      (await world.harness.snapshot(BotMemory, world.root.id, context))!.notes.map(
+        ({ text }) => text,
+      ),
+    ).toEqual(["Prefers replies under three sentences."]);
     const otherPrompt = world.prompts.at(-1)!;
-    expect(otherPrompt).toContain("Shared by every bot of this workspace:");
-    expect(otherPrompt).toContain("The person's name is Pedro");
+    expect(otherPrompt).toContain("The person's name is Pedro; time zone America/Sao_Paulo.");
     expect(otherPrompt).not.toContain("Prefers replies under three sentences.");
     await world.harness.close(context);
   });
@@ -158,7 +176,6 @@ describe("a bot's memory", () => {
 
     expect((await world.harness.snapshot(BotMemory, world.root.id, context))!.notes).toEqual([]);
     expect(world.prompts.at(-1)).not.toContain("Works at Acme.");
-    expect(world.prompts.at(-1)).toContain("You remember nothing yet.");
     await world.harness.close(context);
   });
 
