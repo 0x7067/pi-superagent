@@ -482,6 +482,31 @@ export interface ScheduledSummary {
   readonly every?: string;
 }
 
+/**
+ * One row of the Library: a page or a file a bot made, with the bot that made it and when. `open` and `shared` are
+ * paths on the app's origin: `open` needs the person's sign-in, `shared` is the public link while they share it.
+ */
+export interface LibraryItemSummary {
+  readonly id: string;
+  readonly kind: "page" | "file";
+  readonly title: string;
+  readonly conversationId: number;
+  /** The bot's name, as its chat is named. */
+  readonly bot: string;
+  /** When it was first published and last published, in Unix milliseconds. */
+  readonly at: number;
+  readonly updatedAt: number;
+  readonly open: string;
+  readonly shared?: string;
+}
+
+/** What a person does to a Library item: share it by link, stop sharing it, or remove it. */
+export const LIBRARY_ACTIONS = ["share", "unshare", "remove"] as const;
+export type LibraryAction = (typeof LIBRARY_ACTIONS)[number];
+
+/** The longest item id `library.manage` takes. */
+export const MAX_LIBRARY_ID_CHARACTERS = 100;
+
 /** The longest term `session.search` takes. */
 export const MAX_SEARCH_TERM_CHARACTERS = 200;
 
@@ -594,6 +619,13 @@ export type ClientCommand =
       readonly scheduleId: string;
     }
   | {
+      /** A person shares a Library item by link, stops sharing it (its link stops working), or removes it. */
+      readonly type: "library.manage";
+      readonly requestId: string;
+      readonly itemId: string;
+      readonly action: LibraryAction;
+    }
+  | {
       /**
        * What the person is writing, where a reload or another device will find it. Sent while they type, debounced by
        * the client; the empty draft is a save like any other, and `draft.clear` is the one that removes it.
@@ -654,6 +686,8 @@ export type ServerEvent =
         readonly proposals?: readonly ProposalSummary[];
         /** Absent while nothing is scheduled. */
         readonly scheduled?: readonly ScheduledSummary[];
+        /** What the bots made, newest first; absent while the Library is empty. */
+        readonly library?: readonly LibraryItemSummary[];
         /**
          * The commit the session's own code runs, its version's tag. A deploy can leave a working session on its old
          * code for a while, so this, not `/api/sessions`'s `version` (the Worker's), says what the session runs. Absent
@@ -677,6 +711,11 @@ export type ServerEvent =
       /** The session's scheduled instructions after one was added, delivered or cancelled. */
       readonly type: "session.scheduled";
       readonly scheduled: readonly ScheduledSummary[];
+    }
+  | {
+      /** The Library after a bot published to it or a person changed it. */
+      readonly type: "session.library";
+      readonly library: readonly LibraryItemSummary[];
     }
   | {
       /** The session's work items and proposals after one of them changed. */
@@ -889,6 +928,7 @@ const commandTypes = new Set<ClientCommandType>([
   "fork.submit",
   "session.search",
   "schedule.cancel",
+  "library.manage",
   "draft.save",
   "draft.clear",
 ]);
@@ -1057,6 +1097,37 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
 
 const isWorkStatus = (value: unknown): value is WorkStatus =>
   WORK_STATUSES.some((status) => status === value);
+
+const parseLibrary = (value: unknown): LibraryItemSummary[] => {
+  if (!Array.isArray(value)) throw new Error("Library payload is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      (item.kind !== "page" && item.kind !== "file") ||
+      typeof item.title !== "string" ||
+      typeof item.conversationId !== "number" ||
+      typeof item.bot !== "string" ||
+      typeof item.at !== "number" ||
+      typeof item.updatedAt !== "number" ||
+      typeof item.open !== "string" ||
+      (item.shared !== undefined && typeof item.shared !== "string")
+    ) {
+      throw new Error("Library item is invalid");
+    }
+    return {
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      conversationId: item.conversationId,
+      bot: item.bot,
+      at: item.at,
+      updatedAt: item.updatedAt,
+      open: item.open,
+      ...(item.shared === undefined ? {} : { shared: item.shared }),
+    };
+  });
+};
 
 const parseScheduled = (value: unknown): ScheduledSummary[] => {
   if (!Array.isArray(value)) throw new Error("Scheduled payload is invalid");
@@ -1365,6 +1436,24 @@ export function parseClientCommand(message: string): ClientCommand {
       }
       return { type: value.type, requestId, scheduleId: value.scheduleId };
     }
+    case "library.manage": {
+      if (
+        typeof value.itemId !== "string" ||
+        value.itemId.trim().length === 0 ||
+        value.itemId.length > MAX_LIBRARY_ID_CHARACTERS
+      ) {
+        throw new InvalidClientCommand("itemId must name a Library item");
+      }
+      if (!LIBRARY_ACTIONS.some((action) => action === value.action)) {
+        throw new InvalidClientCommand(`action must be one of ${LIBRARY_ACTIONS.join(", ")}`);
+      }
+      return {
+        type: value.type,
+        requestId,
+        itemId: value.itemId,
+        action: value.action as LibraryAction,
+      };
+    }
     case "draft.save":
       return { type: value.type, requestId, draft: requireDraft(value.draft) };
     case "draft.clear":
@@ -1462,6 +1551,9 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.scheduled === undefined
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
+          ...(value.session.library === undefined
+            ? {}
+            : { library: parseLibrary(value.session.library) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
           ...(config === undefined ? {} : { config }),
           ...(value.session.draft === undefined ? {} : { draft: parseDraft(value.session.draft) }),
@@ -1470,6 +1562,8 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
     }
     case "session.scheduled":
       return { type: value.type, scheduled: parseScheduled(value.scheduled) };
+    case "session.library":
+      return { type: value.type, library: parseLibrary(value.library) };
     case "session.work-items":
       return {
         type: value.type,

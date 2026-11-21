@@ -12,6 +12,7 @@ import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 import { hookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
+import { grantRedirect, PAGE_ROUTE, servePage } from "./pages-route.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -31,6 +32,9 @@ export default {
     // does the webhooks below. It serves the repository's workspace and, with `?instance=`, a shared instance's.
     const hook = hookRoute.exec(url.pathname);
     if (hook !== null) return triggerCall(request, env, hook[1]!);
+    // A published page's link opens it by itself: a share token or a grant, never the app's sign-in.
+    const page = PAGE_ROUTE.exec(url.pathname);
+    if (page !== null) return servePage(request, env, page);
 
     if (env.SHARED_INSTANCES === "true") {
       if (url.pathname === "/" && request.method === "GET")
@@ -224,6 +228,18 @@ export default {
         env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
         by,
         triggers[1],
+      );
+    }
+
+    // A Library item the signed-in person opens: the grant that shows it, good for a few hours.
+    const pageItem = /^\/api\/pages\/([^/]+)\/?$/u.exec(url.pathname)?.[1];
+    if (pageItem !== undefined) {
+      if (request.method !== "GET") {
+        return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
+      }
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      return grantRedirect(
+        await env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).pageGrant(pageItem),
       );
     }
 

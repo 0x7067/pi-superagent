@@ -33,6 +33,7 @@ import { conversationLifecycle, type ConversationLifecycle } from "./conversatio
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { assignComputer, computerExtension } from "./computer.ts";
 import { skillsExtension, skillTools } from "./skills.ts";
+import { createPagesExtension, type PageStore } from "./pages.ts";
 import { guardExtension } from "./guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
@@ -162,6 +163,8 @@ export type AgentConfig = {
    * reads against the address they open the app at.
    */
   readonly triggerUrl?: (id: string) => string;
+  /** Where published pages and results are kept, off the computer; without it a workspace keeps none. */
+  readonly pages?: PageStore;
 };
 
 export type Agent = {
@@ -232,6 +235,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sessionHarness = (): Harness | undefined => config.harness?.();
   const cancelScheduleTool = createCancelScheduleTool(sessionHarness);
   const handoff = createHandoffExtension(sessionHarness);
+  const pages = createPagesExtension(config.pages);
   const changeScheduleTool = createChangeScheduleTool(sessionHarness);
   const triggers = createTriggerExtension({ url: config.triggerUrl ?? ((id) => triggerPath(id)) });
   const deployedVersionExtension = defineExtension({
@@ -325,6 +329,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(memoryExtension);
   registry.install(computerExtension);
   registry.install(skillsExtension);
+  registry.install(pages.extension);
   registry.install(handoff.extension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
@@ -363,7 +368,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   // keeps no computer until the coding template moves the repository's work to a bot of its own.
   const hasComputer = sandboxes !== undefined;
   // Skills are files on the computer: a conversation without one has nowhere to keep or read them.
-  const computer = coding.agent([guardExtension, computerExtension, skillsExtension], skillTools);
+  // Pages and results are published from the computer's files, so they come with it.
+  const computer = coding.agent(
+    [guardExtension, computerExtension, skillsExtension, pages.extension],
+    [...skillTools, ...pages.tools],
+  );
   const defaultAgent = {
     model: config.mainModel ?? modelRef(undefined),
     thinkingLevel: THINKING_LEVEL,

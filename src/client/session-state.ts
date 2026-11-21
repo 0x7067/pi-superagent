@@ -26,6 +26,7 @@ import {
   workItemFailure,
   workItemNote,
   type ConversationSummary,
+  type LibraryItemSummary,
   type ScheduledSummary,
   type ProposalSummary,
   type WorkItemSummary,
@@ -141,6 +142,8 @@ export interface SessionState {
   readonly workItems: readonly WorkItemSummary[];
   readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
+  /** What the bots made, newest first. */
+  readonly library: readonly LibraryItemSummary[];
   /**
    * What this person was writing when they left, as the session keeps it: their own draft, restored into the composer
    * wherever they open the app. Absent while they have written nothing, or after they sent it.
@@ -169,6 +172,7 @@ export const initialSessionState: SessionState = {
   workItems: [],
   proposals: [],
   scheduled: [],
+  library: [],
 };
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
@@ -210,6 +214,7 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         workItems: event.session.workItems ?? [],
         proposals: event.session.proposals ?? [],
         scheduled: event.session.scheduled ?? [],
+        library: event.session.library ?? [],
         // One line an override sets, one line clearing it clears: every snapshot says what is in force.
         config: event.session.config,
         // The person's draft arrives with their snapshot and leaves with it: a snapshot without one means they have
@@ -219,6 +224,8 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
     }
     case "session.scheduled":
       return { ...state, scheduled: event.scheduled };
+    case "session.library":
+      return { ...state, library: event.library };
     case "session.work-items":
       return { ...state, workItems: event.workItems, proposals: event.proposals };
     case "conversation.created": {
