@@ -174,6 +174,39 @@ describe("the Activity tab's pieces of work", () => {
     ]);
   });
 
+  it("tells a task of a kind no version defines any more by its state alone, under its own conversation", () => {
+    // A session aborts a retired work item's live tasks as it opens (src/retired-work.ts); until the engine settles
+    // them, the graph may still carry one, and it reads as any other conversation's work stopping or stuck.
+    const activity = buildActivity(
+      graph(
+        task(2, "app.work-item-run", ROOT, { subject: 5, abortRequested: true }),
+        task(3, "app.triage", ROOT, {
+          subject: 7,
+          blocked: "missing_task",
+          state: { status: "pending", phase: "ask" },
+        }),
+      ),
+    );
+    expect(activity.units).toEqual([
+      {
+        conversationId: 7,
+        role: "chat",
+        label: "",
+        section: "stuck",
+        doing: "Stopped: the running version no longer has this kind of task",
+        wakeAt: 0,
+      },
+      {
+        conversationId: 5,
+        role: "chat",
+        label: "",
+        section: "working",
+        doing: "Stopping",
+        wakeAt: 0,
+      },
+    ]);
+  });
+
   it("says a task that was asked to stop is stopping", () => {
     const activity = buildActivity(graph(task(3, "pi.generation", ROOT, { abortRequested: true })));
     expect(activity.units[0]!.doing).toBe("Stopping");
