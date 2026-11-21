@@ -628,6 +628,12 @@ export class Session extends DurableObject<SessionEnv> {
       },
       BACKGROUND_CONTEXT,
     );
+    // The work items left the core with the coding agent: what is still live of them is stopped, and the
+    // conversations they ran in become history (src/retired-work.ts). First, before any call below can resume the
+    // scheduler, so nothing of theirs runs again.
+    const retiredWork = await retireWorkItems(harness, retired, BACKGROUND_CONTEXT);
+    if (retiredWork.aborted > 0 || retiredWork.stopped > 0 || retiredWork.closed > 0)
+      console.log(JSON.stringify({ message: "Retired the work items", ...retiredWork }));
     if (requested.length > 0) {
       await harness.commit(async (tx) => {
         const { agents } = await tx.doc(Subagents, ROOT_CONVERSATION_ID);
@@ -719,11 +725,6 @@ export class Session extends DurableObject<SessionEnv> {
         agent.mainTools.every((name) => tools.includes(name));
       if (!current) await agent.configureMain(tx);
     }, BACKGROUND_CONTEXT);
-    // The work items left the core with the coding agent: what is still live of them is stopped, and the
-    // conversations they ran in become history (src/retired-work.ts).
-    const retiredWork = await retireWorkItems(harness, retired, BACKGROUND_CONTEXT);
-    if (retiredWork.aborted > 0 || retiredWork.closed > 0)
-      console.log(JSON.stringify({ message: "Retired the work items", ...retiredWork }));
 
     // A storage error closes the harness. Reset the object so the next event reopens it.
     void harness.closed.then((end) => {
