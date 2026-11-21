@@ -126,8 +126,11 @@ export interface McpPort {
 
 const CLIENT_INFO = { name: "pi-superagent", version: "1.0.0" };
 
-/** How long a connection's cleanup (its pending notices, then its session's close) may take once its call has ended. */
-const MCP_CLEANUP_MS = 2_000;
+/**
+ * How long each step of a connection's cleanup may take once its call has ended: its pending notices, then its
+ * session's close. Each has its own, so a notice the server never answers still leaves the close its time.
+ */
+const MCP_CLEANUP_STEP_MS = 1_000;
 
 /**
  * `work`'s outcome, or `signal`'s reason if it fires first. `work` is then left to settle on its own, its outcome
@@ -173,8 +176,9 @@ class SettlingTransport extends StreamableHTTPClientTransport {
  * server may have dropped since. A call's `signal` bounds the whole connection setup (`initialize` and the
  * `notifications/initialized` that follows it) as well as the call, so a server that is listening but not yet answering
  * (a command still installing its package) ends the call at its deadline. After the call, its pending notices (the one
- * that cancels an aborted call) and the session's close go out within `MCP_CLEANUP_MS` of their own, so a server that
- * never answers them cannot hold an ended call open.
+ * that cancels an aborted call) and the session's close go out, each within `MCP_CLEANUP_STEP_MS`, so a server that
+ * never answers them cannot hold an ended call open. A setup the signal ended is cleaned up the same way, so a session
+ * the server opened for it is closed too.
  */
 export function sdkMcpPort(fetch: FetchLike): McpPort {
   const connect = async <T>(
@@ -190,17 +194,12 @@ export function sdkMcpPort(fetch: FetchLike): McpPort {
     try {
       // The SDK bounds only `initialize` by the signal; the race also bounds the notification it sends after it.
       await settledBy(client.connect(transport, signal === undefined ? {} : { signal }), signal);
-    } catch (error) {
-      // Closing aborts the setup's requests still open.
-      await client.close();
-      throw error;
-    }
-    try {
       return await use(client);
     } finally {
-      const cleanup = transport.notified().then(() => transport.terminateSession());
-      await settledBy(cleanup, AbortSignal.timeout(MCP_CLEANUP_MS)).catch(() => undefined);
-      // Closing aborts whatever cleanup did not finish in its time.
+      const step = () => AbortSignal.timeout(MCP_CLEANUP_STEP_MS);
+      await settledBy(transport.notified(), step()).catch(() => undefined);
+      await settledBy(transport.terminateSession(), step()).catch(() => undefined);
+      // Closing aborts whatever setup or cleanup did not finish in its time.
       await client.close();
     }
   };

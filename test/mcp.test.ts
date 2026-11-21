@@ -272,7 +272,8 @@ describe("custom MCP servers", () => {
     await server.reached("tools/call");
     stop.abort(new Error("the chat was deleted"));
     await expect(call).rejects.toThrow();
-    expect(server.abandoned()).toEqual(["tools/call", "notifications/cancelled"]);
+    expect(server.seen.at(-1)).toEqual({ what: "DELETE", abortedOnArrival: false });
+    expect(server.abandoned().sort()).toEqual(["notifications/cancelled", "tools/call"]);
   });
 
   it("answers a call whose server never answers the session's close, and gives that close up", async () => {
@@ -289,6 +290,8 @@ describe("custom MCP servers", () => {
       server.port.list("https://slow.example/mcp", AbortSignal.timeout(200)),
     ).rejects.toThrow();
     expect(server.seen.map(({ what }) => what)).not.toContain("tools/list");
+    // The session `initialize` opened is closed, not left for the server to reclaim.
+    expect(server.seen.at(-1)).toEqual({ what: "DELETE", abortedOnArrival: false });
     expect(server.abandoned()).toEqual(["notifications/initialized"]);
   });
 
