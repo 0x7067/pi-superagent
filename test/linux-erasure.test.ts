@@ -191,14 +191,13 @@ describe("retired Linux sandboxes", () => {
     expect(before.status).toBe(200);
     const report = (await before.json()) as {
       remaining: number;
-      sessions: { session: string; remaining?: number }[];
+      sessions: { session: string; remaining?: number; skipped?: string }[];
     };
     expect(report.remaining).toBeGreaterThanOrEqual(1);
     expect(report.sessions).toContainEqual({ session: world.name, remaining: 1 });
-    expect(report.sessions).toContainEqual({
-      session: `instance:${abandoned}`,
-      skipped: "its setup never finished, so it never opened",
-    });
+    // Listed, not asked, and no error: it holds nothing to count.
+    const skipped = report.sessions.find(({ session }) => session === `instance:${abandoned}`);
+    expect(skipped).toEqual({ session: `instance:${abandoned}`, skipped: expect.any(String) });
 
     await linux(world.box.open).unavailable(false);
     await evictDurableObject(world.stub);

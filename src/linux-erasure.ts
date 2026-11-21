@@ -144,8 +144,12 @@ export async function linuxSandboxReport(env: ReportEnv): Promise<LinuxSandboxRe
   const unfinished = new Set<string>();
   for (const id of instances) {
     const index = sessionIndex(env, id);
-    if ((await index.setupResult()) === undefined || (await index.instanceGitHub()) === undefined)
-      unfinished.add(instanceSessionName(id));
+    try {
+      if ((await index.setupResult()) === undefined || (await index.instanceGitHub()) === undefined)
+        unfinished.add(instanceSessionName(id));
+    } catch {
+      // Not known to be unfinished: the session is asked below like any other, and answers or fails on its own row.
+    }
   }
   const names = [
     ...(env.GITHUB_REPO === "" ? [] : [repoSessionName(env.GITHUB_REPO)]),
