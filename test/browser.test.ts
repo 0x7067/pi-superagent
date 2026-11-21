@@ -24,6 +24,7 @@ import {
   BrowserCore,
   type BrowserExecResult,
   type BrowserHost,
+  RECORDING_CHECK_MS,
 } from "../src/sandbox/browser-core.ts";
 import type { DemonstrationFrame, DemonstrationStep } from "../src/sandbox/browser-record.ts";
 import { admitDemonstration } from "../src/teach.ts";
@@ -588,6 +589,24 @@ describe("teaching a task by demonstration", () => {
       "Save",
     ]);
     expect(await again.stopRecording()).toBeUndefined();
+  });
+
+  it("looks at its recorder every half minute while a demonstration records, whatever else uses the browser", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    await browser.record();
+    expect(container.alarm).toBe(container.now + RECORDING_CHECK_MS);
+    // A bot's call, and a person's restart, during the demonstration leave the recorder's check armed.
+    container.now += 1_000;
+    await browser.run(["get", "url"]);
+    expect(container.alarm).toBe(container.now + RECORDING_CHECK_MS);
+    container.now += 1_000;
+    await browser.restart();
+    expect(container.alarm).toBe(container.now + RECORDING_CHECK_MS);
+    // Once it is stopped, the browser goes back to its idle stop.
+    container.now += 1_000;
+    await browser.stopRecording();
+    expect(container.alarm).toBe(container.now + BROWSER_IDLE_STOP_MS);
   });
 });
 

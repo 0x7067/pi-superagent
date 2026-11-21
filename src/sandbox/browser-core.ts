@@ -149,7 +149,11 @@ export class BrowserCore {
     } finally {
       this.#using--;
       this.#lastUsed = this.#host.now();
-      await this.#host.setAlarm(this.#lastUsed + BROWSER_IDLE_STOP_MS);
+      // While a demonstration records, the next look is the recorder's check, which reconnects a recorder a closed
+      // Chrome or a restart of this object dropped; otherwise it is the idle stop.
+      await this.#host.setAlarm(
+        this.#lastUsed + (this.#recording() ? RECORDING_CHECK_MS : BROWSER_IDLE_STOP_MS),
+      );
     }
   }
 
@@ -195,7 +199,6 @@ export class BrowserCore {
         this.#host.demonstration.begin(this.#host.now());
       }
       await this.#attach();
-      await this.#host.setAlarm(this.#host.now() + RECORDING_CHECK_MS);
       return { startedAt: this.#host.demonstration.started() ?? this.#host.now() };
     });
   }
