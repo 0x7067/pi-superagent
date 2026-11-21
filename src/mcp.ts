@@ -301,13 +301,17 @@ export function mcpTools(servers: readonly McpServer[], port: () => McpPort): To
   return tools;
 }
 
-/** The prompt's account of the servers: their names, their own instructions, and how to find their tools. */
+/**
+ * The prompt's account of the servers: their names, where they run, their own instructions, and how to find their
+ * tools. A server added by URL is named by its host: a hosted server's URL often carries its key in its path or query,
+ * and the bots call it through the Worker, so they never need the URL.
+ */
 export function renderMcpServers(servers: readonly McpServer[]): string | undefined {
   if (servers.length === 0) return undefined;
   const lines = servers.map((server) => {
     const instructions = server.instructions.trim();
     return (
-      `- ${server.name} (${server.command === undefined ? server.url : `\`${server.command}\` on the computer`}): ` +
+      `- ${server.name} (${server.command === undefined ? new URL(server.url).host : `\`${server.command}\` on the computer`}): ` +
       `${server.tools.length} tools, named mcp__${server.name}__<tool>` +
       (instructions === "" ? "" : `. Its instructions: ${instructions}`)
     );

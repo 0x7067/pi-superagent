@@ -71,6 +71,17 @@ export type Demonstration = {
   readonly frames: readonly DemonstrationFrame[];
 };
 
+/**
+ * Whether a field's name, id or autocomplete says it holds a secret: a password, a token, a card, a one-time code, or
+ * a key or a PIN as a word of its own (`api_key`, `accessKey`, `x-api-key`, `pin`), not as letters of another word
+ * (`keyword`). Read by the page's script and again by the host, whatever the page reports.
+ */
+const SECRET_WORDS =
+  /pass|secret|token|otp|one-time|cvc|cvv|card|ssn|credential|apikey|cc-number|cc-csc/iu;
+const SECRET_WORD = /(?:^|[^A-Za-z]|[a-z](?=[A-Z]))(?:key|Key|KEY|pin|Pin|PIN)(?![a-z])/u;
+export const secretField = (words: string): boolean =>
+  SECRET_WORDS.test(words) || SECRET_WORD.test(words);
+
 /** The script every document of a recorded tab runs: it reports the person's actions to the binding. */
 export const BINDING = "__piDemonstration";
 export const PAGE_SCRIPT = `(() => {
@@ -78,8 +89,12 @@ export const PAGE_SCRIPT = `(() => {
   window.${BINDING}Installed = true;
   const report = (step) => { try { window.${BINDING}(JSON.stringify(step)); } catch {} };
   const text = (value) => (value || "").replace(/\\s+/g, " ").trim().slice(0, 80) || undefined;
-  const secret = (el) => el.type === "password" ||
-    /pass|secret|token|otp|one-time|cvc|cvv|card|ssn/i.test([el.name, el.id, el.autocomplete].join(" "));
+  const secretWords = new RegExp(${JSON.stringify(SECRET_WORDS.source)}, ${JSON.stringify(SECRET_WORDS.flags)});
+  const secretWord = new RegExp(${JSON.stringify(SECRET_WORD.source)}, ${JSON.stringify(SECRET_WORD.flags)});
+  const secret = (el) => {
+    const words = [el.name, el.id, el.autocomplete].join(" ");
+    return el.type === "password" || secretWords.test(words) || secretWord.test(words);
+  };
   const describe = (el) => {
     const button = el.tagName === "INPUT" && /^(submit|button|reset)$/i.test(el.type);
     return {
@@ -322,9 +337,13 @@ export class DemonstrationRecorder {
     const at = this.#now();
     if (kind === "click" || kind === "submit") this.#step({ kind, at, url, target });
     else if (kind === "input") {
-      // The page withholds a secret's value; a password field's is dropped here too, whatever a page reports.
+      // The page withholds a secret's value; a password field's, or one whose name says it is a secret, is dropped here
+      // too, whatever a page reports.
       const value =
-        target.type?.toLowerCase() === "password" ? undefined : field(reported, "value");
+        target.type?.toLowerCase() === "password" ||
+        secretField([target.name, target.id].filter((word) => word !== undefined).join(" "))
+          ? undefined
+          : field(reported, "value");
       this.#step({
         kind,
         at,

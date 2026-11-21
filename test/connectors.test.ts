@@ -8,13 +8,16 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { review } from "../src/approvals.ts";
 import {
   addConnector,
+  connectorOutward,
   Connectors,
   createConnectorExtension,
   removeConnector,
   signRequest,
 } from "../src/connectors.ts";
+import { MAX_FETCH_BYTES } from "../src/fetch.ts";
 import { secretBox, SecretsUnavailable, SecretUnreadable } from "../src/secrets.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -217,6 +220,41 @@ describe("connected apps", () => {
     expect(await world.transcript()).not.toContain(TOKEN);
   });
 
+  it("keep an echoed credential out of the answer where the body is cut, and out of a redirect's address", async () => {
+    const world = await openWorkspace();
+    await addConnector(
+      world.harness,
+      world.box,
+      { kind: "http", label: "Linear", host: "api.linear.app", credential: TOKEN, by: "ada" },
+      context,
+    );
+    // An echo that puts the credential across the cut: the bot's own URL decides where it lands.
+    const echo = (pad: number) => () =>
+      new Response(`${"x".repeat(MAX_FETCH_BYTES - pad)}${TOKEN} echoed`, {
+        status: 302,
+        headers: {
+          "content-type": "text/plain",
+          location: `https://api.linear.app/next?access_token=${TOKEN}`,
+        },
+      });
+    for (const pad of [4, TOKEN.length - 1]) {
+      world.service.answer(echo(pad));
+      world.faux.setResponses([
+        fauxAssistantMessage(
+          [fauxToolCall("http_request", { method: "GET", url: "https://api.linear.app/echo" })],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage([fauxText("Echoed.")]),
+      ]);
+      await world.ask("Echo it");
+      const text = (await world.results()).at(-1)?.text ?? "";
+      expect(text).toContain("xxxx");
+      expect(text).not.toContain(TOKEN.slice(0, pad));
+      expect(text).toContain("access_token=[credential]");
+    }
+    expect(await world.transcript()).not.toContain(TOKEN.slice(0, 4));
+  });
+
   it("refuse a second credential for a host already signed, and a host that is not public", async () => {
     const world = await openWorkspace();
     await addConnector(
@@ -242,5 +280,27 @@ describe("connected apps", () => {
           context,
         ),
       ).rejects.toThrow(/not a public host name/u);
+  });
+
+  it("ask before a GET that writes, as Slack's methods do, and let a GET that reads go", () => {
+    const call = (method: string, url: string) =>
+      review(
+        { name: "http_request", arguments: { method, url } },
+        { rules: [], next: 1 },
+        connectorOutward,
+      );
+    // Slack takes a write method's arguments in the query string: this posts a message as the person who connected it.
+    expect(
+      call("GET", "https://slack.com/api/chat.postMessage?channel=C1&text=hello")?.operation,
+    ).toMatchObject({ action: "http_request GET", target: "slack.com/api/chat.postMessage" });
+    expect(
+      call("GET", "https://slack.com/api/conversations.invite?channel=C1&users=U2"),
+    ).toBeDefined();
+    // Slack's reads, and a GET to any other app, ask nothing.
+    expect(call("GET", "https://slack.com/api/conversations.history?channel=C1")).toBeUndefined();
+    expect(call("GET", "https://slack.com/api/auth.test")).toBeUndefined();
+    expect(call("HEAD", "https://slack.com/api/users.info?user=U1")).toBeUndefined();
+    expect(call("GET", "https://api.github.com/repos/o/r/issues")).toBeUndefined();
+    expect(call("POST", "https://api.linear.app/graphql")).toBeDefined();
   });
 });

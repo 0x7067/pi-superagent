@@ -22,6 +22,7 @@ import {
   McpServers,
   mcpRegistry,
   mcpToolName,
+  renderMcpServers,
   sdkMcpPort,
 } from "../src/mcp.ts";
 import MCP_BRIDGE from "../src/mcp-bridge.mjs?raw";
@@ -258,6 +259,28 @@ describe("custom MCP servers", () => {
     ]);
     // The bot's prompt names the server and its instructions; nothing the model got holds the token.
     expect(await world.transcript(world.root.id)).not.toContain(TOKEN);
+  });
+
+  it("names a server to the bots by its host, never by a URL that may carry its key", async () => {
+    const world = await openWorkspace();
+    // A hosted server's URL often is its credential: a key in its path or its query.
+    const secret = "sk_live_url_0123456789";
+    const added = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: {
+        name: "docs",
+        url: `https://mcp.docs.example/s/${secret}/mcp?api_key=${secret}`,
+        token: TOKEN,
+      },
+      by: "ada",
+    });
+    if (!added.ok) throw new Error(added.error);
+    // The person's Settings show the URL they gave; the prompt every bot reads names the server's host only.
+    expect(added.view.mcp[0]?.url).toContain(secret);
+    const servers = (await world.harness.snapshot(McpServers, context))?.servers ?? [];
+    const prompt = renderMcpServers(servers) ?? "";
+    expect(prompt).toContain("docs (mcp.docs.example)");
+    expect(prompt).not.toContain(secret);
   });
 
   it("replaces the extension in place when the list changes, and removes the token with the server", async () => {
