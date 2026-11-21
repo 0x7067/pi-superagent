@@ -1,6 +1,6 @@
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
-import type { SuperagentConfig } from "./github/config.ts";
+import type { WorkspaceSettings } from "./settings.ts";
 
 /** How long work waits after a provider refuses to spend: short, and it expires on its own. */
 export const REFUSAL_PAUSE_MS = 15 * 60_000;
@@ -179,10 +179,10 @@ export type SpendWatch = {
    */
   readonly work: () => SpendPause | undefined;
   /**
-   * What the file a decision just read says about spending: whether it mutes the session (`record`), and the day's
-   * ceiling (`maxDailySpend`). Read where every other rule is read, so no second read of the file is needed.
+   * What the workspace's settings say about spending: whether they mute the session (`record`), and the day's ceiling
+   * (`maxDailySpend`). Given again whenever they are read or changed.
    */
-  readonly configure: (config: SuperagentConfig | undefined) => void;
+  readonly configure: (config: WorkspaceSettings | undefined) => void;
 };
 
 /**
@@ -365,7 +365,7 @@ export function createSpendWatch(port?: SpendPort, now: () => number = Date.now)
       pause = undefined;
       return muted ? { until: at + MUTE_CHECK_MS } : undefined;
     },
-    configure(config: SuperagentConfig | undefined): void {
+    configure(config: WorkspaceSettings | undefined): void {
       muted = config?.record === true;
       ceiling = config?.maxDailySpend;
       // A ceiling raised above what the day has spent, or taken away, lifts the pause it made.

@@ -1,6 +1,7 @@
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseEvent, repoSessionName } from "../src/github/webhook.ts";
+import { parseEvent } from "../src/github/webhook.ts";
+import { repoSessionName } from "../src/workspaces.ts";
 import { uniqueName } from "./names.ts";
 
 type Holder = { env: Record<string, string | undefined> };

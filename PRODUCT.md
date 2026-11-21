@@ -59,7 +59,9 @@ everything else stays quiet and legible without competing for attention.
 
 ### Workspace and Sidebar
 
-- Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
+- A workspace holds a person's bots, their chats and one computer. The deployment's repository has one, and a person
+  makes more of their own from the app (New workspace), which serve no repository and keep their settings (the spend
+  ceiling and the mute) in the workspace.
 - A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
   person may also write to the worker directly. A person may also start a chat of their own — a fresh conversation in
   the same session, with its own transcript, its own row in the list and a title the agent gives it after its first

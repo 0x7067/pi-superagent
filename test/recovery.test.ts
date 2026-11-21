@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
-import { repoSessionName } from "../src/github/webhook.ts";
+import { repoSessionName } from "../src/workspaces.ts";
 import worker from "../src/index.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
 import { SUPERVISOR_INTERVAL_MS, createSupervisorExtension } from "../src/supervisor.ts";

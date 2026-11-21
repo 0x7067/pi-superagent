@@ -921,10 +921,20 @@ The Worker serves one session: the repository's, published as `/chat/1` (the app
 address of its own, `/w/42` for an issue and `/w/c2` for work asked for in the chat, which the conversation's Copy
 link offers and which opens that item's conversation; the handle an item of the chat carries opens the same one, so
 `/w/c2` and `/w/tidy-chat` are one item. An address no work item of the session answers opens the main
-chat, as a link to a conversation the app does not have. A chat without a repository does not exist, so
-`GET /api/sessions` lists that one session and nothing else, any other session id
-answers 404, and there is no call that creates a session. Rows the session index kept of earlier chats stay
-stored and are not listed. The session holds the main conversation, a chat a person starts of their own, and one
+chat, as a link to a conversation the app does not have. `GET /api/sessions` lists that one session and nothing
+else, and any other session id answers 404. Rows the session index kept of earlier chats stay stored and are not
+listed.
+
+A person also makes workspaces of their own, which serve no repository (ADR 0001, [`src/workspaces.ts`](src/workspaces.ts),
+[`src/workspace-routes.ts`](src/workspace-routes.ts)). `POST /api/workspaces` makes one (`{name?, id?}`; a client that
+sends its own `id` can repeat the request safely), `GET /api/workspaces` lists the signed-in person's, and
+`/api/workspaces/<id>/` answers the calls a shared instance answers under `/api/instances/<id>/`: `sessions`, the
+socket at `sessions/repo`, `identity`, `config` and `triggers`. Each one is the `Session` named `workspace:<id>`; the
+directory (`SessionIndex` `workspace-directory`) records whose it is, and another person's answers 404. Its settings are
+its own, kept in its storage: `maxDailySpend` and `record` (the mute), and nothing else; its triggers' URLs carry
+`?workspace=<id>`. It gets no GitHub client, and its prompt does not call any repository its own code: only the
+workspace of the repository the deployment is built from says that. The app opens one at `/ws/<id>/chat/1` and lists
+the person's workspaces in the workspace menu, and on the welcome card when the deployment serves no repository. The session holds the main conversation, a chat a person starts of their own, and one
 conversation per work item, each with its transcript, and an Activity & schedules sheet; subagents and history search
 run in conversations their tasks own, reached from Activity & schedules. A chat is made by the `conversation.create`
 command the app's `New chat` control sends ([`src/person-chat.ts`](src/person-chat.ts)): an ownerless conversation,

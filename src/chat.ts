@@ -134,8 +134,13 @@ export type AgentConfig = {
   readonly progressThrottleMs?: number;
   /** The GitHub side of work items; without it the session opens none. */
   readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack" | "readConfig">;
-  /** `owner/name` of the served repository, for the `gh` of a work item's worker. */
+  /** `owner/name` of the served repository, for the `gh` of a work item's worker; absent in a workspace without one. */
   readonly repo?: string;
+  /**
+   * Whether the served repository is the one this deployment is built from, so the prompt may call it the agent's own
+   * code. A shared instance serves another team's repository, and a person's workspace serves none.
+   */
+  readonly servesOwnCode?: boolean;
   /** The session list that keeps the title the agent gives the session; without it a session keeps none. */
   readonly sessionTitles?: SessionTitlePort;
   /** The commit the deployed Worker runs, as `/api/sessions` reports it; empty when its build has no tag. */
@@ -291,16 +296,21 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
           "You are a concise assistant. User messages may begin with a display name in brackets; treat it as speaker attribution.",
         { tag: false },
       ),
-      section(
-        // The agent serves the repository it is made of: saying so lets it answer what it can do from its own files.
-        "self",
-        () =>
-          `The repository this session serves${config.repo === undefined ? "" : `, ${config.repo},`} is your own ` +
-          "code: your tools, your extensions and this prompt are files in it, and the Worker you run in is that " +
-          `repository's deployment, whose commit ${DEPLOYED_VERSION_TOOL_NAME} reports. When someone asks what you ` +
-          "can do, read those files before you call a capability unavailable.",
-        { tag: false },
-      ),
+      // The agent serves the repository it is made of: saying so lets it answer what it can do from its own files.
+      // Only that workspace says it: another repository, or none, is not the agent's code.
+      ...(config.servesOwnCode === true
+        ? [
+            section(
+              "self",
+              () =>
+                `The repository this session serves${config.repo === undefined ? "" : `, ${config.repo},`} is your own ` +
+                "code: your tools, your extensions and this prompt are files in it, and the Worker you run in is that " +
+                `repository's deployment, whose commit ${DEPLOYED_VERSION_TOOL_NAME} reports. When someone asks what you ` +
+                "can do, read those files before you call a capability unavailable.",
+              { tag: false },
+            ),
+          ]
+        : []),
       section(
         "clock",
         // Minute precision: finer values would append a system-prompt delta on every request.

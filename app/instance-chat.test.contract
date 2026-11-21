@@ -22,3 +22,18 @@ test "an instance that cannot be opened never falls back to another instance's c
   clock data
   expect tree has "no-repo-screen"
   expect tree missing "transcript"
+
+test "a person with no repository makes a workspace and lands on its main bot"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"served": false, "scenario": "s-alpha"}
+  reload
+  clock settle
+  clock data
+  expect tree has "no-repo-screen"
+  tap "new-workspace"
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect tree has "sidebar-pane"
+  expect text "repo-name" == "New workspace"
+  expect tree has "menu-new-workspace"

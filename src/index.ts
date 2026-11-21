@@ -1,17 +1,13 @@
 import { isInstanceRoute, sharedInstances } from "./instances.ts";
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
-import {
-  closeFingerprint,
-  parseEvent,
-  REPO_SESSION_ID,
-  repoSessionName,
-  verifySignature,
-} from "./github/webhook.ts";
+import { closeFingerprint, parseEvent, verifySignature } from "./github/webhook.ts";
+import { REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
 import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
 import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 import { hookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
+import { workspaceApi, workspaceRoute } from "./workspace-routes.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -111,6 +107,10 @@ export default {
     const authorization = await authorize(request, env);
     if (!authorization.ok) return json({ error: authorization.reason }, 401);
     const verified = withVerifiedIdentity(request, authorization);
+
+    // The workspaces a person creates, which serve no repository: listed, created and reached under their own path.
+    const workspace = workspaceRoute.exec(url.pathname);
+    if (workspace !== null) return workspaceApi(request, env, authorization, workspace);
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
       if (request.method !== "GET") {

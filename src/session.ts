@@ -48,13 +48,16 @@ import {
   type EffectiveConfig,
 } from "./github/config.ts";
 import { handleGitHub } from "./github/handle.ts";
+import { type GitHubEvent } from "./github/webhook.ts";
 import {
   REPO_SESSION_ID,
   REPO_SESSION_PREFIX,
   repoSessionName,
-  type GitHubEvent,
-} from "./github/webhook.ts";
-import { sessionIndex } from "./session-index.ts";
+  type WorkspaceId,
+  workspaceFromSessionName,
+} from "./workspaces.ts";
+import { parseSettings, readSettings, SETTINGS_KEYS, settingsKeysOf } from "./settings.ts";
+import { sessionIndex, workspaceDirectory } from "./session-index.ts";
 import { instanceFromSessionName, type InstanceId } from "./instances.ts";
 import { instanceModels } from "./instance-inference.ts";
 import type { CredentialStore } from "@earendil-works/pi-ai";
@@ -107,6 +110,7 @@ import {
   triggerPath,
 } from "./triggers.ts";
 import { searchConversations } from "./search.ts";
+import type { SessionTitlePort } from "./session-title.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
@@ -278,6 +282,13 @@ const configProblemLine = (message: string): string => {
 const configOverrideSetLine = (by: string, keys: readonly string[]): string =>
   `${CONFIG_PATH} override set by ${by}: ${keys.join(", ")}. The file decides every other key until it is cleared.`;
 
+/** The one line a person's change of a workspace's settings writes. */
+const settingsSetLine = (by: string, keys: readonly string[]): string =>
+  `Workspace settings set by ${by}: ${keys.join(", ")}.`;
+
+const settingsClearedLine = (by: string): string =>
+  `Workspace settings cleared by ${by}: no spend ceiling and no mute.`;
+
 const configOverrideClearedLine = (by: string): string =>
   `${CONFIG_PATH} override cleared by ${by}: the file decides alone again.`;
 
@@ -333,17 +344,36 @@ export class Session extends DurableObject<SessionEnv> {
   readonly #deleting = new Set<ConversationId>();
 
   #instance: InstanceId | undefined;
+  /** The workspace a person created, which serves no repository; absent for a repository's or an instance's. */
+  #workspace: WorkspaceId | undefined;
   #instanceGitHub: GitHubConnection | undefined;
   readonly #runtimeCredentialWrites = new KeyedSerialQueue<string>();
   /** The origin a person reached this session at last; absent until one does. */
   #origin: string | undefined;
 
+  /** The repository this workspace serves through the GitHub connector; "" when it serves none. */
   get #repo(): string {
+    if (this.#workspace !== undefined) return "";
     return this.#instanceGitHub?.repository.name ?? this.env.GITHUB_REPO;
   }
 
   get #index() {
-    return sessionIndex(this.env, this.#instance);
+    return this.#workspace === undefined
+      ? sessionIndex(this.env, this.#instance)
+      : this.env.SESSION_INDEX.getByName(`workspace:${this.#workspace}`);
+  }
+
+  /**
+   * Whether this workspace serves the repository this deployment is built from: only then is that repository the
+   * agent's own code. An instance serves another team's repository, and a person's workspace serves none.
+   */
+  get #servesOwnCode(): boolean {
+    return (
+      this.#instance === undefined &&
+      this.#workspace === undefined &&
+      this.env.GITHUB_REPO !== "" &&
+      this.ctx.id.name === repoSessionName(this.env.GITHUB_REPO)
+    );
   }
 
   #instanceToken = (): Promise<string> => this.#index.instanceGitToken();
@@ -355,6 +385,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   async #initialize(): Promise<void> {
     this.#instance = instanceFromSessionName(this.ctx.id.name);
+    this.#workspace = workspaceFromSessionName(this.ctx.id.name);
     const index = this.#index;
     const setup = this.#instance === undefined ? undefined : await index.setupResult();
     const instanceGitHub = this.#instance === undefined ? undefined : await index.instanceGitHub();
@@ -434,7 +465,8 @@ export class Session extends DurableObject<SessionEnv> {
     const spent = await this.ctx.storage.get<SpendState>(SPEND_STATE);
     this.#origin = await this.ctx.storage.get<string>(PUBLIC_ORIGIN);
     const agent = createAgent({
-      repo: this.#repo,
+      ...(this.#repo === "" ? {} : { repo: this.#repo }),
+      servesOwnCode: this.#servesOwnCode,
       ...(models === undefined ? {} : { models }),
       spend: {
         ...(spent === undefined ? {} : { state: spent }),
@@ -453,12 +485,7 @@ export class Session extends DurableObject<SessionEnv> {
       triggerUrl: (id) => this.#triggerUrl(id),
       // The session list keeps the title, and reads it back as the title the session has: a stored one that names a
       // repository this deployment does not serve is no title, so a request names the session again.
-      sessionTitles: {
-        title: async () => this.#index.title(REPO_SESSION_ID, this.#repo),
-        store: async (title) => {
-          await this.#index.setTitle(REPO_SESSION_ID, Date.now(), title);
-        },
-      },
+      sessionTitles: this.#titles(),
       version: this.env.VERSION.tag ?? "",
       // The supervisor asks at each look, so a deploy that reaches this object without reopening it is seen.
       deployedVersion: () => this.env.VERSION.tag ?? "",
@@ -540,6 +567,9 @@ export class Session extends DurableObject<SessionEnv> {
           }),
     });
     this.#agent = agent;
+    // A person's workspace reads its settings from its own storage, once here and again whenever a person changes them.
+    if (this.#workspace !== undefined)
+      agent.spend.configure(readSettings((await this.#configOverride())?.text).settings);
     this.#sandboxes = sandboxes;
     const harness = await Harness.open(
       storage,
@@ -806,6 +836,8 @@ export class Session extends DurableObject<SessionEnv> {
    * that repository, so it gets no client for another one.
    */
   #github(): GitHubPort | undefined {
+    // A workspace a person created serves no repository: the deployment's token is the repository workspace's alone.
+    if (this.#workspace !== undefined) return undefined;
     if (this.#instanceGitHub !== undefined)
       return githubClient({ repo: this.#repo, token: this.#instanceToken });
 
@@ -820,11 +852,31 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** The Slack client of the bot; `undefined` while no bot token is configured. */
   #slack(): SlackPort | undefined {
-    if (this.#instance !== undefined) return undefined;
+    if (this.#instance !== undefined || this.#workspace !== undefined) return undefined;
     const { SLACK_BOT_TOKEN: token, SLACK_API_URL: apiUrl } = this.env;
     return token === undefined || token === ""
       ? undefined
       : slackClient({ token, ...(apiUrl === undefined || apiUrl === "" ? {} : { apiUrl }) });
+  }
+
+  /** Where the session's title is kept: a person's workspace keeps it in the directory its person's list reads. */
+  #titles(): SessionTitlePort {
+    const workspace = this.#workspace;
+    if (workspace !== undefined) {
+      const directory = workspaceDirectory(this.env);
+      return {
+        title: async () => directory.workspaceTitle(workspace),
+        store: async (title) => {
+          await directory.setWorkspaceTitle(workspace, title);
+        },
+      };
+    }
+    return {
+      title: async () => this.#index.title(REPO_SESSION_ID, this.#repo),
+      store: async (title) => {
+        await this.#index.setTitle(REPO_SESSION_ID, Date.now(), title);
+      },
+    };
   }
 
   /** The repair in force, as a person set it. It lives in this session, not in the repository. */
@@ -898,6 +950,23 @@ export class Session extends DurableObject<SessionEnv> {
       readonly keys: readonly string[];
     };
   }> {
+    if (this.#workspace !== undefined) {
+      // A workspace's settings are its own: the keys it may hold stand where a repository's file keys would.
+      const stored = await this.#configOverride();
+      return {
+        file: { keys: SETTINGS_KEYS },
+        ...(stored === undefined
+          ? {}
+          : {
+              override: {
+                text: stored.text,
+                by: stored.by,
+                at: stored.at,
+                keys: settingsKeysOf(stored.text),
+              },
+            }),
+      };
+    }
     const github = this.#github();
     // A file that cannot be read is a file the screen names, not an error it hides.
     const file = github === undefined ? null : await github.readFile(CONFIG_PATH).catch(() => null);
@@ -926,6 +995,24 @@ export class Session extends DurableObject<SessionEnv> {
     readonly text: string;
     readonly by: string;
   }): Promise<{ ok: true; keys: readonly string[] } | { ok: false; error: string }> {
+    if (this.#workspace !== undefined) {
+      let parsed: ReturnType<typeof parseSettings>;
+      try {
+        parsed = parseSettings(input.text);
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+      await this.ctx.storage.put(CONFIG_OVERRIDE, {
+        text: input.text,
+        by: input.by,
+        at: Date.now(),
+      } satisfies ConfigOverride);
+      // Obeyed now: a mute or a ceiling reaches the work in the same breath.
+      this.#agent?.spend.configure(parsed.settings);
+      await this.#machineLine(settingsSetLine(input.by, parsed.keys));
+      await this.#broadcastSessionSnapshot();
+      return { ok: true, keys: parsed.keys };
+    }
     const github = this.#github();
     const file = github === undefined ? null : await github.readFile(CONFIG_PATH).catch(() => null);
     const override: ConfigOverride = { text: input.text, by: input.by, at: Date.now() };
@@ -949,6 +1036,16 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** Clears the override: the file decides alone again, exactly as it did before. */
   async clearConfigOverride(by: string): Promise<{ readonly ok: true }> {
+    if (this.#workspace !== undefined) {
+      const stored = await this.#configOverride();
+      await this.ctx.storage.delete(CONFIG_OVERRIDE);
+      this.#agent?.spend.configure(readSettings(undefined).settings);
+      if (stored !== undefined) {
+        await this.#machineLine(settingsClearedLine(by));
+        await this.#broadcastSessionSnapshot();
+      }
+      return { ok: true };
+    }
     const had = await this.#configOverride();
     await this.ctx.storage.delete(CONFIG_OVERRIDE);
     // The file decides alone again, so the session reads it again now: a mute the override held lifts at once.
@@ -970,7 +1067,14 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** A trigger's URL: on the origin people reach this session at, once one has; its path until then. */
   #triggerUrl(id: string): string {
-    return `${this.#origin ?? ""}${triggerPath(id, this.#instance)}`;
+    return `${this.#origin ?? ""}${triggerPath(
+      id,
+      this.#instance === undefined
+        ? this.#workspace === undefined
+          ? undefined
+          : { workspace: this.#workspace }
+        : { instance: this.#instance },
+    )}`;
   }
 
   /** Whether a conversation is one of this workspace's bots: the main conversation, or a chat a person keeps. */

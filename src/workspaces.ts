@@ -1,0 +1,70 @@
+/**
+ * A workspace is a `Session` Durable Object (ADR 0001): it holds a person's bots, their conversations, routines,
+ * memory and one computer. Its Durable Object name says which kind it is, and a name is never migrated:
+ *
+ * - `repo:<owner/name>`: the workspace of the repository this deployment serves (`GITHUB_REPO`), through the GitHub
+ *   connector. Production's data lives here.
+ * - `instance:<uuid>`: a shared instance's workspace, connected to its own repository by its GitHub App setup.
+ * - `workspace:<uuid>`: a workspace a person created, which serves no repository.
+ *
+ * Every rule that depends on the kind is read from here, so the rest of the code asks one question.
+ */
+
+/** Prefix of the session that serves a repository through the GitHub connector. */
+export const REPO_SESSION_PREFIX = "repo:";
+
+/**
+ * The id the session list keeps a scope's one session under. A repository's session name holds a slash, which a path
+ * segment cannot carry; the value stays `"repo"` because rows and socket paths stored before workspaces carry it.
+ */
+export const REPO_SESSION_ID = "repo";
+
+export const repoSessionName = (repo: string): string =>
+  `${REPO_SESSION_PREFIX}${repo.toLowerCase()}`;
+
+/** Prefix of a workspace a person created. */
+export const WORKSPACE_PREFIX = "workspace:";
+
+export type WorkspaceId = string & { readonly __brand: "WorkspaceId" };
+
+/** A workspace id is a lowercase UUID, as an instance id is. */
+export function isWorkspaceId(value: unknown): value is WorkspaceId {
+  return typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
+}
+
+export const workspaceSessionName = (id: WorkspaceId): string => `${WORKSPACE_PREFIX}${id}`;
+
+/** The workspace id a session name carries, when it is a workspace a person created. */
+export function workspaceFromSessionName(name?: string): WorkspaceId | undefined {
+  const id = name?.startsWith(WORKSPACE_PREFIX) ? name.slice(WORKSPACE_PREFIX.length) : undefined;
+  return isWorkspaceId(id) ? id : undefined;
+}
+
+/** Who a workspace belongs to: the signed-in person's email, or the credential that called when it names nobody. */
+export type WorkspaceOwner = string & { readonly __brand: "WorkspaceOwner" };
+
+export function workspaceOwner(authorization: {
+  readonly via: string;
+  readonly email?: string;
+}): WorkspaceOwner {
+  const email = authorization.email?.trim().toLowerCase() ?? "";
+  return (email === "" ? `${authorization.via}:` : email) as WorkspaceOwner;
+}
+
+/** One workspace as its person's list shows it. */
+export type WorkspaceSummary = {
+  readonly id: WorkspaceId;
+  /** The name the person gave it, else the one its main bot gave it after its first request; absent until then. */
+  readonly title?: string;
+  readonly createdAt: number;
+};
+
+/** The most characters a workspace's name keeps. */
+export const MAX_WORKSPACE_NAME = 80;
+
+/** A name as a person typed it, trimmed to one line; empty when they gave none. */
+export const workspaceName = (value: unknown): string =>
+  typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, MAX_WORKSPACE_NAME) : "";
+
+/** Where the app opens a workspace's main bot. */
+export const workspaceUrl = (id: WorkspaceId): string => `/ws/${id}/chat/1`;

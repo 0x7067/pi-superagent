@@ -1304,7 +1304,7 @@ test "no repository and failed session list show clear welcome cards"
   reload
   clock settle
   clock data
-  expect text "no-repo" == "No repository is served by this agent."
+  expect text "no-repo" == "A workspace holds your bots, their chats and their computer. Make one to start."
   request POST "/test/mode" {"served": true, "sessions": "broken"}
   reload
   clock settle

@@ -29,7 +29,7 @@ import { describe, expect, it } from "vitest";
 import { createAgent, createChatHarnessOptions, modelRef } from "../src/chat.ts";
 import { alarmAheadOnce } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
-import { repoSessionName } from "../src/github/webhook.ts";
+import { repoSessionName } from "../src/workspaces.ts";
 import worker from "../src/index.ts";
 import { namesAnotherRepository } from "../src/session-index.ts";
 import {

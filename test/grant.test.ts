@@ -9,7 +9,8 @@ import { IDENTITY_HEADER, withVerifiedIdentity } from "../src/auth.ts";
 import { githubGrant, grantSentence, parseGrant, type Grant } from "../src/grant.ts";
 import { parseClientCommand } from "../src/protocol.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
-import { parseEvent, repoSessionName } from "../src/github/webhook.ts";
+import { parseEvent } from "../src/github/webhook.ts";
+import { repoSessionName } from "../src/workspaces.ts";
 import { uniqueName } from "./names.ts";
 
 const grant = (overrides: Partial<Grant> = {}): Grant => ({

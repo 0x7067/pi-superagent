@@ -7,12 +7,8 @@ import {
 } from "./auth.ts";
 import { configureGitHub, githubStatus } from "./instance-github.ts";
 import { sessionIndex } from "./session-index.ts";
-import {
-  closeFingerprint,
-  parseEvent,
-  verifySignature,
-  REPO_SESSION_ID,
-} from "./github/webhook.ts";
+import { closeFingerprint, parseEvent, verifySignature } from "./github/webhook.ts";
+import { REPO_SESSION_ID } from "./workspaces.ts";
 import { instanceDirectoryPage, instanceSetupPage } from "./onboarding-view.ts";
 import { normalizeUsername } from "./identity.ts";
 import { triggerApi } from "./trigger-routes.ts";

@@ -7,7 +7,8 @@ import {
   effectiveConfig,
   parseConfig,
 } from "../src/github/config.ts";
-import { parseEvent, repoSessionName } from "../src/github/webhook.ts";
+import { parseEvent } from "../src/github/webhook.ts";
+import { repoSessionName } from "../src/workspaces.ts";
 import worker from "../src/index.ts";
 import { PERSON_INPUT_KIND } from "../src/protocol.ts";
 import { uniqueName } from "./names.ts";
