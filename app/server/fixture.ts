@@ -5,6 +5,9 @@
 //   GET | PUT | DELETE /api/config  the session's config override: the file's keys and the override in force ("s-config"
 //                                    opens with one), written by PUT {"text": "record: false"} and cleared by DELETE. A text
 //                                    the Worker would refuse answers 400 with its message.
+//   GET | POST | DELETE /api/apps…  the workspace's connected apps, MCP servers, vault logins and Secure Forms
+//                                    (src/workspace-apps.ts), kept here in memory. s-form opens with one Secure Form for
+//                                    conversation 1 asking for a Linear API key; answering it adds that connector.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
@@ -86,6 +89,24 @@ type FixtureOverride = { readonly text: string; readonly by: string; readonly at
 const configFile = { keys: ["repo", "mention", "allow", "record"] as string[], problem: "" };
 let configOverride: FixtureOverride | null = null;
 
+/** The workspace's apps as the Worker answers /api/apps, and the Secure Forms waiting; `s-form` opens with one. */
+type FixtureForm = {
+  readonly id: string;
+  readonly kind: "login" | "secret";
+  readonly conversationId: number;
+  readonly label: string;
+  readonly reason: string;
+  readonly host: string;
+  readonly askedAt: number;
+};
+const apps = {
+  seq: 0,
+  connectors: [] as { id: string; kind: string; label: string; hosts: string[] }[],
+  mcp: [] as { id: string; name: string; url: string; tools: string[] }[],
+  logins: [] as { id: string; site: string; username: string; totp: boolean }[],
+  forms: [] as FixtureForm[],
+};
+
 /** The keys a document names, as the Worker's own parse reads them: one per line, before its colon. */
 const overrideKeys = (text: string): string[] =>
   text
@@ -154,6 +175,99 @@ const cors = {
   "access-control-allow-headers": "authorization, content-type",
   "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
 };
+/** The sheet's state as the Worker answers it: names and hosts, never a credential. */
+const appsView = () => ({
+  ready: true,
+  connectors: apps.connectors,
+  mcp: apps.mcp,
+  logins: apps.logins,
+  forms: apps.forms,
+});
+
+/** The Worker's /api/apps, from memory: adds, removes and answers a form as src/workspace-apps.ts does. */
+async function appsAnswer(request: Request, path: string): Promise<Response> {
+  const [, , , collection, id, action] = path.split("/");
+  const body = (request.method === "POST" ? await request.json().catch(() => ({})) : {}) as Record<
+    string,
+    unknown
+  >;
+  const text = (key: string): string =>
+    typeof body[key] === "string" ? (body[key] as string) : "";
+  const next = (prefix: string): string => `${prefix}_${++apps.seq}`;
+  if (collection === undefined && request.method === "GET") return json(appsView());
+  if (request.method === "DELETE" && id !== undefined) {
+    const list =
+      collection === "connectors" ? apps.connectors : collection === "mcp" ? apps.mcp : apps.logins;
+    const index = list.findIndex((each) => each.id === id);
+    if (index === -1) return json({ error: "No such app" }, 404);
+    list.splice(index, 1);
+    return json(appsView());
+  }
+  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  if (collection === "connectors") {
+    const kind = text("kind");
+    if (text("credential") === "")
+      return json({ error: "A connector needs its token or key" }, 400);
+    apps.connectors.push({
+      id: next("con"),
+      kind,
+      label: kind === "github" ? "GitHub" : kind === "slack" ? "Slack" : text("label"),
+      hosts:
+        kind === "github"
+          ? ["api.github.com", "uploads.github.com"]
+          : kind === "slack"
+            ? ["slack.com"]
+            : [text("host")],
+    });
+    return json(appsView());
+  }
+  if (collection === "mcp" && id !== undefined && action === "refresh") return json(appsView());
+  if (collection === "mcp") {
+    if (!text("url").startsWith("https://"))
+      return json({ error: `"${text("url")}" is not a full https:// URL of an MCP server` }, 400);
+    apps.mcp.push({
+      id: next("mcp"),
+      name: text("name"),
+      url: text("url"),
+      tools: ["search", "read"],
+    });
+    return json(appsView());
+  }
+  if (collection === "logins") {
+    apps.logins.push({
+      id: next("login"),
+      site: text("site"),
+      username: text("username"),
+      totp: text("totp") !== "",
+    });
+    return json(appsView());
+  }
+  if (collection === "forms" && id !== undefined) {
+    const form = apps.forms.find((each) => each.id === id);
+    if (form === undefined) return json({ error: "No form waits under that id" }, 400);
+    if (body.decline !== true) {
+      if (form.kind === "secret")
+        apps.connectors.push({
+          id: next("con"),
+          kind: "http",
+          label: form.label,
+          hosts: [form.host],
+        });
+      else
+        apps.logins.push({
+          id: next("login"),
+          site: form.host,
+          username: text("username"),
+          totp: false,
+        });
+    }
+    apps.forms = apps.forms.filter((each) => each.id !== id);
+    for (const socket of sockets) send(socket, { type: "session.forms", forms: apps.forms });
+    return json(appsView());
+  }
+  return json({ error: "Not found" }, 404);
+}
+
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
     status,
@@ -205,6 +319,23 @@ function selectScenario(scenario: string) {
     mode.scenario === "s-config"
       ? { text: "record: true", by: "kim", at: 1_700_000_000_000 }
       : null;
+  apps.connectors = [];
+  apps.mcp = [];
+  apps.logins = [];
+  apps.forms =
+    mode.scenario === "s-form"
+      ? [
+          {
+            id: "form_7",
+            kind: "secret",
+            conversationId: 1,
+            label: "Linear API key",
+            reason: "To file the issue you asked for",
+            host: "api.linear.app",
+            askedAt: 1_700_000_000_000,
+          },
+        ]
+      : [];
 }
 selectScenario(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
 const personReplyEntry = () => ({
@@ -1457,6 +1588,7 @@ const sessionOf = (socket: Socket): unknown => {
       ? { proposals: shotProposals(), activity: activityGraph(), scheduled: scheduledLeft() }
       : {}),
     ...(socket.data.id === "s-many" ? { proposals: manyProposals() } : {}),
+    ...(apps.forms.length === 0 ? {} : { forms: apps.forms }),
     // The repair in force, as the Worker's snapshot carries it: one line wherever a person looks.
     ...(configOverride === null
       ? {}
@@ -2099,6 +2231,8 @@ const server = Bun.serve<Data>({
       }
       return json({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
     }
+    if (apiPath === "/api/apps" || apiPath.startsWith("/api/apps/"))
+      return appsAnswer(request, apiPath);
     if (apiPath === "/api/identity") {
       received.set("identity", (received.get("identity") ?? 0) + 1);
       return mode.identity === ""
