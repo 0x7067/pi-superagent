@@ -188,6 +188,50 @@ describe("a group chat of bots", () => {
     await world.harness.close(context);
   });
 
+  it("keeps counting hops when bots carry a message from one group to another", async () => {
+    // Research and Writer share a second group, and every bot answers a group message in the other group it shares:
+    // were each group to count alone, every crossing would start the count over and nothing would end the chain.
+    let launch = 0;
+    let echo = 0;
+    const world = await openWorkspace(({ bot, role, text }) => {
+      if (role === "toolResult" || bot === 1) return answer("Nothing to add.");
+      const from = Number(/· id (\d+) ·/u.exec(text)?.[1]);
+      if (from === launch) return post(echo, "Carried over.");
+      if (from === echo) return post(launch, "Carried back.");
+      return answer("Hm.");
+    });
+    launch = world.group;
+    echo = await world.harness.commit(
+      async (tx) =>
+        (
+          await createChat(tx, {
+            name: "Echo",
+            members: [world.research as ConversationId, world.writer as ConversationId],
+          })
+        ).id,
+      context,
+    );
+    await sayInGroup(
+      world.harness,
+      world.groupRecord,
+      { author: "Alice", text: "Go.", requestId: "go" },
+      context,
+    );
+    await drain(world.harness);
+
+    // Alice reaches the three bots (hop 1); Research and Writer each carry it to Echo, which reaches the other (hop
+    // 2); each carries that back to Launch, which reaches nobody: the chain has come as far as a group lets it.
+    const relayed = [
+      ...(await inputs(world.harness, 1)),
+      ...(await inputs(world.harness, world.research)),
+      ...(await inputs(world.harness, world.writer)),
+    ].filter((text) => text.startsWith(GROUP_PREFIX));
+    expect(relayed).toHaveLength(5);
+    expect(await transcript(world.harness, echo)).toHaveLength(2);
+    expect(await transcript(world.harness, launch)).toHaveLength(3);
+    await world.harness.close(context);
+  });
+
   it("records the same request once, and refuses a post from a bot that is not a member", async () => {
     const results: string[] = [];
     let group = 0;

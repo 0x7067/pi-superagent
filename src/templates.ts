@@ -18,8 +18,10 @@ import {
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
   DeliverScheduledInstruction,
+  type LiveDelivery,
   liveDeliveries,
   nextRecurrenceRunAt,
+  routineOf,
   type ScheduledInstruction,
   type ScheduleRecurrence,
 } from "./schedule.ts";
@@ -152,6 +154,26 @@ export function describeTemplate(template: BotTemplate): string {
 
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
 
+/**
+ * The routines a bot's live deliveries carry, one per routine: while an occurrence runs, the next one it armed is live
+ * too, under the same routine, and the one armed is the routine's.
+ */
+function routinesOf(live: readonly LiveDelivery[]): Map<string, BotTemplate["routines"][number]> {
+  const routines = new Map<string, BotTemplate["routines"][number]>();
+  for (const { instruction, cancelled, delivering } of live) {
+    if (cancelled || instruction.recurrence === undefined) continue;
+    const routine = routineOf(instruction);
+    // The occurrence running now gives way to the one it armed.
+    if (delivering && routines.has(routine)) continue;
+    routines.set(routine, {
+      instruction: instruction.instruction,
+      recurrence: instruction.recurrence,
+      anchor: instruction.runAt,
+    });
+  }
+  return routines;
+}
+
 export type TemplateAccess = {
   readonly harness: () => Harness | undefined;
   readonly store: () => TemplateStore | undefined;
@@ -208,17 +230,7 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
           instructions: memory.notes
             .filter((note) => note.kind === "rule" && note.shareable === true)
             .map((note) => note.text),
-          routines: live.flatMap(({ instruction, cancelled }) =>
-            cancelled || instruction.recurrence === undefined
-              ? []
-              : [
-                  {
-                    instruction: instruction.instruction,
-                    recurrence: instruction.recurrence,
-                    anchor: instruction.runAt,
-                  },
-                ],
-          ),
+          routines: [...routinesOf(live).values()],
           library: (await tx.doc(SkillLibrary)).skills.map(({ name }) => name),
         };
       }, context);

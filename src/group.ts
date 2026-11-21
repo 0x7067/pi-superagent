@@ -9,7 +9,6 @@ import {
   type Harness,
   LiveDoc,
   section,
-  type ToolExecutionApi,
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
@@ -42,7 +41,8 @@ export { BOT_POST_KIND, botPost, MAX_GROUP_BOTS, MIN_GROUP_BOTS };
 export const GROUP_PREFIX = "[group";
 /**
  * How far a group message travels: hop 1 is the person's message reaching the bots, hop 2 a bot's answer reaching the
- * others. An answer to a hop-2 message is posted for the person to read and wakes no bot.
+ * others. An answer to a hop-2 message is posted for the person to read and wakes no bot. Hops are counted along the
+ * whole chain (`runHop`): a relay from another group or a handoff that woke the bot counts as far as it had come.
  */
 export const MAX_GROUP_HOPS = 2;
 /** How many times one run of a bot may post in one group: one answer per turn, not a stream of them. */
@@ -52,10 +52,14 @@ export const MAX_POSTS_PER_RUN = 1;
 const relayId = (hop: number, group: ConversationId, entry: number, member: number): string =>
   `group:${hop}:${group}:${entry}:${member}`;
 
-/** The hop of a relay into `group`, or undefined for an input that is not one. */
-const groupHopOf = (requestId: string | undefined, group: ConversationId): number | undefined => {
-  const match = /^group:(\d+):(\d+):/u.exec(requestId ?? "");
-  return match === null || Number(match[2]) !== group ? undefined : Number(match[1]);
+/**
+ * How far bots have carried the request an input brings: the hop of a group relay, from any group, or of a handoff
+ * (`handoff:<hop>:…`, src/handoff.ts); 0 for a person's own input. One count for both, so a chain that crosses from one
+ * group to another, or goes through a handoff and back, keeps counting instead of starting over at each crossing.
+ */
+const botHopOf = (requestId: string | undefined): number => {
+  const match = /^(?:group|handoff):(\d+):/u.exec(requestId ?? "");
+  return match === null ? 0 : Number(match[1]);
 };
 
 /** A group's name, members and whether it is one: a chat whose document names members. */
@@ -188,13 +192,15 @@ const GroupPostsSent = defineDoc<{
 
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
 
-/** How far the group message that woke this run had come: 0 when none did, as when a bot posts on its own. */
-async function inputHop(tx: Tx, api: ToolExecutionApi, group: ConversationId): Promise<number> {
-  const run = (await tx.doc(LiveDoc, api.conversationId)).run;
+/**
+ * How far bots had carried what woke this run: the deepest group relay or handoff among its inputs, 0 when a person's
+ * own input did. A group post and a handoff both count from it.
+ */
+export async function runHop(tx: Tx, conversationId: ConversationId): Promise<number> {
+  const run = (await tx.doc(LiveDoc, conversationId)).run;
   let deepest = 0;
-  for (const input of run?.inputs ?? []) {
-    deepest = Math.max(deepest, groupHopOf((await tx.submission(input))?.requestId, group) ?? 0);
-  }
+  for (const input of run?.inputs ?? [])
+    deepest = Math.max(deepest, botHopOf((await tx.submission(input))?.requestId));
   return deepest;
 }
 
@@ -224,7 +230,7 @@ export function createGroupTools(harness: HarnessAccess): ToolRegistration[] {
       const outcome = await api.commit(async (tx) => {
         const sent = await tx.doc(GroupPostsSent, api.conversationId);
         const done = sent.posted[String(api.taskId)];
-        const hop = await inputHop(tx, api, group.id);
+        const hop = await runHop(tx, api.conversationId);
         if (done !== undefined) return { entry: done, hop };
         const run = (await tx.doc(LiveDoc, api.conversationId)).run?.taskId ?? 0;
         if (sent.run !== run) {

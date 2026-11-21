@@ -198,9 +198,10 @@ export type SpendWatch = {
    */
   readonly spend: () => SpendPause | undefined;
   /**
-   * Why a *work* turn may not start now, and until when: the same conditions, except that a person's mute stops the
-   * work and leaves them what the session tells them. A mute is the record-only switch: it has always meant "act on
-   * nothing", and this only says that a worker's turn is acting.
+   * Why a *work* turn may not start now, and when to look again: the same conditions, except that a person's mute stops
+   * the work and leaves them what the session tells them. A mute is the record-only switch: it has always meant "act on
+   * nothing", and this only says that a worker's turn is acting. The time is never more than `MUTE_CHECK_MS` away, so
+   * work that sleeps on it goes on soon after a person lifts the limit.
    */
   readonly work: () => SpendPause | undefined;
   /**
@@ -450,8 +451,11 @@ export function createSpendWatch(port?: SpendPort, now: () => number = Date.now)
     work(): SpendPause | undefined {
       const at = now();
       roll(at);
+      // Work that waits sleeps until the time given here, and nothing wakes it sooner: it looks again within
+      // MUTE_CHECK_MS, as under a mute, because a person can raise the pool or the ceiling at any moment, and a pool's
+      // pause otherwise lasts until Monday.
       if (pause !== undefined && at < pause.until) {
-        return { until: pause.until };
+        return { until: Math.min(pause.until, at + MUTE_CHECK_MS) };
       }
       pause = undefined;
       return muted ? { until: at + MUTE_CHECK_MS } : undefined;

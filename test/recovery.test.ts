@@ -1,7 +1,13 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels, fauxProvider, type FauxResponseStep } from "@earendil-works/pi-ai";
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  type FauxResponseStep,
+} from "@earendil-works/pi-ai";
 import {
   configure,
   createRegistry,
@@ -23,6 +29,7 @@ import { Anchor, SandboxAssignment } from "../src/subagents.ts";
 import { RETIRED_TASK_KINDS } from "../src/retired-work.ts";
 import { TASK_KIND } from "../src/protocol.ts";
 import { alarmOnceSettled } from "./alarm.ts";
+import { crashable, wroteAssistant } from "./crash.ts";
 import { uniqueName } from "./names.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -385,8 +392,9 @@ describe("session recovery", () => {
    * Production's sessions held work items when they left the core: a run waiting on its pull request, a triage and an
    * acknowledgement still owed, each in its own conversation. The session opens without an error and retires them: their
    * tasks end, orphaned, instead of staying blocked on code that is gone; their conversations stay readable and refuse
-   * a new message; the stored document stays as it was; and the main conversation keeps working. Opening it again does
-   * nothing more.
+   * a new message; the stored document stays as it was; and the main conversation keeps working. The worker was in the
+   * middle of a turn, with a second message queued behind it: neither runs again, with the coding tools and the worker's
+   * sandbox, in a conversation that is history. Opening it again does nothing more.
    */
   it("opens a session whose work items were in flight, and retires them", async () => {
     const sessionId = uniqueName("retired-work");
@@ -453,6 +461,45 @@ describe("session recovery", () => {
       } finally {
         await harness.close(context);
       }
+    });
+    await evictDurableObject(stub);
+
+    // The worker is in the middle of a turn when its host dies: the model's answer was never recorded, and a second
+    // message waits behind it.
+    const inFlight = await runInDurableObject(stub, async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+      const crash = crashable(await openStorage(state), [wroteAssistant]);
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      const harness = await openFauxHarness(crash.storage, [
+        async () => {
+          asked.resolve();
+          await answer.promise;
+          return fauxAssistantMessage([fauxText("Pushed the fix.")]);
+        },
+      ]);
+      await harness.commit(
+        (tx) =>
+          configure(tx, seeded.worker, {
+            model: { provider: "faux", modelId: "faux-1" },
+            tools: [],
+          }),
+        context,
+      );
+      const conversation = (await harness.conversation(seeded.worker, context))!;
+      const running = await conversation.submit(
+        { type: "input", content: "Fix the typo" },
+        context,
+      );
+      await asked.promise;
+      const queued = await conversation.submit(
+        { type: "input", content: "And open the pull request", whenBusy: "followUp" },
+        context,
+      );
+      answer.resolve();
+      await crash.died();
+      await harness.closed;
+      return { running: running.id, queued: queued.id };
     });
     await evictDurableObject(stub);
 
@@ -567,5 +614,51 @@ describe("session recovery", () => {
       }
     });
     expect(marks).toEqual([true, true]);
+
+    // The worker's turn and the message behind it were stopped as the session opened: once their aborts are done,
+    // both are unanswered, aborted, and the model was never asked again.
+    await evictDurableObject(stub);
+    const stopped = await runInDurableObject(stub, async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+      let asked = 0;
+      const harness = await openFauxHarness(await openStorage(state), [
+        () => {
+          asked++;
+          return fauxAssistantMessage([fauxText("Opened it.")]);
+        },
+      ]);
+      try {
+        const live = (await harness.inspect(context)).tasks.filter(
+          ({ record }) => record.conversationId === seeded.worker,
+        );
+        for (const { record } of live) await harness.waitForTask(record.id, context);
+        const settled = await harness.commit(
+          async (tx) => [
+            await tx.submission(inFlight.running),
+            await tx.submission(inFlight.queued),
+          ],
+          context,
+        );
+        const entries = await harness.commit(
+          (tx) => tx.scanEntries({ conversationId: seeded.worker }, 50),
+          context,
+        );
+        return {
+          asked,
+          settled: settled.map((record) => ({ status: record?.status, reason: record?.reason })),
+          answers: entries.items.filter((entry) => entry.kind === "pi.assistant").length,
+        };
+      } finally {
+        await harness.close(context);
+      }
+    });
+    expect(stopped).toEqual({
+      asked: 0,
+      settled: [
+        { status: "unanswered", reason: "aborted" },
+        { status: "unanswered", reason: "aborted" },
+      ],
+      answers: 0,
+    });
   });
 });

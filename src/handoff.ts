@@ -11,6 +11,7 @@ import {
   type ToolExecutionApi,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { runHop } from "./group.ts";
 import { chatName, createChat, PersonChat, pictureOf } from "./person-chat.ts";
 import {
   BOT_PICTURES,
@@ -45,11 +46,6 @@ export const MAX_MESSAGES_PER_RUN = 3;
 /** `handoff:<hop>:<sending conversation>:<sending call's task>`: the hop travels with the message it counts. */
 const requestIdOf = (hop: number, from: ConversationId, taskId: number): string =>
   `handoff:${hop}:${from}:${taskId}`;
-
-const hopOf = (requestId: string | undefined): number => {
-  const match = /^handoff:(\d+):/u.exec(requestId ?? "");
-  return match === null ? 0 : Number(match[1]);
-};
 
 /** The workspace's bots: the main conversation, and every chat a person started and did not archive. */
 export type Bot = {
@@ -103,10 +99,8 @@ async function claimSend(
 ): Promise<{ readonly hop: number } | string> {
   const { hop, sent } = await api.commit(async (tx) => {
     const run = (await tx.doc(LiveDoc, api.conversationId)).run;
-    let deepest = 0;
-    for (const input of run?.inputs ?? []) {
-      deepest = Math.max(deepest, hopOf((await tx.submission(input))?.requestId));
-    }
+    // Counted with the group relays that brought the request, so a group and a handoff cannot reset each other.
+    const deepest = await runHop(tx, api.conversationId);
     const budget = await tx.doc(HandoffsSent, api.conversationId);
     const runId = run?.taskId ?? 0;
     if (budget.run !== runId) {

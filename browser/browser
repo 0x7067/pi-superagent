@@ -3,6 +3,9 @@
 #   browser start      start Chrome on the profile, unless it runs; returns once its DevTools port answers
 #   browser save       close Chrome cleanly, then write Local State and the profiles, without their caches, to stdout
 #                      as a tar.gz
+#   browser push [--close]
+#                      hand the same tar.gz to the object on its own (start.sh), when the profile changed since it was
+#                      last handed over or saved; --close closes Chrome first, else Chrome runs on
 #   browser restore    replace the profile with the tar.gz on stdin (Chrome must not be running)
 #   browser ab ARGS    run agent-browser on the running Chrome
 #   browser tabs       the open tabs, as DevTools lists them (JSON)
@@ -12,6 +15,8 @@ set -eu
 export DISPLAY=:1 HOME=/root
 PROFILE=/home/browser/profile
 CDP=http://127.0.0.1:9222
+# Root's only (start.sh): the key and address of the object's hand-over, and what was last handed over.
+STATE=/run/browser
 
 # Bounded, so a Chrome that hangs reads as down instead of holding the caller.
 cdp_up() { curl -sf --max-time 2 "$CDP/json/version" >/dev/null 2>&1; }
@@ -30,6 +35,38 @@ close_chrome() {
     echo "browser: Chrome did not close in 20 s; killed it" >&2
     pkill -KILL -u browser || true
   fi
+}
+
+# What makes a sign-in last: Local State and each profile (Default, Profile 1, ...), whose cookies, local storage,
+# IndexedDB, logins and preferences they hold, without their caches. Every other entry of the user data directory is a
+# component Chrome downloads and updates by itself, and fetches again when it is missing: in 12 minutes with the
+# internet, CertificateRevocation (9 MB), OnDeviceHeadSuggestModel (8 MB), ActorSafetyLists, hyphen-data, ZxcvbnData,
+# Subresource Filter, PKIMetadata and a dozen more, which made a save 19 MB where this one is 2 MB. Lists them, one a
+# line, in the profile directory, which it changes to.
+kept() {
+  mkdir -p "$PROFILE"
+  cd "$PROFILE"
+  [ -e 'Local State' ] && echo 'Local State'
+  for profile in Default 'Profile '*; do
+    if [ -d "$profile" ]; then echo "$profile"; fi
+  done
+}
+
+# The kept entries as a tar.gz on stdout.
+archive() {
+  kept > /tmp/profile-keep
+  tar -czf - --exclude=Cache --exclude='Code Cache' --exclude=GPUCache --exclude=GrShaderCache \
+    --exclude=GraphiteDawnCache --exclude=ShaderCache --exclude=DawnGraphiteCache --exclude=DawnWebGPUCache \
+    --exclude=CacheStorage --exclude=ScriptCache --exclude='Singleton*' -T /tmp/profile-keep
+}
+
+# One line that changes when a file archive() keeps changes: each one's path, size and time.
+stamp() {
+  kept > /tmp/profile-stamp
+  tr '\n' '\0' < /tmp/profile-stamp | xargs -0 -r sh -c 'find "$@" \( -name Cache -o -name "Code Cache" -o -name GPUCache \
+    -o -name GrShaderCache -o -name GraphiteDawnCache -o -name ShaderCache -o -name DawnGraphiteCache \
+    -o -name DawnWebGPUCache -o -name CacheStorage -o -name ScriptCache -o -name "Singleton*" \) -prune \
+    -o -type f -printf "%p %s %T@\n"' sh | sort | md5sum
 }
 
 case "${1:-}" in
@@ -71,29 +108,41 @@ case "${1:-}" in
     done
     ;;
   save)
+    mkdir -p "$STATE"
+    exec 9>"$STATE/lock"
+    flock 9
     close_chrome
-    mkdir -p "$PROFILE"
-    cd "$PROFILE"
-    # What makes a sign-in last: Local State and each profile (Default, Profile 1, ...), whose cookies, local storage,
-    # IndexedDB, logins and preferences they hold, without their caches. Every other entry of the user data directory
-    # is a component Chrome downloads and updates by itself, and fetches again when it is missing: in 12 minutes with
-    # the internet, CertificateRevocation (9 MB), OnDeviceHeadSuggestModel (8 MB), ActorSafetyLists, hyphen-data,
-    # ZxcvbnData, Subresource Filter, PKIMetadata and a dozen more, which made a save 19 MB where this one is 2 MB.
-    : > /tmp/profile-keep
-    [ -e 'Local State' ] && echo 'Local State' >> /tmp/profile-keep
-    for profile in Default 'Profile '*; do
-      if [ -d "$profile" ]; then echo "$profile" >> /tmp/profile-keep; fi
-    done
-    tar -czf - --exclude=Cache --exclude='Code Cache' --exclude=GPUCache --exclude=GrShaderCache \
-      --exclude=GraphiteDawnCache --exclude=ShaderCache --exclude=DawnGraphiteCache --exclude=DawnWebGPUCache \
-      --exclude=CacheStorage --exclude=ScriptCache --exclude='Singleton*' -T /tmp/profile-keep
+    archive
+    # The object keeps what this printed: a push of the same profile, as the container stops after this, is skipped.
+    stamp > "$STATE/handed"
+    ;;
+  push)
+    mkdir -p "$STATE"
+    exec 9>"$STATE/lock"
+    flock 9
+    if [ "${2:-}" = --close ]; then close_chrome; fi
+    # Nothing restored or signed in yet: an empty profile is never handed over in place of a saved one.
+    [ -e "$PROFILE/Local State" ] || exit 0
+    before=$(stamp)
+    [ "$before" != "$(cat "$STATE/handed" 2>/dev/null)" ] || exit 0
+    archive > "$STATE/profile.tgz"
+    # Chrome wrote while the archive was read, so it may hold half a write: the next look takes another.
+    [ "$(stamp)" = "$before" ] || { echo "browser: the profile changed while it was read" >&2; exit 0; }
+    curl -sf --max-time 60 -X POST -H "Authorization: Bearer $(cat "$STATE/key")" \
+      -H 'Content-Type: application/gzip' --data-binary @"$STATE/profile.tgz" "$(cat "$STATE/url")" >/dev/null
+    printf '%s\n' "$before" > "$STATE/handed"
     ;;
   restore)
+    mkdir -p "$STATE"
+    exec 9>"$STATE/lock"
+    flock 9
     if chrome_running; then echo "browser: Chrome is running; save it first" >&2; exit 1; fi
     rm -rf "$PROFILE"
     mkdir -p "$PROFILE"
     tar -xzf - -C "$PROFILE"
     chown -R browser:browser /home/browser
+    # The object holds this profile already: it is handed over again only once it changes.
+    stamp > "$STATE/handed"
     ;;
   ab)
     shift
@@ -108,7 +157,7 @@ case "${1:-}" in
     exec timeout 10 websocat -n -1 "ws://127.0.0.1:9222/devtools/page/$2"
     ;;
   *)
-    echo "usage: browser start|save|restore|ab ARGS|tabs|cdp ID" >&2
+    echo "usage: browser start|save|push [--close]|restore|ab ARGS|tabs|cdp ID" >&2
     exit 2
     ;;
 esac

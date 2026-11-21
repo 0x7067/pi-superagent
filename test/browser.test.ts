@@ -15,7 +15,8 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrowserPort } from "../src/browser.ts";
+import { type BrowserPort, browserRoute } from "../src/browser.ts";
+import type { BrowserComputer } from "../src/sandbox/browser.ts";
 import { secretBox } from "../src/secrets.ts";
 import { saveLogin } from "../src/vault.ts";
 import { createAgent } from "../src/chat.ts";
@@ -24,6 +25,7 @@ import {
   BrowserCore,
   type BrowserExecResult,
   type BrowserHost,
+  RECORDING_CHECK_MS,
 } from "../src/sandbox/browser-core.ts";
 import type {
   Demonstration,
@@ -165,7 +167,14 @@ class FakeContainer {
   /** The tabs Chrome has open when a DevTools connection is made. */
   tabs: Record<string, string> = { T1: "about:blank" };
   /** The demonstration the object keeps. */
-  kept: { startedAt: number; steps: DemonstrationStep[]; frames: DemonstrationFrame[] } | undefined;
+  kept:
+    | {
+        startedAt: number;
+        endedAt?: number;
+        steps: DemonstrationStep[];
+        frames: DemonstrationFrame[];
+      }
+    | undefined;
   readonly commands: string[] = [];
   /** The tab agent-browser drives: where it is, the sign-in fields it shows, and what was typed into which. */
   readonly tab = {
@@ -181,16 +190,16 @@ class FakeContainer {
       this.alarm = at;
     },
     running: () => this.running,
-    start: async () => {
+    start: async (key) => {
       if (this.running) throw new Error("already running");
       this.running = true;
       this.starts++;
       this.disk = undefined;
+      this.key = key;
     },
+    // SIGTERM: the container's own stop hands its profile over first, then its disk is gone.
     stop: async () => {
-      this.running = false;
-      this.disk = undefined;
-      this.chrome = undefined;
+      if (this.running) await this.platformStop();
     },
     exec: async (command, stdin) => this.#exec(command, stdin),
     screen: async (request) => {
@@ -216,13 +225,20 @@ class FakeContainer {
       begin: (at) => {
         this.kept = { startedAt: at, steps: [], frames: [] };
       },
+      end: (at) => {
+        if (this.kept !== undefined) this.kept.endedAt ??= at;
+      },
+      ended: () => this.kept?.endedAt,
       step: (step) => this.kept?.steps.push(step),
       frame: (frame) => this.kept?.frames.push(frame),
       counts: () => ({
         steps: this.kept?.steps.length ?? 0,
         frames: this.kept?.frames.length ?? 0,
       }),
-      read: () => this.kept,
+      read: () =>
+        this.kept === undefined
+          ? undefined
+          : { startedAt: this.kept.startedAt, steps: this.kept.steps, frames: this.kept.frames },
       clear: () => {
         this.kept = undefined;
       },
@@ -243,8 +259,55 @@ class FakeContainer {
         this.saved === undefined
           ? undefined
           : { at: this.saved.at, bytes: this.saved.profile.length },
+      key: () => this.taking,
+      setKey: (key) => {
+        this.taking = key;
+      },
     },
   };
+  /** The key whose hand-overs the object takes, as it stores it. */
+  taking: string | undefined;
+
+  /** The key the object gave this container when it started: what its hand-overs carry. */
+  key: string | undefined;
+  /** Whether the object took each profile the container handed it, in order. */
+  readonly handedOver: boolean[] = [];
+  /** The object the container hands its profile to (src/sandbox/browser.ts's intercept, in memory). */
+  object: BrowserCore | undefined;
+
+  /** Hands the profile on the container's disk to the object, as `browser push` does. */
+  #handOver(): void {
+    if (this.object === undefined || this.key === undefined) return;
+    this.handedOver.push(
+      this.object.handOver(this.key, encoder.encode(JSON.stringify(this.disk ?? []))),
+    );
+  }
+
+  /** Chrome writes the cookies it holds to the disk, as it does about every 30 s while it runs. */
+  flush(): void {
+    if (this.chrome !== undefined) this.disk = [...this.chrome];
+  }
+
+  /** The container's five-minute look: the profile goes to the object, Chrome left running. */
+  periodicHandOver(): void {
+    this.#handOver();
+  }
+
+  /** Cloudflare stops the container (a rollout, the inactivity backstop): SIGTERM, which start.sh traps. */
+  async platformStop(): Promise<void> {
+    this.closeChrome();
+    this.#handOver();
+    this.running = false;
+    this.disk = undefined;
+    this.chrome = undefined;
+  }
+
+  /** The container dies with no chance to save: what it held in memory and on its disk is gone. */
+  crash(): void {
+    this.running = false;
+    this.disk = undefined;
+    this.chrome = undefined;
+  }
 
   /** A person closes Chrome's window from the screen: it exits cleanly, writing its cookies. */
   closeChrome(): void {
@@ -434,6 +497,63 @@ describe("the workspace's browser", () => {
     expect(await screen.text()).toBe("viewer /");
   });
 
+  it("keeps a sign-in when the platform stops its container, which hands the profile over first", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    container.object = browser;
+    await browser.run(["set-cookie", "session=tomsmith"]);
+
+    await container.platformStop();
+    expect(container.handedOver).toEqual([true]);
+    expect((await browser.run(["cookies"])).output).toBe("session=tomsmith");
+    expect(container.starts).toBe(2);
+  });
+
+  it("takes the profile its container hands over while Chrome runs on, so a crash keeps the sign-ins", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    container.object = browser;
+    await browser.run(["set-cookie", "session=tomsmith"]);
+    container.flush();
+    container.periodicHandOver();
+    expect(container.handedOver).toEqual([true]);
+    // Chrome was not interrupted: it still runs, with the same sign-in.
+    expect(container.commands).not.toContain("browser save");
+    expect((await browser.run(["cookies"])).output).toBe("session=tomsmith");
+
+    container.crash();
+    expect((await browser.run(["cookies"])).output).toBe("session=tomsmith");
+  });
+
+  it("refuses a profile under another key, from a container it reset or stopped, or before its restore", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    container.object = browser;
+    await browser.run(["set-cookie", "session=tomsmith"]);
+    // Its own stop saved first: what the container hands over as it stops is not taken again.
+    await browser.stop();
+    expect(container.handedOver).toEqual([false]);
+    const saved = container.saved;
+
+    // A key it did not give this container.
+    await browser.run(["cookies"]);
+    expect(browser.handOver("someone else's", encoder.encode("[]"))).toBe(false);
+    expect(container.saved).toBe(saved);
+    // A reset forgets the sign-ins: the stop it makes does not bring them back.
+    await browser.reset();
+    expect(container.saved).toBeUndefined();
+    expect(container.handedOver).toEqual([false, false]);
+    await browser.run(["set-cookie", "session=ada"]);
+    await browser.stop();
+
+    // A container that could not take the saved profile hands over nothing in its place.
+    container.failRestore = true;
+    await expect(browser.run(["cookies"])).rejects.toThrow(/Restoring the profile failed/);
+    expect(container.handedOver).toEqual([false, false, false, false]);
+    container.failRestore = false;
+    expect((await browser.run(["cookies"])).output).toBe("session=ada");
+  });
+
   it("stops even when the save fails, and keeps the profile saved before", async () => {
     const container = new FakeContainer();
     const browser = new BrowserCore(container.host);
@@ -546,10 +666,16 @@ describe("teaching a task by demonstration", () => {
       input,
       context,
     );
-    expect(admitted).toEqual({ ok: true, conversationId: root.id, steps: 6 });
+    // A new demonstration carries the person's message, which names a chat it starts; a replay names nothing again.
+    expect(admitted).toEqual({
+      ok: true,
+      conversationId: root.id,
+      steps: 6,
+      text: "Demonstrated a task (6 steps): File this week's expense report",
+    });
     expect(
       await admitDemonstration({ harness, conversation: root, computer }, input, context),
-    ).toEqual(admitted);
+    ).toEqual({ ok: true, conversationId: root.id, steps: 6 });
     const files = [...(sandboxes.files.get("test-computer")?.keys() ?? [])];
     expect(files.filter((path) => path.startsWith("/home/user/demonstrations/"))).toHaveLength(4);
     const entries = (
@@ -679,7 +805,87 @@ describe("teaching a task by demonstration", () => {
     expect(recorded?.steps.map((step) => step.kind === "click" && step.target.label)).toEqual([
       "Save",
     ]);
+    // It is kept until the bot has it: a second stop hands over the same demonstration, and once it is forgotten,
+    // nothing.
+    expect(await again.stopRecording()).toEqual(recorded);
+    await again.forgetRecording(recorded!.startedAt);
     expect(await again.stopRecording()).toBeUndefined();
+  });
+
+  it("looks at its recorder every half minute while a demonstration records, whatever else uses the browser", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    await browser.record();
+    expect(container.alarm).toBe(container.now + RECORDING_CHECK_MS);
+    // A bot's call, and a person's restart, during the demonstration leave the recorder's check armed.
+    container.now += 1_000;
+    await browser.run(["get", "url"]);
+    expect(container.alarm).toBe(container.now + RECORDING_CHECK_MS);
+    container.now += 1_000;
+    await browser.restart();
+    expect(container.alarm).toBe(container.now + RECORDING_CHECK_MS);
+    // Once it is stopped, the browser goes back to its idle stop.
+    container.now += 1_000;
+    await browser.stopRecording();
+    expect(container.alarm).toBe(container.now + BROWSER_IDLE_STOP_MS);
+  });
+
+  it("keeps a demonstration whose hand-off to the bot failed, records nothing more into it, and hands it over once on the next stop", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const { startedAt } = await core.record();
+    await settle();
+    container.devtools[0]!.act("T1", { kind: "click", target: { tag: "button", label: "Save" } });
+    await settle();
+    const namespace = {
+      getByName: () => core,
+    } as unknown as DurableObjectNamespace<BrowserComputer>;
+    const handed: number[] = [];
+    let failing = true;
+    const teacher = {
+      author: "ada",
+      session: {
+        demonstrated: async (
+          _chat: number | undefined,
+          input: {
+            readonly demonstration: {
+              readonly startedAt: number;
+              readonly steps: readonly unknown[];
+            };
+          },
+        ) => {
+          if (failing) throw new Error("the session was reset");
+          handed.push(input.demonstration.startedAt);
+          return { ok: true as const, conversationId: 1, steps: input.demonstration.steps.length };
+        },
+      },
+    };
+    const stop = () =>
+      browserRoute(
+        new Request("https://bots.example/computer/record/stop", {
+          method: "POST",
+          body: JSON.stringify({ description: "Save the report" }),
+        }),
+        namespace,
+        "test",
+        "record/stop",
+        teacher,
+      );
+    await expect(stop()).rejects.toThrow("the session was reset");
+    // Stopped: no recording shows, and the alarm connects no new recorder to add to it.
+    expect(core.status().recording).toBeUndefined();
+    container.now += 60_000;
+    await core.alarm();
+    await settle();
+    expect(container.devtools).toHaveLength(1);
+
+    failing = false;
+    const retried = await stop();
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toEqual({ ok: true, conversationId: 1, steps: 1 });
+    expect(handed).toEqual([startedAt]);
+    // Handed over, it is forgotten.
+    expect((await stop()).status).toBe(404);
   });
 });
 

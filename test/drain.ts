@@ -3,7 +3,8 @@ import type { Harness, TaskId } from "@earendil-works/pi-durable";
 
 /**
  * Resolves once the harness has nothing left that can run: every conversation is idle and every task has ended or
- * sleeps until the clock moves. It waits on the tasks themselves, so no time passes for its own sake.
+ * sleeps until the clock moves. A sleep whose time has already come, such as one until a deadline in the past, is
+ * about to run, so it counts as running. It waits on the tasks themselves, so no time passes for its own sake.
  */
 export async function drain(harness: Harness): Promise<void> {
   const context = BACKGROUND_CONTEXT;
@@ -13,9 +14,17 @@ export async function drain(harness: Harness): Promise<void> {
     let cursor: Parameters<Parameters<Parameters<Harness["commit"]>[0]>[0]["scanTasks"]>[2];
     do {
       const page = await harness.commit((tx) => tx.scanTasks({}, 200, cursor), context);
+      // The earliest sleep not yet due: every sleep before it is due now.
+      const next = harness.wake().at;
       for (const task of page.items) {
-        if (task.state.status !== "terminal" && task.state.status !== "sleeping")
-          active.push(task.id);
+        const { state } = task;
+        if (state.status === "terminal") continue;
+        if (
+          state.status === "sleeping" &&
+          (state.until === undefined || (next !== undefined && state.until >= next))
+        )
+          continue;
+        active.push(task.id);
       }
       cursor = page.next;
     } while (cursor !== undefined);

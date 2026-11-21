@@ -6,7 +6,11 @@
  * disk from the container image" (https://developers.cloudflare.com/containers/concepts/architecture/#use-snapshots).
  * So every stop is a save: Chrome is closed over CDP first, which writes the cookies it holds in memory (a signal
  * loses the last ~30 s of them, docs/research/voxl-spike.md), then its profile, without caches, is read out and kept in
- * this object's storage. Every start puts it back before Chrome starts. Snapshots (`snapshotContainer`) would keep the
+ * this object's storage. Every start puts it back before Chrome starts. A stop this object does not make (Cloudflare's
+ * SIGTERM on a rollout, a crash's restart, the inactivity backstop) is saved by the container itself: browser/start.sh
+ * traps the signal, closes Chrome the same way and hands the profile over ({@link BrowserCore.handOver}). It also hands
+ * it over every five minutes while it runs, when the profile changed, without closing Chrome, so a container that dies
+ * without a signal loses minutes of sign-ins, not the whole session. Snapshots (`snapshotContainer`) would keep the
  * whole disk, but they are tied to the image they came from, expire after 30 days and cannot be deleted
  * (https://developers.cloudflare.com/containers/guides/snapshots/), so a reset or an image update would lose or keep
  * the wrong thing.
@@ -33,6 +37,10 @@ export interface DemonstrationStore extends DemonstrationSink {
   started(): number | undefined;
   /** Forgets any demonstration kept, and starts keeping one. */
   begin(at: number): void;
+  /** Marks the demonstration kept as stopped, the first time only: nothing more is recorded into it. */
+  end(at: number): void;
+  /** When the demonstration kept was stopped; `undefined` while it records, or when none is kept. */
+  ended(): number | undefined;
   read(): Omit<Demonstration, "endedAt"> | undefined;
   clear(): void;
 }
@@ -53,6 +61,13 @@ export interface ProfileStore {
   clear(): void;
   /** When it was last written, and its size; `undefined` when none is kept. */
   saved(): { readonly at: number; readonly bytes: number } | undefined;
+  /**
+   * The key of the container whose hand-overs are taken: given to it when it starts, and kept once it holds the saved
+   * profile. `undefined` while no container's are taken. Stored, so an object that restarts on a running container
+   * still takes its saves.
+   */
+  key(): string | undefined;
+  setKey(key: string | undefined): void;
 }
 
 /** What the browser needs from its Durable Object and its container. */
@@ -60,8 +75,11 @@ export interface BrowserHost {
   now(): number;
   setAlarm(at: number): Promise<void>;
   running(): boolean;
-  /** Starts the container; it runs the screen and Voxl, and Chrome once `browser start` says so. */
-  start(): Promise<void>;
+  /**
+   * Starts the container; it runs the screen and Voxl, and Chrome once `browser start` says so. `key` is what the
+   * container's own saves carry when it hands its profile over ({@link BrowserCore.handOver}).
+   */
+  start(key: string): Promise<void>;
   /** Stops the container: SIGTERM, then a hard stop if it is still running after a while. */
   stop(): Promise<void>;
   /** Runs the image's `browser` script, or another command, in the running container. */
@@ -115,18 +133,23 @@ export class BrowserCore {
   /** The container running, the profile restored and Chrome open. Runs inside `#serial`. */
   async #ensure({ chrome }: { readonly chrome: boolean } = { chrome: true }): Promise<void> {
     if (!this.#host.running()) {
-      await this.#host.start();
+      // A container that stopped on its own may still hand over what it had: not once a new one starts.
+      this.#host.profile.setKey(undefined);
+      const key = crypto.randomUUID();
+      await this.#host.start(key);
       const saved = this.#host.profile.read();
       if (saved !== undefined) {
         try {
           check(await this.#host.exec(["browser", "restore"], saved), "Restoring the profile");
         } catch (error) {
           // A container that did not take the saved profile must not run on: its next save would put an empty
-          // profile in place of the saved sign-ins. The next use starts a new container and restores again.
+          // profile in place of the saved sign-ins. The next use starts a new container and restores again. Its
+          // key was never taken, so what it hands over as it stops is refused for the same reason.
           await this.#host.stop();
           throw error;
         }
       }
+      this.#host.profile.setKey(key);
     }
     // On every use, not once per container: a person can close Chrome from the screen. It starts Chrome only when
     // Chrome is not running, and answers at once when it is.
@@ -149,14 +172,22 @@ export class BrowserCore {
     } finally {
       this.#using--;
       this.#lastUsed = this.#host.now();
-      await this.#host.setAlarm(this.#lastUsed + BROWSER_IDLE_STOP_MS);
+      // While a demonstration records, the next look is the recorder's check, which reconnects a recorder a closed
+      // Chrome or a restart of this object dropped; otherwise it is the idle stop.
+      await this.#host.setAlarm(
+        this.#lastUsed + (this.#recording() ? RECORDING_CHECK_MS : BROWSER_IDLE_STOP_MS),
+      );
     }
   }
 
-  /** Whether a demonstration started and its ten minutes have not run out. */
+  /** Whether a demonstration started, was not stopped, and its ten minutes have not run out. */
   #recording(): boolean {
     const started = this.#host.demonstration.started();
-    return started !== undefined && this.#host.now() < started + MAX_DEMONSTRATION_MS;
+    return (
+      started !== undefined &&
+      this.#host.demonstration.ended() === undefined &&
+      this.#host.now() < started + MAX_DEMONSTRATION_MS
+    );
   }
 
   /** Connects a recorder to the running Chrome for the demonstration under way, unless one is connected. */
@@ -195,14 +226,14 @@ export class BrowserCore {
         this.#host.demonstration.begin(this.#host.now());
       }
       await this.#attach();
-      await this.#host.setAlarm(this.#host.now() + RECORDING_CHECK_MS);
       return { startedAt: this.#host.demonstration.started() ?? this.#host.now() };
     });
   }
 
   /**
    * Stops the demonstration and hands it over: its steps, and its pictures with a last one of the page the person was
-   * on. `undefined` when none was recorded. The browser keeps nothing of it afterwards.
+   * on. `undefined` when none was recorded. It stays kept, stopped, until {@link forgetRecording} says the bot has it,
+   * so a hand-off that failed is made again from the same demonstration by the next stop.
    */
   stopRecording(): Promise<Demonstration | undefined> {
     return this.#touch(async () => {
@@ -211,9 +242,30 @@ export class BrowserCore {
       if (recorder !== undefined)
         await Promise.race([recorder.stop(), wait(LAST_FRAME_MS).then(() => recorder.close())]);
       const kept = this.#host.demonstration.read();
-      this.#host.demonstration.clear();
-      return kept === undefined ? undefined : { ...kept, endedAt: this.#host.now() };
+      if (kept === undefined) return undefined;
+      this.#host.demonstration.end(this.#host.now());
+      return { ...kept, endedAt: this.#host.demonstration.ended() ?? this.#host.now() };
     });
+  }
+
+  /** Forgets the demonstration that started at `startedAt`, once the bot has it; a newer one stays. */
+  forgetRecording(startedAt: number): Promise<void> {
+    return this.#serial(async () => {
+      if (this.#host.demonstration.started() === startedAt) this.#host.demonstration.clear();
+    });
+  }
+
+  /**
+   * Keeps a profile the running container hands over on its own (browser/start.sh): as it stops on a signal this
+   * object did not send, and every five minutes while it changes. Taken only under the key this object gave that
+   * container, once it held the saved profile, and until this object stops or resets it: so a web page that posts to
+   * the same address, a container that stops after a reset, and one that never took the saved profile cannot put
+   * their profile in place of the sign-ins. True when it was kept.
+   */
+  handOver(key: string, profile: Uint8Array): boolean {
+    if (key !== this.#host.profile.key()) return false;
+    this.#host.profile.write(profile, this.#host.now());
+    return true;
   }
 
   /** Closes Chrome cleanly and keeps its profile. Runs inside `#serial`, on a running container. */
@@ -313,10 +365,14 @@ export class BrowserCore {
       this.#detach();
       try {
         await this.#save();
+        // Saved: what the container hands over as it stops is no newer, and is not taken. After a save that failed,
+        // its own save on the signal is still taken.
+        this.#host.profile.setKey(undefined);
       } finally {
         // A save that failed keeps the profile saved before it; the container stops all the same, so a browser that
         // cannot be saved does not run, and cost, forever.
         await this.#host.stop();
+        this.#host.profile.setKey(undefined);
       }
     });
   }
@@ -325,6 +381,8 @@ export class BrowserCore {
   reset(): Promise<void> {
     return this.#serial(async () => {
       this.#detach();
+      // Before the stop: the container saves its profile as it stops, and a reset keeps none of it.
+      this.#host.profile.setKey(undefined);
       if (this.#host.running()) await this.#host.stop();
       this.#host.profile.clear();
       this.#host.demonstration.clear();
@@ -337,7 +395,7 @@ export class BrowserCore {
     return {
       running: this.#host.running(),
       ...(saved === undefined ? {} : { saved }),
-      ...(started === undefined
+      ...(started === undefined || this.#host.demonstration.ended() !== undefined
         ? {}
         : {
             recording: { startedAt: started, steps: this.#host.demonstration.counts().steps },

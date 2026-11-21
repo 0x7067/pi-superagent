@@ -12,10 +12,15 @@ import { SandboxAssignment } from "./subagents.ts";
  *   `orphaned` and runs nothing of it; left alone it would stay blocked on its missing definition for good.
  * - the conversation each stored work item ran in, and the triage conversation, become history: they stay listed and
  *   readable, and a person's message there is refused, as one to any closed conversation is.
+ * - a turn still live in one of them, a worker's run that a restart cut off, is aborted, and the inputs queued behind
+ *   it are withdrawn: pi-durable would otherwise resume it, with the coding tools and the worker's sandbox, in a
+ *   conversation that is history. Both settle `unanswered`, `aborted`.
  * - the documents stay where they are, read by nothing but this. Rewriting them would gain nothing and lose the record
  *   of what was done; a branch or pull request a work item left on GitHub is a person's to finish.
  *
- * Every step is idempotent: a session opened again finds nothing live and every conversation already marked.
+ * Every step is idempotent: a session opened again finds nothing live and every conversation already marked. None of
+ * them starts the scheduler: an abort only marks a task, and its abort handler runs once the session resumes, so it
+ * runs before any of the work it stops could.
  */
 
 /** The task kinds the work-item machinery defined: its runs, its triage, its deliveries and its hand-back expiry. */
@@ -70,12 +75,15 @@ export async function retiredWorkConversations(
   return [...found];
 }
 
-/** Aborts the retired tasks still live, and makes the retired conversations history. */
+/**
+ * Aborts the retired tasks still live, stops the work still live in the retired conversations, and makes those
+ * conversations history. Called as the session opens, before anything resumes its scheduler.
+ */
 export async function retireWorkItems(
   harness: Harness,
   conversations: readonly ConversationId[],
   context: Context,
-): Promise<{ readonly aborted: number; readonly closed: number }> {
+): Promise<{ readonly aborted: number; readonly stopped: number; readonly closed: number }> {
   const live = await harness.commit(async (tx) => {
     const ids: TaskId[] = [];
     for (const kind of RETIRED_TASK_KINDS)
@@ -90,6 +98,25 @@ export async function retireWorkItems(
     return ids;
   }, context);
   for (const id of live) await harness.abortTask(id, context);
+  // What still runs in the retired conversations: inputs that wait are withdrawn before the turn ahead of them is
+  // aborted, so its end places none of them; an aborted task takes the work it owns with it.
+  const retired = new Set(conversations);
+  const { tasks, submissions } = await harness.inspect(context);
+  let stopped = 0;
+  for (const submission of submissions) {
+    if (submission.status !== "queued" || !retired.has(submission.conversationId)) continue;
+    if (
+      (await harness.abortSubmission(submission.id, context, submission.conversationId)) ===
+      "aborted"
+    )
+      stopped++;
+  }
+  for (const { record } of tasks) {
+    if (record.owner !== undefined || !retired.has(record.conversationId)) continue;
+    if (record.abortRequested && record.abortReason === undefined) continue;
+    await harness.abortTask(record.id, context);
+    stopped++;
+  }
   const closed = await harness.commit(async (tx) => {
     let marked = 0;
     for (const id of conversations) {
@@ -101,5 +128,5 @@ export async function retireWorkItems(
     }
     return marked;
   }, context);
-  return { aborted: live.length, closed };
+  return { aborted: live.length, stopped, closed };
 }
