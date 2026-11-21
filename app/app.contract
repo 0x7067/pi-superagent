@@ -221,6 +221,8 @@ shape Row
   archived: bool
   // A bot's picture (the main conversation and every chat a person keeps); empty on any other row.
   picture: string
+  // A group chat of bots: a chat a person keeps that wears no picture of its own.
+  group: bool
 
 shape Decision
   key: string
@@ -400,6 +402,9 @@ component App
   state chatError = ""
   // The name a person types for a new bot, in the platform's own prompt.
   state newBotDraft = ""
+  // A new group chat: its name and the bots picked for it, as `|id|` marks.
+  state groupName = ""
+  state groupPick = "|"
   state archivedOpen = false
   state searchDraft = ""
   state composing = false
@@ -562,6 +567,9 @@ component App
   derive visibleEntries = live.entries.filter(m => not (m.workOnly and not m.turnRunning and not foldsOpen.includes(`|t${m.turnId}|`)) or m.id == highlighted or m.gapBefore != 0)
   derive filteredRows = filtering ? live.rows.filter(r => r.searchText.includes(searchLower)) : live.rows
   derive filteredDone = filtering ? live.doneRows.filter(r => r.searchText.includes(searchLower)) : live.doneRows
+  // The bots a group can hold: Main and every bot a person keeps, never another group.
+  derive groupCandidates = live.rows.filter(r => r.picture != "" and not r.group)
+  derive groupPicked = groupCandidates.filter(r => groupPick.includes(`|${r.id}|`))
   derive filteredArchived = filtering ? live.archivedRows.filter(r => r.searchText.includes(searchLower)) : live.archivedRows
   derive filteredForks = filtering ? live.forks.filter(r => r.searchText.includes(searchLower)) : live.forks
   // The room a folded row takes: its 47-point box and the done column's 3-point gap. The last row's gap is the
@@ -1305,6 +1313,21 @@ component App
       showModal("new-bot")
   action editNewBot(v: string)
     newBotDraft = v
+  // A group chat of two to six bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat): a sheet
+  // that picks them, and the person's messages there reach each of them.
+  action askNewGroup
+    if live.status == "live" and not pending(made)
+      groupName = ""
+      groupPick = "|"
+      showModal("new-group")
+  action editGroupName(v: string)
+    groupName = v
+  action toggleGroupBot(id: number)
+    groupPick = groupPick.includes(`|${id}|`) ? groupPick.replace(`|${id}|`, "|") : `${groupPick}${id}|`
+  action createGroup
+    if live.status == "live" and not pending(made) and groupPicked.length >= 2 and groupPicked.length <= 6
+      send made = createGroupChat(openId, groupName.trim(), groupPicked.map(r => r.id))
+      close("new-group")
   action createBot
     if live.status == "live" and not pending(made)
       send made = createChat(openId, newBotDraft.trim())
@@ -1407,6 +1430,8 @@ component App
                       row position="absolute" right=8 pointer-events="none" padding="2px 6px" border-radius="radius.tag" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" font-size=11 font-weight=500 color="text.tertiary" aria-hidden=true testId="search-shortcut"
                         text "⌘K"
               column id="workspace-menu" popover="auto" role="menu" aria-label=`Signed in as ${who}`
+                button press=askNewGroup popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-new-group"
+                  text "New group chat"
                 button press=openActivity popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-activity"
                   text "Activity & schedules"
                 if instanceId == ""
@@ -2089,6 +2114,24 @@ component App
           text "Create"
         button commandfor="new-bot" command="close" testId="new-bot-cancel"
           text "Cancel"
+      // A sheet that makes a group chat: its name, and two to six of the workspace's bots.
+      dialog id="new-group" aria-label="New group chat" padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="new-group"
+        column gap=12
+          text "New group chat" font-size=17 font-weight=600 role="heading" aria-level=2
+          input value=groupName input=editGroupName placeholder="Name" aria-label="Group name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-group-name"
+          text "Pick two to six bots. Each reads what you write here and answers in its own name." font-size=13 color="text.secondary" testId="new-group-hint"
+          column gap=4
+            for r in groupCandidates key=r.id
+              button press=toggleGroupBot(r.id) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=10 width="100%" min-height=44 padding="0 12px" border-radius="radius.row" background-color=(groupPick.includes(`|${r.id}|`) ? "surface.selected" : "transparent") aria-pressed=groupPick.includes(`|${r.id}|`) testId=`new-group-bot-${r.id}`
+                text r.picture font-size=17
+                text r.title flex=1 min-width=0 text-align="left" font-size=14 line-clamp=1
+                if groupPick.includes(`|${r.id}|`)
+                  Icon(kind="check", size=14)
+          row gap=8 justify-content="flex-end"
+            button commandfor="new-group" command="close" buttonStyle="bordered" testId="new-group-cancel"
+              text "Cancel"
+            button press=createGroup disabled=(groupPicked.length < 2 or groupPicked.length > 6) buttonStyle="bordered-prominent" testId="new-group-create"
+              text `Create with ${groupPicked.length} bots`
       // The platform's own name prompt: a chat of the person's own, named in place. Empty words clear the name, and
       // the chat is then the agent's to name again from the person's next message.
       dialog id="chat-name" role="alertdialog" aria-label="Name this chat"
@@ -2290,14 +2333,15 @@ component ChatRow
       column id=`chat-menu-${r.id}` popover="auto" role="menu" aria-label=`Manage ${r.title}`
         button press=name popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-rename-${r.id}`
           text "Rename"
-        // The bot's picture, chosen from the set in a submenu of its own: the platform's nested menu.
-        button popovertarget=`chat-pictures-${r.id}` box-sizing="border-box" display="flex" align-items="center" justify-content="space-between" gap=12 min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-picture-${r.id}`
-          text "Picture"
-          text "›" aria-hidden=true
-        column id=`chat-pictures-${r.id}` popover="auto" role="menu" aria-label=`Picture for ${r.title}` position-area="right span-bottom"
-          for p in botPictures() key=p
-            button press=picture(p) popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=17 testId=`chat-picture-${r.id}-${p}`
-              text p
+        // The bot's picture, chosen from the set in a submenu of its own: the platform's nested menu. A group wears none.
+        if not r.group
+          button popovertarget=`chat-pictures-${r.id}` box-sizing="border-box" display="flex" align-items="center" justify-content="space-between" gap=12 min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-picture-${r.id}`
+            text "Picture"
+            text "›" aria-hidden=true
+          column id=`chat-pictures-${r.id}` popover="auto" role="menu" aria-label=`Picture for ${r.title}` position-area="right span-bottom"
+            for p in botPictures() key=p
+              button press=picture(p) popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=17 testId=`chat-picture-${r.id}-${p}`
+                text p
         if r.pinned
           button press=unpin popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-unpin-${r.id}`
             text "Unpin"

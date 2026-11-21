@@ -15,14 +15,15 @@ import {
 } from "@earendil-works/pi-durable";
 import { chatName, PersonChat, pictureOf } from "./person-chat.ts";
 import {
+  BOT_POST_KIND,
   type BotPicture,
-  isBotPicture,
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
   MAX_GROUP_BOTS,
   MIN_GROUP_BOTS,
   PERSON_INPUT_KIND,
   ROOT_CONVERSATION_ID,
+  botPost,
 } from "./protocol.ts";
 
 /**
@@ -36,7 +37,7 @@ import {
  * but the person, so bots that keep answering each other stop after one exchange.
  */
 export const POST_TO_GROUP_TOOL_NAME = "post_to_group";
-export { MAX_GROUP_BOTS, MIN_GROUP_BOTS };
+export { BOT_POST_KIND, botPost, MAX_GROUP_BOTS, MIN_GROUP_BOTS };
 /** What a member reads first: the group, and how far the message has come. */
 export const GROUP_PREFIX = "[group";
 /**
@@ -46,36 +47,6 @@ export const GROUP_PREFIX = "[group";
 export const MAX_GROUP_HOPS = 2;
 /** How many times one run of a bot may post in one group: one answer per turn, not a stream of them. */
 export const MAX_POSTS_PER_RUN = 1;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** An answer a member bot posted in a group: a passive entry of the group's transcript, in the bot's own name. */
-export const BOT_POST_KIND = "app.bot-post";
-
-export type BotPost = {
-  readonly from: number;
-  readonly name: string;
-  readonly picture: BotPicture;
-  readonly text: string;
-  readonly at: number;
-};
-
-export function botPost(
-  entry: { readonly kind: string; readonly data?: unknown } | undefined,
-): BotPost | undefined {
-  if (entry?.kind !== BOT_POST_KIND || !isRecord(entry.data)) return undefined;
-  const { from, name, picture, text, at } = entry.data;
-  if (
-    typeof from !== "number" ||
-    typeof name !== "string" ||
-    !isBotPicture(picture) ||
-    typeof text !== "string" ||
-    typeof at !== "number"
-  )
-    return undefined;
-  return { from, name, picture, text, at };
-}
 
 /** `group:<hop>:<group>:<entry>:<member>`: a relay of one group entry to one member, admitted once. */
 const relayId = (hop: number, group: ConversationId, entry: number, member: number): string =>

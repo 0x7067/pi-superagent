@@ -274,6 +274,33 @@ export function personInput(
   };
 }
 
+/** An answer a member bot posted in a group (src/group.ts): a passive entry of the group's transcript, in the bot's own name. */
+export const BOT_POST_KIND = "app.bot-post";
+
+export type BotPost = {
+  readonly from: number;
+  readonly name: string;
+  readonly picture: BotPicture;
+  readonly text: string;
+  readonly at: number;
+};
+
+export function botPost(
+  entry: { readonly kind: string; readonly data?: unknown } | undefined,
+): BotPost | undefined {
+  if (entry?.kind !== BOT_POST_KIND || !isRecord(entry.data)) return undefined;
+  const { from, name, picture, text, at } = entry.data;
+  if (
+    typeof from !== "number" ||
+    typeof name !== "string" ||
+    !isBotPicture(picture) ||
+    typeof text !== "string" ||
+    typeof at !== "number"
+  )
+    return undefined;
+  return { from, name, picture, text, at };
+}
+
 /**
  * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the
  * item, such as putting it on hold. A passive entry, so it starts nothing and enters no model context.

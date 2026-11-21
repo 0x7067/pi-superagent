@@ -20,6 +20,7 @@ import {
   type Draft,
   parseScheduledInstruction,
   queuedInputs,
+  botPost,
   personInput,
   PERSON_INPUT_KIND,
   WORKER_INPUT_KIND,
@@ -78,6 +79,8 @@ export interface TranscriptEntry {
   readonly diagnostics?: readonly ToolDiagnostic[];
   readonly toolCalls?: readonly TranscriptToolCall[];
   readonly toolResult?: TranscriptToolResult;
+  /** Who said it, when a bot spoke in a group chat: its picture and name, which the row shows for its label. */
+  readonly speaker?: string;
 }
 
 /** Entries the client has not loaded, between two it has: `after` and `upTo` are exclusive. */
@@ -385,6 +388,16 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       text: person.author === "" ? person.text : `[${person.author}]\n${person.text}`,
       images: person.images,
       ...(person.at === undefined ? {} : { timestamp: person.at }),
+    };
+  // A bot's answer in a group chat, in the bot's own name and picture.
+  const posted = botPost(entry);
+  if (posted !== undefined)
+    return {
+      ...base,
+      role: "assistant",
+      text: posted.text,
+      speaker: `${posted.picture} ${posted.name}`,
+      timestamp: posted.at,
     };
   // A machine line one of the main agent's controls wrote into a work item's conversation: quiet, outside model context.
   const noted = workItemNote(entry);

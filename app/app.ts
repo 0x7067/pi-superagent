@@ -1425,6 +1425,9 @@ const chatOrder = (left: ConversationSummary, right: ConversationSummary): numbe
  * currently in Needs you, so rows never jump or vanish when state changes), then the forks, then the archived chats
  * and the completed items, each in a section folded under its own toggle.
  */
+/** What a group chat's row draws where a bot draws its picture. */
+const GROUP_PICTURE = "👥";
+
 const homeOf = (
   state: SessionState,
   items: Map<number, WorkItemSummary>,
@@ -1447,6 +1450,7 @@ const homeOf = (
       pinned: false,
       archived: false,
       picture: MAIN_BOT_PICTURE,
+      group: false,
     });
   }
   // A chat a person started is a bot of their own: it keeps its own row under Main, wearing its picture, named by the
@@ -1457,8 +1461,13 @@ const homeOf = (
     .filter(({ id, owner }) => id !== ROOT_CONVERSATION_ID && owner === undefined)
     .sort(chatOrder);
   for (const chat of chats) {
-    const title = chat.title === undefined || chat.title === "" ? "New bot" : chat.title;
-    const phrase = lastSaid(state.snapshots[chat.id]) || "Give it its job";
+    // A group chat of bots is a chat of the person's too: it wears its bots' count where a bot wears its picture.
+    const group = chat.members !== undefined;
+    const title =
+      chat.title === undefined || chat.title === "" ? (group ? "New group" : "New bot") : chat.title;
+    const phrase =
+      lastSaid(state.snapshots[chat.id]) ||
+      (group ? `${chat.members?.length ?? 0} bots` : "Give it its job");
     const row: Row = {
       id: chat.id,
       kind: "chat",
@@ -1471,7 +1480,8 @@ const homeOf = (
       manageable: true,
       pinned: chat.pinnedAt !== undefined,
       archived: chat.archived === true,
-      picture: chat.picture ?? defaultBotPicture(chat.id),
+      picture: group ? GROUP_PICTURE : (chat.picture ?? defaultBotPicture(chat.id)),
+      group,
     };
     (row.archived ? archived : rows).push(row);
   }
@@ -1503,6 +1513,7 @@ const homeOf = (
       pinned: false,
       archived: false,
       picture: "",
+      group: false,
     };
     (RANK[workStage(item)] === DONE_RANK ? done : rows).push(row);
   }
@@ -1528,6 +1539,7 @@ const homeOf = (
       pinned: false,
       archived: false,
       picture: "",
+      group: false,
     });
   }
   return { rows, doneRows: done, forks, archivedRows: archived };
@@ -2118,6 +2130,26 @@ const sources: Sources = {
     isBotPicture(picture)
       ? manage(runtimes.get(id), conversationId, { kind: "picture", picture })
       : { ok: false, error: "That picture is not one a bot can wear" },
+  // A group chat of the bots the person picked: the Worker refuses any that is not a bot of the workspace.
+  createGroupChat: ([id, name, members]) => {
+    const runtime = runtimes.get(id);
+    const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
+    if (runtime === undefined) return failed("The session is not connected");
+    const requestId = crypto.randomUUID();
+    return new Promise<Made>((resolve) => {
+      const sent = sendFrame(runtime, {
+        type: "conversation.create",
+        requestId,
+        ...(name === "" ? {} : { name }),
+        members,
+      });
+      if (!sent) {
+        resolve(failed(runtime.state.error ?? "The session is not connected"));
+        return;
+      }
+      runtime.chats.set(requestId, { settle: resolve });
+    });
+  },
   deleteChat: ([id, conversationId]) =>
     manage(runtimes.get(id), conversationId, { kind: "delete" }),
   createChat: ([id, name]) => {

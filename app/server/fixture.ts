@@ -148,6 +148,7 @@ const personChats: {
   archived?: boolean;
   pinnedAt?: number;
   picture?: string;
+  members?: number[];
 }[] = [];
 const received = new Map<string, number>();
 let credentials = 0;
@@ -1454,8 +1455,11 @@ const sessionOf = (socket: Socket): unknown => {
             ...(name === "" ? {} : { title: name }),
             ...(chat.archived === true ? { archived: true } : {}),
             ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
-            // Every bot wears a picture: the one the person picked, or its own, as the Worker gives it.
-            picture: chat.picture ?? defaultBotPicture(chat.id),
+            // Every bot wears a picture: the one the person picked, or its own, as the Worker gives it. A group wears
+            // its members instead.
+            ...(chat.members === undefined
+              ? { picture: chat.picture ?? defaultBotPicture(chat.id) }
+              : { members: chat.members }),
           };
         }),
     ],
@@ -1624,7 +1628,14 @@ const handle = (socket: Socket, raw: string): void => {
     // A bot made with a name keeps it, as the person's own; one made without is named by its first message.
     const id = 40 + personChats.length;
     const name = typeof command.name === "string" ? command.name.trim().slice(0, 80) : "";
-    personChats.push({ id, title: "", ...(name === "" ? {} : { rename: name }) });
+    // A group chat names its bots, as the Worker's document does.
+    const members = Array.isArray(command.members) ? command.members.map(Number) : undefined;
+    personChats.push({
+      id,
+      title: "",
+      ...(name === "" ? {} : { rename: name }),
+      ...(members === undefined ? {} : { members }),
+    });
     for (const each of sockets)
       if (each.data.id === socket.data.id)
         send(each, { type: "session.snapshot", session: sessionOf(each) });
@@ -1754,6 +1765,27 @@ const handle = (socket: Socket, raw: string): void => {
       command.conversationId,
       user(100 + socket.data.next, command.conversationId, content),
     );
+    // A group chat runs no agent: its first bot answers in the group in its own name and picture, as post_to_group
+    // writes it.
+    const grouped = personChats.find(({ id }) => id === command.conversationId)?.members;
+    if (grouped !== undefined) {
+      const first = grouped[0] ?? 1;
+      const own = personChats.find(({ id }) => id === first);
+      append(socket, command.conversationId, {
+        id: 300 + socket.data.next,
+        conversationId: command.conversationId,
+        kind: "app.bot-post",
+        data: {
+          from: first,
+          name: first === 1 ? "Main" : (own?.rename ?? own?.title ?? `Bot ${first}`),
+          picture: first === 1 ? "🤖" : (own?.picture ?? defaultBotPicture(first)),
+          text: "I can take this one.",
+          at: stamp(300),
+        },
+      });
+      send(socket, { ...result, ok: true, conversationId: command.conversationId });
+      return;
+    }
     // A chat a person started is named after its first message, as the Worker's naming task titles it; a chat the
     // person named with words of their own keeps that name.
     const chat = personChats.find(({ id }) => id === command.conversationId);
