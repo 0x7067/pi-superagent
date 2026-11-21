@@ -26,6 +26,7 @@ import {
   personInput,
   PERSON_INPUT_KIND,
   WORKER_INPUT_KIND,
+  PERSON_CARD_TOOLS,
   turnOpener,
   workItemFailure,
   workItemNote,
@@ -306,7 +307,15 @@ export function conversationSnapshot(
   view: TranscriptView,
   typing: readonly string[] = [],
 ): ConversationSnapshot {
-  const live = (view.docs["pi.live"] ?? {}) as unknown as LiveState;
+  const raw = (view.docs["pi.live"] ?? {}) as unknown as LiveState;
+  // A run the bot takes for a group, and its failure, are the group's: its own chat shows neither the answer as it
+  // streams nor the failure. A run whose first entry the view does not hold shows, as before.
+  const groupRun = groupTurn(view.items, raw.run?.first);
+  const live: LiveState = {
+    ...raw,
+    ...(groupRun ? { run: undefined, generation: undefined, tools: [] } : {}),
+    ...(groupTurn(view.items, raw.runFailure?.first) ? { runFailure: undefined } : {}),
+  };
   const partial = live.generation?.message as AssistantMessage | undefined;
   const latestRequest =
     live.runFailure?.first === undefined
@@ -351,7 +360,8 @@ export function conversationSnapshot(
 /**
  * The entries a person reads in a conversation, oldest first. A group's message to a member bot opens a turn the bot
  * takes for the group, where the person reads it: that turn is not part of the bot's own chat, up to the next turn
- * something else opens. A gap ends what is known of a turn, so the entries after it show.
+ * something else opens, but for a card only the person acts on (`PERSON_CARD_TOOLS`), which the group cannot show. A gap
+ * ends what is known of a turn, so the entries after it show.
  */
 function chatEntries(items: TranscriptView["items"]): EntryRecord[] {
   const shown: EntryRecord[] = [];
@@ -363,10 +373,28 @@ function chatEntries(items: TranscriptView["items"]): EntryRecord[] {
     }
     const opens = turnOpener(item.entry);
     if (opens !== undefined) group = opens === "group";
-    if (!group && item.entry.kind !== WORKER_INPUT_KIND) shown.push(item.entry);
+    if (item.entry.kind === WORKER_INPUT_KIND) continue;
+    if (!group || carriesCard(item.entry)) shown.push(item.entry);
   }
   return shown;
 }
+
+/** Whether an entry calls, or answers, a tool whose result is a card for the person. */
+function carriesCard(entry: EntryRecord): boolean {
+  const first = entry.model?.[0];
+  if (first?.role === "toolResult") return PERSON_CARD_TOOLS.includes(first.toolName);
+  return (
+    first?.role === "assistant" &&
+    first.content.some((part) => part.type === "toolCall" && PERSON_CARD_TOOLS.includes(part.name))
+  );
+}
+
+/** Whether the entry with this id, in the view, opens a turn taken for a group. */
+const groupTurn = (items: TranscriptView["items"], id: number | undefined): boolean =>
+  id !== undefined &&
+  items.some(
+    (item) => item.kind === "entry" && item.entry.id === id && turnOpener(item.entry) === "group",
+  );
 
 const RUN_FAILURE_REASONS: Record<RunFailure["reason"], string> = {
   model_error: "The model request failed",

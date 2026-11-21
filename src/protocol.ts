@@ -510,9 +510,10 @@ export function botPost(
 export const GROUP_RELAY_KIND = "app.group-relay";
 
 /**
- * Whether an entry opens a turn, and whose: `"group"` for a group's message to a member bot, `"chat"` for anything
- * else that asks the bot to answer (a person's message, a scheduled instruction, a handoff), and `undefined` for what
- * goes on inside a turn (an answer, a tool's result, the host's lines and its nudge after an empty answer).
+ * Whether an entry opens a turn, and whose: `"group"` for a group's message to a member bot, `"chat"` for an input
+ * that asks the bot to answer in its own chat (a person's message, a scheduled instruction, a handoff), and `undefined`
+ * for what goes on inside a turn: an answer, a tool's result, a compaction's summary, the host's lines and its nudge
+ * after an empty answer. A group's message stored before it had a kind of its own is told by its first line.
  */
 export function turnOpener(entry: {
   readonly kind: string;
@@ -522,11 +523,33 @@ export function turnOpener(entry: {
   if (entry.kind === GROUP_RELAY_KIND) return "group";
   const person = personInput(entry);
   if (person !== undefined) return person.author === "" ? undefined : "chat";
-  if (entry.kind === WORKER_INPUT_KIND) return undefined;
+  if (entry.kind !== USER_ENTRY_KIND) return undefined;
   const first = entry.model?.[0];
   if (!isRecord(first) || first.role !== "user") return undefined;
-  return first.content === EMPTY_ANSWER_NUDGE ? undefined : "chat";
+  const text =
+    typeof first.content === "string"
+      ? first.content
+      : Array.isArray(first.content)
+        ? first.content
+            .map((part: unknown) =>
+              isRecord(part) && typeof part.text === "string" ? part.text : "",
+            )
+            .join("")
+        : "";
+  if (text === EMPTY_ANSWER_NUDGE) return undefined;
+  return LEGACY_GROUP_RELAY.test(text) ? "group" : "chat";
 }
+
+/** The kind pi-durable gives an input it places in a conversation (its `UserEntry`). */
+const USER_ENTRY_KIND = "pi.user";
+/** A group's message as a member read it before it had a kind of its own: its first line (src/group.ts `header`). */
+const LEGACY_GROUP_RELAY = /^\[group [^\n]* · id \d+ · hop \d+\] /u;
+
+/**
+ * Tools whose result carries a card only the person acts on: the browser handed to them, and a trigger's key. A bot
+ * that calls one in a turn it takes for a group shows the card in its own chat, where the person can reach it.
+ */
+export const PERSON_CARD_TOOLS: readonly string[] = ["browser_take_over", "create_trigger"];
 
 /**
  * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the
