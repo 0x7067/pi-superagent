@@ -511,7 +511,10 @@ export class Session extends DurableObject<SessionEnv> {
       );
     }
     // The sandboxes are the sandbox Worker's NimbusSession and LinuxSandbox objects, bound by `script_name`.
-    const nimbus = nimbusSandboxes(Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG));
+    const nimbus = nimbusSandboxes(
+      Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG),
+      this.env.NIMBUS_SESSION,
+    );
     const linux = linuxSandboxes(
       this.env.LINUX_SANDBOX,
       instanceGitHub === undefined
@@ -1098,6 +1101,7 @@ export class Session extends DurableObject<SessionEnv> {
       mcp: this.#agent.mcp,
       mcpPort: this.#agent.mcpPort,
       bots: () => this.#bots(),
+      computer: () => this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
       context: BACKGROUND_CONTEXT,
     };
   }

@@ -13,6 +13,7 @@ import {
   addMcpServer,
   enableTools,
   listMcpServers,
+  type McpComputer,
   McpRefusal,
   type McpPort,
   type McpRegistry,
@@ -56,7 +57,12 @@ export type AppsRequest =
   | { readonly op: "remove-connector"; readonly id: string }
   | {
       readonly op: "add-mcp";
-      readonly input: { readonly name: string; readonly url: string; readonly token?: string };
+      readonly input: {
+        readonly name: string;
+        readonly url?: string;
+        readonly command?: string;
+        readonly token?: string;
+      };
       readonly by: string;
     }
   | { readonly op: "refresh-mcp"; readonly id: string }
@@ -91,8 +97,17 @@ export type AppsHost = {
   readonly mcpPort: () => McpPort;
   /** The workspace's bots: the conversations whose stored tools take the MCP servers' tools. */
   readonly bots: () => Promise<readonly ConversationId[]>;
+  /** The workspace's computer, where a command MCP server runs; absent, none can be added. */
+  readonly computer?: McpComputer["computer"];
+  /** How adding a command server waits for it to listen; tests pass one that does not wait. */
+  readonly wait?: McpComputer["wait"];
   readonly context: Context;
 };
+
+const mcpComputer = (host: AppsHost): McpComputer => ({
+  ...(host.computer === undefined ? {} : { computer: host.computer }),
+  ...(host.wait === undefined ? {} : { wait: host.wait }),
+});
 
 export async function appsView(host: AppsHost): Promise<AppsView> {
   const { harness, context } = host;
@@ -159,6 +174,7 @@ export async function appsOperation(host: AppsHost, request: AppsRequest): Promi
           host.mcpPort(),
           { ...request.input, by: request.by },
           context,
+          mcpComputer(host),
         );
         await syncMcp(host);
         return done();
@@ -168,7 +184,8 @@ export async function appsOperation(host: AppsHost, request: AppsRequest): Promi
         await syncMcp(host);
         return done();
       case "remove-mcp":
-        if (!(await removeMcpServer(harness, request.id, context))) return missing("MCP server");
+        if (!(await removeMcpServer(harness, request.id, context, mcpComputer(host))))
+          return missing("MCP server");
         await syncMcp(host);
         return done();
       case "save-login":
@@ -261,13 +278,21 @@ async function parse(
     };
   }
   if (collection === "mcp") {
-    const fields = strings(input, "name", "url", "token");
-    if (fields?.name === undefined || fields.url === undefined)
-      return { status: 400, error: "Add an MCP server with a name and its URL" };
+    const fields = strings(input, "name", "url", "command", "token");
+    if (fields?.name === undefined || (fields.url === undefined && fields.command === undefined))
+      return {
+        status: 400,
+        error: "Add an MCP server with a name and its URL, or the command that starts it",
+      };
     return {
       op: "add-mcp",
       by,
-      input: { name: fields.name, url: fields.url, ...optional("token", fields.token) },
+      input: {
+        name: fields.name,
+        ...optional("url", fields.url),
+        ...optional("command", fields.command),
+        ...optional("token", fields.token),
+      },
     };
   }
   if (collection === "logins") {

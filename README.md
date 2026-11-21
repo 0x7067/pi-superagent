@@ -795,8 +795,15 @@ again.
   (`@modelcontextprotocol/client`); the token becomes a connector of the server's host. The server's tools are listed
   once and kept, and become deferred tools named `mcp__<server>__<tool>` of one `mcp` extension, replaced in the
   registry in place whenever the list changes and enabled in every bot; a bot finds them with `tool_search`. A call
-  goes from the Session to the server and back. `POST /api/apps/mcp/<id>/refresh` lists a server's tools again. A
-  server started by a command (stdio) is not served yet (`McpTransportKind` says what it needs).
+  goes from the Session to the server and back. `POST /api/apps/mcp/<id>/refresh` lists a server's tools again.
+  A server started by a command (stdio) runs on the workspace's computer: `POST /api/apps/mcp {"name": "everything",
+  "command": "npx -y @modelcontextprotocol/server-everything"}` writes a bridge ([`src/mcp-bridge.mjs`](src/mcp-bridge.mjs),
+  Node's own modules only) and its settings to `~/.pi/mcp/`, starts it as a server Nimbus restarts when it fails and
+  after a reset, on the first free port from 8700, and adds `http://localhost:<port>/mcp` through the same path. The
+  bridge keeps the one stdio session (initialized once, ids of its own) and answers Streamable HTTP as JSON. A URL on
+  `http://localhost:<port>` is the workspace's computer: the Session reaches that port through the `NimbusSession`
+  binding (the object's `/port/<n>/` route), never through the internet or a public route, so a server a bot started
+  there is added by that URL too. Removing a command server ends it on the computer.
 - **The vault** ([`src/vault.ts`](src/vault.ts)) keeps logins: a site, a username, a password and an optional TOTP
   seed (`POST /api/apps/logins`). A bot opens a site's sign-in page in the workspace's browser and calls
   `use_login(site)`, which answers only `filled` or `no login for that site`: the host types the username, the
