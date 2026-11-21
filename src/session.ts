@@ -155,6 +155,7 @@ import {
   type SlackEventOutcome,
   type SlackRequest,
 } from "./slack.ts";
+import { OutsideReach } from "./reach.ts";
 import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
@@ -457,11 +458,8 @@ export class Session extends DurableObject<SessionEnv> {
    * be read for the erasure, and runs nothing, arms nothing and claims nothing meanwhile.
    */
   #deletionBegun = false;
-  /**
-   * Calls this object made to the workspace's computer, sandboxes and browser that have not settled: the erasure waits
-   * for them before it releases what they reach, so none brings back a sandbox it destroyed.
-   */
-  readonly #reaching = new Set<Promise<unknown>>();
+  /** The workspace's computer, sandboxes and browser as this object reaches them, until its erasure begins. */
+  readonly #reach = new OutsideReach(() => this.#refuseErased());
 
   #instance: InstanceId | undefined;
   /** The workspace a person created, which serves no repository; absent for a repository's or an instance's. */
@@ -586,7 +584,7 @@ export class Session extends DurableObject<SessionEnv> {
     const sandboxes = this.#sandboxProvider(instanceGitHub);
     const reached: SandboxProvider = (id, kind) => {
       this.#refuseErased();
-      return this.#untilErased(sandboxes(id, kind));
+      return this.#reach.wrap(sandboxes(id, kind));
     };
     // Published pages and results, in this object's own SQLite: they outlive the workspace's computer.
     this.#pages = sqlitePageStore(this.ctx.storage);
@@ -639,7 +637,7 @@ export class Session extends DurableObject<SessionEnv> {
       pages: this.#pages,
       // The computer's browser half, one per workspace like the Nimbus computer, named after the same session key.
       browser: {
-        browser: this.#untilErased(browserPort(this.env.BROWSER, this.ctx.id.toString())),
+        browser: this.#reach.wrap(browserPort(this.env.BROWSER, this.ctx.id.toString())),
         // On the origin people reach this session at, as a trigger's URL is (#noteOrigin).
         takeOverUrl: async () => {
           const origin = this.#origin ?? "";
@@ -1509,30 +1507,6 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /**
-   * `target`, a sandbox or the browser, as the open session reaches it: every call refuses once the erasure began, and
-   * a call under way is one the erasure waits for before it releases what the call reaches.
-   */
-  #untilErased<T extends object>(target: T): T {
-    return new Proxy(target, {
-      get: (object, key, receiver) => {
-        const value: unknown = Reflect.get(object, key, receiver);
-        if (typeof value === "function")
-          return (...args: unknown[]) => {
-            this.#refuseErased();
-            const result: unknown = Reflect.apply(value, object, args);
-            if (result instanceof Promise) {
-              this.#reaching.add(result);
-              const settled = () => this.#reaching.delete(result);
-              result.then(settled, settled);
-            }
-            return result;
-          };
-        return typeof value === "object" && value !== null ? this.#untilErased(value) : value;
-      },
-    });
-  }
-
-  /**
    * Erases this workspace and everything it holds, for the directory that deleted it (`SessionIndex.deleteWorkspace`),
    * as Grok Bot's deletion erases a bot's conversations, memory, routines and attachments and the templates it shared
    * (https://docs.x.ai/grok-bot/bots#delete-a-bot), and an account's its computers and connected apps
@@ -1572,7 +1546,7 @@ export class Session extends DurableObject<SessionEnv> {
     await sessionIndex(this.env).forgetEmailAddress(name);
     await this.#index.erase();
     // A call to the computer or the browser under way when the work stopped settles before they are released.
-    await Promise.allSettled([...this.#reaching]);
+    await this.#reach.settled();
     const key = this.ctx.id.toString();
     // A workspace serves no repository, so its Linux sandboxes clone nothing with an instance's token.
     const sandboxes = this.#sandboxProvider(undefined);
