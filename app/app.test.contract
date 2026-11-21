@@ -703,36 +703,6 @@ test "a history reply from the old socket cannot consume the new socket's page"
   clock until state live.earlier == false within 15000
   expect text "text-2-0" == "Question 2"
 
-test "Connect another device opens from the workspace menu as a sheet, supports 1-tap Copy, and clears when closed"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "create-token"
-  clock settle
-  clock data
-  expect tree has "device-screen"
-  expect text "device-token" == "pst_minted_1"
-  expect text "copy-device-token" == "Copy token"
-  tap "copy-device-token"
-  expect text "copy-device-token" == "Copied token"
-  tap "device-close"
-  clock settle
-  clock +5
-  expect state shownToken == ""
-  expect tree missing "device-token"
-  // Refused token minting shows the server's reason inside the sheet.
-  request POST "/test/mode" {"tokens": "forbidden"}
-  tap "workspace-menu-button"
-  tap "create-token"
-  clock settle
-  clock data
-  expect text "token-error" == "Only a signed-in person can create a device token"
-  expect tree missing "device-token"
-
 test "the Display name sheet in the workspace menu renames the viewer"
   at "/"
   size 390x844

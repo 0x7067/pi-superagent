@@ -17,6 +17,7 @@ import { linuxSandboxReport } from "./linux-erasure.ts";
 import { voiceNoteRoute } from "./voice-route.ts";
 import { appsApi, appsRoute } from "./workspace-apps.ts";
 import { workspaceApi, workspaceRoute } from "./workspace-routes.ts";
+import { devicesApi, devicesRoute } from "./device-routes.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -168,7 +169,7 @@ export default {
     }
 
     // Mints a device token for a client that cannot sign in through Access. Only an Access sign-in may mint one, so a
-    // device token cannot renew itself.
+    // device token cannot renew itself. The answer carries the token, its id in the person's devices, and its expiry.
     if (url.pathname === "/api/tokens") {
       if (request.method !== "POST") {
         return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
@@ -179,12 +180,24 @@ export default {
       if (authorization.via !== "access" || authorization.email === undefined) {
         return json({ error: "Only a signed-in person can create a device token" }, 403);
       }
+      // An optional `{"label": "Work laptop"}` names the device in the person's list.
+      const input: unknown = await verified.json().catch(() => null);
       const issued = await issuePersonToken(
-        env.PERSON_TOKEN_SECRET,
+        { PERSON_TOKEN_SECRET: env.PERSON_TOKEN_SECRET, SESSION_INDEX: env.SESSION_INDEX },
         authorization.email,
         Math.floor(Date.now() / 1000),
+        typeof input === "object" && input !== null && "label" in input ? input.label : undefined,
       );
       return json(issued, 200, { "Cache-Control": "no-store" });
+    }
+
+    // The device tokens a person holds, listed and revoked one by one (src/device-routes.ts).
+    const devices = devicesRoute.exec(url.pathname);
+    if (devices !== null) {
+      if (env.PERSON_TOKEN_SECRET === undefined || env.PERSON_TOKEN_SECRET === "") {
+        return json({ error: "Device tokens are not enabled" }, 404);
+      }
+      return devicesApi(verified, env, authorization, devices[1]);
     }
 
     /**

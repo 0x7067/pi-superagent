@@ -40,7 +40,7 @@ austerity.
   sidebar (`/`), then an open conversation (`/chat/:id`). Sign-in (device token), the display-name
   welcome and the sessions error are centered welcome cards before the workspace, and a deployment that serves no
   repository opens on `Your workspaces`, the person's list with `New workspace`.
-- Secondary workflows — `Activity & Schedules`, `Connect another device`, and `Change display name` — open as native
+- Secondary workflows — `Activity & Schedules`, `Devices`, and `Change display name` — open as native
   modal sheets from the sidebar header's `⋯` menu, rather than occupying top-level tabs.
 - A conversation holds a sticky translucent header (with its title and an `ⓘ` runtime popover), a conditional status
   strip (a settings override in force), the editorial transcript with expandable Work Capsules and a full-screen image
@@ -100,7 +100,8 @@ everything else stays quiet and legible without competing for attention.
   place), and a trailing `⋯` menu (44 points on a phone, 32 on a wide window). The menu shows the signed-in display name,
   opens `Activity & Schedules`, `Approval rules` (Auto Review on or off, and its Ask first and Allow automatically
   rules, where a change that lets more run without asking is confirmed first), `Open the computer's screen` (the workspace's live browser, in a tab of its own),
-  `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
+  `Devices` (a sheet listing every device signed in with a device token, each with `Revoke` after the platform's own
+  confirmation, and `Connect another device`, which mints a one-time token with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
 - **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
   quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters sidebar rows and `Needs you` cards by
