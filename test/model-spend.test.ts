@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { describe, expect, it } from "vitest";
-import { createSpendWatch, type SpendState } from "../src/model-spend.ts";
+import { createSpendWatch, MUTE_CHECK_MS, type SpendState } from "../src/model-spend.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
 /** Wednesday 2026-11-18, 12:00 UTC: the week began on Monday 2026-11-16 and resets on Monday 2026-11-23. */
@@ -73,7 +73,8 @@ describe("the workspace's weekly pool", () => {
     await w.answer();
     await w.answer();
     expect(w.watch.spend()).toEqual({ until: NEXT_MONDAY });
-    expect(w.watch.work()).toEqual({ until: NEXT_MONDAY });
+    // Work waiting on it looks again soon, not on Monday: a person may raise the pool meanwhile.
+    expect(w.watch.work()).toEqual({ until: WEDNESDAY + 2 * DAY_MS + MUTE_CHECK_MS });
     expect(w.lines).toHaveLength(1);
     expect(w.lines[0]).toContain("$24 of $20");
     expect(w.lines[0]).toContain("2026-11-23");
@@ -100,18 +101,37 @@ describe("the workspace's weekly pool", () => {
     expect(w.watch.usage()).toEqual({ usedUsd: 20, resetAt: NEXT_MONDAY });
 
     w.watch.pool(15);
-    expect(w.watch.work()).toEqual({ until: NEXT_MONDAY });
+    expect(w.watch.spend()).toEqual({ until: NEXT_MONDAY });
     expect(w.lines).toHaveLength(1);
 
     w.watch.pool(50);
     expect(w.watch.work()).toBeUndefined();
     w.watch.pool(15);
-    expect(w.watch.work()).toEqual({ until: NEXT_MONDAY });
+    expect(w.watch.spend()).toEqual({ until: NEXT_MONDAY });
     // The same week's condition was already said.
     expect(w.lines).toHaveLength(1);
     w.watch.pool(undefined);
     expect(w.watch.work()).toBeUndefined();
     expect(w.watch.usage()).toEqual({ usedUsd: 20, resetAt: NEXT_MONDAY });
+  });
+
+  it("has the work waiting on a used-up pool or ceiling look again soon, so a person who raises it does not wait for the reset", async () => {
+    const w = watched({ usd: 10 });
+    w.watch.pool(15);
+    await w.answer();
+    await w.answer();
+    // A subagent sleeps until `work().until` and asks again then: never for the rest of the week.
+    const waiting = w.watch.work();
+    expect(waiting).toEqual({ until: WEDNESDAY + MUTE_CHECK_MS });
+    w.watch.pool(50);
+    w.advance(waiting!.until - WEDNESDAY);
+    expect(w.watch.work()).toBeUndefined();
+
+    // The same for the day's ceiling, whose pause otherwise lasts until midnight.
+    w.watch.configure({ maxDailySpend: 15 } as never);
+    expect(w.watch.work()).toEqual({ until: waiting!.until + MUTE_CHECK_MS });
+    w.watch.configure({ maxDailySpend: 100 } as never);
+    expect(w.watch.work()).toBeUndefined();
   });
 
   it("keeps the daily ceiling beside the pool: the day's pause ends at midnight while the week still has room", async () => {
@@ -136,13 +156,13 @@ describe("the workspace's weekly pool", () => {
     const after = watched({ usd: 7, state: before.saved.at(-1)! });
     after.watch.pool(10);
     await after.answer();
-    expect(after.watch.work()).toEqual({ until: NEXT_MONDAY });
+    expect(after.watch.spend()).toEqual({ until: NEXT_MONDAY });
 
     // A record from before the pool existed has only the day: that day is this week's, so it counts.
     const older = watched({ usd: 1, state: { day: "2026-11-18", usd: 9 } });
     older.watch.pool(10);
     await older.answer();
-    expect(older.watch.work()).toEqual({ until: NEXT_MONDAY });
+    expect(older.watch.spend()).toEqual({ until: NEXT_MONDAY });
     // A day from last week does not.
     const stale = watched({ usd: 1, state: { day: "2026-11-13", usd: 9 } });
     stale.watch.pool(10);
