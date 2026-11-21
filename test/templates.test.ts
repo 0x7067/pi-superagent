@@ -246,6 +246,43 @@ describe("a bot shared as a template", () => {
     await b.harness.close(context);
   });
 
+  it("carries a routine once while one of its occurrences is running and the next one is already armed", async () => {
+    const templates = new MemoryTemplates();
+    let shared = "";
+    const a = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Share yourself")) return call("share_bot", {});
+      if (role === "toolResult" && text.startsWith("Shared as template")) {
+        shared = /t_[a-z0-9]{10}/u.exec(text)![0];
+        return answer(`Shared: ${shared}`);
+      }
+      return answer("Done.");
+    });
+    const bot = await seedInvoicesBot(a);
+    // The Monday routine is delivering now, and the occurrence after it is armed: two live deliveries of one routine.
+    await a.harness.commit(
+      (tx) =>
+        tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            id: "schedule:next-monday",
+            conversationId: bot.id,
+            instruction: "Chase the overdue invoices.",
+            runAt: Date.parse("2026-11-30T09:00:00.000Z"),
+            recurrence: { cadence: { unit: "week", interval: 1 }, timezone: "Europe/Madrid" },
+            from: "schedule:monday",
+            routine: "schedule:monday",
+          },
+          { ownership: { kind: "conversation" }, conversationId: bot.id, background: true },
+        ),
+      context,
+    );
+    await say(bot, "Share yourself as a template.");
+    expect((await templates.get(shared))?.routines).toEqual([
+      expect.objectContaining({ instruction: "Chase the overdue invoices." }),
+    ]);
+    await a.harness.close(context);
+  });
+
   it("updates the same template when the bot is shared again, and imports nothing for an unknown code", async () => {
     const templates = new MemoryTemplates();
     const codes: string[] = [];
