@@ -1792,9 +1792,10 @@ export class Session extends DurableObject<SessionEnv> {
       const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
       if (shared !== undefined) templates.add(shared);
     }
-    // A work item's sandbox whose conversation is gone is named by the work-item document alone. Destroying one the
-    // open's pass already destroyed does nothing.
-    for (const id of this.#workItemLinux) if (!sandboxes.has(id)) sandboxes.set(id, "linux");
+    // A work item's sandbox whose conversation is gone is named by the work-item document alone, until the open's pass
+    // has destroyed every one: then nothing of the retired Linux service is needed to erase the workspace.
+    if ((await this.ctx.storage.get<boolean>(LINUX_SANDBOXES_ERASED)) !== true)
+      for (const id of this.#workItemLinux) if (!sandboxes.has(id)) sandboxes.set(id, "linux");
     return {
       sandboxes: [...sandboxes].map(([id, kind]) => ({ id, kind })),
       templates: [...templates],

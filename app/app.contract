@@ -2056,8 +2056,9 @@ component App
         nav = push(open(nav, path("workspaceChat", madeSpace, "1")), "/device")
       else
         follow(path("workspaceChat", madeSpace, "1"))
-      deviceAfterMade = false
       send spacesAgain = retryList()
+    // Made or refused, the sheet's return is spent: a later New workspace opens only the workspace.
+    deviceAfterMade = false
   // Deleting the workspace a person created (https://docs.x.ai/grok-bot/bots#delete-a-bot): the platform's own
   // confirmation names everything that goes, and the workspace's name typed there confirms it. Done, the app leaves the
   // workspace for the list of the person's workspaces.
