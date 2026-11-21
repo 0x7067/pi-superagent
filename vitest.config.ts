@@ -58,6 +58,8 @@ export default defineConfig({
           new Response(`Tests reach no network: ${request.method} ${request.url}`, { status: 403 }),
         // Tests give subagents an in-memory sandbox; nothing reaches the sandbox Worker. Its Durable Objects are
         // stand-ins that refuse every call, so a sandbox a test leaves behind fails at once instead of booting a real one.
+        // Only the calls that end one are taken, and remembered, so a deleted workspace's test sees its computer
+        // destroyed and its browser reset: they start nothing.
         durableObjects: {
           NIMBUS_SESSION: { className: "NimbusSession", scriptName: "nimbus-unavailable" },
           LINUX_SANDBOX: { className: "LinuxSandbox", scriptName: "nimbus-unavailable" },
@@ -81,6 +83,17 @@ export default defineConfig({
                 fetch() {
                   return new Response("Nimbus is not available in tests", { status: 503 });
                 }
+                async _rpcDestroy(options) {
+                  if (await this.ctx.storage.get("unavailable")) throw new Error("Nimbus is unavailable");
+                  await this.ctx.storage.put("destroyed", options?.reason ?? "");
+                  return { destroyed: true };
+                }
+                destroyed() {
+                  return this.ctx.storage.get("destroyed");
+                }
+                async unavailable(on) {
+                  await this.ctx.storage.put("unavailable", on);
+                }
               }
               export class LinuxSandbox extends DurableObject {
                 fetch() {
@@ -89,6 +102,8 @@ export default defineConfig({
               }
               export class BrowserComputer extends DurableObject {
                 run() { throw new Error("The browser is not available in tests"); }
+                async reset() { await this.ctx.storage.put("reset", true); }
+                wasReset() { return this.ctx.storage.get("reset"); }
               }
               export class CodemodeSandbox extends DurableObject {
                 execute() { throw new Error("The remote Code Mode sandbox is not available in tests"); }
