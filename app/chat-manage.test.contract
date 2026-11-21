@@ -413,3 +413,49 @@ test "a chat a fork still reads cannot be removed, and the platform's own alert 
   // The chat is still there, still the person's own.
   expect text "row-title-40" == "Tidy the deploy"
   expect tree has "row-actions-40"
+
+test "New bot asks a name in the platform's own prompt, the bot wears a picture of its own, and its menu changes it"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  // Main, the primary bot, leads the list in its own picture.
+  expect text "row-title-1" == "Main"
+  expect text "row-picture-1" == "🤖"
+  tap "new-bot"
+  clock settle
+  expect text "new-bot-hint" == "Give it its job in your first message, and ask it to remember. Left empty, the name comes from that message."
+  type "new-bot-input" "Researcher"
+  tap "new-bot-create"
+  clock until state live.active == 40 within 15000
+  clock settle
+  // The bot is named by the person: its first message gives it its job and leaves the name alone.
+  expect text "conversation-heading" == "Researcher"
+  type "composer" "Find three sources on durable agents"
+  tap "send"
+  clock until state live.entries.length == 1 within 15000
+  clock settle
+  expect state live.rows.1.title == "Researcher"
+  back
+  clock settle
+  expect text "row-title-40" == "Researcher"
+  expect text "row-picture-40" == "🧭"
+  // Its picture is one of the set, chosen from its row's own menu.
+  tap "row-actions-40"
+  clock settle
+  tap "chat-picture-40"
+  clock settle
+  tap "chat-picture-40-🔭"
+  clock until state live.rows.1.picture == "🔭" within 15000
+  clock settle
+  expect text "row-picture-40" == "🔭"
+  // Cancelling the prompt makes no bot.
+  tap "new-bot"
+  clock settle
+  type "new-bot-input" "Nope"
+  tap "new-bot-cancel"
+  clock settle
+  request GET "/test/received/conversation.create/1"
