@@ -7,6 +7,7 @@ import {
   section,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { extractWWWAuthenticateParams } from "@modelcontextprotocol/client";
 import type { Outward } from "./approvals.ts";
 import { Apps, appStatus, type InstalledApp, serverUrl, signersOf } from "./apps.ts";
 import { CATALOG, type CatalogEntry, catalogEntry } from "./catalog.ts";
@@ -119,11 +120,12 @@ export function credentialPrefix(header: string, input: string | undefined): str
 
 /**
  * How specific `scope` is for `url`, or undefined when it does not contain it: a prefix beats a host, and a longer
- * prefix a shorter one. Only https on the default port is ever signed.
+ * prefix a shorter one. Host-wide credentials sign only HTTPS on the default port.
  */
 function specificity(scope: SignerScope, url: URL): number | undefined {
-  if (url.protocol !== "https:" || url.port !== "") return undefined;
-  if ("hosts" in scope) return scope.hosts.includes(url.hostname.toLowerCase()) ? 1 : undefined;
+  if (url.protocol !== "https:") return undefined;
+  if ("hosts" in scope)
+    return url.port === "" && scope.hosts.includes(url.hostname.toLowerCase()) ? 1 : undefined;
   let prefix: URL;
   try {
     prefix = new URL(scope.prefix);
@@ -190,6 +192,8 @@ export interface TokenSource {
   refused(signer: Signer, context?: Context): Promise<boolean>;
   /** The resource refused a token fresh from a refresh too: the account is **Disconnected**. */
   disconnect(signer: Signer, context?: Context): Promise<void>;
+  /** A tool asked for permissions missing from the account’s grant. Reconnect requests those scopes. */
+  requireScopes(signer: Signer, scope: string): Promise<void>;
 }
 
 /** What opens the workspace's credentials: its box, and the Session's OAuth tokens. */
@@ -411,8 +415,16 @@ export function signingFetch(
     if (response.status === 401 && oauth !== undefined && credentials.tokens !== undefined) {
       if (await credentials.tokens.refused(oauth)) {
         await response.body?.cancel();
-        ({ response } = await send(await read(), spare));
+        ({ response, used } = await send(await read(), spare));
         if (response.status === 401) await credentials.tokens.disconnect(oauth);
+      }
+    }
+    if (response.status === 403) {
+      const challenge = extractWWWAuthenticateParams(response);
+      const signer = used.find(({ sign }) => sign.kind === "oauth");
+      if (signer && challenge.error === "insufficient_scope") {
+        if (challenge.scope) await credentials.tokens?.requireScopes(signer, challenge.scope);
+        else await credentials.tokens?.disconnect(signer);
       }
     }
     if (response.status < 300 || response.status > 399) return response;
@@ -448,7 +460,9 @@ export function scrubbedDeep<T>(value: T, secrets: readonly string[]): T {
     if (typeof each === "string") return scrubbed(each, secrets);
     if (Array.isArray(each)) return each.map(walk);
     if (typeof each === "object" && each !== null)
-      return Object.fromEntries(Object.entries(each).map(([key, item]) => [key, walk(item)]));
+      return Object.fromEntries(
+        Object.entries(each).map(([key, item]) => [scrubbed(key, secrets), walk(item)]),
+      );
     return each;
   };
   return walk(value) as T;

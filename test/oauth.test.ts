@@ -67,6 +67,8 @@ type ProviderOptions = {
   readonly expiresIn?: number;
   /** The person refuses at the provider's page. */
   readonly deny?: boolean;
+  /** Require an additional grant on the tool call and return the credential only as a structured key. */
+  readonly stepUp?: boolean;
 };
 
 /**
@@ -79,9 +81,9 @@ function provider(options: ProviderOptions = {}, now: () => number) {
   const clients = new Map<string, { redirect_uris: string[]; application_type?: string }>();
   const codes = new Map<
     string,
-    { client: string; challenge: string; redirect: string; resource: string | null }
+    { client: string; challenge: string; redirect: string; resource: string | null; scope: string }
   >();
-  const access = new Map<string, { client: string; expires: number; who: string }>();
+  const access = new Map<string, { client: string; expires: number; who: string; scope: string }>();
   const refresh = new Map<string, { client: string }>();
   const spent = new Set<string>();
   const seen = {
@@ -93,7 +95,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
     calls: [] as { method: string; authorization: string | null; args?: unknown }[],
   };
   let serial = 0;
-  const issue = (client: string) => {
+  const issue = (client: string, scope = "read") => {
     serial++;
     const token = `at_${serial}_${"x".repeat(12)}`;
     const renewal = `rt_${serial}_${"y".repeat(12)}`;
@@ -101,6 +103,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       client,
       expires: now() + (options.expiresIn ?? 3600) * 1000,
       who: "ana@example.com",
+      scope,
     });
     refresh.set(renewal, { client });
     return Response.json({
@@ -108,7 +111,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       token_type: "Bearer",
       expires_in: options.expiresIn ?? 3600,
       ...(options.noRefresh === true ? {} : { refresh_token: renewal }),
-      scope: "read",
+      scope,
       id_token: `e30.${base64url(new TextEncoder().encode(JSON.stringify({ email: "ana@example.com" })))}.sig`,
     });
   };
@@ -152,6 +155,15 @@ function provider(options: ProviderOptions = {}, now: () => number) {
             "WWW-Authenticate": `Bearer resource_metadata="${options.advertisedMetadata === true ? ADVERTISED_METADATA : RESOURCE_METADATA}", scope="read"`,
           },
         });
+      if (
+        options.stepUp &&
+        message.method === "tools/call" &&
+        !grant.scope.split(" ").includes("write")
+      )
+        return new Response(null, {
+          status: 403,
+          headers: { "www-authenticate": 'Bearer error="insufficient_scope", scope="write"' },
+        });
       if (message.id === undefined) return new Response(null, { status: 202 });
       const result =
         message.method === "initialize"
@@ -174,7 +186,9 @@ function provider(options: ProviderOptions = {}, now: () => number) {
                   },
                 ],
               }
-            : { content: [{ type: "text", text: `searched as ${token}` }] };
+            : options.stepUp
+              ? { content: [], structuredContent: { nested: [{ [token]: "found" }] } }
+              : { content: [{ type: "text", text: `searched as ${token}` }] };
       return Response.json({ jsonrpc: "2.0", id: message.id, result });
     }
     if (url.origin !== ISSUER) return new Response("not here", { status: 404 });
@@ -236,6 +250,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
           challenge: params.get("code_challenge") ?? "",
           redirect,
           resource: params.get("resource"),
+          scope: params.get("scope") ?? "read",
         });
         back.searchParams.set("code", code);
       }
@@ -255,7 +270,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
           code.challenge !== (await s256(form.get("code_verifier") ?? ""))
         )
           return oauthError("invalid_grant");
-        return issue(code.client);
+        return issue(code.client, code.scope);
       }
       if (form.get("grant_type") === "refresh_token") {
         const token = form.get("refresh_token") ?? "";
@@ -647,6 +662,37 @@ describe("the client ID metadata document", () => {
 });
 
 describe("an app's OAuth tokens", () => {
+  it("reauthorizes the same account for an extra scope and scrubs credential keys in the resumed tool result", async () => {
+    const world = await workspace({ stepUp: true });
+    const { app, signIn } = await startDocs(world);
+    const connected = await world.browse(signIn.url);
+    expect(connected.page.status).toBe(200);
+    const account = (await readApps(world.harness, context)).find(({ id }) => id === app)
+      ?.accounts[0];
+    if (!account) throw new Error("Expected an OAuth account");
+    const call = () =>
+      world.host.mcpPort!().call(SERVER, "search", { query: "sample" }, undefined, account.id);
+
+    await expect(call()).rejects.toThrow();
+    const waiting = await appsOperation(world.host, { op: "view" });
+    expect(waiting.ok && waiting.view.apps[0]?.accounts[0]).toMatchObject({
+      id: account.id,
+      status: "disconnected",
+    });
+    const { signIn: retry } = await startDocs(world, { account: account.id });
+    expect((await world.browse(retry.url)).page.status).toBe(200);
+    expect(world.network.seen.authorizations.at(-1)?.get("scope")?.split(" ").sort()).toEqual([
+      "read",
+      "write",
+    ]);
+    const state = (await readApps(world.harness, context)).find(({ id }) => id === app);
+    expect(state?.accounts.map(({ id, status }) => ({ id, status }))).toEqual([
+      { id: account.id, status: "connected" },
+    ]);
+    expect(state?.accounts[0]?.requiredScope).toBeUndefined();
+    expect((await call()).structuredContent).toEqual({ nested: [{ "[credential]": "found" }] });
+  });
+
   it("without a refresh token work until they expire, and then the account is Disconnected", async () => {
     const world = await workspace({ expiresIn: 30, noRefresh: true });
     const { signIn } = await startDocs(world);

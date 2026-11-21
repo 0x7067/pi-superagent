@@ -443,6 +443,15 @@ async function challengeOf(
   }
 }
 
+const scopesOf = (...values: (string | undefined)[]): string | undefined => {
+  const scopes = new Set(
+    values
+      .flatMap((value) => ((value?.length ?? 0) <= 2048 ? (value ?? "").split(" ") : []))
+      .filter((token) => /^[!-!#-\[\]-~]+$/u.test(token)),
+  );
+  return scopes.size === 0 ? undefined : [...scopes].join(" ");
+};
+
 /** Starts a sign-in: the start link the person's browser opens, and the record it keeps until then. */
 export async function startSignIn(
   host: OAuthHost,
@@ -456,7 +465,8 @@ export async function startSignIn(
   const url = serverUrl(app, host.catalog);
   if (url === undefined || signInOf(app, host.catalog) !== "oauth")
     throw new SignInRefusal(`${app.title} does not sign in with its provider`);
-  if (start.account !== undefined && !app.accounts.some((each) => each.id === start.account))
+  const previous = app.accounts.find((each) => each.id === start.account);
+  if (start.account !== undefined && previous === undefined)
     throw new SignInRefusal("No such account");
   const label = (start.label ?? "").trim();
   if (label.length > 40) throw new SignInRefusal("A label is a word or two, such as work");
@@ -473,10 +483,20 @@ export async function startSignIn(
   const provider = new SignInProvider(host, redirectUri, await customClient(host, app), state);
   let result: string;
   try {
+    const challenge = await challengeOf(host.fetch, url);
+    const scope =
+      previous?.auth === "oauth" && previous.requiredScope !== undefined
+        ? scopesOf(
+            challenge.scope,
+            (await openTokenSet(host.box, previous)).scope,
+            previous.requiredScope,
+          )
+        : challenge.scope;
     result = await auth(provider, {
+      ...challenge,
       serverUrl: url,
       fetchFn: sdkFetch(host.fetch),
-      ...(await challengeOf(host.fetch, url)),
+      ...(scope === undefined ? {} : { scope }),
     });
   } catch (error) {
     if (error instanceof SignInRefusal) throw error;
@@ -894,13 +914,17 @@ export function oauthTokens(host: OAuthHost): TokenSource {
     return { app, account };
   };
 
-  const disconnect = async (signer: Signer) => {
+  const disconnect = async (signer: Signer, scope?: string) => {
     await host.harness.commit(async (tx) => {
       const doc = await tx.doc(Apps);
       const account = doc.apps
         .find((each) => each.id === signer.app)
         ?.accounts.find((each) => each.id === signer.account);
-      if (account !== undefined) account.status = "disconnected";
+      if (account?.auth === "oauth") {
+        account.status = "disconnected";
+        const required = scopesOf(account.requiredScope, scope);
+        if (required !== undefined) account.requiredScope = required;
+      }
     }, host.context);
   };
 
@@ -1001,6 +1025,9 @@ export function oauthTokens(host: OAuthHost): TokenSource {
     },
     async disconnect(signer) {
       await disconnect(signer);
+    },
+    async requireScopes(signer, scope) {
+      await disconnect(signer, scope);
     },
   };
 }

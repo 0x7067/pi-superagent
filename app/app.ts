@@ -886,9 +886,10 @@ const blankless = (value: string): string | undefined => (value.trim() === "" ? 
  * blocker) leaves the sheet's **Reopen** link.
  */
 const signInTab = (): { go(url: string): void; close(): void } => {
-  type Tab = { location: { href: string }; close(): void };
+  type Tab = { location: { href: string }; opener: unknown; close(): void };
   const open = (globalThis as { open?: (url: string, target: string) => Tab | null }).open;
   const tab = typeof open === "function" ? open.call(globalThis, "about:blank", "_blank") : null;
+  if (tab !== null) tab.opener = null;
   return {
     go: (url) => {
       if (tab !== null) tab.location.href = url;
