@@ -25,7 +25,10 @@ export class MemorySandboxes {
   /** Clones and pushes made through the host-side git transport of Linux sandboxes. */
   readonly gitCalls: string[] = [];
   onGit?: (operation: "clone" | "push", sandboxId: string) => void | Promise<void>;
-  /** Called once a write has landed, before it returns: a test holds a writer here to order it against another. */
+  /**
+   * Called before a write lands: a test holds a writer here so its write lands after another's, and a rejection is a
+   * write that failed and left the file as it was.
+   */
   onWrite?: (sandboxId: string, path: string, content: string) => void | Promise<void>;
   run: (call: ExecCall) => SandboxExecResult | Promise<SandboxExecResult> = () => ({
     exitCode: 0,
@@ -92,8 +95,8 @@ export class MemorySandboxes {
       readBytes: async (path) => files().get(path) ?? null,
       write: async (path, content) => {
         const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
-        files().set(path, bytes);
         await this.onWrite?.(id, path, new TextDecoder().decode(bytes));
+        files().set(path, bytes);
       },
       stat: async (path) => {
         const bytes = files().get(path);

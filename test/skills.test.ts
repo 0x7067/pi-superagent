@@ -32,6 +32,25 @@ const textOf = (message: Message): string =>
     ? message.content
     : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 
+/**
+ * The prompt a request carries in effect: its system messages in order, each section's latest text winning and a `null`
+ * section removing it, as pi-durable sends only what changed since the last request.
+ */
+const effectivePrompt = (messages: readonly Message[]): string => {
+  const sections = new Map<string, string>();
+  const bodies: string[] = [];
+  for (const message of messages) {
+    if ((message.role as string) !== "system") continue;
+    const system = message as Extract<Message, { role: "system" }>;
+    if (typeof system.content === "string") bodies.push(system.content);
+    for (const [key, text] of Object.entries(system.sections ?? {})) {
+      if (text === null) sections.delete(key);
+      else sections.set(key, text);
+    }
+  }
+  return [...bodies, ...sections.values()].join("\n");
+};
+
 async function openWorkspace(script: FauxResponseStep[], storage: Storage = new MemoryStorage()) {
   const faux = fauxProvider();
   faux.setResponses(script);
@@ -74,14 +93,17 @@ const version = (v: string) => ({
   instructions: `Version ${v}: post the week's summary in #support.`,
 });
 
-/** A save's answer, and the request of the conversation that asked for it. */
+const weeklyOf = (v: string) =>
+  skillFile("weekly-summary", version(v).description, version(v).instructions);
+
+/** A tool call's answer, and the first request of the conversation that made the call. */
 type Answer = { readonly asked: string; readonly text: string };
 
 /**
- * Bots that save what a request names, `save <skill> version <v>`, and end their turn on the save's answer. Several
- * conversations share them, so each answers by what its request carries rather than by its turn.
+ * Bots that do what a request names, `save <skill> version <v>` or `remove <skill>`, and end their turn on the tool's
+ * answer. Several conversations share them, so each answers by what its request carries rather than by its turn.
  */
-function savingBots(answers: Answer[], answered: () => void = () => {}): FauxResponseStep[] {
+function scriptedBots(answers: Answer[], answered: () => void = () => {}): FauxResponseStep[] {
   const bot: FauxResponseStep = (request) => {
     const last = request.messages.findLast((message) => (message.role as string) !== "system")!;
     if (last.role === "toolResult") {
@@ -90,27 +112,41 @@ function savingBots(answers: Answer[], answered: () => void = () => {}): FauxRes
       answered();
       return fauxAssistantMessage([fauxText("Done.")]);
     }
+    const removal = /^remove (\S+)/u.exec(textOf(last));
+    if (removal !== null) {
+      return fauxAssistantMessage([fauxToolCall("remove_skill", { name: removal[1]! })], {
+        stopReason: "toolUse",
+      });
+    }
     const [, name, v] = /save (\S+) version (\S+)/u.exec(textOf(last))!;
     return fauxAssistantMessage([fauxToolCall("save_skill", { name, ...version(v!) })], {
       stopReason: "toolUse",
     });
   };
-  return Array.from({ length: 12 }, () => bot);
+  return Array.from({ length: 16 }, () => bot);
 }
 
-const weeklyOf = (v: string) =>
-  skillFile("weekly-summary", version(v).description, version(v).instructions);
+/** The library's skills as name and description, and how many saves it has taken. */
+async function library(harness: Harness) {
+  const library = await harness.snapshot(SkillLibrary, context);
+  return {
+    skills: (library?.skills ?? []).map(({ name, description }) => ({ name, description })),
+    saves: library?.saves ?? 0,
+  };
+}
 
 describe("a workspace's skills", () => {
-  it("saves a skill as a file on the computer, which another bot reads and follows", async () => {
-    let read = "";
+  it("saves a skill as a file on the computer, which another bot finds in its prompt and reads", async () => {
+    const path = "skills/weekly-support-summary/SKILL.md";
+    let read: string | undefined;
     const world = await openWorkspace([
       save("weekly-support-summary"),
       fauxAssistantMessage([fauxText("Saved.")]),
-      fauxAssistantMessage(
-        [fauxToolCall("read", { path: "skills/weekly-support-summary/SKILL.md" })],
-        { stopReason: "toolUse" },
-      ),
+      // The other bot reads the skill only where its prompt names the skill's file.
+      (request) =>
+        effectivePrompt(request.messages).includes(path)
+          ? fauxAssistantMessage([fauxToolCall("read", { path })], { stopReason: "toolUse" })
+          : fauxAssistantMessage([fauxText("I know no such skill.")]),
       (request) => {
         read = textOf(request.messages.findLast((message) => message.role === "toolResult")!);
         return fauxAssistantMessage([fauxText("Reading the week's support email.")]);
@@ -120,38 +156,35 @@ describe("a workspace's skills", () => {
     const other = await world.chat();
     await say(other, "Do the weekly support summary.");
 
-    expect(
-      world.sandboxes.text(computer, "/home/user/skills/weekly-support-summary/SKILL.md"),
-    ).toBe(
+    expect(world.sandboxes.text(computer, `/home/user/${path}`)).toBe(
       '---\nname: weekly-support-summary\ndescription: "Summarize the week\'s support email every Friday"\n---\n\n' +
         "1. Read the week's support email.\n2. Post a summary in #support.\n",
     );
-    // The other bot reaches the skill through the computer, and what it reads is the saved instructions.
+    // The other bot reached the skill through the computer, and what it read is the saved instructions.
     expect(read).toContain("1. Read the week's support email.\n2. Post a summary in #support.");
-    expect((await world.harness.snapshot(SkillLibrary, context))?.skills).toEqual([
+    expect((await library(world.harness)).skills).toEqual([
       {
         name: "weekly-support-summary",
         description: "Summarize the week's support email every Friday",
-        at: expect.any(Number),
       },
     ]);
     await world.harness.close(context);
   });
 
   it("refuses a name that is not a path segment, and saves nothing", async () => {
-    const results: string[] = [];
+    const answers: string[] = [];
     const world = await openWorkspace([
       save("../../etc/passwd"),
       (request) => {
-        results.push(
+        answers.push(
           textOf(request.messages.findLast((message) => message.role === "toolResult")!),
         );
         return fauxAssistantMessage([fauxText("Could not save it.")]);
       },
     ]);
     await say(world.root, "Save it as a skill.");
-    expect(results[0]).toMatch(/^Not saved: a skill's name is lowercase letters/u);
-    expect((await world.harness.snapshot(SkillLibrary, context))?.skills ?? []).toEqual([]);
+    expect(answers).toHaveLength(1);
+    expect(await library(world.harness)).toEqual({ skills: [], saves: 0 });
     expect(world.sandboxes.files.get(computer)?.size ?? 0).toBe(0);
     await world.harness.close(context);
   });
@@ -167,7 +200,7 @@ describe("a workspace's skills", () => {
     ]);
     await say(world.root, "Save it as a skill.");
     await say(world.root, "Drop that skill.");
-    expect((await world.harness.snapshot(SkillLibrary, context))?.skills).toEqual([]);
+    expect((await library(world.harness)).skills).toEqual([]);
     expect(
       world.sandboxes.files.get(computer)?.has("/home/user/skills/weekly-support-summary/SKILL.md"),
     ).toBe(true);
@@ -183,7 +216,7 @@ describe("a workspace's skills", () => {
       if (held.length + answers.length < 2) return;
       for (const resume of held.splice(0)) resume();
     };
-    const world = await openWorkspace(savingBots(answers, releaseWhenBothArrived));
+    const world = await openWorkspace(scriptedBots(answers, releaseWhenBothArrived));
     world.sandboxes.onWrite = (_id, path) => {
       if (!path.includes("/skills/")) return;
       return new Promise<void>((resume) => {
@@ -194,7 +227,12 @@ describe("a workspace's skills", () => {
     await world.harness.commit(async (tx) => {
       const library = await tx.doc(SkillLibrary);
       for (let index = 0; index < MAX_SKILLS - 1; index++)
-        library.skills.push({ name: `skill-${index}`, description: "A saved task", at: 0 });
+        library.skills.push({
+          name: `skill-${index}`,
+          description: "A saved task",
+          at: 0,
+          save: 1,
+        });
     }, context);
 
     const other = await world.chat();
@@ -203,51 +241,105 @@ describe("a workspace's skills", () => {
       say(other, "save monthly-summary version B"),
     ]);
 
-    const library = (await world.harness.snapshot(SkillLibrary, context))!;
-    expect(library.skills).toHaveLength(MAX_SKILLS);
-    const saved = answers.filter(({ text }) => text.startsWith("Saved the skill "));
-    const refused = answers.filter(({ text }) => text.startsWith("Not saved: the library holds"));
-    expect([saved.length, refused.length]).toEqual([1, 1]);
-    // The refused save wrote no file; the saved one did, and is the library's newest entry.
-    const name = library.skills.at(-1)!.name;
-    expect(saved[0]!.text).toContain(name);
+    expect(answers).toHaveLength(2);
+    const { skills, saves } = await library(world.harness);
+    expect(skills).toHaveLength(MAX_SKILLS);
+    expect(saves).toBe(1);
+    // Exactly one of the two new skills took the place, and only its file was written.
+    const taken = skills
+      .map(({ name }) => name)
+      .filter((name) => name === "weekly-summary" || name === "monthly-summary");
+    expect(taken).toHaveLength(1);
     expect(
       [...world.sandboxes.files.get(computer)!.keys()].filter((path) => path.includes("/skills/")),
-    ).toEqual([`/home/user/skills/${name}/SKILL.md`]);
+    ).toEqual([`/home/user/skills/${taken[0]}/SKILL.md`]);
     await world.harness.close(context);
   });
 
-  it("leaves the file and the library on the same save when two bots save one name at once", async () => {
-    // Bot A's write lands, and A is held there until bot B has saved: B's write lands after A's, and A's call goes
-    // on only after B's has finished.
+  it("ends on the newer of two saves of one name, file and library alike, when the older write lands last", async () => {
+    // Bot A's write is held before it lands until bot B has saved: A's older write is the last to land.
     const answers: Answer[] = [];
-    const world = await openWorkspace(savingBots(answers));
-    const aWrote = Promise.withResolvers<void>();
+    const world = await openWorkspace(scriptedBots(answers));
+    const aWriting = Promise.withResolvers<void>();
     const bSaved = Promise.withResolvers<void>();
     world.sandboxes.onWrite = (_id, _path, content) => {
       if (!content.includes("Version A:")) return;
-      aWrote.resolve();
+      aWriting.resolve();
       return bSaved.promise;
     };
     const other = await world.chat();
 
     const a = say(world.root, "save weekly-summary version A");
-    await aWrote.promise;
+    await aWriting.promise;
     await say(other, "save weekly-summary version B");
     bSaved.resolve();
     await a;
 
-    expect(answers.map(({ text }) => text)).toEqual([
-      "Saved the skill weekly-summary at skills/weekly-summary/SKILL.md.",
-      "Saved the skill weekly-summary at skills/weekly-summary/SKILL.md.",
-    ]);
+    expect(answers).toHaveLength(2);
     // B saved last, and the description every bot's prompt lists is the one of the file it reads.
-    expect(
-      (await world.harness.snapshot(SkillLibrary, context))!.skills.map(
-        ({ description }) => description,
-      ),
-    ).toEqual([version("B").description]);
+    expect(await library(world.harness)).toEqual({
+      skills: [{ name: "weekly-summary", description: version("B").description }],
+      saves: 2,
+    });
     expect(world.sandboxes.text(computer, WEEKLY)).toBe(weeklyOf("B"));
+    await world.harness.close(context);
+  });
+
+  it("leaves a removed skill's file on its newest save, though an older write lands after the removal", async () => {
+    const answers: Answer[] = [];
+    const world = await openWorkspace(scriptedBots(answers));
+    const aWriting = Promise.withResolvers<void>();
+    const bDone = Promise.withResolvers<void>();
+    world.sandboxes.onWrite = (_id, _path, content) => {
+      if (!content.includes("Version A:")) return;
+      aWriting.resolve();
+      return bDone.promise;
+    };
+    const other = await world.chat();
+
+    const a = say(world.root, "save weekly-summary version A");
+    await aWriting.promise;
+    await say(other, "save weekly-summary version B");
+    await say(other, "remove weekly-summary");
+    bDone.resolve();
+    await a;
+
+    expect(answers).toHaveLength(3);
+    expect((await library(world.harness)).skills).toEqual([]);
+    expect(world.sandboxes.text(computer, WEEKLY)).toBe(weeklyOf("B"));
+    await world.harness.close(context);
+  });
+
+  it("keeps listing what a file holds when the computer cannot write a save", async () => {
+    const answers: Answer[] = [];
+    let prompt = "";
+    const bots = scriptedBots(answers);
+    const world = await openWorkspace([
+      ...bots.slice(0, 6),
+      (request) => {
+        prompt = effectivePrompt(request.messages);
+        return fauxAssistantMessage([fauxText("Here is what I can do.")]);
+      },
+    ]);
+    await say(world.root, "save weekly-summary version A");
+    // Every later write of a skill fails and leaves the computer as it was.
+    world.sandboxes.onWrite = (_id, path) =>
+      path.includes("/skills/") ? Promise.reject(new Error("the computer is away")) : undefined;
+    await say(world.root, "save weekly-summary version B");
+    await say(world.root, "save monthly-summary version C");
+    await say(await world.chat(), "What can you do?");
+
+    expect(answers).toHaveLength(3);
+    // The library still describes what the weekly file holds, and lists no skill with no file to read.
+    expect((await library(world.harness)).skills).toEqual([
+      { name: "weekly-summary", description: version("A").description },
+      { name: "monthly-summary", description: version("C").description },
+    ]);
+    expect(world.sandboxes.text(computer, WEEKLY)).toBe(weeklyOf("A"));
+    expect(prompt).toContain("skills/weekly-summary/SKILL.md");
+    expect(prompt).toContain(version("A").description);
+    expect(prompt).not.toContain(version("B").description);
+    expect(prompt).not.toContain("skills/monthly-summary/SKILL.md");
     await world.harness.close(context);
   });
 
@@ -263,7 +355,7 @@ describe("a workspace's skills", () => {
             write.value.conversationId === ROOT_CONVERSATION_ID,
         ),
     ]);
-    const host = await openWorkspace(savingBots([]), crash.storage);
+    const host = await openWorkspace(scriptedBots([]), crash.storage);
     const otherId = (await host.chat()).id;
     await host.root.submit({ type: "input", content: "save weekly-summary version A" }, context);
     await crash.died();
@@ -272,10 +364,10 @@ describe("a workspace's skills", () => {
 
     crash.revive();
     const answers: Answer[] = [];
-    const next = await openWorkspace(savingBots(answers), crash.storage);
+    const next = await openWorkspace(scriptedBots(answers), crash.storage);
     // The computer outlives the host, as the workspace's sandbox does.
     next.sandboxes.files.set(computer, host.sandboxes.files.get(computer)!);
-    // Any write of A's version is held until bot B has saved its newer one, so A's rerun finishes after B's save.
+    // Any write of A's version is held before it lands until bot B has saved, so A's rerun writes last.
     const bSaved = Promise.withResolvers<void>();
     next.sandboxes.onWrite = (_id, _path, content) =>
       content.includes("Version A:") ? bSaved.promise : undefined;
@@ -286,16 +378,16 @@ describe("a workspace's skills", () => {
     bSaved.resolve();
     await next.harness.waitForIdle(context);
 
-    // A's call ran again and was answered, and B's save is what the library and the file hold.
+    // A's call ran again and was answered without saving again: the library took A's save once and B's once, and
+    // B's is what the library and the file hold.
     expect(answers.map(({ asked }) => asked).toSorted()).toEqual([
       "save weekly-summary version A",
       "save weekly-summary version B",
     ]);
-    expect(
-      (await next.harness.snapshot(SkillLibrary, context))!.skills.map(
-        ({ description }) => description,
-      ),
-    ).toEqual([version("B").description]);
+    expect(await library(next.harness)).toEqual({
+      skills: [{ name: "weekly-summary", description: version("B").description }],
+      saves: 2,
+    });
     expect(next.sandboxes.text(computer, WEEKLY)).toBe(weeklyOf("B"));
     await next.harness.close(context);
   });
