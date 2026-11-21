@@ -195,6 +195,31 @@ export async function saveSkill(
   return { saved: true, message: `Saved the skill ${args.name} at ${skillPath(args.name)}.` };
 }
 
+/**
+ * Writes every listed skill's file again from its newest save in the session, onto a computer a person reset
+ * (src/computer.ts): the reset erased the files, and the session still holds what was saved, as Grok Bot's Reset
+ * rebuilds from the last saved data. An edit made to a file on the computer and never saved goes with the reset.
+ * Answers how many it wrote.
+ */
+export async function restoreSkillFiles(
+  read: DocumentReader,
+  computer: { readonly root: string; write(path: string, content: string): Promise<void> },
+  context: Context,
+): Promise<number> {
+  const library = await read.snapshot(SkillLibrary, context);
+  let written = 0;
+  for (const { name } of library?.skills ?? []) {
+    const saved = await read.snapshot(SkillText, name, context);
+    if (saved === undefined || saved.save === 0) continue;
+    await computer.write(
+      `${computer.root}/${skillPath(name)}`,
+      skillFile(name, saved.description, saved.instructions),
+    );
+    written++;
+  }
+  return written;
+}
+
 /** A skill's newest saved text, from the session: what a template carries of it. */
 export async function readSkill(
   read: DocumentReader,

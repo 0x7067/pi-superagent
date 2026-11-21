@@ -160,6 +160,7 @@ import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
 import { McpServers, relaunchCommandServers } from "./mcp.ts";
+import { restoreSkillFiles } from "./skills.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
 import {
   type AppsAnswer,
@@ -1047,11 +1048,19 @@ export class Session extends DurableObject<SessionEnv> {
       input.action === "recover"
         ? await this.#computer.recover()
         : await this.#computer.reset(`reset by ${input.by} in Settings`, async (computer) => {
-            // The command servers' bridges went with the files: they start again on the empty computer. One that
-            // does not start is the server's failure, not the reset's, and answers as such when a bot calls it.
+            // What the session keeps of the computer goes back on it: the skills' files, from their saved text, and
+            // the command servers' bridges, which start again. One that fails is reported and leaves the reset done:
+            // a skill is saved again, and a server answers its own failure when a bot calls it.
+            const harness = this.#harness;
+            if (harness === undefined) return;
+            try {
+              await restoreSkillFiles(harness, computer, BACKGROUND_CONTEXT);
+            } catch (error) {
+              reportError("Writing the skills again after a reset failed", error);
+            }
             try {
               const servers =
-                (await this.#harness?.snapshot(McpServers, BACKGROUND_CONTEXT))?.servers ?? [];
+                (await harness.snapshot(McpServers, BACKGROUND_CONTEXT))?.servers ?? [];
               await relaunchCommandServers(computer, servers);
             } catch (error) {
               reportError("Starting the command servers again after a reset failed", error);

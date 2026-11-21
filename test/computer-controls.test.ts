@@ -15,6 +15,7 @@ import {
 import { MCP_BRIDGE_PATH, type McpServer, relaunchCommandServers } from "../src/mcp.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
+import { restoreSkillFiles, skillPath } from "../src/skills.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -206,6 +207,44 @@ describe("Recover and Reset of the computer", () => {
       expect(workspace.sandboxes.text(computerId("computer-test"), `${HOME}/again.md`)).toBe(
         "Back.\n",
       );
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("Reset writes the skills back from what the session saved, so the library and its files agree", async () => {
+    const workspace = await openWorkspace([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("save_skill", {
+            name: "weekly-summary",
+            description: "Summarize the week's work",
+            instructions: "List what shipped.",
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Saved.")]),
+    ]);
+    try {
+      await (
+        await workspace.main.submit({ type: "input", content: "Save that as a skill." }, context)
+      ).wait(context);
+      const file = `${HOME}/${skillPath("weekly-summary")}`;
+      const saved = workspace.sandboxes.text(computerId("computer-test"), file);
+      expect(saved).toContain("List what shipped.");
+
+      const computer = workspace.computer();
+      const outcome = await new ComputerControls(() => computer).reset(
+        "reset in a test",
+        async (erased) => {
+          expect(workspace.sandboxes.text(computerId("computer-test"), file)).toBe(undefined);
+          expect(await restoreSkillFiles(workspace.session, erased, context)).toBe(1);
+        },
+      );
+
+      expect(outcome).toEqual({ ok: true });
+      expect(workspace.sandboxes.text(computerId("computer-test"), file)).toBe(saved);
     } finally {
       await workspace.close();
     }
