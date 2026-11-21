@@ -1385,8 +1385,8 @@ const messagesOf = (
     const relayStrings: string[] = [];
     // The bot handed the person the browser's screen: the row offers Take over, with what to do there.
     let takeOver: string | undefined;
-    // A trigger the bot made: its URL and the key the result's details carry for the person alone.
-    let trigger: { readonly url: string; readonly key: string } | undefined;
+    // A trigger the bot made: its URL, and the key and email address the result's details carry for the person alone.
+    let trigger: { readonly url: string; readonly key: string; readonly email: string } | undefined;
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -1407,7 +1407,11 @@ const messagesOf = (
       if (execution.name === CREATE_TRIGGER_TOOL && execution.status === "completed") {
         const made = recordOf(execution.details);
         if (typeof made.url === "string" && typeof made.key === "string" && made.key !== "")
-          trigger ??= { url: made.url, key: made.key };
+          trigger ??= {
+            url: made.url,
+            key: made.key,
+            email: typeof made.email === "string" ? made.email : "",
+          };
       }
       const idx = tools.length;
       const summary = toolTarget(args);
@@ -1500,6 +1504,7 @@ const messagesOf = (
       takeOverReason: takeOver ?? "",
       triggerUrl: trigger?.url ?? "",
       triggerKey: trigger?.key ?? "",
+      triggerEmail: trigger?.email ?? "",
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles

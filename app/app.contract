@@ -182,6 +182,8 @@ shape Message
   // A trigger the bot made (create_trigger): its URL and its key, which only the person sees; "" for any other row.
   triggerUrl: string
   triggerKey: string
+  // The trigger's own email address, a secret like its key; "" while the workspace takes no email.
+  triggerEmail: string
 
 shape Forked
   ok: bool
@@ -2226,11 +2228,15 @@ component App
                             column gap=2
                               text "Key" font-size=11 font-weight=600 color="text.tertiary"
                               text m.triggerKey user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-key-${m.id}`
+                            if m.triggerEmail != ""
+                              column gap=2
+                                text "Email" font-size=11 font-weight=600 color="text.tertiary"
+                                text m.triggerEmail user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-email-${m.id}`
                             row gap=10 align-items="center" flex-wrap="wrap"
                               button press=copyTriggerKey(m.id, m.triggerKey) appearance="none" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId=`trigger-copy-${m.id}`
                                 Icon(kind=(copiedTrigger == m.id ? "check" : "copy"), size=12)
                                 text (copiedTrigger == m.id ? "Copied key" : "Copy key") testId=`trigger-copy-label-${m.id}`
-                              text "Your bot never sees this key. A lost key means making another trigger." flex=1 min-width=0 font-size=12 color="text.tertiary" testId=`trigger-note-${m.id}`
+                              text (m.triggerEmail != "" ? "Mail to this address fires the trigger too. Your bot never sees the key or the address; a lost one means making another trigger." : "Your bot never sees this key. A lost key means making another trigger.") flex=1 min-width=0 font-size=12 color="text.tertiary" testId=`trigger-note-${m.id}`
                         // The bot handed the person its browser's screen: one button opens it, beside what to do there.
                         if m.takeOver
                           row gap=10 align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`take-over-${m.id}`

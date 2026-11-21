@@ -1,5 +1,6 @@
-// An event trigger a bot made: the bot reads its URL, and the key is shown to the person alone, with a Copy button.
-test "a trigger the bot made shows its URL and key on a card the person copies the key from"
+// An event trigger a bot made: the bot reads its URL, and the key and the trigger's email address are shown to the person
+// alone, with a Copy button for the key.
+test "a trigger the bot made shows its URL, key and email address on a card the person copies the key from"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-trigger"}
   reload
@@ -7,7 +8,8 @@ test "a trigger the bot made shows its URL and key on a card the person copies t
   clock until state live.loaded == true within 15000
   expect text "trigger-url-3" == "https://agent.example/api/hooks/1-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
   expect text "trigger-key-3" == "pst_7f3a9c2e5b1d4f6a8c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d1f3a5c7e9b0d2f4a"
-  expect text "trigger-note-3" == "Your bot never sees this key. A lost key means making another trigger."
+  expect text "trigger-email-3" == "kim+1-6e2d9a4c8b1f3e5a7c9d0b2f4a6c8e1d@mail.example"
+  expect text "trigger-note-3" == "Mail to this address fires the trigger too. Your bot never sees the key or the address; a lost one means making another trigger."
   expect text "trigger-copy-label-3" == "Copy key"
   tap "trigger-copy-3"
   expect text "trigger-copy-label-3" == "Copied key"

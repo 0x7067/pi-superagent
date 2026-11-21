@@ -52,7 +52,8 @@
 // s-work-preparing has the request before setup finishes; an earlier model failure is still in pi.live.
 // s-computer holds a turn in which the bot handed the person the browser's screen with browser_take_over.
 // s-nudge holds a turn the model ended with nothing, the host's nudge after it, and the answer that followed.
-// s-trigger holds a turn in which the bot made an event trigger: its result's details carry the URL and the key.
+// s-trigger holds a turn in which the bot made an event trigger: its result's details carry the URL, the key and the
+// trigger's email address.
 // s-undelivered is a connection the network stopped delivering on: it opens and never says anything, so the app has to
 // notice that it is not live (see platform.test.contract). The shot takes it by name.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
@@ -159,6 +160,8 @@ const EMPTY_ANSWER_NUDGE =
   "you meant to call, or answer them.";
 /** The key s-trigger's create_trigger made, which its result's details carry for the person. */
 const TRIGGER_KEY = "pst_7f3a9c2e5b1d4f6a8c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d1f3a5c7e9b0d2f4a";
+/** The email alias s-trigger's create_trigger made: mail to the workspace's address with it as the `+tag` fires it. */
+const TRIGGER_EMAIL_ALIAS = "1-6e2d9a4c8b1f3e5a7c9d0b2f4a6c8e1d";
 /** What every voice note says, as the stand-in for Workers AI's transcriber hears it. */
 const VOICE_TRANSCRIPT = "Remind me to call Ana at five.";
 /** The last voice note the app sent: its media type, size and request id. */
@@ -768,6 +771,8 @@ const view = (socket: Socket, conversationId: number): unknown => {
             id: "1-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
             url,
             key: TRIGGER_KEY,
+            emailAlias: TRIGGER_EMAIL_ALIAS,
+            email: `kim+${TRIGGER_EMAIL_ALIAS}@mail.example`,
             instruction: "Triage the new Sentry issue",
           },
         },
