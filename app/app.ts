@@ -1954,8 +1954,8 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       title: each.title,
       nextAt: each.nextAt,
       cadence: cadenceOf(each),
+      timezone: each.timezone ?? "",
       zone: zoneOf(each.timezone),
-      zoneOffset: each.utcOffset ?? 0,
       paused: each.paused === true,
       routine: each.routine,
       runs: (each.runs ?? []).map((run) => ({

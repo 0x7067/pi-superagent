@@ -623,8 +623,6 @@ export interface ScheduledSummary {
   readonly time?: string;
   /** With `days`: its IANA timezone, which `time` is read in. */
   readonly timezone?: string;
-  /** With `days`: that timezone's offset from UTC at `nextAt`, in minutes east, to tell whether it is the viewer's. */
-  readonly utcOffset?: number;
   /** A person or the agent paused it: it does not run until resumed. */
   readonly paused?: true;
   /**
@@ -1510,7 +1508,6 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       (item.days !== undefined && !isWeekdays(item.days)) ||
       (item.time !== undefined && typeof item.time !== "string") ||
       (item.timezone !== undefined && typeof item.timezone !== "string") ||
-      (item.utcOffset !== undefined && !Number.isFinite(item.utcOffset)) ||
       (item.paused !== undefined && item.paused !== true) ||
       (item.routine !== undefined && typeof item.routine !== "string")
     ) {
@@ -1525,7 +1522,6 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       ...(item.days === undefined ? {} : { days: item.days }),
       ...(item.time === undefined ? {} : { time: item.time }),
       ...(item.timezone === undefined ? {} : { timezone: item.timezone }),
-      ...(typeof item.utcOffset === "number" ? { utcOffset: item.utcOffset } : {}),
       ...(item.paused === true ? { paused: true as const } : {}),
       // An older Worker sent no routine: the occurrence's id is the best it has.
       routine: typeof item.routine === "string" ? item.routine : item.id,
