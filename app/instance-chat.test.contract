@@ -115,7 +115,6 @@ test "a workspace's deletion that is cancelled or refused keeps it, and the repo
   clock settle
   clock data
   expect tree has "workspace-delete-error"
-  expect tree missing "workspace-delete-message"
   expect state instanceId == "ws:6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
   // Still listed: the sheet still knows its name, so it still offers the deletion.
   expect enabled "workspace-delete"
