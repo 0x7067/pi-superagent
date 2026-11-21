@@ -1344,6 +1344,16 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(5, 1, "The plan ships the retry on Friday."),
     ];
   }
+  if (socket.data.id === "s-chat-connect" && conversationId === 1) {
+    entries = [
+      user(2, 1, "Find the issue in Linear."),
+      requesting(3, "", [{ id: "app1", name: "request_app", arguments: { app: "linear" } }]),
+      resulting(4, { id: "app1", name: "request_app" }, "Offered Linear setup in chat.", {
+        details: { app: "linear", title: "Linear", line: "Manage issues and projects" },
+      }),
+      assistant(5, 1, "Connect Linear so I can look for the issue."),
+    ];
+  }
   if (socket.data.id === "s-trigger" && conversationId === 1) {
     // The bot made an event trigger: the model read the URL, and the key is in the result's details alone.
     const url = "https://agent.example/api/hooks/1-0a1b2c3d4e5f60718293a4b5c6d7e8f9";

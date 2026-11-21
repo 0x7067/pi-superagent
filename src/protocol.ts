@@ -557,7 +557,11 @@ const LEGACY_GROUP_RELAY = /^\[group [^\n]* · id \d+ · hop \d+\] /u;
  * Tools whose result carries a card only the person acts on: the browser handed to them, and a trigger's key. A bot
  * that calls one in a turn it takes for a group shows the card in its own chat, where the person can reach it.
  */
-export const PERSON_CARD_TOOLS: readonly string[] = ["browser_take_over", "create_trigger"];
+export const PERSON_CARD_TOOLS: readonly string[] = [
+  "browser_take_over",
+  "create_trigger",
+  "request_app",
+];
 
 /**
  * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the

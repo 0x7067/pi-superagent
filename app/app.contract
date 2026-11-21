@@ -221,9 +221,15 @@ shape Message
   takeOverReason: string
   // The triggers the bot made in this row (create_trigger), each on a card of its own.
   triggers: TriggerCard[]
+  connectCards: ConnectCard[]
 
 // A trigger the bot made: its URL and its key, which only the person sees, and its own email address, a secret like its
 // key ("" while the workspace takes no email). `card` names the card: the message's id and the trigger's place in it.
+shape ConnectCard
+  app: string
+  title: string
+  line: string
+
 shape TriggerCard
   card: string
   url: string
@@ -490,6 +496,7 @@ shape Plugin
   added: string
 
 shape Apps
+  scope: string
   ok: bool
   error: string
   ready: bool
@@ -771,6 +778,8 @@ component App
   state appsCatalog: Plugin[] = []
   state appsLogins: AppItem[] = []
   state pluginQuery = ""
+  state requestedPlugin = ""
+  state requestedPluginScope = ""
   state pluginsAll = false
   // A sign-in in the browser: its page (Reopen), the app it is for, and what that app looked like when it started, so
   // the sheet knows when it finished.
@@ -1031,11 +1040,13 @@ component App
   derive spaceName = match spaceList.filter(w => `ws:${w.id}` == scopeId).at(0) { case some(w) => w.title, case none => "" }
   derive who = username != "" ? username : identity.name
   // Connect apps: the app whose page is open, the catalog rows the search or Featured shows, and the connected count.
+  derive appsSheetOpen = routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault"
+  derive staleApps = match appsRead { case some(r) => r.scope != scopeId, case none => false }
   derive pluginId = match stackEntries.filter(e => routeView(e.name) == "connector").at(-1) { case some(e) => e.params.app, case none => "" }
   derive pluginPage = appsInstalled.filter(a => a.id == pluginId)
   derive pluginIsSlack = pluginPage.filter(a => a.catalog == "slack").length > 0
   derive pluginTerm = pluginQuery.trim().toLowerCase()
-  derive pluginsShown = appsCatalog.filter(p => pluginTerm == "" ? (pluginsAll or p.featured) : `${p.title} ${p.line} ${p.category}`.toLowerCase().includes(pluginTerm))
+  derive pluginsShown = appsCatalog.filter(p => requestedPlugin != "" and requestedPluginScope == scopeId ? p.id == requestedPlugin : pluginTerm == "" ? (pluginsAll or p.featured) : `${p.title} ${p.line} ${p.category}`.toLowerCase().includes(pluginTerm))
   derive connectedCount = appsInstalled.filter(a => a.status == "connected").length
   derive signInTitle = match appsInstalled.filter(a => a.id == signInApp).at(0) { case some(a) => a.title, case none => "" }
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
@@ -1242,7 +1253,9 @@ component App
   // Connect apps and Vault read the workspace's apps whenever they open, from the menu or a reload of their address;
   // while a sign-in runs in the browser, every 3 s, so the app shows Connected without a reload. A sign-in left open
   // stops being watched after its 10 minutes.
-  task appsOpening when routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault" key=`apps-${scopeId}-${top(nav).id}`
+  task appsOpening when appsSheetOpen key=`apps-${scopeId}-${top(nav).id}`
+    after(1, loadApps)
+  task appsReloadScope when appsSheetOpen and staleApps and not pending(appsRead) key=scopeId
     after(1, loadApps)
   task signingIn when signInApp != "" key=`sign-in-${signInApp}-${signInBaseline}`
     every(3000, loadApps)
@@ -1638,10 +1651,24 @@ component App
       case none
         configError = ""
   action openApps
+    requestedPlugin = ""
+    requestedPluginScope = ""
     appsError = ""
     if routeView(top(nav).name) != "apps"
       nav = push(nav, scopePath(scopeId, "/apps"))
     loadApps()
+  action openRequestedPlugin(app: string, title: string)
+    openApps()
+    pluginQuery = title
+    requestedPlugin = app
+    requestedPluginScope = scopeId
+  action showRequestedPlugin(installed: Installed[])
+    if requestedPlugin != "" and requestedPluginScope == scopeId and routeView(top(nav).name) == "apps"
+      let target = match installed.filter(a => a.catalog == requestedPlugin).at(0) { case some(a) => a.id, case none => "" }
+      if target != ""
+        requestedPlugin = ""
+        requestedPluginScope = ""
+        openPlugin(target)
   action loadApps
     if not pending(appsRead)
       send appsRead = readApps(token, scopeId)
@@ -1658,25 +1685,29 @@ component App
   action afterAppsRead
     match appsRead
       case some(r)
-        appsError = r.ok ? "" : r.error
-        if r.ok
-          appsReady = r.ready
-          appsInstalled = r.installed
-          appsCatalog = r.catalog
-          appsLogins = r.logins
-          appsSlackUrl = r.slackUrl
-          appsSlackConfigured = r.slackConfigured
-          appsSlackReplies = r.slackReplies
-          appsSlackBot = r.slackBot
-          appsSlackBots = r.slackBots
-          // A sign-in finished once its app changed: signed in, or another account added.
-          if signInApp != "" and match r.installed.filter(a => a.id == signInApp).at(0) { case some(a) => `${a.status}:${a.accounts.length}` != signInBaseline, case none => true }
-            signInUrl = ""
-            signInApp = ""
-            haptic("success")
+        if r.scope == scopeId
+          appsError = r.ok ? "" : r.error
+          if r.ok
+            appsReady = r.ready
+            appsInstalled = r.installed
+            appsCatalog = r.catalog
+            appsLogins = r.logins
+            appsSlackUrl = r.slackUrl
+            appsSlackConfigured = r.slackConfigured
+            appsSlackReplies = r.slackReplies
+            appsSlackBot = r.slackBot
+            appsSlackBots = r.slackBots
+            showRequestedPlugin(r.installed)
+            // A sign-in finished once its app changed: signed in, or another account added.
+            if signInApp != "" and match r.installed.filter(a => a.id == signInApp).at(0) { case some(a) => `${a.status}:${a.accounts.length}` != signInBaseline, case none => true }
+              signInUrl = ""
+              signInApp = ""
+              haptic("success")
       case none
         appsError = ""
   action editPluginQuery(v: string)
+    requestedPlugin = ""
+    requestedPluginScope = ""
     pluginQuery = v
   action toggleAllPlugins
     pluginsAll = not pluginsAll
@@ -1791,34 +1822,37 @@ component App
   action afterAppsChange
     match appsChanged
       case some(r)
-        appsError = r.ok ? "" : r.error
-        if r.ok
-          applyApps(r)
-          slackSecretDraft = ""
-          addName = ""
-          addHost = ""
-          addSecret = ""
-          addExtra = ""
-        else
-          signInApp = ""
+        if r.scope == scopeId
+          appsError = r.ok ? "" : r.error
+          if r.ok
+            applyApps(r)
+            showRequestedPlugin(r.installed)
+            slackSecretDraft = ""
+            addName = ""
+            addHost = ""
+            addSecret = ""
+            addExtra = ""
+          else
+            signInApp = ""
       case none
         appsError = ""
   // A custom connector added: the form closes, and an OAuth server's sign-in opens as Authenticate's would.
   action afterCustomAdded
     match customAdded
       case some(r)
-        appsError = r.ok ? "" : r.error
-        if r.ok
-          applyApps(r)
-          customOpen = false
-          customName = ""
-          customUrl = ""
-          customHeaderName = ""
-          customHeaderValue = ""
-          customClientId = ""
-          customClientSecret = ""
-          customCommand = ""
-          customArgs = ""
+        if r.scope == scopeId
+          appsError = r.ok ? "" : r.error
+          if r.ok
+            applyApps(r)
+            customOpen = false
+            customName = ""
+            customUrl = ""
+            customHeaderName = ""
+            customHeaderValue = ""
+            customClientId = ""
+            customClientSecret = ""
+            customCommand = ""
+            customArgs = ""
       case none
         appsError = ""
   action openMachine
@@ -3313,6 +3347,14 @@ component App
                                 Icon(kind=(copiedTrigger == t.card ? "check" : "copy"), size=12)
                                 text (copiedTrigger == t.card ? "Copied key" : "Copy key") testId=`trigger-copy-label-${t.card}`
                               text (t.email != "" ? "Mail to this address fires the trigger too. Your bot never sees the key or the address; a lost one means making another trigger." : "Your bot never sees this key. A lost key means making another trigger.") flex=1 min-width=0 font-size=12 color="text.tertiary" testId=`trigger-note-${t.card}`
+                        for a in m.connectCards key=a.app
+                          row gap=10 align-items="center" flex-wrap="wrap" padding="11px 14px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" testId=`connect-card-${m.id}-${a.app}`
+                            AppTile(title=a.title)
+                            column flex=1 min-width="9rem" gap=3
+                              text a.title font-size=14 font-weight=600 color="text.primary"
+                              text a.line font-size=12 color="text.secondary" overflow-wrap="anywhere"
+                            button press=openRequestedPlugin(a.app, a.title) buttonStyle="bordered-prominent" min-height=(phone ? 44 : 32) aria-label=`Connect ${a.title}` testId=`connect-open-${m.id}-${a.app}`
+                              text "Connect"
                         // The bot handed the person its browser's screen: one button opens it, beside what to do there.
                         if m.takeOver
                           row gap=10 align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`take-over-${m.id}`

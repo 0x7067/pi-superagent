@@ -798,7 +798,8 @@ const teachTask = async (
 /** The workspace's apps as Connect apps lists them (src/workspace-apps.ts): names and statuses, never a credential. */
 type AppsView = Result<"readApps">;
 
-const emptyApps = (error = ""): AppsView => ({
+const emptyApps = (scope: string, error: string): AppsView => ({
+  scope,
   ok: false,
   error,
   ready: true,
@@ -823,10 +824,11 @@ const recordsOf = (value: unknown): Record<string, unknown>[] =>
 const objectOf = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 
-const appsOf = (body: unknown): AppsView => {
+const appsOf = (scope: string, body: unknown): AppsView => {
   const record = objectOf(body);
   const slack = objectOf(record.slack);
   return {
+    scope,
     ok: true,
     error: "",
     ready: record.ready !== false,
@@ -910,11 +912,11 @@ const appsCall = async (
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
       const error = textOf(objectOf(body).error);
-      return emptyApps(error || "The Worker refused that.");
+      return emptyApps(scope, error || "The Worker refused that.");
     }
-    return appsOf(body);
+    return appsOf(scope, body);
   } catch {
-    return emptyApps("Could not reach the session.");
+    return emptyApps(scope, "Could not reach the session.");
   }
 };
 
@@ -1014,7 +1016,7 @@ const changeApps = (
         method: "DELETE",
       });
     default:
-      return Promise.resolve(emptyApps(`Nothing to do as ${what}.`));
+      return Promise.resolve(emptyApps(scope, `Nothing to do as ${what}.`));
   }
 };
 
@@ -2140,6 +2142,7 @@ const messagesOf = (
     // The triggers the bot made: each one's URL, and the key and email address its result's details carry for the person
     // alone.
     const triggers: Result<"follow">["entries"][number]["triggers"] = [];
+    const connectCards: Result<"follow">["entries"][number]["connectCards"] = [];
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -2172,6 +2175,21 @@ const messagesOf = (
             key: made.key,
             email: typeof made.email === "string" ? made.email : "",
           });
+      }
+      if (execution.name === "request_app" && execution.status === "completed") {
+        const requested = recordOf(execution.details);
+        if (
+          typeof requested.app === "string" &&
+          /^[a-z][a-z0-9_-]{0,19}$/u.test(requested.app) &&
+          typeof requested.title === "string" &&
+          typeof requested.line === "string"
+        ) {
+          if (!connectCards.some(({ app }) => app === requested.app)) {
+            connectCards.push({ app: requested.app, title: requested.title, line: requested.line });
+          }
+          // The card itself is this tool's visible result.
+          continue;
+        }
       }
       const idx = tools.length;
       const summary = toolTarget(args);
@@ -2249,7 +2267,8 @@ const messagesOf = (
         !carriesWords(row) &&
         row.turn === undefined &&
         takeOver === undefined &&
-        triggers.length === 0,
+        triggers.length === 0 &&
+        connectCards.length === 0,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -2267,6 +2286,7 @@ const messagesOf = (
       takeOver: takeOver !== undefined,
       takeOverReason: takeOver ?? "",
       triggers,
+      connectCards,
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
