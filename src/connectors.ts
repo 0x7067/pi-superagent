@@ -231,8 +231,11 @@ export async function credentialHeader(
 
 /**
  * The request as it leaves the workspace: signed by the connector of its host, when there is one, and unchanged
- * otherwise. This is the one place a credential meets a request — the Worker's own requests (`http_request`, an MCP
- * server's) and the computer's egress take it.
+ * otherwise. This is the one place a credential meets a request: the Worker's own requests (`http_request`, an MCP
+ * server's) take it. The computer's egress is its next caller and is not wired yet: the sandbox Worker's
+ * `NimbusSession` would override `workspaceEgress()` with an entrypoint that asks this workspace's Session to sign each
+ * request of the workspace's computer, and passes TCP and TLS through (`connect`, `connectTls`), which changes the
+ * network of every computer and is proven only on the verify deployment.
  */
 export async function signRequest(
   request: Request,

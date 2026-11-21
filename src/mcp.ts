@@ -43,10 +43,13 @@ import { recordId, type SecretBox } from "./secrets.ts";
 
 /**
  * How the Worker reaches a server. `http` is Streamable HTTP. `command` (stdio) is the seam for a server run on the
- * workspace's computer: Nimbus can keep a process alive there (`startProcess(..., { restart: "on-failure" })`) and
- * write to its input and read its output (`processes.attach(pid).write`, `processes.logs`), but the Session holds no
- * pipe across its own evictions, so a stdio client must keep its read cursor and the server's initialization in the
- * Session's storage and poll the output. Until that transport exists a command server is refused when it is added.
+ * workspace's computer. The computer can host one: Nimbus keeps a process alive there (`startProcess(..., { restart:
+ * "on-failure" })`) and lets the host write to its input and read its output (`processes.attach(pid).write`,
+ * `processes.logs`). What is missing is the pipe: a stdio session is one stream for the process's life, initialized
+ * once, while the Session holds no invocation across its own evictions and the test pool has no Nimbus to prove a
+ * transport against. The shorter way is to keep `http` the only transport: start the command on the computer behind a
+ * stdio-to-Streamable-HTTP bridge on one of its ports, and add that port's URL as a server, once the sandbox Worker
+ * routes a computer's ports (its `fetch` answers 404 today, src/sandboxes.ts). Until then no command server is added.
  */
 export type McpTransportKind = "http" | "command";
 
