@@ -2596,7 +2596,7 @@ component App
 
           if routeView(e.name) == "chat" or routeView(e.name) == "session"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" box-sizing="border-box" padding-right=panelRoom background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
-              header display="flex" align-items="center" gap=8 padding="8px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+              header display="flex" align-items="center" gap=8 padding=(phone ? "2px 16px" : "8px 16px") background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 if sidebarHidden
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chat")
                 // The bot's name opens its details, as the ⓘ beside it does.
@@ -3026,7 +3026,7 @@ component App
               // computer. Beside the chat on a wide window, over its trailing edge where the window is narrower, and a
               // full-height sheet on a phone. Closed, it takes no space.
               if panelShown
-                column position="absolute" top=0 right=0 bottom=0 box-sizing="border-box" width=(panelSheet ? "100%" : 340) z-index=2 display="flex" flex-direction="column" background-color="surface.sidebar" border-left-width=(panelSheet ? 0 : 1) border-left-style="solid" border-left-color="line.hair" box-shadow=(panelInline or panelSheet ? "none" : "-12px 0 32px rgba(0,0,0,0.12)") animation="fadein 175ms ease both" role="complementary" aria-label="Conversation details" testId="details-panel"
+                column position="absolute" top=0 right=0 bottom=0 box-sizing="border-box" width=(panelSheet ? "100%" : 340) z-index=2 display="flex" flex-direction="column" background-color="surface.sidebar" border-left-width=(panelSheet ? 0 : 1) border-left-style="solid" border-left-color="line.hair" box-shadow=(panelInline or panelSheet ? "none" : "-12px 0 32px rgba(0,0,0,0.12)") role="complementary" aria-label="Conversation details" testId="details-panel"
                   row align-items="center" justify-content="flex-end" gap=4 padding="8px 10px 0" flex-shrink=0
                     // A bot of the person's own is shared as a template another workspace can import.
                     if activeOwn
@@ -3072,6 +3072,8 @@ component App
                       row role="tablist" aria-label="Details" align-self="center" gap=2 padding=3 border-radius="radius.pill" background-color="surface.well" testId="details-tabs"
                         for t in ["details", "library", "computer"] key=t
                           button press=showDetailsTab(t) role="tab" aria-selected=(detailsTab == t) appearance="none" min-height=(phone ? 36 : 28) padding="0 14px" border-radius="radius.pill" background-color=(detailsTab == t ? "surface.card" : "transparent") font-size=13 font-weight=(detailsTab == t ? 600 : 500) color=(detailsTab == t ? "text.primary" : "text.secondary") box-shadow=(detailsTab == t ? "0 1px 2px rgba(0,0,0,0.08)" : "none") transition="background-color 140ms ease, color 140ms ease" testId=`details-tab-${t}`
+                            :hover
+                              color="text.primary"
                             text (t == "details" ? "Details" : (t == "library" ? "Library" : "Computer"))
                       // Details: the bot's routines, each opened as a detail of its own.
                       if detailsTab == "details" and routineOpen == ""

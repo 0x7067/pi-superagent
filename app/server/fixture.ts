@@ -2128,13 +2128,8 @@ const handle = (socket: Socket, raw: string): void => {
   }
 };
 
-/** A still of a bot's screen: a 1x1 PNG, as a picture any host draws. */
-const STILL = Uint8Array.from(
-  atob(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
-  ),
-  (character) => character.charCodeAt(0),
-);
+/** A still of a bot's screen: the chart s-images attaches, as a page the bot has open. */
+const STILL = Uint8Array.from(atob(CHART), (character) => character.charCodeAt(0));
 
 /** The workspace's browser as src/browser.ts answers it: a bot's still, the live screen and Teach a task. */
 async function computerAnswer(request: Request, path: string): Promise<Response> {
