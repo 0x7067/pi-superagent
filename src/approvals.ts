@@ -19,6 +19,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { CODING_DIRECT_EXTENSION } from "./coding.ts";
 import { shellCommands, simpleCommands } from "./guard.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { dismissForms } from "./vault.ts";
@@ -550,6 +551,9 @@ export const NOT_APPROVED = {
     "Not approved in time: nobody answered within 30 minutes, so this was not done. Say so once when you report, and do not try it again unless asked.",
   nested:
     "This needs the person's approval, which a script cannot wait for, so it was not done. Make this same call again on its own, outside a script: the person then gets an approval card for it.",
+  /** For a worker, whose model has only its scripts: it cannot make the call itself, so the person decides from its report. */
+  nestedScriptsOnly:
+    "This needs the person's approval, which a script cannot wait for, so it was not done. Leave what you would do, and to what, in your report for the person to decide.",
 } as const;
 
 export type ApprovalsOptions = {
@@ -611,7 +615,13 @@ export function approvalGate(options: ApprovalsOptions) {
         );
       if (allowed) return undefined;
       // A nested call's caller holds its own invocation while it waits, so a script never parks on a person.
-      if (call.parent !== undefined) return { block: NOT_APPROVED.nested };
+      // A conversation a person talks to can make the call itself, where it parks; a worker has only its scripts.
+      if (call.parent !== undefined) {
+        const agent = await api.snapshot(AgentDoc, api.conversationId, context);
+        const direct =
+          Array.isArray(agent?.extensions) && agent.extensions.includes(CODING_DIRECT_EXTENSION);
+        return { block: direct ? NOT_APPROVED.nested : NOT_APPROVED.nestedScriptsOnly };
+      }
       const until = background
         ? await memoOnce(
             api,

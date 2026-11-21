@@ -1619,7 +1619,7 @@ describe("chat application", () => {
 
   it("gives a chat an extension the main agent gained even when its tools are the same", async () => {
     const sessionId = uniqueName("chat-extension-change");
-    const { chat, before } = await seedSession(
+    const { chat, before, main } = await seedSession(
       sessionId,
       createChatHarnessOptions(),
       async (harness) => {
@@ -1627,16 +1627,29 @@ describe("chat application", () => {
         const chat = await harness.commit(async (tx) => {
           const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
           (await tx.doc(PersonChat, chat.id)).chat = true;
-          // Stored by a deployment whose main agent lacked coding-direct: the same tools, one extension fewer.
+          // The Session configured its main conversation when it opened: the chat copies that agent, as a deployment
+          // whose main agent lacked coding-direct stored it, so the extension is the one thing that differs.
+          const main = JSON.parse(
+            JSON.stringify(await tx.doc(AgentDoc, ROOT_CONVERSATION_ID)),
+          ) as AgentState;
           const agent = await tx.doc(AgentDoc, chat.id);
-          agent.extensions = (agent.extensions as string[]).filter(
+          agent.model = main.model;
+          agent.thinkingLevel = main.thinkingLevel;
+          agent.tools = main.tools;
+          agent.extensions = (main.extensions as string[]).filter(
             (name) => name !== "coding-direct",
           );
           return chat.id;
         }, BACKGROUND_CONTEXT);
-        return { chat, before: await harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT) };
+        return {
+          chat,
+          before: await harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT),
+          main: await harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT),
+        };
       },
     );
+    expect(main?.extensions).toContain("coding-direct");
+    expect(before?.tools).toEqual(main?.tools);
     expect(before?.extensions).not.toContain("coding-direct");
 
     const after = await seedSession(sessionId, createChatHarnessOptions(), async (harness) =>

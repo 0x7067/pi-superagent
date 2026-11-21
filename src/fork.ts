@@ -1,5 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
+  AgentDoc,
   type ConversationId,
   defineDoc,
   defineDocFamily,
@@ -108,6 +109,10 @@ async function forkInTx(
   const fork = await tx.forkConversation(parent, entry, {
     ownership: { kind: "task", taskId: anchor },
   });
+  // A fork runs what its parent runs now, not the agent stored as of the message it forks from: an extension or tool
+  // the parent gained since (a deploy's, say) reaches the fork too.
+  const current = structuredClone(await tx.doc(AgentDoc, parent));
+  Object.assign(await tx.doc(AgentDoc, fork.id), current);
   await inheritComputer(tx, parent, fork.id);
   const made = await tx.doc(ConversationForks, requestId, null);
   made.conversationId = fork.id;

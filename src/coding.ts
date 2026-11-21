@@ -57,6 +57,9 @@ export type WorkerAgent = {
  */
 export type CodingCallers = "scripts" | "model-and-scripts";
 
+/** The extension that gives the shell and file tools back to the model of a conversation a person talks to. */
+export const CODING_DIRECT_EXTENSION = "coding-direct";
+
 /**
  * The coding tools of workers and subagents. `approvals`, when given, is selected after a role's own extensions, so its
  * gate runs last.
@@ -87,7 +90,7 @@ export function createWorkerCoding(sandbox?: CodemodeSandboxBase, approvals?: Ex
     codemode === undefined
       ? undefined
       : defineExtension({
-          name: "coding-direct",
+          name: CODING_DIRECT_EXTENSION,
           wraps: otherCodingTools.map((tool) =>
             wrapTool(tool, (scripted) => ({ ...scripted, callers: ["model", "tools"] })),
           ),

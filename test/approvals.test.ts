@@ -37,6 +37,7 @@ import {
 import { admitPrompt, personOfTurn } from "../src/prompt-identity.ts";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import { createAgent } from "../src/chat.ts";
+import { CODING_DIRECT_EXTENSION } from "../src/coding.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 import { type McpPort, type McpServer, mcpToolName } from "../src/mcp.ts";
 import { crashable, runningPhase } from "./crash.ts";
@@ -136,6 +137,8 @@ async function open(
   call: Call,
   ran: Ran,
   respond: FauxResponseStep = script(call),
+  // A conversation a person talks to: it selects coding-direct, so its model can make a script's refused call itself.
+  personal = false,
 ) {
   const faux = fauxProvider();
   faux.setResponses(Array.from({ length: 40 }, () => respond));
@@ -160,6 +163,8 @@ async function open(
   const toolsExtension = defineExtension({ name: "test-tools", tools });
   const registry = createRegistry();
   registry.install(toolsExtension);
+  const direct = defineExtension({ name: CODING_DIRECT_EXTENSION });
+  registry.install(direct);
   registry.install(approvals.extension);
   // The host wakes the Harness itself, as the Durable Object's alarm does: no timer runs for a sleep.
   const quietWaiters: (() => void)[] = [];
@@ -188,7 +193,7 @@ async function open(
     init: (tx, id) =>
       configure(tx, id, {
         model: { provider: "faux", modelId: "faux-1" },
-        extensions: [toolsExtension, approvals.extension],
+        extensions: [toolsExtension, ...(personal ? [direct] : []), approvals.extension],
         tools: [...tools, approvals.tool],
       }),
   });
@@ -510,7 +515,7 @@ describe("approvals", () => {
     await harness.close(context);
   });
 
-  it("refuses an outward call a script makes, since a script cannot wait for a person", async () => {
+  it("refuses an outward call a worker's script makes, and leaves it to the person through the worker's report", async () => {
     const clock: Clock = { at: NOW };
     const ran: Ran = [];
     const call: Call = { name: "script", args: { command: COMMENT } };
@@ -519,7 +524,8 @@ describe("approvals", () => {
     await drain(harness);
     expect(ran).toEqual([]);
     const [result] = await toolResults(harness, root);
-    expect(result).toContain(NOT_APPROVED.nested);
+    // A worker's model has only its scripts: it cannot make the call itself, so it is not told to.
+    expect(result).toContain(NOT_APPROVED.nestedScriptsOnly);
     await harness.close(context);
   });
 
@@ -540,7 +546,7 @@ describe("approvals", () => {
       });
     };
     const call: Call = { name: "script", args: { command: COMMENT } };
-    const { harness, root } = await open(new MemoryStorage(), clock, call, ran, respond);
+    const { harness, root } = await open(new MemoryStorage(), clock, call, ran, respond, true);
     await ask(harness, root, "[Alice]\nThank the reviewer on #12", "turn-1");
 
     const [parked] = await parkedIn(harness, root);
