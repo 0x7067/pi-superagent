@@ -327,3 +327,17 @@ test "a report from the agent's own work is a quiet callout line, and the model'
   expect state live.entries.2.mine == false
   expect tree missing "author-5"
   expect text "text-2-0" == "Is the disk fix in?"
+
+test "the host's nudge after an empty answer reads as a quiet system line, not as the person's message"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-nudge"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect text "role-4" == "System"
+  expect text "text-4-0" == "The bot's turn ended with nothing to show, so it was asked to carry on."
+  expect tree missing "bubble-4"
+  expect tree missing "speaker-you-4"
+  // The person's own message is theirs, and the answer the nudge brought is the agent's.
+  expect text "speaker-you-2" == "You"
+  expect text "text-5-0" == "The plan ships the retry on Friday."

@@ -51,6 +51,7 @@
 // s-work-history adds the failed item's original request and setup failure to its durable conversation view.
 // s-work-preparing has the request before setup finishes; an earlier model failure is still in pi.live.
 // s-computer holds a turn in which the bot handed the person the browser's screen with browser_take_over.
+// s-nudge holds a turn the model ended with nothing, the host's nudge after it, and the answer that followed.
 // s-trigger holds a turn in which the bot made an event trigger: its result's details carry the URL and the key.
 // s-undelivered is a connection the network stopped delivering on: it opens and never says anything, so the app has to
 // notice that it is not live (see platform.test.contract). The shot takes it by name.
@@ -152,6 +153,10 @@ const mode = {
   served: true,
   voice: "ok",
 };
+/** The host's nudge after an empty answer, as src/protocol.ts's EMPTY_ANSWER_NUDGE says it to the model. */
+const EMPTY_ANSWER_NUDGE =
+  "Your last turn ended with no words for the person and no tool call, so they saw nothing. Carry on: call the tool " +
+  "you meant to call, or answer them.";
 /** The key s-trigger's create_trigger made, which its result's details carry for the person. */
 const TRIGGER_KEY = "pst_7f3a9c2e5b1d4f6a8c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d1f3a5c7e9b0d2f4a";
 /** What every voice note says, as the stand-in for Workers AI's transcriber hears it. */
@@ -726,6 +731,20 @@ const view = (socket: Socket, conversationId: number): unknown => {
       resulting(7, { id: "m2", name: "subagent_message" }, "No running subagent named gone", {
         isError: true,
       }),
+    ];
+  }
+  if (socket.data.id === "s-nudge" && conversationId === 1) {
+    // A turn the model first ended with nothing to show: the host nudged it, as a user message, and it answered.
+    entries = [
+      user(2, 1, "[kim]\nWhat does the plan say?"),
+      assistant(3, 1, ""),
+      {
+        id: 4,
+        conversationId: 1,
+        kind: "pi.user",
+        model: [{ role: "user", content: EMPTY_ANSWER_NUDGE, timestamp: stamp(4) }],
+      },
+      assistant(5, 1, "The plan ships the retry on Friday."),
     ];
   }
   if (socket.data.id === "s-trigger" && conversationId === 1) {

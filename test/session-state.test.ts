@@ -13,6 +13,8 @@ import {
   type SessionState,
 } from "../src/client/session-state.ts";
 import {
+  EMPTY_ANSWER_LINE,
+  EMPTY_ANSWER_NUDGE,
   parseClientCommand,
   parseServerEventEnvelope,
   formatScheduledInstruction,
@@ -109,6 +111,36 @@ describe("session state", () => {
       timestamp: 1_700_000_000_000,
     });
     expect(state.snapshots[1]!.entries[1]).toMatchObject({ role: "event" });
+  });
+
+  it("renders the host's nudge after an empty answer as a quiet system line, not a person's message", () => {
+    const state = show(
+      initialSessionState,
+      viewOf([
+        {
+          id: 2,
+          conversationId: 1,
+          kind: "pi.user",
+          model: [{ role: "user", content: EMPTY_ANSWER_NUDGE, timestamp: 1_700_000_000_000 }],
+        },
+        {
+          id: 3,
+          conversationId: 1,
+          kind: "pi.user",
+          model: [{ role: "user", content: "Carry on, please", timestamp: 1_700_000_060_000 }],
+        },
+      ]),
+    );
+    expect(state.snapshots[1]!.entries[0]).toMatchObject({
+      role: "system",
+      text: EMPTY_ANSWER_LINE,
+      timestamp: 1_700_000_000_000,
+    });
+    // Anything else a user message says is still the person's.
+    expect(state.snapshots[1]!.entries[1]).toMatchObject({
+      role: "user",
+      text: "Carry on, please",
+    });
   });
 
   it("renders a late join and the streamed answer from view operations", () => {

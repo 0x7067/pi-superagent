@@ -116,6 +116,19 @@ export type ApprovalCard = ApprovalOperation & {
   readonly offerAlways: boolean;
 };
 
+/**
+ * The words the host sends a model whose turn ended with no words for the person and no tool call
+ * (src/empty-answer.ts). They are a user message to the model, never a person's: a transcript shows them as the
+ * host's own quiet line (`EMPTY_ANSWER_LINE`).
+ */
+export const EMPTY_ANSWER_NUDGE =
+  "Your last turn ended with no words for the person and no tool call, so they saw nothing. Carry on: call the tool " +
+  "you meant to call, or answer them.";
+
+/** How a transcript shows the nudge to a person: a line the host wrote, not a message anyone sent. */
+export const EMPTY_ANSWER_LINE =
+  "The bot's turn ended with nothing to show, so it was asked to carry on.";
+
 /** The longest message a person's edit on an approval card may carry. */
 export const MAX_APPROVAL_BODY_CHARACTERS = 20_000;
 

@@ -21,6 +21,8 @@ import {
   parseScheduledInstruction,
   queuedInputs,
   botPost,
+  EMPTY_ANSWER_LINE,
+  EMPTY_ANSWER_NUDGE,
   personInput,
   PERSON_INPUT_KIND,
   WORKER_INPUT_KIND,
@@ -461,6 +463,10 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       : entry.data === undefined
         ? entry.kind
         : JSON.stringify(entry.data));
+  // The host's nudge after an empty answer is a user message to the model and no one's words: it reads as the host's
+  // quiet line, and it continues the turn it follows rather than opening one.
+  if (first?.role === "user" && rawText === EMPTY_ANSWER_NUDGE)
+    return { ...base, role: "system", text: EMPTY_ANSWER_LINE };
   const scheduled = first?.role === "user" ? parseScheduledInstruction(rawText) : undefined;
   const role = scheduled === undefined ? messageRole(first) : "scheduled";
   const text = scheduled ?? rawText;
