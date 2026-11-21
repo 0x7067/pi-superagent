@@ -8,6 +8,7 @@ export default defineConfig(({ command }) => {
   if (command === "serve") process.env.CLOUDFLARE_ENV ??= "verify";
   return {
     publicDir: "app/dist",
-    plugins: [cloudflare()],
+    // Let the OS allocate the inspector port so worktrees can start concurrently.
+    plugins: [cloudflare({ inspectorPort: 0 })],
   };
 });
