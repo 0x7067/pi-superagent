@@ -60,7 +60,8 @@ export const BROWSER_GUIDE =
   "lists the page's elements with refs such as @e3, which browser_click and browser_type take. browser_screenshot " +
   "shows the screen as a person sees it. When a page needs the person — to sign in, approve a passkey or a second " +
   "factor, solve a CAPTCHA, or confirm a payment — call browser_take_over and give them the link it returns, say " +
-  "what to do there, and wait for them to tell you they are done; never ask for a password in the chat. If the " +
+  "what to do there, and wait for them to tell you they are done; never ask for a password in the chat. When they " +
+  "are done, browser_tab shows the tabs, in case they left the page in another one. If the " +
   "browser hangs, browser_restart closes and reopens it with its sign-ins.";
 
 export type BrowserToolsOptions = {
@@ -116,7 +117,8 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
       text: string;
       submit?: boolean;
     }) => {
-      const typed = await run(browser, ["fill", target, value]);
+      // After `--` the text is the text, even when it starts like one of agent-browser's own flags (`--help`).
+      const typed = await run(browser, ["fill", target, "--", value]);
       return text(submit === true ? `${typed}\n${await run(browser, ["press", "Enter"])}` : typed);
     },
   } satisfies ToolRegistration;
@@ -138,6 +140,17 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
       ],
       details: null,
     }),
+  } satisfies ToolRegistration;
+  const tab = {
+    name: "browser_tab",
+    description:
+      "List the browser's tabs, or switch to one by its id (t1, t2) from that list. After a person used the screen, " +
+      "the page they left may be in another tab than yours.",
+    parameters: obj({
+      tab: opt(str({ description: "The id of the tab to switch to, such as t2" })),
+    }),
+    execute: async ({ tab: id }: { tab?: string }) =>
+      text(await run(browser, id === undefined ? ["tab"] : ["tab", id])),
   } satisfies ToolRegistration;
   const takeOver = {
     name: "browser_take_over",
@@ -165,7 +178,7 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
       return text("The browser restarted.");
     },
   } satisfies ToolRegistration;
-  return [open, snapshot, click, type, press, screenshot, takeOver, restart];
+  return [open, snapshot, click, type, press, screenshot, tab, takeOver, restart];
 }
 
 /** The browser's tools and its prompt section, for every conversation that runs on the workspace's computer. */

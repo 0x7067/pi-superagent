@@ -146,6 +146,14 @@ export default {
       return new Response(null, { status: 308, headers: { Location: browserPrefix } });
     if (url.pathname.startsWith(browserPrefix)) {
       if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      // Access adds its assertion to a request another site's page makes with a person's cookie, too: what changes
+      // the browser, and its stream, answer only this origin's own page.
+      if (
+        (request.method !== "GET" ||
+          request.headers.get("Upgrade")?.toLowerCase() === "websocket") &&
+        request.headers.get("Origin") !== url.origin
+      )
+        return json({ error: "Cross-origin request" }, 403);
       return browserRoute(
         verified,
         env.BROWSER as DurableObjectNamespace<BrowserComputer>,

@@ -23,7 +23,8 @@ export interface BrowserExecResult {
 
 /** Where the saved profile is kept: this object's storage. */
 export interface ProfileStore {
-  read(): Uint8Array | undefined;
+  /** The saved profile, in the chunks it is stored in; `undefined` when none is kept. */
+  read(): readonly Uint8Array[] | undefined;
   write(profile: Uint8Array, at: number): void;
   clear(): void;
   /** When it was last written, and its size; `undefined` when none is kept. */
@@ -40,7 +41,7 @@ export interface BrowserHost {
   /** Stops the container: SIGTERM, then a hard stop if it is still running after a while. */
   stop(): Promise<void>;
   /** Runs the image's `browser` script, or another command, in the running container. */
-  exec(command: readonly string[], stdin?: Uint8Array): Promise<BrowserExecResult>;
+  exec(command: readonly string[], stdin?: readonly Uint8Array[]): Promise<BrowserExecResult>;
   /** A request to Voxl, on the container's port 6901. */
   screen(request: Request): Promise<Response>;
   readonly profile: ProfileStore;
@@ -64,8 +65,6 @@ function check(result: BrowserExecResult, what: string): BrowserExecResult {
 
 export class BrowserCore {
   readonly #host: BrowserHost;
-  /** Chrome started on the restored profile, for the life of this object and its container. */
-  #ready: Promise<void> | undefined;
   /** Starts, saves, stops and resets, one at a time. */
   #lifecycle: Promise<unknown> = Promise.resolve();
   #using = 0;
@@ -82,24 +81,24 @@ export class BrowserCore {
   }
 
   /** The container running, the profile restored and Chrome open. Runs inside `#serial`. */
-  #ensure(): Promise<void> {
-    if (this.#ready === undefined || !this.#host.running()) {
-      const ready = (async () => {
-        if (!this.#host.running()) {
-          await this.#host.start();
-          const saved = this.#host.profile.read();
-          if (saved !== undefined)
-            check(await this.#host.exec(["browser", "restore"], saved), "Restoring the profile");
+  async #ensure(): Promise<void> {
+    if (!this.#host.running()) {
+      await this.#host.start();
+      const saved = this.#host.profile.read();
+      if (saved !== undefined) {
+        try {
+          check(await this.#host.exec(["browser", "restore"], saved), "Restoring the profile");
+        } catch (error) {
+          // A container that did not take the saved profile must not run on: its next save would put an empty
+          // profile in place of the saved sign-ins. The next use starts a new container and restores again.
+          await this.#host.stop();
+          throw error;
         }
-        // Also when this object woke on a running container: it starts Chrome only when Chrome is not running.
-        check(await this.#host.exec(["browser", "start"]), "Starting Chrome");
-      })();
-      this.#ready = ready;
-      ready.catch(() => {
-        if (this.#ready === ready) this.#ready = undefined;
-      });
+      }
     }
-    return this.#ready;
+    // On every use, not once per container: a person can close Chrome from the screen. It starts Chrome only when
+    // Chrome is not running, and answers at once when it is.
+    check(await this.#host.exec(["browser", "start"]), "Starting Chrome");
   }
 
   /** Runs `work` on the open browser; it is not stopped meanwhile, and its idle clock restarts afterwards. */
@@ -124,7 +123,6 @@ export class BrowserCore {
 
   /** Closes Chrome cleanly and keeps its profile. Runs inside `#serial`, on a running container. */
   async #save(): Promise<void> {
-    this.#ready = undefined;
     const result = check(await this.#host.exec(["browser", "save"]), "Saving the profile");
     this.#host.profile.write(result.stdout, this.#host.now());
   }
@@ -171,7 +169,6 @@ export class BrowserCore {
       } finally {
         // A save that failed keeps the profile saved before it; the container stops all the same, so a browser that
         // cannot be saved does not run, and cost, forever.
-        this.#ready = undefined;
         await this.#host.stop();
       }
     });
@@ -180,7 +177,6 @@ export class BrowserCore {
   /** Forgets every sign-in: stops the container without saving and deletes the saved profile. */
   reset(): Promise<void> {
     return this.#serial(async () => {
-      this.#ready = undefined;
       if (this.#host.running()) await this.#host.stop();
       this.#host.profile.clear();
     });

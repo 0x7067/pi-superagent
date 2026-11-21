@@ -47,6 +47,7 @@ class FakeContainer {
   now = 1_000;
   alarm: number | undefined;
   saved: { profile: Uint8Array; at: number } | undefined;
+  failRestore = false;
   readonly commands: string[] = [];
 
   readonly host: BrowserHost = {
@@ -80,7 +81,11 @@ class FakeContainer {
       return new Response(`viewer ${path}`);
     },
     profile: {
-      read: () => this.saved?.profile,
+      // In two chunks, as the object stores a large profile.
+      read: () =>
+        this.saved === undefined
+          ? undefined
+          : [this.saved.profile.subarray(0, 3), this.saved.profile.subarray(3)],
       write: (profile, at) => {
         this.saved = { profile, at };
       },
@@ -94,7 +99,13 @@ class FakeContainer {
     },
   };
 
-  #exec(command: readonly string[], stdin?: Uint8Array): BrowserExecResult {
+  /** A person closes Chrome's window from the screen: it exits cleanly, writing its cookies. */
+  closeChrome(): void {
+    if (this.chrome !== undefined) this.disk = this.chrome;
+    this.chrome = undefined;
+  }
+
+  #exec(command: readonly string[], stdin?: readonly Uint8Array[]): BrowserExecResult {
     if (!this.running) throw new Error("The container is not running");
     this.commands.push(command.join(" "));
     const ok = (stdout = ""): BrowserExecResult => ({
@@ -104,7 +115,11 @@ class FakeContainer {
     });
     const [, action, ...args] = command;
     if (action === "restore") {
-      this.disk = JSON.parse(decoder.decode(stdin)) as string[];
+      if (this.failRestore)
+        return { exitCode: 2, stdout: new Uint8Array(), stderr: "tar: truncated" };
+      this.disk = JSON.parse(
+        (stdin ?? []).map((chunk) => decoder.decode(chunk)).join(""),
+      ) as string[];
       return ok();
     }
     if (action === "start") {
@@ -144,7 +159,7 @@ describe("the workspace's browser", () => {
     expect(browser.status()).toMatchObject({ running: true, saved: { at: 1_000 } });
   });
 
-  it("restores the profile before Chrome starts, and starts Chrome once per container", async () => {
+  it("restores the profile before Chrome starts", async () => {
     const container = new FakeContainer();
     const browser = new BrowserCore(container.host);
     await browser.run(["cookies"]);
@@ -203,6 +218,32 @@ describe("the workspace's browser", () => {
     await browser.alarm();
     expect(container.running).toBe(false);
     expect((await browser.run(["cookies"])).output).toBe("session=tomsmith");
+  });
+
+  it("does not run on a container that could not take the saved profile", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    await browser.run(["set-cookie", "session=tomsmith"]);
+    await browser.stop();
+    container.failRestore = true;
+
+    await expect(browser.run(["cookies"])).rejects.toThrow(
+      /Restoring the profile failed.*truncated/,
+    );
+    // Had it run on, its idle stop would have saved an empty profile over the sign-in.
+    expect(container.running).toBe(false);
+    container.failRestore = false;
+    expect((await browser.run(["cookies"])).output).toBe("session=tomsmith");
+  });
+
+  it("opens Chrome again after a person closed it on the screen", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    await browser.run(["set-cookie", "session=tomsmith"]);
+    container.closeChrome();
+
+    expect(await browser.run(["cookies"])).toEqual({ exitCode: 0, output: "session=tomsmith" });
+    expect(container.starts).toBe(1);
   });
 
   it("stops even when the save fails, and keeps the profile saved before", async () => {
@@ -317,6 +358,7 @@ describe("the bots' browser tools", () => {
         "browser_type",
         "browser_press",
         "browser_screenshot",
+        "browser_tab",
         "browser_take_over",
         "browser_restart",
       ]),
@@ -324,7 +366,7 @@ describe("the bots' browser tools", () => {
     expect(world.browser.calls).toEqual([
       ["open", "https://the-internet.herokuapp.com/login"],
       ["snapshot", "-c", "-i"],
-      ["fill", "@e8", "tomsmith"],
+      ["fill", "@e8", "--", "tomsmith"],
       ["press", "Enter"],
       ["click", "@e404"],
     ]);

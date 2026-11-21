@@ -23,18 +23,12 @@ function sqlProfile(sql: SqlStorage): ProfileStore {
   );
   return {
     read: () => {
+      // The chunks as stored, streamed to the container one after another: no second copy of the whole profile.
       const chunks = sql
         .exec<{ data: ArrayBuffer }>("SELECT data FROM browser_profile ORDER BY seq")
         .toArray()
         .map(({ data }) => new Uint8Array(data));
-      if (chunks.length === 0) return undefined;
-      const profile = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-      let offset = 0;
-      for (const chunk of chunks) {
-        profile.set(chunk, offset);
-        offset += chunk.length;
-      }
-      return profile;
+      return chunks.length === 0 ? undefined : chunks;
     },
     // Each `exec` outside a transaction commits on its own; the object's output gate holds every reply until all of
     // them are durable, and an object that fails in the middle restarts from what it had written before.
@@ -58,6 +52,18 @@ function sqlProfile(sql: SqlStorage): ProfileStore {
         .exec<{ at: number; bytes: number }>("SELECT at, bytes FROM browser_profile_saved")
         .toArray()[0],
   };
+}
+
+/** Bytes kept in chunks, as one stream. */
+function chunked(chunks: readonly Uint8Array[]): ReadableStream<Uint8Array> {
+  let next = 0;
+  return new ReadableStream({
+    pull: (controller) => {
+      const chunk = chunks[next++];
+      if (chunk === undefined) controller.close();
+      else controller.enqueue(chunk);
+    },
+  });
 }
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -96,16 +102,24 @@ export class BrowserComputer extends DurableObject<Env> {
         if (container.running) await container.destroy("The browser did not stop in time");
       },
       exec: async (command, stdin) => {
-        const process = await container.exec([...command], {
-          ...(stdin === undefined ? {} : { stdin: new Response(stdin).body! }),
-          signal: AbortSignal.timeout(EXEC_TIMEOUT_MS),
-        });
-        const output = await process.output();
-        return {
-          exitCode: output.exitCode,
-          stdout: new Uint8Array(output.stdout),
-          stderr: new TextDecoder().decode(output.stderr),
-        };
+        // The deadline ends with the command: a signal that fires at a process that already exited throws inside
+        // the runtime, so it is an abort of our own, cleared once the command is done.
+        const deadline = new AbortController();
+        const timer = setTimeout(() => deadline.abort(), EXEC_TIMEOUT_MS);
+        try {
+          const process = await container.exec([...command], {
+            ...(stdin === undefined ? {} : { stdin: chunked(stdin) }),
+            signal: deadline.signal,
+          });
+          const output = await process.output();
+          return {
+            exitCode: output.exitCode,
+            stdout: new Uint8Array(output.stdout),
+            stderr: new TextDecoder().decode(output.stderr),
+          };
+        } finally {
+          clearTimeout(timer);
+        }
       },
       screen: (request) => container.getTcpPort(6901).fetch(request),
       profile: sqlProfile(ctx.storage.sql),

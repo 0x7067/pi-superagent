@@ -1163,6 +1163,7 @@ describe("chat application", () => {
               "browser_type",
               "browser_press",
               "browser_screenshot",
+              "browser_tab",
               "browser_take_over",
               "browser_restart",
             ],
