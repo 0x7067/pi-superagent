@@ -208,6 +208,50 @@ async function openWorkspace() {
 }
 
 describe("custom MCP servers", () => {
+  it("tells the server a call was cancelled, and closes its session, after the call's own signal fired", async () => {
+    // A stateful server whose tool never finishes: the call is aborted, and what the client sends afterwards must
+    // still reach it.
+    const seen: { what: string; aborted: boolean }[] = [];
+    let called = () => {};
+    const calling = new Promise<void>((resolve) => {
+      called = resolve;
+    });
+    const port = sdkMcpPort(async (request) => {
+      if (request.method !== "POST") {
+        seen.push({ what: request.method, aborted: request.signal.aborted });
+        return new Response(null, { status: 200 });
+      }
+      const message = (await request.json()) as Rpc;
+      seen.push({ what: message.method, aborted: request.signal.aborted });
+      if (message.id === undefined) return new Response(null, { status: 202 });
+      if (message.method === "initialize")
+        return Response.json(
+          {
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              protocolVersion: message.params?.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: "slow", version: "1.0.0" },
+            },
+          },
+          { headers: { "mcp-session-id": "session-1" } },
+        );
+      called();
+      return new Promise<Response>((_resolve, reject) =>
+        request.signal.addEventListener("abort", () => reject(request.signal.reason)),
+      );
+    });
+    const stop = new AbortController();
+    const call = port.call("https://slow.example/mcp", "search", {}, stop.signal);
+    await calling;
+    stop.abort(new Error("the chat was deleted"));
+    await expect(call).rejects.toThrow();
+    const after = seen.slice(seen.findIndex(({ what }) => what === "tools/call") + 1);
+    expect(after.map(({ what }) => what)).toContain("DELETE");
+    expect(after.every(({ aborted }) => !aborted)).toBe(true);
+  });
+
   it("ends a call at its deadline while the server is listening but has not answered its initialize", async () => {
     // A bridge whose command is still installing its package: the port takes the request and never answers. Without the
     // deadline on the connection, the call would wait past the test's own timeout.
